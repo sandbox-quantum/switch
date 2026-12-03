@@ -10,21 +10,18 @@ import { appSettings } from '@main/db/schema';
  *
  * While an agent is here, Console does not run its watcher: boot, a restored
  * auto-session and a saved setting all leave it to its controller. The record
- * holds what moving it back needs — which identities moved with it and where
- * their credentials were — and nothing secret: a moved agent's credentials
- * file is kept in the encrypted app secrets store until it comes back.
+ * says which identities moved with it and where their controller keeps them,
+ * and nothing secret.
  */
 const KEY = 'controller_managed_agents';
 
 const identitySchema = z.object({
   /** The Switch agent id. */
   switchAgentId: z.string().min(1),
-  /** The name its credentials file is kept under: `.switch/agents/<slug>.json`. */
+  /** The agent's name in its working directory (`.switch/agents/<slug>.json`). */
   slug: z.string().min(1),
   /** Null for the agent itself; a subagent's name for one watched under it. */
   subagent: z.string().min(1).nullable(),
-  /** Whether its credentials file was there and is kept in the secrets store. */
-  credentialsStashed: z.boolean(),
   /** The controller's watcher root for it, on the agent's machine (`~/` is that machine's home). */
   controllerRoot: z.string().min(1),
 });
@@ -136,15 +133,14 @@ export class AgentManagedByControllerError extends Error {
   }
 }
 
-/** The encrypted app secret a moved identity's credentials are kept under until it comes back. */
-export function credentialsStashKey(agentId: string, switchAgentId: string): string {
+/** Where an earlier build kept a moved identity's credentials file, in the encrypted app secrets. */
+function credentialsStashKey(agentId: string, switchAgentId: string): string {
   return `agent-migration:${agentId}:${switchAgentId}:credentials`;
 }
 
 /**
- * Forgets a moved agent Console no longer has: its record and the credentials
- * kept for it. Switch goes on managing it; it is just no longer Console's to
- * bring back.
+ * Forgets a moved agent Console no longer has: its record, and the credentials
+ * an earlier build kept for it. Switch goes on managing it.
  */
 export async function forgetManagedAgent(agentId: string): Promise<void> {
   const record = await getManagedAgentRecord(agentId);

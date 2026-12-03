@@ -59,10 +59,10 @@ export function ManagedRunLocationNotice({
       </p>
     );
 
-  if (notice.kind !== 'blocked')
+  if (notice.kind === 'managed')
     return (
       <p className="flex items-start gap-1.5 text-xs text-foreground-muted">
-        {notice.kind === 'managed' && <Server className="mt-0.5 size-3.5 shrink-0" />}
+        <Server className="mt-0.5 size-3.5 shrink-0" />
         <span>{notice.text}</span>
       </p>
     );

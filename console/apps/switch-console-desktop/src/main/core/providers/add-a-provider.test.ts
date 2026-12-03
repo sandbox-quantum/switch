@@ -11,7 +11,6 @@ import {
   setAgentProviderCatalogue,
 } from '@shared/core/providers/agent-provider-registry';
 import { listRemoteAgentTypeAvailability } from '../agent-types/availability';
-import { knownAgentTypeForProvider } from '../agents/known-agent-type';
 import { buildAgentProviderCatalogue } from './agent-provider-catalogue';
 
 const mocks = vi.hoisted(() => ({ probe: vi.fn() }));
@@ -73,7 +72,6 @@ describe('a provider added as a plugin and a runtime', () => {
       supportsAutoMode: true,
       newAgentAutoMode: true,
     });
-    expect(knownAgentTypeForProvider('dummy')).toBe('dummy');
   });
 
   it('is an agent type the create-agent form offers, and says what to install by its CLI label', async () => {

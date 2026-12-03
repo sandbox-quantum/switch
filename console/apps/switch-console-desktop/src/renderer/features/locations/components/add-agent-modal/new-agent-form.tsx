@@ -10,14 +10,11 @@ import {
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
-import type { RepoAgentAttributes } from '@switch-console/core/agents/plugins';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isMachineAsleep } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
-import { agentsStore } from '@renderer/features/locations/stores/agents-store';
-import { getLocationManagerStore } from '@renderer/features/locations/stores/location-selectors';
 import {
   MANAGED_AGENTS_KEY,
   refreshEvery,
@@ -43,20 +40,13 @@ import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import { log } from '@renderer/utils/logger';
-import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import {
-  describeRemoteDirRefusal,
-  isAbsoluteMachineDir,
-  isAbsoluteRemoteDir,
-} from '@shared/core/remote-hosts/remote-dir';
+import { isAbsoluteMachineDir, isAbsoluteRemoteDir } from '@shared/core/remote-hosts/remote-dir';
 import type { UiEntryPoint } from '@shared/core/telemetry/reporting';
-import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
 import { cloudBoxesFull } from './cloud-boxes-full';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
-import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
 import { MachineProviderPicker } from './machine-provider-picker';
 import { ManagedDirectoryField, useSuggestedManagedDirectory } from './managed-directory-field';
@@ -90,7 +80,6 @@ export type NewAgentFormProps = {
 
 /** Sentinel `runHost` value meaning "run on this machine" (no remote host). */
 const LOCAL_RUN_LOCATION = 'local';
-const NO_ATTRIBUTES: RepoAgentAttributes = {};
 
 /** Canonical working-directory path: trimmed, with trailing slashes removed
  * (except a bare root), so `/repo` and `/repo/` behave identically through
@@ -394,25 +383,9 @@ export const NewAgentForm = observer(function NewAgentForm({
     setProviderId(null);
   }, [runHost, setProviderId]);
 
-  // Advanced definition attributes (model, effort, tools, system prompt, …) the
-  // user set in the collapsed Advanced section. Held in a ref (not state) so the
-  // section can report changes without re-rendering the modal.
-  const advancedAttributesRef = useRef<RepoAgentAttributes>({});
-  const onAdvancedChange = useCallback((attributes: RepoAgentAttributes) => {
-    advancedAttributesRef.current = attributes;
-  }, []);
-
-  // Per-agent launch-profile config (model, and whatever else the provider
-  // exposes), held in a ref for the same reason. Null when the user left the
-  // section untouched, or when the provider has no launch profile at all.
-  const launchProfileConfigRef = useRef<AgentProviderConfig | null>(null);
-  const onLaunchProfileConfigChange = useCallback((config: AgentProviderConfig | null) => {
-    launchProfileConfigRef.current = config;
-  }, []);
-
-  // On a server with agent management, every agent created on this computer or
-  // an SSH host is a managed agent there: Switch places it on the machine's
-  // controller. Without it, Console runs the agent, and the form says so.
+  // Every agent is a managed agent, placed on a machine's controller. This
+  // computer or an SSH host that is not a machine on the server yet says what
+  // it needs; without agent management no agent can be added at all.
   const workspaceId = workspacesStore.idOnServerInScope(pickState.serverId);
   const machineQuery = useQuery({
     queryKey: ['new-agent-machine', pickState.serverId, workspaceId, runHost],
@@ -453,7 +426,10 @@ export const NewAgentForm = observer(function NewAgentForm({
               checking: !!workspaceId && machineQuery.isPending,
               error: machineQuery.error,
               machine,
-            }) ?? (managedRun ? `${runLocationLabel} is not a machine on this server yet.` : null));
+            }) ??
+            (machine?.management
+              ? `${runLocationLabel} is not a machine on this server yet.`
+              : 'Sign in to this server to add an agent.'));
   const { value: defaultAgent } = useAppSettingsKey('defaultAgent');
   const machineProviderReady =
     !isMachineRun ||
@@ -462,8 +438,8 @@ export const NewAgentForm = observer(function NewAgentForm({
         (entry) => entry.provider === pickState.providerId && entry.ready
       ));
   const [canManageAgents, setCanManageAgents] = useState(false);
-  // The managed agent's model and advanced configuration, held in a ref for the
-  // same reason as the Console agent's attributes above.
+  // The managed agent's model and advanced configuration, held in a ref (not
+  // state) so the section can report changes without re-rendering the modal.
   const managedSettingsRef = useRef<ManagedDefinitionSettings>({ model: null, advancedConfig: {} });
   const onManagedSettingsChange = useCallback((settings: ManagedDefinitionSettings) => {
     managedSettingsRef.current = settings;
@@ -561,82 +537,29 @@ export const NewAgentForm = observer(function NewAgentForm({
                                     ? 'One addressing rule can never match — fix it under Settings.'
                                     : null;
 
-  /** `agentName` is what picks the agent out of the location — a location can
-   * hold several, so navigating on `locationId` alone opens the directory
-   * rather than the agent that was just created. */
-  const finishWith = (agent: { locationId: string; name: string }) => {
-    setCloseGuard(false);
-    setSubmitState('idle');
-    onClose();
-    navigate('location', { locationId: agent.locationId, agentName: agent.name });
-  };
-
-  /** Typed off the RPC, not `ProvisionAgentResult`: an `addAgent` result is the
-   * only thing passed here, and the two unions do not have to agree. */
-  const reportProvisionError = (result: Awaited<ReturnType<typeof rpc.agents.addAgent>>) => {
-    if (result.kind === 'unauthenticated' && pickState.serverId) {
-      toast({
-        title: 'Sign in to register the agent',
-        description: 'You are not signed in to the selected server yet.',
-        variant: 'destructive',
-      });
-      navigate('server', { serverId: pickState.serverId });
-      return;
-    }
+  const reportProvisionError = (
+    result: Exclude<
+      Awaited<ReturnType<typeof rpc.agentMigration.addManagedAgent>>,
+      { kind: 'created' }
+    >
+  ) => {
     if (result.kind === 'name-conflict') {
       toast({
         title: 'Agent name already taken',
-        description:
-          'An agent with this name already exists in this directory or on the server. Pick another name.',
+        description: 'An agent with this name already exists on the server. Pick another name.',
         variant: 'destructive',
       });
       return;
     }
-    if (result.kind === 'credentials-conflict') {
-      toast({
-        title: 'That name belongs to another Switch server here',
-        description: `This directory already holds credentials for an agent of that name on ${result.endpoint}. Overwriting them would destroy that agent's API token, so nothing was created — pick another name, or a different directory.`,
-        variant: 'destructive',
-      });
-      return;
-    }
-    if (result.kind === 'directory-unusable') {
-      toast({
-        title: 'That working directory cannot be used. Nothing was created.',
-        description: describeRemoteDirRefusal(result.inspection, runLocationLabel),
-        variant: 'destructive',
-      });
-      return;
-    }
-    if (result.kind === 'already-configured') {
-      toast({
-        title: 'An agent with this name is already configured here',
-        description:
-          'This directory already holds credentials for an agent of that name. Load the existing agent instead of creating a new one.',
-        variant: 'destructive',
-      });
-      return;
-    }
-    if (result.kind === 'invalid-name') {
-      toast({
-        title: 'Switch rejected these agent details',
-        description: result.message,
-        variant: 'destructive',
-      });
-      return;
-    }
-    if (result.kind === 'error') {
-      toast({
-        title: 'The agent could not be registered on the server. Nothing was created.',
-        description: result.message,
-        variant: 'destructive',
-      });
-    }
+    toast({
+      title: 'The agent could not be registered on the server. Nothing was created.',
+      description: result.message,
+      variant: 'destructive',
+    });
   };
 
-  /** Create a brand-new flat agent in the chosen directory (local or remote):
-   * mint its identity, write its config file + its per-agent credentials, and
-   * create the row — all via `addAgent`. */
+  /** Create the agent as a managed agent on the chosen machine: Switch registers
+   * it and places it on the machine's controller, which runs it. */
   const createNewAgent = async () => {
     if (!canSubmit || !pickState.serverId || !pickState.providerId) return;
     setSubmitState('creating');
@@ -655,75 +578,49 @@ export const NewAgentForm = observer(function NewAgentForm({
         autoMode: form.autoMode,
         entryPoint,
       };
-      if (managedRun) {
-        if (!serverMachine) throw new Error('No machine is chosen for the managed agent.');
-        const created = await rpc.agentMigration.addManagedAgent({
-          ...identity,
-          machineId: serverMachine.id,
-          dir: trimmedRemoteDir || null,
-          model: managedSettingsRef.current.model,
-          advancedConfig: managedSettingsRef.current.advancedConfig,
-          // A Switch Cloud machine runs every agent in a process of its own; on a
-          // box they all share one OS user and disk.
-          isolation: serverMachine.cloud ? 'isolated' : 'shared',
-        });
-        if (created.kind !== 'created') {
-          reportProvisionError(created);
-          setCloseGuard(false);
-          setSubmitState('idle');
-          return;
-        }
-        registered = true;
-        setCreatedName(form.agentName);
-        // Always set: "Anyone" is no policy, and Switch creates an agent
-        // owner-only.
-        await rpc.workspaces.updateAddressingPolicy({
-          workspaceId: created.workspaceId,
-          agentId: created.switchAgentId,
-          policy: form.addressingPolicy,
-        });
-        if (canManageAgents) {
-          await rpc.workspaces.updateCanManageAgents({
-            workspaceId: created.workspaceId,
-            agentId: created.switchAgentId,
-            enabled: true,
-          });
-        }
-        await queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY] });
-        setCloseGuard(false);
-        setSubmitState('idle');
-        onClose();
-        navigate('managedAgent', {
-          serverId: created.serverId,
-          agentId: created.switchAgentId,
-          name: form.displayName.trim() || form.agentName,
-        });
-        return;
-      }
-      const result = await getLocationManagerStore().addAgentAndOpen({
+      if (!managedRun || !serverMachine)
+        throw new Error('No machine is chosen for the agent, so it cannot be created.');
+      const created = await rpc.agentMigration.addManagedAgent({
         ...identity,
-        sshHost: isRemoteRun ? runHost : null,
-        dir: isRemoteRun ? trimmedRemoteDir : pickState.path,
-        definitionAttributes: advancedAttributesRef.current,
-        providerConfig: launchProfileConfigRef.current,
+        machineId: serverMachine.id,
+        dir: trimmedRemoteDir || null,
+        model: managedSettingsRef.current.model,
+        advancedConfig: managedSettingsRef.current.advancedConfig,
+        // A Switch Cloud machine runs every agent in a process of its own; on a
+        // box they all share one OS user and disk.
+        isolation: serverMachine.cloud ? 'isolated' : 'shared',
       });
-      if (result.kind !== 'created') {
-        reportProvisionError(result);
+      if (created.kind !== 'created') {
+        reportProvisionError(created);
         setCloseGuard(false);
         setSubmitState('idle');
         return;
       }
       registered = true;
       setCreatedName(form.agentName);
-      if (result.agent.switchAgentId && result.agent.workspaceId) {
-        await rpc.workspaces.updateAddressingPolicy({
-          workspaceId: result.agent.workspaceId,
-          agentId: result.agent.switchAgentId,
-          policy: form.addressingPolicy,
+      // Always set: "Anyone" is no policy, and Switch creates an agent
+      // owner-only.
+      await rpc.workspaces.updateAddressingPolicy({
+        workspaceId: created.workspaceId,
+        agentId: created.switchAgentId,
+        policy: form.addressingPolicy,
+      });
+      if (canManageAgents) {
+        await rpc.workspaces.updateCanManageAgents({
+          workspaceId: created.workspaceId,
+          agentId: created.switchAgentId,
+          enabled: true,
         });
       }
-      await agentsStore.load();
-      finishWith(result.agent);
+      await queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY] });
+      setCloseGuard(false);
+      setSubmitState('idle');
+      onClose();
+      navigate('managedAgent', {
+        serverId: created.serverId,
+        agentId: created.switchAgentId,
+        name: form.displayName.trim() || form.agentName,
+      });
     } catch (error) {
       log.error(error);
       setCloseGuard(false);
@@ -937,26 +834,6 @@ export const NewAgentForm = observer(function NewAgentForm({
             }
             onChange={onManagedSettingsChange}
           />
-        )}
-
-        {canConfigureAgent && !!pickState.providerId && !managedRun && !isCloudRun && (
-          <>
-            <AgentAdvancedConfig
-              serverId={pickState.serverId}
-              providerId={pickState.providerId}
-              sshHost={isRemoteRun ? runHost : null}
-              dir={dir}
-              initial={NO_ATTRIBUTES}
-              onChange={onAdvancedChange}
-            />
-            <LaunchProfileConfig
-              serverId={pickState.serverId}
-              providerId={pickState.providerId}
-              sshHost={isRemoteRun ? runHost : null}
-              dir={dir}
-              onChange={onLaunchProfileConfigChange}
-            />
-          </>
         )}
 
         {/* Last, below Advanced configuration. Everything above it is a choice

@@ -35,7 +35,6 @@ import {
   DecisionRoutingSettingsPage,
   GuardrailsSettingsPage,
 } from '../pages/admin-pages';
-import { ApiKeysSettingsPage } from '../pages/api-keys-page';
 import { MessagingAppsSettingsPage } from '../pages/messaging-apps-page';
 import { settingsServer } from '../pages/settings-server';
 import { SystemStatusSettingsPage } from '../pages/system-status-page';
@@ -96,7 +95,6 @@ const TAB_CONTENT: Record<SettingsPageTab, () => React.ReactNode> = {
   'decision-routing': () => <DecisionRoutingSettingsPage />,
   guardrails: () => <GuardrailsSettingsPage />,
   'connector-apps': () => <ConnectorAppsSettingsPage />,
-  'api-keys': () => <ApiKeysSettingsPage />,
   'remote-hosts': () => <RemoteHostsSettingsPage />,
   devices: () => <DevicesSettingsPage />,
   'managed-agents': () => <MigrationSettingsPage />,

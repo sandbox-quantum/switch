@@ -58,17 +58,7 @@ const serverKindOf = vi.hoisted(() => vi.fn(() => 'remote_managed'));
 
 // Stub the modules the controller imports that would otherwise pull electron /
 // ssh / agent side effects at load.
-vi.mock('@main/core/agents/agent-credentials-slot', () => ({ foreignCredentialsOwner: vi.fn() }));
 vi.mock('@main/core/agents/agent-workdir-fs', () => ({ resolveWorkdirFsFor: vi.fn() }));
-vi.mock('@main/core/agents/known-agent-type', () => ({ knownAgentTypeForProvider: vi.fn() }));
-vi.mock('@main/core/agents/register-agent-identity', () => ({ registerAgentIdentity: vi.fn() }));
-vi.mock('@main/core/agents/write-remote-switch-settings', () => ({
-  writeRemoteSwitchSettings: vi.fn(),
-}));
-vi.mock('@main/core/agents/write-switch-settings', () => ({
-  writeNeutralAgentSettingsFs: vi.fn(),
-  writeSwitchSettings: vi.fn(),
-}));
 vi.mock('@main/core/fs/impl/ssh-fs', () => ({ SshFileSystem: vi.fn() }));
 vi.mock('@main/core/locations/location-transport', () => ({ sshConnectionIdForHost: vi.fn() }));
 vi.mock('@main/core/ssh/connect/connect-agent-ssh', () => ({ ensureSshConnected: vi.fn() }));

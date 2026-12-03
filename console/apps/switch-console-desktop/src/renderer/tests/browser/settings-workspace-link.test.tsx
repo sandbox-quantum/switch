@@ -115,9 +115,6 @@ vi.mock('@renderer/features/remote-hosts/views/remote-hosts-view', () => ({
 vi.mock('@renderer/features/settings/agents-page/AgentsSettingsPage', () => ({
   AgentsSettingsPage: () => null,
 }));
-vi.mock('@renderer/features/settings/pages/api-keys-page', () => ({
-  ApiKeysSettingsPage: () => null,
-}));
 vi.mock('@renderer/features/settings/pages/messaging-apps-page', () => ({
   MessagingAppsSettingsPage: () => null,
 }));

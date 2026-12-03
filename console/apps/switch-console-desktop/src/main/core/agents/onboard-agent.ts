@@ -5,7 +5,6 @@ import { checkIsValidDirectory } from '@main/core/locations/path-utils';
 import { ensureLocation } from '@main/core/locations/store';
 import { getPlugin } from '@main/core/providers/plugin-registry';
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
-import { readSwitchAgentCredentials } from '@main/core/switch-rooms/switch-credentials';
 import { agentExistsOnServer, GatewayError } from '@main/core/switch-servers/gateway-client';
 import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { getServer } from '@main/core/switch-servers/servers-store';
@@ -14,7 +13,6 @@ import type { TelemetryAgentCreateFailure } from '@main/core/telemetry/events';
 import { trackEventAt } from '@main/core/telemetry/telemetry-service';
 import { withWorkspaceSession } from '@main/core/workspaces/workspace-session';
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
-import { log } from '@main/lib/logger';
 import { newAgentPermissions } from '@shared/core/agents/agents';
 import type {
   OnboardAgentError,
@@ -30,7 +28,6 @@ import { createAgent } from './createAgent';
 import { detectSwitchAgent } from './detect';
 import { detectSwitchAgentRemote } from './detect-remote';
 import { importAgentConfig } from './import-agent-config';
-import { writeAgentNeutralSettings } from './write-switch-settings';
 
 /**
  * Where an agent onboarded through here came from.
@@ -153,8 +150,7 @@ function managedServerLocationError(server: SwitchServer, sshHost: string | null
  * Onboard an agent: resolve the Switch identity already configured in the
  * working dir (locally or over SSH), verify it on the chosen server, and
  * create the agent at its location — creating the location row first if this
- * is the first agent there. Identity minting (for a brand-new agent) happens
- * before this call via `switchServers.provisionAgent` / `provisionRemoteAgent`.
+ * is the first agent there. Nothing is minted and no credentials are written.
  */
 export async function onboardAgent(params: OnboardAgentParams): Promise<OnboardAgentResult> {
   const sshHost = params.sshHost ?? null;
@@ -233,31 +229,6 @@ export async function onboardAgent(params: OnboardAgentParams): Promise<OnboardA
     autoApprove: params.autoApprove ?? newAgentPermissions(params.providerId).autoApprove,
     autoMode: params.autoMode ?? newAgentPermissions(params.providerId).autoMode,
   });
-
-  // Mirror the agent's credentials into its provider-neutral per-agent file
-  // (`.switch/agents/<name>.json`), the authoritative identity Switch Console injects
-  // at launch so agents sharing a location don't collide on the single
-  // `.claude/settings.local.json` identity (CHOO-1440). Keyed by `name` — the one
-  // key-space every reader uses. Local agents only — a remote agent's dir lives on
-  // its VM. Best-effort: the launch/poller fall back to `settings.local.json`, so
-  // a failure here does not break onboarding.
-  if (sshHost === null) {
-    const creds = await readSwitchAgentCredentials(params.dir, log);
-    if (creds) {
-      await writeAgentNeutralSettings({
-        dir: params.dir,
-        slug: agent.name,
-        apiEndpoint: creds.apiEndpoint,
-        apiToken: creds.token,
-        agentId: creds.agentId,
-      }).catch((error) => {
-        log.warn('onboardAgent: failed to write neutral agent settings', {
-          agentId: agent.id,
-          error: String(error),
-        });
-      });
-    }
-  }
 
   // Creating the agent is the ask for its controller. It does not fail
   // onboarding when the controller cannot come up yet; it is retried.

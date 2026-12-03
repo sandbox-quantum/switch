@@ -1,6 +1,5 @@
 import { IS_PROCESS_ALIVE } from '@switch-console/agent-providers';
 import { z } from 'zod';
-import { SECRET_TEMP_SUFFIX } from '@main/core/fs/secret-temp';
 import { WATCHER_ROOT } from '@main/core/sdk-host/state-roots';
 import type { MachineScript } from './session-handoff';
 
@@ -85,49 +84,6 @@ for (const identity of Object.keys(roots)) if (!(identity in out)) out[identity]
 console.log(JSON.stringify(out));
 `;
 
-/**
- * Reads several files on a host in one command. Takes a JSON array of absolute
- * paths and prints an object from path to its text, or null where there is none.
- */
-export const READ_FILES_SCRIPT = String.raw`
-const fs = require('node:fs');
-const out = {};
-for (const file of JSON.parse(process.argv[1])) {
-  try { out[file] = fs.readFileSync(file, 'utf8'); }
-  catch (e) { if (e.code !== 'ENOENT') throw e; out[file] = null; }
-}
-console.log(JSON.stringify(out));
-`;
-
-/**
- * Removes several credentials files on a host in one command, with any
- * temporary copy an interrupted secret write of one left beside it. Takes a
- * JSON array of absolute paths.
- */
-export const DELETE_FILES_SCRIPT = String.raw`
-const fs = require('node:fs');
-const path = require('node:path');
-const temporary = new RegExp(${JSON.stringify(SECRET_TEMP_SUFFIX)});
-const byDir = new Map();
-for (const file of JSON.parse(process.argv[1])) {
-  fs.rmSync(file, { force: true });
-  const dir = path.dirname(file);
-  byDir.set(dir, [...(byDir.get(dir) ?? []), path.basename(file)]);
-}
-for (const [dir, names] of byDir) {
-  let entries = [];
-  try {
-    entries = fs.readdirSync(dir);
-  } catch (error) {
-    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
-  }
-  for (const entry of entries)
-    if (names.some((name) => entry.startsWith(name) && temporary.test(entry.slice(name.length))))
-      fs.rmSync(path.join(dir, entry), { force: true });
-}
-console.log('{}');
-`;
-
 const lastLine = (stdout: string): unknown => JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
 
 /** Per identity, null when its watcher is down, or why it is not. */
@@ -138,16 +94,4 @@ export async function stopWatchers(
 ): Promise<Record<string, string | null>> {
   const stdout = await run(STOP_WATCHERS_SCRIPT, [JSON.stringify({ identities, ...timing })]);
   return z.record(z.string(), z.string().nullable()).parse(lastLine(stdout));
-}
-
-export async function readFiles(
-  run: MachineScript,
-  paths: string[]
-): Promise<Record<string, string | null>> {
-  const stdout = await run(READ_FILES_SCRIPT, [JSON.stringify(paths)]);
-  return z.record(z.string(), z.string().nullable()).parse(lastLine(stdout));
-}
-
-export async function deleteFiles(run: MachineScript, paths: string[]): Promise<void> {
-  await run(DELETE_FILES_SCRIPT, [JSON.stringify(paths)]);
 }

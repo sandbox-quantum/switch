@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { machineDisabledReason, newAgentMachineNotice } from './managed-run-location';
+import {
+  machineDisabledReason,
+  newAgentMachineNotice,
+  NO_AGENT_MANAGEMENT,
+} from './managed-run-location';
 
 const THIS_COMPUTER = { label: 'This computer', sshHost: null };
 
 describe('newAgentMachineNotice', () => {
-  it('says Console runs the agent on a server without agent management', () => {
+  it('refuses a server without agent management, with nothing to press', () => {
     expect(newAgentMachineNotice({ management: false }, THIS_COMPUTER)).toEqual({
-      kind: 'console',
-      text: 'This server does not have agent management turned on, so this Console runs the agent.',
+      kind: 'blocked',
+      text: NO_AGENT_MANAGEMENT,
+      enable: null,
     });
   });
 
@@ -90,9 +95,19 @@ describe('machineDisabledReason', () => {
     ).toBe('Not running.');
   });
 
-  it('is not the reason when the agent can be created', () => {
+  it('refuses a server without agent management', () => {
     expect(
       machineDisabledReason({ checking: false, error: null, machine: { management: false } })
+    ).toBe(NO_AGENT_MANAGEMENT);
+  });
+
+  it('is not the reason when the agent can be created', () => {
+    expect(
+      machineDisabledReason({
+        checking: false,
+        error: null,
+        machine: { management: true, target: null, blocker: null, canEnable: false },
+      })
     ).toBeNull();
   });
 });

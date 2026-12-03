@@ -2,8 +2,8 @@
  * Settings' sections, and who sees which.
  *
  * Settings is about this person and this computer, so most of it is the same
- * for everyone. What changes is what needs a server (your messaging accounts,
- * keys and account live on one), what needs agent management, whether the
+ * for everyone. What changes is what needs a server (your messaging accounts
+ * and account live on one), what needs agent management, whether the
  * server serves the web gateway that its workspace and organization settings
  * live in, and what the person administers: a workspace's admins also look
  * after its connectors and decision routing here and see its guardrails, and
@@ -18,7 +18,6 @@ export type SettingsPageTab =
   | 'decision-routing'
   | 'guardrails'
   | 'connector-apps'
-  | 'api-keys'
   | 'devices'
   | 'remote-hosts'
   | 'managed-agents'
@@ -40,7 +39,6 @@ export const SETTINGS_TABS: readonly SettingsPageTab[] = [
   'decision-routing',
   'guardrails',
   'connector-apps',
-  'api-keys',
   'devices',
   'remote-hosts',
   'managed-agents',
@@ -56,6 +54,7 @@ export const SETTINGS_TABS: readonly SettingsPageTab[] = [
 export const FORMER_SETTINGS_TABS: Readonly<Record<string, SettingsPageTab>> = {
   general: 'preferences',
   interface: 'preferences',
+  'api-keys': 'account',
 };
 
 export function resolveSettingsTab(tab: unknown): SettingsPageTab {
@@ -65,7 +64,7 @@ export function resolveSettingsTab(tab: unknown): SettingsPageTab {
 }
 
 export type SettingsAudience = {
-  /** A server is active, so there is an account, keys and messaging apps to show. */
+  /** A server is active, so there is an account and messaging apps to show. */
   hasServer: boolean;
   /** Some server runs agent management, so there is something to move to managed. */
   agentManagement: boolean;
@@ -104,7 +103,6 @@ export function settingsSections(audience: SettingsAudience): SettingsItem[][] {
     ...(audience.operatesGatewaylessServer && audience.serviceConnections
       ? [{ id: 'connector-apps' as const, label: 'Connector apps' }]
       : []),
-    ...(audience.hasServer ? [{ id: 'api-keys' as const, label: 'API keys' }] : []),
     // The devices Switch knows are yours exist only where agent management runs.
     ...(audience.agentManagement ? [{ id: 'devices' as const, label: 'Devices' }] : []),
     // The SSH hosts this Console reaches are this computer's own list.

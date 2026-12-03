@@ -256,36 +256,6 @@ export type SwitchServerDeclaration = {
   contracts: Record<string, { speaks: number; accepts: number }>;
 };
 
-/**
- * One of the signed-in person's API keys (mirrors the gateway `ApiKeyDetail`).
- * `type` is `registration` for a key they made to register agents with,
- * `agent` for one of their agents' own keys, or `bootstrap` for the
- * deployment's seeded registration key. `keyPrefix` is the start of the key's
- * hash, which identifies it without revealing it. `expiresAt` is when the key
- * stops working, or null when it never does (agents' own keys and the
- * bootstrap key, and every key on a server older than key expiry).
- */
-export type SwitchApiKey = {
-  id: string;
-  label: string;
-  type: string;
-  keyPrefix: string;
-  createdAt: string;
-  expiresAt: string | null;
-};
-
-/** How long a new registration key works: a number of days (1–365), or never. */
-export type ApiKeyLifetime = number | 'never';
-
-/** A registration key just made, with its full value. */
-export type CreatedRegistrationKey = {
-  id: string;
-  label: string;
-  key: string;
-  createdAt: string;
-  expiresAt: string | null;
-};
-
 /** The authenticated user, as returned by `GET /gateway/auth/me`. */
 export type SwitchUser = {
   id: string;
@@ -1463,36 +1433,6 @@ export type ProvisionRemoteAgentParams = {
   description: string;
   providerKind: AgentProviderKind;
 };
-
-/**
- * Outcome of provisioning a new agent. `created` carries the new Switch agent
- * id; the other variants map a recoverable gateway failure to a specific
- * message the modal can act on (re-login, rename) rather than a raw throw. The
- * minted API token is written to disk by the main process and never returned.
- */
-/**
- * The recoverable ways minting an identity on the gateway can fail. Separate
- * from {@link ProvisionAgentResult} because provisioning can also fail for
- * reasons the gateway never sees — the working directory, so far — and a caller
- * handling a registration result should not have to consider those.
- */
-export type RegisterIdentityFailure =
-  | { kind: 'unauthenticated' }
-  | { kind: 'name-conflict' }
-  | { kind: 'invalid-name'; message: string }
-  | { kind: 'error'; message: string };
-
-export type ProvisionAgentResult =
-  | { kind: 'created'; agentId: string }
-  /** The working directory already holds credentials for this name belonging to
-   * the Switch deployment at `endpoint` — another install's agent. Refused
-   * before minting, so nothing was created. */
-  | { kind: 'credentials-conflict'; endpoint: string }
-  /** The working directory already holds credentials for this name on the SAME
-   * server, but the agent is unknown to this install — a colleague's agent.
-   * Refused before minting to avoid destroying their token (CHOO-2560). */
-  | { kind: 'already-configured' }
-  | RegisterIdentityFailure;
 
 /**
  * Parameters for creating a room on a server from inside Switch Console
