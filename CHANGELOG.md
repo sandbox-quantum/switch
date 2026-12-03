@@ -278,6 +278,12 @@ version of their own to them without also giving them a release of their own.
   happen in a single dialog that moves on by itself, and reopens on the next
   step when an install comes back from the platform's page. The messaging-apps
   page says how an install that came back there went.
+- **Where organizations are kept in WorkOS, the dashboard asks everyone for the
+  license.** Each signed-in person who has not accepted the current license
+  sees the license page once before the dashboard, even with the
+  `gateway_onboarding` flag off. That includes operators and people who joined
+  by an invitation or an organization link. When the license changes, the
+  dashboard asks again. Without the flag, it asks nothing about the team.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,

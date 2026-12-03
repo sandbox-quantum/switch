@@ -431,8 +431,11 @@ person has accepted the current one (`users.license_accepted_version`), and
 `POST /organizations` is refused with 409 until then, from Switch Console
 too, with a message saying to accept it in the dashboard. Where
 organizations are kept in Switch, the web sign-up asks for the license once
-the workspace is made, as before. Someone who may not create one is told
-why: they aren't in an organization yet, so to ask an admin; they're in one
+the workspace is made, as before. Where they are kept in WorkOS, the
+dashboard asks each signed-in person to accept the current license once
+before it shows the app, with or without `gateway_onboarding`. It asks again
+when the license changes. Without that flag, it asks nothing about the team.
+Someone who may not create an organization is told why: they aren't in an organization yet, so to ask an admin; they're in one
 Switch couldn't connect (`in_unfollowed_organization`), so to sign in again
 or contact support; or WorkOS couldn't be read
 (`organizations_unreadable`), with a "Try again". They're offered to sign in again, which picks up an invitation
