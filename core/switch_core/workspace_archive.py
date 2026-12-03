@@ -38,7 +38,6 @@ from switch_core.db.stores.agent_connection_store import AgentConnectionStore
 from switch_core.tenant_context import tenant_scope
 
 if TYPE_CHECKING:
-    from switch_core.bridges.agent.api_key_cache import ApiKeyCache
     from switch_core.bridges.agent.protocol.agent_connections import (
         AgentConnectionRegistry,
     )
@@ -68,13 +67,11 @@ class WorkspaceArchive:
         *,
         session_factory: async_sessionmaker[AsyncSession],
         connections: AgentConnectionRegistry,
-        api_key_cache: ApiKeyCache,
         bridges: CollaborationBridgeLifecycleService,
         management: DeviceAssignments | None,
     ) -> None:
         self._session_factory = session_factory
         self._connections = connections
-        self._api_key_cache = api_key_cache
         self._bridges = bridges
         self._management = management
         self._connection_store = AgentConnectionStore()
@@ -124,11 +121,8 @@ class WorkspaceArchive:
         return agent_ids, bridge_ids
 
     async def _end_connections(self, tenant_id: str, agent_ids: list[str]) -> None:
-        """As re-issuing an agent's key does (`gateway/ownership.py`): the rows
-        go first, so every process ends the connections when it reads them,
-        even one that misses being told; then the keys this process
-        remembers, which its authentication would otherwise let in until they
-        expire."""
+        """The rows go first, so every process ends the connections when it
+        reads them, even one that misses being told."""
         async with tenant_session(self._session_factory, tenant_id) as session:
             for agent_id in agent_ids:
                 await self._connection_store.delete_agent(
@@ -137,7 +131,6 @@ class WorkspaceArchive:
             await session.commit()
         with tenant_scope(tenant_id):
             for agent_id in agent_ids:
-                self._api_key_cache.invalidate_agent(agent_id)
                 await self._connections.agent_workspace_archived(agent_id)
 
     async def _reconcile_bridges(self, bridge_ids: list[str]) -> None:

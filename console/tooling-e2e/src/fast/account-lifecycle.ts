@@ -77,7 +77,6 @@ export const accountLifecycle: FastScenario = {
       kind: "package",
       id: given.id,
       owner_id: colleague.id,
-      agent_key_reissued: false,
     });
     const [notTheirs] = await status(() =>
       colleague.client.transferOwnership({

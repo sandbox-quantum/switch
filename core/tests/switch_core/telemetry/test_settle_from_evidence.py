@@ -288,7 +288,6 @@ async def test_booting_with_telemetry_settles_and_starts_its_clock(
         db_password="p",
         db_name="d",
         matrix_server_name="test",
-        agent_registration_token="t",
         secret_keys="test:" + "x" * 40,
         gateway_admin_email="a@b.test",
         gateway_admin_password="pw",

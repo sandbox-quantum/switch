@@ -56,8 +56,6 @@ type World = {
   calls: string[];
   events: AgentMigrationEvent[];
   records: Map<string, ManagedAgentRecord>;
-  roomsMidTurn: string[];
-  untellable: string[];
   lookup: TargetLookup;
   eligibility: { management: boolean; owner: string | null; ownedByMe: boolean; gone?: true };
   stoppedByHand: boolean;
@@ -68,7 +66,6 @@ type World = {
   stuckWatchers: string[];
   failStartFresh: boolean;
   failDesiredState: boolean;
-  releaseOutcome: 'released' | 'already_gone';
   managedView: { controllerId: string | null; desiredState: 'running' | 'stopped' } | null;
   clock: number;
   /** The lookup for one agent; `lookup` for every agent when unset. */
@@ -116,7 +113,7 @@ function deps(): AgentMigrationDeps {
       },
       release: async (_workspaceId, switchAgentId) => {
         world.calls.push(`release ${switchAgentId}`);
-        return world.releaseOutcome;
+        return 'released';
       },
       read: async () =>
         world.managedView
@@ -127,13 +124,6 @@ function deps(): AgentMigrationDeps {
           : null,
     },
     machine: {
-      roomsMidTurn: async () => world.roomsMidTurn,
-      tellTurnsCut: async (_agent, roomIds) => {
-        world.calls.push(`tell ${roomIds.join(',')}`);
-        return roomIds
-          .filter((roomId) => world.untellable.includes(roomId))
-          .map((roomId) => ({ roomId, reason: 'HTTP 403' }));
-      },
       stopConsoleWatcher: async (agent) => {
         world.calls.push(`stop console ${agent.name}`);
         if (world.failStopWatchers) throw new Error('watcher did not stop');
@@ -179,19 +169,6 @@ function deps(): AgentMigrationDeps {
         return emptyHandoff();
       },
     },
-    credentials: {
-      stash: async (_agent, identity) => {
-        world.calls.push(`stash ${identity.slug}`);
-        return true;
-      },
-      restore: async (_agent, identity) => {
-        world.calls.push(`restore ${identity.slug}`);
-      },
-      stashMany: async (items) => {
-        world.calls.push(`stash batch ${items.map((item) => item.identity.slug).join(',')}`);
-        return new Map(items.map((item) => [item.agent.id, true]));
-      },
-    },
     store: {
       list: async () => [...world.records.values()],
       get: async (agentId) => world.records.get(agentId) ?? null,
@@ -231,8 +208,6 @@ beforeEach(() => {
     calls: [],
     events: [],
     records: new Map(),
-    roomsMidTurn: [],
-    untellable: [],
     lookup: {
       display: TARGET.display,
       target: TARGET,
@@ -248,7 +223,6 @@ beforeEach(() => {
     stuckWatchers: [],
     failStartFresh: false,
     failDesiredState: false,
-    releaseOutcome: 'released',
     managedView: { controllerId: CONTROLLER, desiredState: 'running' },
     clock: 0,
     lookupFor: null,
@@ -259,12 +233,11 @@ beforeEach(() => {
 describe('moving an agent onto its controller', () => {
   it('places it stopped, stops Console’s watcher, then starts it afresh on the controller', async () => {
     const service = new AgentMigrationService(deps());
-    expect(await service.moveToManaged(PARENT.id)).toEqual({ untold: [] });
+    await service.moveToManaged(PARENT.id);
     expect(world.calls).toEqual([
       'adopt switch-1 stopped on controller-1',
       'record agent-1',
       'stop console builder',
-      'stash builder',
       'start-fresh controller switch-1',
       'desired switch-1 running',
     ]);
@@ -275,7 +248,6 @@ describe('moving an agent onto its controller', () => {
         switchAgentId: 'switch-1',
         slug: 'builder',
         subagent: null,
-        credentialsStashed: true,
         controllerRoot: '/data/watchers/switch-1',
       },
     ]);
@@ -356,7 +328,6 @@ describe('moving an agent onto its controller', () => {
           switchAgentId: 'switch-1',
           slug: 'builder',
           subagent: null,
-          credentialsStashed: true,
           controllerRoot: '/data/watchers/switch-1',
         },
       ],
@@ -421,86 +392,6 @@ describe('moving an agent on an SSH host', () => {
   });
 });
 
-describe('a turn running when the agent moves', () => {
-  it('is cut without waiting, after its room is told, while the agent can still post', async () => {
-    world.roomsMidTurn = ['room-a', 'room-b'];
-    const service = new AgentMigrationService(deps());
-    expect(await service.moveToManaged(PARENT.id)).toEqual({ untold: [] });
-    expect(world.calls.slice(0, 2)).toEqual([
-      'tell room-a,room-b',
-      'adopt switch-1 stopped on controller-1',
-    ]);
-    expect(world.clock).toBe(0);
-    expect(world.events.some((event) => event.operation?.stage === 'telling-rooms')).toBe(true);
-  });
-
-  it('does not hold the move up when a room cannot be told, and says which', async () => {
-    world.roomsMidTurn = ['room-a', 'room-b'];
-    world.untellable = ['room-b'];
-    const service = new AgentMigrationService(deps());
-    expect(await service.moveToManaged(PARENT.id)).toEqual({
-      untold: [{ roomId: 'room-b', reason: 'HTTP 403' }],
-    });
-    expect(world.records.has(PARENT.id)).toBe(true);
-  });
-
-  it('tells no room when nothing is running', async () => {
-    await new AgentMigrationService(deps()).moveToManaged(PARENT.id);
-    expect(world.calls.some((call) => call.startsWith('tell'))).toBe(false);
-  });
-});
-
-describe('bringing an agent back', () => {
-  it('stops managing it, waits for the controller, and starts Console’s watcher afresh', async () => {
-    const service = new AgentMigrationService(deps());
-    await service.moveToManaged(PARENT.id);
-    world.calls = [];
-    world.controllerRunning = [true, false];
-    await service.stopManaging(PARENT.id);
-    expect(world.calls).toEqual([
-      'release switch-1',
-      'status switch-1',
-      'status switch-1',
-      'start-fresh console switch-1',
-      'restore builder',
-      'forget agent-1',
-      'start console builder',
-    ]);
-    expect(world.records.size).toBe(0);
-    expect((await service.state(PARENT.id)).runner).toBe('console');
-  });
-
-  it('turns the controller’s watcher off itself when the controller does not', async () => {
-    const service = new AgentMigrationService(deps());
-    await service.moveToManaged(PARENT.id);
-    world.calls = [];
-    world.controllerRunning = [true, true, true, false];
-    await service.stopManaging(PARENT.id);
-    expect(world.calls).toContain('turn-off switch-1');
-    expect(world.calls.at(-1)).toBe('start console builder');
-  });
-
-  it('keeps the record, to be tried again, when the controller never lets go', async () => {
-    const service = new AgentMigrationService(deps());
-    await service.moveToManaged(PARENT.id);
-    world.controllerRunning = [true];
-    await expect(service.stopManaging(PARENT.id)).rejects.toThrow(/has not stopped/);
-    expect(world.records.has(PARENT.id)).toBe(true);
-    world.controllerRunning = [false];
-    world.releaseOutcome = 'already_gone';
-    world.calls = [];
-    await service.stopManaging(PARENT.id);
-    expect(world.calls).toContain('start console builder');
-    expect(world.records.size).toBe(0);
-  });
-
-  it('refuses an agent that is not managed', async () => {
-    await expect(new AgentMigrationService(deps()).stopManaging(PARENT.id)).rejects.toBeInstanceOf(
-      MigrationBlockedError
-    );
-  });
-});
-
 describe('a move that fails', () => {
   it('changes nothing when Switch refuses the placement', async () => {
     world.failAdoptOn = 'switch-1';
@@ -536,26 +427,23 @@ describe('a move that fails', () => {
       'adopt switch-1 stopped on controller-1',
       'record agent-1',
       'stop console builder',
-      'stash builder',
       'start-fresh controller switch-1',
       'release switch-1',
       'status switch-1',
-      'restore builder',
       'forget agent-1',
       'start console builder',
     ]);
   });
 
-  it('puts the credentials back when the controller cannot start it', async () => {
+  it('gives the agent back to Console’s watcher when the controller cannot start it', async () => {
     world.failDesiredState = true;
     await expect(new AgentMigrationService(deps()).moveToManaged(PARENT.id)).rejects.toThrow(
       'provider_not_installed'
     );
-    expect(world.calls.slice(-6)).toEqual([
+    expect(world.calls.slice(-5)).toEqual([
       'release switch-1',
       'status switch-1',
       'start-fresh console switch-1',
-      'restore builder',
       'forget agent-1',
       'start console builder',
     ]);
@@ -684,13 +572,6 @@ describe('moving every agent automatically', () => {
     await migration.migrateEverything();
     expect(adopted()).toEqual(['switch-1', 'switch-2', 'switch-3']);
     expect(migration.migrationProblems()).toEqual([]);
-  });
-
-  it('cuts a running turn rather than waiting for it', async () => {
-    world.roomsMidTurn = ['room-a'];
-    await service().migrateEverything();
-    expect(world.calls).toContain('tell room-a');
-    expect(adopted()).toHaveLength(3);
   });
 
   it('does not move an agent twice', async () => {
@@ -938,9 +819,6 @@ describe('moving every agent automatically', () => {
     expect(world.calls.filter((call) => call.startsWith('stop console'))).toEqual([
       'stop console batch trainer,second',
     ]);
-    expect(world.calls.filter((call) => call.startsWith('stash'))).toEqual([
-      'stash batch trainer,second',
-    ]);
     expect(world.calls.filter((call) => call.startsWith('start-fresh'))).toEqual([
       'start-fresh controller switch-2,switch-5',
     ]);
@@ -965,7 +843,7 @@ describe('moving every agent automatically', () => {
     expect(world.calls).toContain('start console trainer');
     expect(world.calls).toContain('start-fresh controller switch-5');
     expect(world.records.has(REMOTE.id)).toBe(false);
-    expect(world.records.get(SECOND.id)?.identities[0]?.credentialsStashed).toBe(true);
+    expect(world.records.has(SECOND.id)).toBe(true);
     expect(migration.migrationProblems()).toEqual([
       expect.objectContaining({
         name: 'trainer',
@@ -980,7 +858,7 @@ describe('moving every agent automatically', () => {
     const migration = service();
     await migration.migrateEverything();
     expect(world.records.size).toBe(0);
-    expect(world.calls).toContain('restore trainer');
+    expect(world.calls).toContain('start console trainer');
     expect(migration.migrationProblems()[0]?.message).toMatch(/^Could not move trainer/);
   });
 

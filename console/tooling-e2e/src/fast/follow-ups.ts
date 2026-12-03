@@ -4,7 +4,7 @@ import {
   eventText,
   sleep,
   type AgentEvent,
-  type RegisteredAgent,
+  type HarnessAgent,
   type SwitchClient,
 } from '../clients/switch-client.ts';
 import type { BridgedRoom } from '../fixtures/fixtures.ts';
@@ -42,7 +42,7 @@ function followWindowMs(): number {
 export const followUps: FastScenario = {
   header: {
     id: 'follow-ups',
-    covers: ['GET /agents/{agent_id}/notifications', 'POST /agents/{agent_id}/message'],
+    covers: ['POST /agents/{agent_id}/message'],
     lane: 'fast',
     environments: ['ephemeral'],
     owner: 'platform',
@@ -100,7 +100,7 @@ export const followUps: FastScenario = {
     await talk.notified(a, q7, 'a mention', [q6]);
 
     // b was never addressed, and is not followed: nothing above reached it.
-    const strays = (await switchClient.pollNotifications(b, 2)).filter((event) =>
+    const strays = (await b.controller.pollNotifications(b, 2)).filter((event) =>
       [q1, q2, q3, q4, q5, q6, q7].some((marker) => eventText(event).includes(marker))
     );
     expect(strays.map(eventText), 'messages that reached the agent nobody talked to').toEqual([]);
@@ -130,7 +130,7 @@ class Exchange {
 
   /** Post top-level as the agent, and wait for the post to reach the channel. */
   async answer(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     text: string
   ): Promise<{ eventId: string; post: MattermostPost }> {
     const since = Date.now() - 1;
@@ -157,12 +157,12 @@ class Exchange {
    * first.
    */
   async notified(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     marker: string,
     what: string,
     notBefore: string[]
   ): Promise<AgentEvent> {
-    const { match, seen } = await this.switchClient.waitForNotification(
+    const { match, seen } = await agent.controller.waitForNotification(
       agent,
       (event) => eventText(event).includes(marker),
       DEADLINE_MS

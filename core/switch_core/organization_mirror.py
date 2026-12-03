@@ -43,7 +43,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
+from switch_core.bridges.agent.bootstrap_owner import is_bootstrap_owner
 from switch_core.db.audit import (
     AuditAction,
     OrganizationAuditAction,
@@ -361,7 +361,6 @@ async def _take_away_workspace_access(
                     user_id=user_id,
                     actor_id=None,
                     details={"reason": reason, **details},
-                    keep_agent_keys=True,
                 )
                 await session.commit()
                 warning = await revocation.finish(session, user_id, revoked)
@@ -399,7 +398,6 @@ async def _take_away_workspace_access(
                     membership,
                     actor_id=None,
                     details=details,
-                    keep_agent_keys=True,
                 )
                 report_workspace_leave(
                     session, current_telemetry(), removed_by="directory", person=user_id

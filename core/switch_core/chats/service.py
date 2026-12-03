@@ -54,8 +54,8 @@ from switch_core.authz import (
     administers_tenant,
     validate_visibility_pair,
 )
+from switch_core.bridges.agent.bootstrap_owner import is_bootstrap_owner
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
-from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.chats import MEMBER_CLIENT_TYPE, is_console_chat
 from switch_core.chats.stream_reads import StreamReads

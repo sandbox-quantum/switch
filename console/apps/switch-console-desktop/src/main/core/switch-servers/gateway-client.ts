@@ -36,7 +36,6 @@ import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
 import type { AdvancedConfigValue } from '@switch-console/plugins/agents';
 import { z } from 'zod';
-import type { KnownAgentType } from '@main/core/agents/known-agent-type';
 import {
   managedServerHostBlocked,
   managedServerStoppedPhase,
@@ -141,9 +140,6 @@ import {
   type RoomRoleInput,
   type RoomVisibility,
   type RetireOutcome,
-  type SwitchApiKey,
-  type ApiKeyLifetime,
-  type CreatedRegistrationKey,
   type RoomScheduleDraft,
   type SwitchAuthConfig,
   type SwitchServer,
@@ -1560,70 +1556,6 @@ function optionalFlag<Absent extends boolean | null>(
     );
   }
   return value;
-}
-
-/** Options for `registerKnownAgent`, matching the gateway's
- * `RegisterKnownAgentRequest.options`. The gateway validates these against the
- * options schema of the `agent_type` being registered and ignores keys that type
- * does not declare (Codex has no channel, so it drops `channels_enabled`). */
-export type RegisterKnownAgentOptions = {
-  channels_enabled: boolean;
-  repo_dir?: string;
-  /** When true, the agent registers with the `auto_session` connection model:
-   * Switch Console watches its rooms and auto-spawns a session on notification. */
-  auto_session?: boolean;
-};
-
-/** The new agent's id and freshly-minted API key (the `agent` token the
- * connector authenticates with). The key is a secret — keep it in the main
- * process; never pass it to the renderer. */
-export type RegisteredAgent = {
-  id: string;
-  apiKey: string;
-};
-
-/**
- * Register a new known agent of `agentType` on `server`, owned by the signed-in
- * user (session-authed `POST /gateway/agents/register`). Returns the new agent id
- * and its API key. A 409 (name already taken) and 400 (invalid name) surface
- * as `GatewayError` with the matching `status` so the caller can react.
- */
-export async function registerKnownAgent(
-  server: SwitchServer,
-  params: {
-    name: string;
-    description: string;
-    options: RegisterKnownAgentOptions;
-    /** Gateway known-agent type. Required — derive it from the provider via
-     * `knownAgentTypeForProvider` rather than letting a call site fall back to
-     * Claude Code's shape by omission (CHOO-1436). */
-    agentType: KnownAgentType;
-    /** The agent's icon, or null to leave it unset and let the fallback draw
-     * one. Required rather than optional so a create flow states which it
-     * means instead of dropping the user's choice by forgetting the field. */
-    iconUrl: string | null;
-    /** The label chat platforms render the agent under, or null to leave it
-     * unset and be shown under `name`. Required rather than optional for the
-     * same reason as `iconUrl`: the create form holds a label the user typed,
-     * and an omitted field would drop it without saying so. */
-    displayName: string | null;
-  }
-): Promise<RegisteredAgent> {
-  const res = await gatewayFetch(server, '/agents/register', {
-    authenticated: true,
-    method: 'POST',
-    body: {
-      agent_type: params.agentType,
-      name: params.name,
-      description: params.description,
-      options: params.options,
-      icon_url: params.iconUrl,
-      display_name: params.displayName,
-      overwrite: false,
-    },
-  });
-  const json = (await res.json()) as { id: string; api_key: string };
-  return { id: json.id, apiKey: json.api_key };
 }
 
 /** The gateway's wire shape for an agent, as `AgentSummary` and the `AgentDetail`
@@ -5897,8 +5829,8 @@ export async function setManagedAgentDesiredState(
 
 /**
  * Stop managing an agent (`DELETE /gateway/management/agents/{id}`): its
- * controller stops it, and the agent itself stays. `already_gone` when it was
- * not managed.
+ * controller stops it, and the agent itself stays, running nowhere until it is
+ * placed on a controller again. `already_gone` when it was not managed.
  */
 export async function deleteManagedAgent(
   server: SwitchServer,
@@ -5914,104 +5846,6 @@ export async function deleteManagedAgent(
     if (managementErrorCode(error) === 'not_found') return 'already_gone';
     throw error;
   }
-}
-
-type ApiKeyJson = { id: string; label: string; type: string };
-// `expires_at` is absent on a server older than key expiry, where no key expires.
-type ApiKeyDetailJson = ApiKeyJson & {
-  key_prefix: string;
-  created_at: string;
-  expires_at?: string | null;
-};
-
-/**
- * The signed-in person's own API keys (`GET /api-keys`): the registration
- * keys they made, their agents' keys, and the deployment's bootstrap key when
- * it was issued to them. Nobody else's.
- */
-export async function fetchMyApiKeys(server: SwitchServer): Promise<SwitchApiKey[]> {
-  const res = await gatewayFetch(server, '/api-keys', { authenticated: true });
-  return ((await res.json()) as ApiKeyDetailJson[]).map((key) => ({
-    id: key.id,
-    label: key.label,
-    type: key.type,
-    keyPrefix: key.key_prefix,
-    createdAt: key.created_at,
-    expiresAt: key.expires_at ?? null,
-  }));
-}
-
-/**
- * Make a registration key (`POST /api-keys`) that works for `lifetime`. Its
- * value is in the answer and nowhere else.
- */
-export async function createRegistrationKey(
-  server: SwitchServer,
-  label: string,
-  lifetime: ApiKeyLifetime
-): Promise<CreatedRegistrationKey> {
-  const res = await gatewayFetch(server, '/api-keys', {
-    authenticated: true,
-    method: 'POST',
-    body: { label, expires_in_days: lifetime },
-  });
-  const json = (await res.json()) as {
-    id: string;
-    label: string;
-    key: string;
-    created_at: string;
-    expires_at?: string | null;
-  };
-  return {
-    id: json.id,
-    label: json.label,
-    key: json.key,
-    createdAt: json.created_at,
-    expiresAt: json.expires_at ?? null,
-  };
-}
-
-/** One of the signed-in person's keys in full (`GET /api-keys/{id}/reveal`). The server audits it. */
-export async function revealApiKey(server: SwitchServer, keyId: string): Promise<string> {
-  const res = await gatewayFetch(server, `/api-keys/${encodeURIComponent(keyId)}/reveal`, {
-    authenticated: true,
-  });
-  return ((await res.json()) as { key: string }).key;
-}
-
-/** Delete one of the signed-in person's keys (`DELETE /api-keys/{id}`); it stops working at once. */
-export async function deleteApiKey(server: SwitchServer, keyId: string): Promise<void> {
-  await gatewayFetch(server, `/api-keys/${encodeURIComponent(keyId)}`, {
-    authenticated: true,
-    method: 'DELETE',
-  });
-}
-
-/**
- * An agent's own API key, revealed through the owner's session
- * (`GET /gateway/api-keys`, then `…/{id}/reveal`). An agent's key is labelled
- * with the agent's name; exactly one key of type `agent` must carry it, since
- * revealing the wrong one would hand this agent another's identity.
- */
-export async function revealAgentApiKey(server: SwitchServer, agentName: string): Promise<string> {
-  const res = await gatewayFetch(server, '/api-keys', { authenticated: true });
-  const matches = ((await res.json()) as ApiKeyJson[]).filter(
-    (key) => key.type === 'agent' && key.label === agentName
-  );
-  if (matches.length !== 1)
-    throw new Error(
-      matches.length === 0
-        ? `Switch lists no API key for agent ${agentName} that you can reveal.`
-        : `Switch lists ${matches.length} API keys labelled ${agentName}, so which one is this agent's cannot be told.`
-    );
-  const revealed = await gatewayFetch(
-    server,
-    `/api-keys/${encodeURIComponent(matches[0]!.id)}/reveal`,
-    {
-      authenticated: true,
-    }
-  );
-  return ((await revealed.json()) as { key: string }).key;
 }
 
 /**

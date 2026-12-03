@@ -403,6 +403,11 @@ exactly the answer a missing one does.
 Decided after v1. This **replaces** the v1 per-agent key workaround and the nudge-only
 stream. The flag and everything else above stay as they are.
 
+Later still, per-agent API keys were removed altogether, with agent registration
+(`POST /agents` and its variants) and registration keys: every agent is created as a
+managed agent and is controller-backed. The directly connected agent and the agent-key
+refusals below no longer exist.
+
 ### Model
 - **Controller-backed agent:** an agent whose `agent_definitions.controller_id` is set.
   Core treats it differently from a directly connected agent:

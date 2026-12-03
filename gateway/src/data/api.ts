@@ -855,13 +855,6 @@ export interface KnownAgentType {
   options_schema: Record<string, unknown>;
 }
 
-export interface RegisterResult {
-  id: string;
-  api_key: string;
-  oauth_client_id: string | null;
-  oauth_client_secret: string | null;
-}
-
 export async function fetchAgents(): Promise<AgentSummary[] | null> {
   return fetchJson<AgentSummary[]>("/agents");
 }
@@ -987,22 +980,6 @@ export async function fetchKnownAgentTypes(): Promise<KnownAgentType[] | null> {
   return fetchJson<KnownAgentType[]>("/agents/known-types");
 }
 
-export async function registerKnownAgent(
-  agentType: string,
-  name: string,
-  description: string,
-  options: Record<string, unknown> = {},
-): Promise<RegisterResult> {
-  const res = await gatewayFetch(`${BASE}/agents/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ agent_type: agentType, name, description, options }),
-  });
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as RegisterResult;
-}
-
 export async function updateAgentOptions(
   agentId: string,
   options: Record<string, unknown>,
@@ -1048,98 +1025,6 @@ export async function updateAgentIcon(
     "PUT",
     { icon_url: iconUrl },
   );
-}
-
-export async function registerOtherAgent(
-  name: string,
-  description: string,
-): Promise<RegisterResult> {
-  const res = await gatewayFetch(`${BASE}/agents/register-other`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ name, description }),
-  });
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as RegisterResult;
-}
-
-// ── API Keys ─────────────────────────────────────────────────────────────────
-
-export interface ApiKeyDetail {
-  id: string;
-  label: string;
-  type: string;
-  /** The start of the key's hash, not of the key: tells keys apart without
-   *  giving any of the secret away. */
-  key_prefix: string;
-  created_at: string;
-  /** `null` for a key that never expires. */
-  expires_at: string | null;
-  owner_id: string;
-  owner_name: string;
-  /** The agent that holds it, by its name now: its own key, or one retired
-   *  while the agent stays. Null for any other key, and once the agent is
-   *  gone. */
-  agent_id: string | null;
-  agent_name: string | null;
-  // Copying the key, its owner's alone and never a retired one; and deleting
-  // it, its owner's or an admin's for a key that adds agents or a retired one,
-  // and never one an agent still holds, though one a deleted agent left
-  // behind can go.
-  can_reveal: boolean;
-  can_delete: boolean;
-}
-
-/** A key that no longer authenticates, kept for a person to see and remove. */
-export const RETIRED_KEY_TYPE = "retired";
-
-export interface CreateApiKeyResult {
-  id: string;
-  label: string;
-  key: string;
-  created_at: string;
-  expires_at: string | null;
-}
-
-/** Days until a new key stops working, or `"never"`. The server allows 1–365. */
-export type ApiKeyLifetime = number | "never";
-
-/** The caller's own keys. */
-export async function loadApiKeys(): Promise<ApiKeyDetail[]> {
-  return jsonRequest<ApiKeyDetail[]>("/api-keys", "GET");
-}
-
-/** Every key in the workspace, for its admins. */
-export async function loadWorkspaceApiKeys(): Promise<ApiKeyDetail[]> {
-  return jsonRequest<ApiKeyDetail[]>("/api-keys/workspace", "GET");
-}
-
-export async function createApiKey(
-  label: string,
-  expiresInDays: ApiKeyLifetime,
-): Promise<CreateApiKeyResult> {
-  const res = await gatewayFetch(`${BASE}/api-keys`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ label, expires_in_days: expiresInDays }),
-  });
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as CreateApiKeyResult;
-}
-
-export async function revealApiKey(keyId: string): Promise<string> {
-  const res = await gatewayFetch(`${BASE}/api-keys/${keyId}/reveal`, {
-    credentials: "include",
-  });
-  if (!res.ok) throw await failure(res);
-  const data = (await res.json()) as { key: string };
-  return data.key;
-}
-
-export async function deleteApiKey(keyId: string): Promise<void> {
-  await jsonRequest<{ ok: boolean }>(`/api-keys/${encodeURIComponent(keyId)}`, "DELETE");
 }
 
 // ── Guardrails ───────────────────────────────────────────────────────────────
@@ -2192,8 +2077,6 @@ export interface OwnershipTransferResult {
   kind: OwnershipKind;
   id: string;
   owner_id: string;
-  // An agent's API key is re-issued to its new owner, who has to reconnect it.
-  agent_key_reissued: boolean;
 }
 
 // The current owner or a workspace admin, to a current member of the workspace.

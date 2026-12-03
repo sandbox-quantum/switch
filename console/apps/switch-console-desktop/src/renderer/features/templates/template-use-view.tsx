@@ -1,7 +1,3 @@
-import {
-  ownerAndMyAgentsPolicy,
-  ownerOnlyPolicy,
-} from '@switch-console/chat-ui/model/owner-policy';
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Switch } from '@switch-console/chat-ui/primitives/switch';
@@ -64,10 +60,9 @@ import {
   providerOffered,
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
-import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
-import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
+import { permissionsOnCreate } from './use/agent-permissions';
 import { CollapsibleInput } from './use/collapsible-input';
 import {
   type AgentSlot,
@@ -533,7 +528,7 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     enabled: workspaceId !== null,
   });
   // The deployer's machines; null when the server does not run agent
-  // management, which leaves agents to be created the way Console runs them.
+  // management, where no agent can be created.
   const machinesQuery = useQuery({
     queryKey: ['template-use-machines', serverId, workspaceId],
     queryFn: () => rpc.managedAgents.machines(serverId),
@@ -553,10 +548,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const { identities, refresh: refreshIdentities } = useMyIdentities(workspaceId);
   const bridges = useMemo(() => bridgesQuery.data ?? [], [bridgesQuery.data]);
   const allowedHosts = useAllowedHosts(serverId);
-  const hostLabel = useCallback(
-    (sshHost: string) => allowedHosts.find((h) => h.sshHost === sshHost)?.name ?? sshHost,
-    [allowedHosts]
-  );
 
   // The messaging app the room is created on: the bridge param's value if
   // there is one, else the bridge named in the template, else the server's default.
@@ -993,8 +984,8 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
           ? `Fill in ${missing.map(paramLabel).join(', ')}`
           : invalid.length > 0
             ? `${paramLabel(invalid[0].p)}: ${invalid[0].problem}`
-            : isV2 && newSlots.length > 0 && machinesQuery.data === null
-              ? 'This template creates managed agents, and this server does not run agent management.'
+            : newSlots.length > 0 && machinesQuery.data === null
+              ? 'This template creates agents, and this server does not have agent management turned on. Every agent runs on an agent controller, which needs it.'
               : newSlots.length > 0 && machinesQuery.isError
                 ? failureText(
                     machinesQuery.error,
@@ -1400,90 +1391,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     }
     if (management && newSlots.length > 0) {
       if (!(await createManaged(created))) return;
-    }
-    for (let i = 0; i < (management ? 0 : slots.length); i++) {
-      const slot = slots[i];
-      const setup = setups[i];
-      if (setup.existing !== null || slot.status === 'created') continue;
-      const name = slot.createdName ?? setup.name;
-      const providerId = setup.provider;
-      if (!providerId || setup.location === null) continue;
-      const sshHost = setup.location === LOCAL_RUN_LOCATION ? null : setup.location;
-      setSlot(i, { status: 'creating', error: null, step: 'prepare' });
-      try {
-        // An agent created on an earlier attempt is not created again; only its policy is set.
-        let switchAgentId = slot.createdSwitchAgentId;
-        if (!switchAgentId) {
-          const prepared = await rpc.agentTemplates.prepareWorkspace({
-            dir: setup.directory.trim(),
-            repoUrl: slot.cloneRepo ? slot.entry.repoUrl : null,
-            sshHost,
-          });
-          if (prepared.repo?.outcome === 'failed') {
-            setSlot(i, {
-              cloneWarning: `The repository could not be cloned (${prepared.repo.error ?? 'git clone failed'}). The agent clones it on its first run.`,
-            });
-            toast({
-              title: `Could not fetch the repository for ${name}`,
-              description: `${prepared.repo.error ?? 'git clone failed'}. The agent will try to clone it itself on its first run.`,
-              variant: 'destructive',
-            });
-          }
-          setSlot(i, { step: 'create' });
-          const result = await rpc.agents.addAgent({
-            sshHost,
-            dir: setup.directory.trim(),
-            name,
-            providerId,
-            serverId,
-            description: slot.entry.description,
-            displayName:
-              setup.displayName && setup.displayName.trim() !== name
-                ? setup.displayName.trim()
-                : null,
-            iconUrl: null,
-            ...consoleRunPermissions(providerId),
-            instructions: slot.entry.instructions,
-            definitionAttributes: {},
-            providerConfig: null,
-            entryPoint: 'template',
-            // Only a single-agent template can be loaded again for this
-            // agent's instructions; a team template has no one entry to offer.
-            templateOrigin: loaded.singular ? loaded.origin : null,
-          });
-          if (result.kind !== 'created') {
-            setSlot(i, { status: 'failed', error: provisionErrorText(result, hostLabel) });
-            setPhase('failed');
-            return;
-          }
-          switchAgentId = result.agent.switchAgentId ?? null;
-          // Record the created agent before setting its policy, so a retry after a
-          // policy failure does not create a second agent.
-          setSlot(i, { createdName: result.agent.name, createdSwitchAgentId: switchAgentId });
-        }
-        // A new agent answers its owner and the owner's agents by default. The
-        // template's `anyone` must be written as the open policy, and `owner` as
-        // owner-only; leaving the default would keep either one wrong.
-        if (switchAgentId && slot.entry.addressing) {
-          setSlot(i, { step: 'policy' });
-          await rpc.workspaces.updateAddressingPolicy({
-            workspaceId,
-            agentId: switchAgentId,
-            policy:
-              slot.entry.addressing === 'owner-agents'
-                ? ownerAndMyAgentsPolicy()
-                : slot.entry.addressing === 'owner'
-                  ? ownerOnlyPolicy()
-                  : null,
-          });
-        }
-        created.push({ slotIndex: i, name, switchAgentId });
-        setSlot(i, { status: 'created' });
-      } catch (e) {
-        setSlot(i, { status: 'failed', error: failureText(e, 'Could not create the agent.') });
-        setPhase('failed');
-        return;
-      }
     }
     if (created.length > 0) {
       // The agents exist whether or not the lists refresh, so a refresh that
@@ -2265,29 +2172,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     </div>
   );
 });
-
-function provisionErrorText(
-  result: Exclude<Awaited<ReturnType<typeof rpc.agents.addAgent>>, { kind: 'created' }>,
-  /** What the user calls the host they picked, keyed by SSH alias. */
-  hostLabel: (sshHost: string) => string
-): string {
-  switch (result.kind) {
-    case 'unauthenticated':
-      return 'Sign in to this server first.';
-    case 'name-conflict':
-      return 'An agent with this name already exists in this directory or on the server.';
-    case 'credentials-conflict':
-      return `This directory already holds credentials for an agent of that name on ${result.endpoint}. Pick another directory.`;
-    case 'already-configured':
-      return 'This directory already holds credentials for an agent of that name. Load it instead.';
-    case 'invalid-name':
-      return result.message;
-    case 'directory-unusable':
-      return describeRemoteDirRefusal(result.inspection, hostLabel(result.sshHost));
-    default:
-      return result.message;
-  }
-}
 
 export const templateUseView = {
   WrapView: ({ children }: { children: React.ReactNode } & Params) => <>{children}</>,

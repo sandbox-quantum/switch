@@ -11,7 +11,6 @@ from switch_core.db.models import (
     Agent,
     AgentController,
     AgentDefinition,
-    ApiKey,
     Client,
     CloudMachine,
     MachineWorkspace,
@@ -101,15 +100,6 @@ async def place_managed_agent(
     client = Client(type="agent", transport_user_id=f"@{name}:test", display_name=name)
     session.add(client)
     await session.flush()
-    api_key = ApiKey(
-        type="agent",
-        key_hash=f"hash-{uuid4()}",
-        encrypted_key=f"enc-{name}",
-        label=name,
-        user_id=owner_id,
-    )
-    session.add(api_key)
-    await session.flush()
     agent = Agent(
         name=name,
         description=f"{name} desc",
@@ -117,7 +107,6 @@ async def place_managed_agent(
         connector_type="external",
         integration_profile={"connection_model": "session_passive"},
         client_id=client.id,
-        api_key_id=api_key.id,
         owner_id=owner_id,
     )
     session.add(agent)

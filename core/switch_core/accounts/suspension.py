@@ -18,7 +18,7 @@ While an agent is suspended (`Agent.suspended_at`):
   nothing there.
 
 Suspending a person (`User.suspended_at`) ends every session they hold and
-refuses any new one (`gateway/auth.py`), refuses their registration keys, and
+refuses any new one (`gateway/auth.py`), and
 suspends every agent they own, in every workspace, marked
 `suspended_with_owner` so that lifting theirs lifts those and leaves any
 agent suspended on its own as it was. Their devices are disconnected: each
@@ -79,7 +79,6 @@ from switch_core.tenant_context import no_tenant, tenant_scope
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-    from switch_core.bridges.agent.api_key_cache import ApiKeyCache
     from switch_core.bridges.agent.protocol.agent_connections import (
         AgentConnectionRegistry,
     )
@@ -700,13 +699,11 @@ class SuspensionEffects:
         *,
         session_factory: async_sessionmaker[AsyncSession],
         connections: AgentConnectionRegistry,
-        api_key_cache: ApiKeyCache,
         broker: ServiceBroker | None,
         management: SuspensionAssignments | None,
     ) -> None:
         self._session_factory = session_factory
         self._connections = connections
-        self._api_key_cache = api_key_cache
         self._broker = broker
         self._management = management
 
@@ -714,10 +711,7 @@ class SuspensionEffects:
         for tenant_id, agent_ids in changes.agents.items():
             with tenant_scope(tenant_id):
                 for agent_id in agent_ids:
-                    self._api_key_cache.invalidate_agent(agent_id)
                     if changes.suspended:
-                        # After its keys are dropped, so a client told cannot
-                        # open another on one remembered here.
                         await self._connections.agent_suspended(agent_id)
                 if changes.suspended and self._broker is not None:
                     async with tenant_session(

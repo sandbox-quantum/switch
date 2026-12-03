@@ -24,7 +24,6 @@ const EARLIER_URLS = [
   "/connectors",
   "/machines",
   "/collaborations",
-  "/registration-keys",
   "/workspace",
   "/workspace/private-channel-rooms",
   "/organization",

@@ -1,4 +1,4 @@
-"""A minimal agent protocol client, for the harness's own checks.
+"""A minimal agent controller client, for the harness's own checks.
 
 This is not the workload. The workload is a real host process, spawned by the
 benchmark's Node entrypoint, because the connection model is the subject of the
@@ -7,8 +7,9 @@ is proving the harness itself works — that the server serves, that a stream
 delivers, and that the instrumentation points fire — without needing the whole
 Node side up first.
 
-It speaks only the part of the protocol those checks need: open the
-connection's WebSocket, answer the server's pings, read frames.
+It speaks only the part of the controller protocol those checks need: open the
+controller's connection, attach its WebSocket, answer the server's pings with
+how far each agent's events have been read, read frames.
 """
 
 from __future__ import annotations
@@ -19,49 +20,50 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
+import httpx
 import websockets
 
 
 @dataclass(frozen=True, slots=True)
 class StreamFrame:
     event: str
-    sequence: int | None
     data: dict[str, Any]
 
 
-class AgentConnection:
-    """One agent connection over its WebSocket, answering the server's pings."""
+class ControllerConnection:
+    """One controller's connection over its WebSocket, answering the server's
+    pings. Its agents' events arrive as `agent.event` frames."""
 
-    def __init__(
-        self,
-        *,
-        base_url: str,
-        api_key: str,
-        agent_id: str,
-        connection_id: str,
-        scope: str,
-        delivery_filter: str,
-        spawn_capable: bool,
-    ) -> None:
+    def __init__(self, *, base_url: str, controller_id: str, access_token: str) -> None:
         self._base_url = base_url
-        self._api_key = api_key
-        self._agent_id = agent_id
-        self._connection_id = connection_id
-        self._scope = scope
-        self._filter = delivery_filter
-        self._spawn_capable = spawn_capable
+        self._controller_id = controller_id
+        self._headers = {"Authorization": f"Bearer {access_token}"}
         self._frames: asyncio.Queue[StreamFrame] = asyncio.Queue()
-        self._cursor = 0
+        self._cursors: dict[str, int] = {}
         self._reader: asyncio.Task[None] | None = None
         self._opened = asyncio.Event()
         self._failure: BaseException | None = None
 
-    @property
-    def cursor(self) -> int:
-        return self._cursor
-
     async def open(self, timeout: float) -> None:
-        self._reader = asyncio.create_task(self._read())
+        """Open the connection and attach its socket. Returns once the
+        stream's first frame, `connection_state`, has arrived."""
+        async with httpx.AsyncClient(
+            base_url=self._base_url, timeout=timeout
+        ) as client:
+            opened = await client.post(
+                f"/v1/controllers/{self._controller_id}/connection",
+                json={"cursors": {}, "client": "switch-bench"},
+                headers=self._headers,
+            )
+        if opened.status_code != 201:
+            raise RuntimeError(
+                f"controller {self._controller_id}'s connection was refused: "
+                f"{opened.status_code} {opened.text}"
+            )
+        body = opened.json()
+        self._reader = asyncio.create_task(
+            self._read(body["connection_id"], body["generation"])
+        )
         try:
             await asyncio.wait_for(self._opened.wait(), timeout)
         except TimeoutError:
@@ -90,55 +92,55 @@ class AgentConnection:
             remaining = deadline - asyncio.get_event_loop().time()
             if remaining <= 0:
                 raise TimeoutError(
-                    f"no {event!r} frame on connection {self._connection_id} "
-                    f"within {timeout}s"
+                    f"no {event!r} frame on controller {self._controller_id}'s "
+                    f"connection within {timeout}s"
                 )
             frame = await asyncio.wait_for(self._frames.get(), remaining)
             if frame.event == event:
                 return frame
 
-    async def _read(self) -> None:
-        query = urlencode(
-            {
-                "connection_id": self._connection_id,
-                "scope": self._scope,
-                "filter": self._filter,
-                "spawn_capable": str(self._spawn_capable).lower(),
-            }
-        )
+    async def next_agent_event(
+        self, agent_id: str, event_type: str, timeout: float
+    ) -> dict[str, Any]:
+        """The next event of `event_type` for one of the controller's agents:
+        the event as the agent's own stream would have carried it."""
+        deadline = asyncio.get_event_loop().time() + timeout
+        while True:
+            remaining = deadline - asyncio.get_event_loop().time()
+            frame = await self.next_frame("agent.event", max(remaining, 0.0))
+            event = frame.data["event"]
+            if frame.data["agent_id"] == agent_id and event.get("type") == event_type:
+                return dict(event)
+
+    async def _read(self, connection_id: str, generation: int) -> None:
+        query = urlencode({"connection_id": connection_id, "generation": generation})
         url = (
             self._base_url.replace("http", "ws", 1)
-            + f"/agents/{self._agent_id}/connection/ws?{query}"
+            + f"/v1/controllers/{self._controller_id}/connection/ws?{query}"
         )
         try:
             async with websockets.connect(
-                url, additional_headers={"Authorization": f"Bearer {self._api_key}"}
+                url, additional_headers=self._headers
             ) as socket:
                 async for raw in socket:
                     message = json.loads(raw)
                     event = message.get("event")
-                    if event == "refused":
-                        self._failure = RuntimeError(
-                            f"connection refused: {message.get('data')}"
-                        )
+                    data = message.get("data") or {}
+                    if event in ("refused", "evicted"):
+                        self._failure = RuntimeError(f"connection {event}: {data}")
                         self._opened.set()
                         return
                     self._opened.set()
                     if event == "ping":
                         # The heartbeat: the answer is what keeps the
-                        # connection alive.
+                        # connection, and every agent on it, alive.
                         await socket.send(
-                            json.dumps({"type": "pong", "cursor": self._cursor})
+                            json.dumps({"type": "pong", "cursors": self._cursors})
                         )
                         continue
-                    frame = StreamFrame(
-                        event=event,
-                        sequence=message.get("id"),
-                        data=message.get("data") or {},
-                    )
-                    if frame.sequence is not None:
-                        self._cursor = frame.sequence
-                    await self._frames.put(frame)
+                    if event == "agent.event":
+                        self._cursors[data["agent_id"]] = data["seq"]
+                    await self._frames.put(StreamFrame(event=event, data=data))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - surfaced through open()/next_frame

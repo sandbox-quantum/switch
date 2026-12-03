@@ -130,28 +130,20 @@ class TestTheRemovalEventsExist:
 
 
 class TestRegistrationPathProducesEveryValue:
-    """Every value is produced by a real code path. `gateway` rather than
-    `console` because the desktop app and the browser dashboard authenticate
-    identically against the same endpoint — a value that looked precise and
-    was a guess is worse than a coarser one that is true. `managed` is agent
-    management making an agent to run on a device."""
+    """Every value is produced by a real code path. Agents are only made by
+    agent management, to run on a device: `managed`."""
 
     def test_the_declared_set_is_what_the_code_produces(self) -> None:
         spec = CATALOGUE["agent_registered"]["registration_path"]
-        assert spec.values == frozenset(  # type: ignore[attr-defined]
-            {"bootstrap", "personal_key", "gateway", "managed", "other"}
-        )
+        assert spec.values == frozenset({"managed"})  # type: ignore[attr-defined]
 
-    @pytest.mark.parametrize(
-        "path", ["bootstrap", "personal_key", "gateway", "managed", "other"]
-    )
-    def test_each_value_is_accepted(self, path: str) -> None:
+    def test_managed_is_accepted(self) -> None:
         validate(
             "agent_registered",
             {
                 "agent_type": "auto_session",
                 "known_agent_type": "claude-code",
-                "registration_path": path,
+                "registration_path": "managed",
                 "has_parent": False,
                 "placement": "none",
                 "created_by_buddy": False,
@@ -159,15 +151,19 @@ class TestRegistrationPathProducesEveryValue:
             },
         )
 
-    def test_console_is_not_a_value(self) -> None:
-        """It was, and it could never have been produced."""
+    @pytest.mark.parametrize(
+        "path", ["console", "bootstrap", "personal_key", "gateway", "other"]
+    )
+    def test_a_path_nothing_produces_is_not_a_value(self, path: str) -> None:
+        """`console` never could have been produced; the others went with
+        registration keys and the gateway's registration routes."""
         with pytest.raises(TelemetryCatalogueError, match="expected one of"):
             validate(
                 "agent_registered",
                 {
                     "agent_type": "always_on",
                     "known_agent_type": "none",
-                    "registration_path": "console",
+                    "registration_path": path,
                     "has_parent": False,
                     "placement": "none",
                     "created_by_buddy": False,
@@ -191,7 +187,7 @@ class TestAutoSessionIsAnAgentType:
             {
                 "agent_type": agent_type,
                 "known_agent_type": "claude-code",
-                "registration_path": "gateway",
+                "registration_path": "managed",
                 "has_parent": False,
                 "placement": "none",
                 "created_by_buddy": False,

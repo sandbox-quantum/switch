@@ -1,16 +1,10 @@
-"""Fake agents on the agent WebSocket, and the traffic between them.
+"""The traffic between the fake agents, and what each of them does with it.
 
-Each agent opens `/agents/{id}/connection/ws` the way the agent runtime does
-(console/packages/switch-agent-runtime/src/event-stream.ts): agent-protocol
-9, its rooms declared, `start_at` its position, every `ping` answered with a
-`pong` carrying its cursor and position. It reads frames and does nothing
-else unless the traffic asks it to post or to read a room's context. A
-dropped socket is reopened from the last position with backoff, and counted.
-With `retry="runtime"` it is reopened the way the real runtime does it: every
-250 to 750 ms for a minute after the server closed it with 1012 (restarting),
-otherwise a doubling backoff with no jitter, and never again once a reattach
-is refused as taken over. With `honor_busy`, a busy server's `retry_after_s`
-is waited out first, as the runtime does from the open gate's release on.
+Every agent runs behind an agent controller (controllers.py): it has no key
+and no socket of its own, posts and reads with its controller's token, and
+receives its events on the controller's stream. `Agent` is what all of them
+share: the messages it is asked to post, and what it does with a delivery,
+which is nothing unless the traffic asks it to read a room's context.
 
 A message's text starts `lt:<token>:`; a receiver that sees one of its own
 run's tokens records the time from the send to its arrival.
@@ -20,30 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 import re
 import time
-import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from urllib.parse import urlencode
 
 import httpx
-import websockets
 from seed import RequestIds, SeededAgent
 from workload import Send, payload, rng_for
 
-OWN_EVENTS = "s"
-PROTOCOL = 9
 TOKEN = re.compile(r"lt:([A-Za-z0-9._-]+):")
-
-
-def furthest(a: dict, b: dict) -> dict:
-    out = dict(a)
-    for k, v in b.items():
-        if isinstance(v, int) and v > out.get(k, -1):
-            out[k] = v
-    return out
 
 
 @dataclass
@@ -109,186 +89,44 @@ class Stats:
 
 
 class Agent:
-    # An agent reading its own socket with `scope=all` gets every message in
-    # its rooms. A controller-backed agent gets only the messages that address
-    # it, so its senders @-mention the receivers (controllers.ManagedAgent).
-    mentions_receivers = False
+    """One agent's part in the traffic. A subclass connects it (`start`, and
+    `connected` set once it is) and says how it authenticates (`auth`).
+
+    It receives only the messages that address it, so its messages @-mention
+    the room's other members, as a person would to bring their agents in."""
 
     def __init__(
         self,
         seeded: SeededAgent,
         rooms: list[str],
-        base_url: str,
         ids: RequestIds,
         stats: Stats,
         http: httpx.AsyncClient,
         read_fraction: float,
         seed: int,
-        retry: str = "harness",
-        honor_busy: bool = False,
     ) -> None:
         self.s = seeded
-        self.retry = retry
-        self.honor_busy = honor_busy
-        self._restarting_until = 0.0
-        self._refusal: dict | None = None
         self.rooms = rooms
-        self.ws_base = base_url.replace("https://", "wss://", 1).replace(
-            "http://", "ws://", 1
-        )
         self.ids = ids
         self.stats = stats
         self.http = http
         self.read_fraction = read_fraction
         self.seed = seed
-        self.connection_id = str(uuid.uuid4())
-        self.position: dict[str, int] = {}
-        self.generation: int | None = None
         self.connected = asyncio.Event()
         self.task: asyncio.Task | None = None
-        self.auth = {"Authorization": f"Bearer {seeded.key}"}
 
     @property
-    def cursor(self) -> int:
-        return self.position.get(OWN_EVENTS, 0)
+    def auth(self) -> dict[str, str]:
+        raise NotImplementedError
 
     def start(self) -> None:
-        self.task = asyncio.create_task(self._run())
+        raise NotImplementedError
 
     async def stop(self) -> None:
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
         self.connected.clear()
-
-    def _url(self) -> str:
-        params = {
-            "connection_id": self.connection_id,
-            "scope": "all",
-            "filter": "all",
-            "start_from": str(self.cursor) if self.cursor else "head",
-            "start_at": json.dumps(self.position) if self.position else "head",
-            "protocol": str(PROTOCOL),
-            "protocol_accepts": "1",
-            "client": "switch-loadtest",
-            "client_version": "1",
-            "rooms": ",".join(self.rooms),
-        }
-        if self.generation is not None:
-            params["expected_generation"] = str(self.generation)
-        return f"{self.ws_base}/agents/{self.s.id}/connection/ws?{urlencode(params)}"
-
-    async def _run(self) -> None:
-        backoff = 1.0
-        while True:
-            opened = time.monotonic()
-            why = "closed"
-            close_code: int | None = None
-            try:
-                async with websockets.connect(
-                    self._url(),
-                    additional_headers={**self.auth, "X-Request-Id": self.ids.next()},
-                    open_timeout=30,
-                    max_size=None,
-                    ping_interval=None,  # the server's own ping frames are the heartbeat
-                ) as ws:
-                    self._restarting_until = 0.0  # the runtime ends it on an open
-                    why = await self._read(ws, opened)
-                close_code = ws.close_code
-            except asyncio.CancelledError:
-                raise
-            except websockets.ConnectionClosed as exc:
-                why = type(exc).__name__
-                close_code = exc.rcvd.code if exc.rcvd is not None else None
-            except Exception as exc:  # noqa: BLE001 - every ending is counted and retried
-                why = type(exc).__name__
-            if self.connected.is_set():
-                self.stats.event("drop", self.s.name, why=why, code=close_code)
-            elif why != "taken_over":
-                self.stats.event("connect_failed", self.s.name, why=why)
-            self.connected.clear()
-            if why == "taken_over":
-                return  # reopening would itself be a takeover
-            refusal, self._refusal = self._refusal, None
-            detail = (refusal or {}).get("detail")
-            code = detail.get("code") if isinstance(detail, dict) else None
-            if self.retry == "runtime" and code == "taken_over":
-                # The runtime reads a reattach refused as taken over as another
-                # client holding the connection, and stands down for good.
-                self.stats.event("stood_down", self.s.name)
-                return
-            if (
-                self.honor_busy
-                and code == "busy"
-                and isinstance(detail.get("retry_after_s"), (int, float))
-            ):
-                await asyncio.sleep(detail["retry_after_s"])
-                continue
-            if self.retry == "runtime":
-                if close_code == 1012:
-                    self._restarting_until = time.monotonic() + 60
-                if time.monotonic() - opened >= 30:
-                    backoff = 1.0  # only a stream that lasted resets it
-                if time.monotonic() < self._restarting_until:
-                    await asyncio.sleep(0.25 + random.random() * 0.5)
-                    continue
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 30)
-                continue
-            if time.monotonic() - opened > 10:
-                backoff = 1.0
-            await asyncio.sleep(backoff * (0.5 + random.random()))
-            backoff = min(backoff * 2, 30)
-
-    async def _read(self, ws, opened: float) -> str:
-        async for raw in ws:
-            msg = json.loads(raw)
-            ev = msg.get("event")
-            data = msg.get("data") or {}
-            if ev == "ping":
-                await ws.send(
-                    json.dumps(
-                        {
-                            "type": "pong",
-                            "cursor": self.cursor,
-                            "position": self.position,
-                        }
-                    )
-                )
-                continue
-            if ev == "refused":
-                self._refusal = data
-                self.stats.event("refused", self.s.name, detail=str(data)[:200])
-                return f"refused {data.get('status')}"
-            if ev == "connection_state":
-                self.generation = data.get("generation", self.generation)
-                if isinstance(data.get("position"), dict):
-                    self.position = furthest(self.position, data["position"])
-                if not self.connected.is_set():
-                    self.stats.event(
-                        "connected",
-                        self.s.name,
-                        open_s=round(time.monotonic() - opened, 3),
-                    )
-                self.connected.set()
-                continue
-            if ev == "evicted":
-                code = str(data.get("code"))
-                self.stats.event("evicted", self.s.name, code=code)
-                return code
-            if ev == "gap":
-                self.stats.event(
-                    "gap", self.s.name, reason=str(data.get("reason"))[:120]
-                )
-                if isinstance(data.get("resumed_position"), dict):
-                    self.position = data["resumed_position"]
-                continue
-            self._on_event(data)
-            if isinstance(data.get("position"), dict):
-                self.position = furthest(self.position, data["position"])
-            elif msg.get("id") is not None:
-                self.position = furthest(self.position, {OWN_EVENTS: int(msg["id"])})
-        return "closed"
 
     def _on_event(self, data: dict) -> None:
         now = time.monotonic()
@@ -421,14 +259,12 @@ async def _post(
         expected,
     )
     stats.add(msg)
-    content = payload(token, send.size)
-    if sender.mentions_receivers:
-        names = (
-            agents[a].s.name
-            for a in membership[send.room]
-            if a != send.sender and a < len(agents)
-        )
-        content = " ".join(f"@{n}" for n in names) + " " + content
+    names = (
+        agents[a].s.name
+        for a in membership[send.room]
+        if a != send.sender and a < len(agents)
+    )
+    content = " ".join(f"@{n}" for n in names) + " " + payload(token, send.size)
     msg.status = await sender.post(msg.room, content)
     msg.acked = time.monotonic()
     if msg.status != 200:

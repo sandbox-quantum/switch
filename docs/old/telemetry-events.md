@@ -258,7 +258,7 @@ Every event carries a `source`, added by the service as `deployment_kind` is
 | `web` | a request from the web dashboard |
 | `agent` | an agent acting, over MCP or the agent HTTP API, or an agent controller |
 | `messaging_app` | something a messaging platform delivered: a message, a join |
-| `api` | any other HTTP caller: a script, a CLI tool, a registration key |
+| `api` | any other HTTP caller: a script, a CLI tool |
 | `system` | Switch's own background work, which no request caused |
 
 Console and the dashboard name themselves with an `X-Switch-Client` header on
@@ -896,7 +896,7 @@ that as `false` would misfile a lookup failure as a failed setup.
 |---|---|
 | `agent_type` | `always_on` \| `session_addressable` \| `session_passive` \| `auto_session` |
 | `known_agent_type` | the runtime Switch offers it as: `claude-code` \| `codex` \| `opencode` \| `antigravity` \| `cursor` \| `deepseek-harness` \| `pi` \| `copilot` \| `kiro` \| `mistral-vibe` \| `goose` \| `qwen` \| `droid` \| `cline` \| `junie`; `other` for a runtime Switch does not offer, `none` when it declared none. The same values wherever `known_agent_type` appears |
-| `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `managed` (made by agent management to run on one of its owner's devices) \| `other` |
+| `registration_path` | `managed` (made by agent management to run on one of its owner's devices); released servers also sent `bootstrap`, `personal_key`, `gateway` and `other` |
 | `has_parent` | boolean — a subagent rather than a top-level agent |
 | `placement` | where Switch runs it: `console` (on Switch Console's own device) \| `daemon` (a headless controller) \| `ec2` (a Switch Cloud machine) — the kinds `agent_controllers.kind` holds; `none` for an agent no device runs for Switch (registered by hand, a subagent, or a managed agent not placed on a device); `unknown` when that could not be read. The same values wherever `placement` appears |
 | `created_by_buddy` | boolean — a switch-buddy made it for its owner (`create_agent`): the "Buddy built their first agent" step, without an event of its own, and then reported as the owner's. False for an agent a person or any other agent made |
@@ -1359,8 +1359,6 @@ only when there was something to detach or remove.
 | `package_deleted` | `age_days` (number) |
 | `reference_type_created` | none |
 | `reference_type_deleted` | `age_days` (number) |
-| `api_key_created` | `key_type` (`agent` \| `registration` \| `bootstrap` \| `retired` \| `other`) |
-| `api_key_revoked` | `key_type` (`agent` \| `registration` \| `bootstrap` \| `retired` \| `other`); `age_days` (number) |
 | `room_group_created` | `has_parent` (boolean) |
 | `room_group_deleted` | `room_count` (number); `age_days` (number) |
 | `template_created` | `template_kind` (`room` \| `group` \| `agent` \| `other`) |
@@ -1683,10 +1681,10 @@ none of them.
 
 **Agents** — `bridges/agent/protocol/agent_core.py`
 
-- `agent_registered` — registering a new agent. `registration_path` should be
-  `gateway` from the dashboard or Console, `personal_key` from a user's own
-  registration key, `bootstrap` from the deployment-wide token. Re-registering
-  an existing agent correctly emits nothing.
+- `agent_registered` — creating a new agent. `registration_path` is `managed`
+  for an agent created through agent management. `gateway`, `personal_key` and
+  `bootstrap` named agent registration routes that are removed (the gateway's,
+  a user's registration key, the deployment-wide token).
 - `first_agent_registered` — the same call, first time only.
 - `agent_deleted` — `DELETE /gateway/agents/{id}`. Carries how old it was and
   how many rooms it was in, both read before the row goes.
@@ -1793,8 +1791,6 @@ gateway routes under `/gateway`
   agent authored inside a room.
 - `package_created` / `package_attached_to_room` / `package_deleted`. The
   attach carries how many references and documents came with it.
-- `api_key_created` / `api_key_revoked` — mint and delete a key. The label is
-  never sent, only what the key is *for*.
 - `room_group_created` / `room_group_deleted` — the delete carries how many
   rooms were filed under it, read before the delete. A group an agent makes
   with its tool, or a group template makes, is created too.

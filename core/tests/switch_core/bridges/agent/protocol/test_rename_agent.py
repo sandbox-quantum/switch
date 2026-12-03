@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_icon import generated_icon_url
@@ -530,7 +530,14 @@ class TestRefusals:
         svc = _service(session_factory, _FakeAdapter())
         owner = await make_owner(session_factory)
         parent_id = await register(svc, "parent", owner)
-        child_id = await register(svc, "parent.child", owner, parent_agent_id=parent_id)
+        child_id = await register(svc, "parent.child", owner)
+        async with session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == child_id)
+                .values(parent_agent_id=parent_id)
+            )
+            await session.commit()
 
         with pytest.raises(AgentRenameRefused, match="subagent"):
             await svc.rename_agent(

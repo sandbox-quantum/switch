@@ -4,16 +4,19 @@ import { request as httpsRequest } from "node:https";
 import type { Environment, SwitchEnv } from "../core/env.ts";
 import { assertAllowed } from "../core/guard.ts";
 import type { IssuedSecrets } from "../core/secrets.ts";
+import type { TestController } from "./test-controller.ts";
 
 /**
- * Thin client for the two Switch HTTP surfaces the harness talks to, both served
+ * Thin client for the Switch HTTP surfaces the harness talks to, all served
  * by the same origin (`SWITCH_API_URL`):
  *
- * - the **agent bridge** at `/agents/...`, authenticated with either the
- *   registration token (to mint an agent) or an agent's own API key (to act as
- *   that agent);
+ * - the **agent bridge** at `/agents/...`, where the harness acts as one of its
+ *   agents with the access token of the test controller the agent is placed on
+ *   and the agent named in `X-Switch-Agent-Id` (see `test-controller.ts`);
  * - the **gateway** at `/gateway/...`, authenticated with the session cookie
- *   from `POST /gateway/auth/login`.
+ *   from `POST /gateway/auth/login`;
+ * - the **controller routes** at `/v1/...`, which a test controller enrolls,
+ *   exchanges its credential and opens its connection on.
  *
  * Every request passes the read-only guard first (`core/guard.ts`).
  *
@@ -33,8 +36,13 @@ export interface AgentRef {
   name: string;
 }
 
-export interface RegisteredAgent extends AgentRef {
-  apiKey: string;
+/**
+ * An agent the harness can act as: a managed agent placed on one of the
+ * harness's own test controllers, which acts for it on the agent routes and
+ * receives its events on its stream.
+ */
+export interface HarnessAgent extends AgentRef {
+  controller: TestController;
 }
 
 export interface RoomSummary {
@@ -108,7 +116,7 @@ function toAgentRoomMembership(
 }
 
 /**
- * One event off the agent-facing notification stream.
+ * One of an agent's events, as its controller's stream carries it (`agent.event`).
  *
  * The message text is **`payload.body`**, not a top-level `content` — an event
  * looks like:
@@ -264,6 +272,7 @@ function truncate(text: string, max: number): string {
 interface SwitchRequest {
   token?: string;
   cookie?: string;
+  headers?: Record<string, string>;
   body?: unknown;
   timeoutMs?: number;
 }
@@ -334,8 +343,6 @@ export interface Erasure {
 
 export class SwitchClient {
   private readonly apiUrl: string;
-  /** The deployment-wide registration key; agents it registers belong to a bootstrap account. */
-  private readonly registrationToken: string;
   private readonly adminEmail: string;
   private readonly adminPassword: string;
   private readonly environment: Environment;
@@ -350,7 +357,6 @@ export class SwitchClient {
 
   constructor(env: SwitchEnv, environment: Environment, issued: IssuedSecrets) {
     this.apiUrl = env.apiUrl;
-    this.registrationToken = env.agentRegistrationToken;
     this.adminEmail = env.gatewayAdminEmail;
     this.adminPassword = env.gatewayAdminPassword;
     this.environment = environment;
@@ -394,6 +400,7 @@ export class SwitchClient {
     };
     if (init.token) headers.Authorization = `Bearer ${init.token}`;
     if (init.cookie) headers.Cookie = init.cookie;
+    Object.assign(headers, init.headers);
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
 
     const response = await fetch(`${this.apiUrl}${path}`, {
@@ -517,7 +524,6 @@ export class SwitchClient {
     const other = new SwitchClient(
       {
         apiUrl: this.apiUrl,
-        agentRegistrationToken: this.registrationToken,
         gatewayAdminEmail: email,
         gatewayAdminPassword: password,
       },
@@ -858,25 +864,6 @@ export class SwitchClient {
     this.gatewayCookie = cookie;
   }
 
-  /** `POST /gateway/agents/register` — an agent owned by the signed-in user, in their current workspace. */
-  async registerAgentAsUser(params: {
-    name: string;
-    description: string;
-  }): Promise<RegisteredAgent> {
-    const body = await this.gateway<{ id: string; api_key: string }>(
-      "POST",
-      "/agents/register",
-      {
-        agent_type: "opencode",
-        name: params.name,
-        description: params.description,
-        options: { auto_session: false },
-      },
-    );
-    this.issued.record(body.api_key);
-    return { id: body.id, name: params.name, apiKey: body.api_key };
-  }
-
   /** `GET /gateway/feature-flags` — the flags this deployment has turned on. */
   async enabledFeatureFlags(): Promise<Set<string>> {
     const body = await this.gateway<{
@@ -1153,16 +1140,16 @@ export class SwitchClient {
   }
 
   /**
-   * `DELETE /gateway/agents/by-name/{name}` — admin-authenticated teardown that,
-   * unlike `DELETE /agents/{id}`, does not need the agent's own API key. Used by
-   * the cleanup script for agents left behind by an interrupted run.
+   * `DELETE /gateway/agents/by-name/{name}` — delete an agent as its owner or
+   * an admin. Teardown removes every harness agent this way, and so does the
+   * cleanup script for agents left behind by an interrupted run.
    */
   async deleteAgentByName(name: string): Promise<void> {
     await this.gateway("DELETE", `/agents/by-name/${encodeURIComponent(name)}`);
   }
 
   /**
-   * `POST /gateway/management/agents` — register an agent owned by the signed-in
+   * `POST /gateway/management/agents` — create an agent owned by the signed-in
    * admin and place it on a controller, which then runs its sessions. The
    * server checks the placement before registering anything, so a refusal
    * leaves nothing behind and the call can simply be repeated.
@@ -1581,7 +1568,7 @@ export class SwitchClient {
     kind: "agent" | "room" | "package" | "reference" | "reference_type" | "document" | "template";
     id: string;
     newOwnerId: string;
-  }): Promise<{ kind: string; id: string; owner_id: string; agent_key_reissued: boolean }> {
+  }): Promise<{ kind: string; id: string; owner_id: string }> {
     return this.gateway("POST", "/ownership/transfer", {
       kind: params.kind,
       id: params.id,
@@ -1908,121 +1895,158 @@ export class SwitchClient {
     );
   }
 
-  // ── agent bridge: registration ────────────────────────────────────────────
+  // ── agent controllers: the harness's own ──────────────────────────────────
 
   /**
-   * Register a "known agent" (`POST /agents/register-known`, registration-token
-   * auth). `agentType` is one of the gateway's known types — `claude-code`,
-   * `codex`, `opencode`, `cursor`, `antigravity` or `deepseek-harness` — and
-   * `options` is that type's option schema, which for OpenCode is `{ auto_session, repo_dir }`.
-   *
-   * Registration is also what mints the agent's Mattermost bot account: the
-   * protocol service calls `create_agent_identity` on every collaboration
-   * bridge, and the Mattermost adapter creates a bot whose **username is the
-   * agent name verbatim**. So the agent must be registered before its bot can
-   * be added to a channel.
+   * `POST /gateway/management/enrollment-codes` — a one-time code a controller
+   * enrolls with, owned by the signed-in user in their current workspace.
    */
-  async registerKnownAgent(params: {
-    agentType:
-      | "opencode"
-      | "codex"
-      | "claude-code"
-      | "antigravity"
-      | "cursor"
-      | "deepseek-harness";
-    name: string;
-    description: string;
-    options?: Record<string, unknown>;
-  }): Promise<RegisteredAgent> {
-    const body = await this.request<{ id: string; api_key: string }>(
-      "POST",
-      "/agents/register-known",
-      {
-        token: this.registrationToken,
-        body: {
-          agent_type: params.agentType,
-          name: params.name,
-          description: params.description,
-          options: params.options ?? {},
-        },
-      },
-    );
-    this.issued.record(body.api_key);
-    return { id: body.id, name: params.name, apiKey: body.api_key };
+  async createEnrollmentCode(): Promise<string> {
+    const body = await this.gateway<{ code: string }>("POST", "/management/enrollment-codes");
+    this.issued.record(body.code);
+    return body.code;
   }
 
   /**
-   * `DELETE /agents/{id}` authenticated as the agent itself — the registration
-   * token is not accepted here, the handler compares the token's agent against
-   * the path id.
+   * `POST /v1/management/controllers/enroll` — spend an enrollment code: a new
+   * controller, its owner the code's, and its long-lived credential.
    */
-  async deleteAgent(agent: RegisteredAgent): Promise<void> {
-    await this.request("DELETE", `/agents/${agent.id}`, {
-      token: agent.apiKey,
+  async enrollController(params: {
+    code: string;
+    name: string;
+    description: string;
+  }): Promise<{ controllerId: string; credential: string }> {
+    const body = await this.request<{ controller_id: string; credential: string }>(
+      "POST",
+      "/v1/management/controllers/enroll",
+      {
+        headers: CONTROLLER_PROTOCOL,
+        body: {
+          proof: { kind: "enrollment_code", code: params.code },
+          controller: {
+            kind: "daemon",
+            name: params.name,
+            description: params.description,
+            platform: TEST_CONTROLLER_PLATFORM,
+            version: "e2e",
+          },
+        },
+      },
+    );
+    this.issued.record(body.credential);
+    return { controllerId: body.controller_id, credential: body.credential };
+  }
+
+  /** `POST /v1/management/controllers/{id}/token` — the controller's credential for an access token. */
+  async controllerToken(
+    controllerId: string,
+    credential: string,
+  ): Promise<{ accessToken: string; expiresAtMs: number }> {
+    const body = await this.request<{ access_token: string; expires_at: string }>(
+      "POST",
+      `/v1/management/controllers/${controllerId}/token`,
+      { headers: CONTROLLER_PROTOCOL, body: { credential } },
+    );
+    this.issued.record(body.access_token);
+    return { accessToken: body.access_token, expiresAtMs: Date.parse(body.expires_at) };
+  }
+
+  /**
+   * `POST /v1/controllers/{id}/connection` — open the controller's
+   * connection, resuming each agent named in `cursors` there; its socket then
+   * attaches to it ({@link controllerSocket}).
+   */
+  async openControllerConnection(
+    controllerId: string,
+    token: string,
+    cursors: Record<string, number>,
+  ): Promise<{ connectionId: string; generation: number }> {
+    const body = await this.request<{ connection_id: string; generation: number }>(
+      "POST",
+      `/v1/controllers/${controllerId}/connection`,
+      {
+        token,
+        headers: CONTROLLER_PROTOCOL,
+        body: { client: "switch-e2e", client_version: "1", cursors },
+      },
+    );
+    return { connectionId: body.connection_id, generation: body.generation };
+  }
+
+  /**
+   * The controller's socket, `/v1/controllers/{id}/connection/ws`, attached to
+   * a connection {@link openControllerConnection} opened.
+   */
+  controllerSocket(
+    controllerId: string,
+    token: string,
+    connection: { connectionId: string; generation: number },
+  ): WebSocket {
+    const path =
+      `/v1/controllers/${controllerId}/connection/ws?connection_id=` +
+      `${encodeURIComponent(connection.connectionId)}&generation=${connection.generation}`;
+    // The handshake is a GET; what the socket carries afterwards is the
+    // controller's heartbeat, which changes nothing the product shows.
+    assertAllowed(this.environment, "GET", path);
+    const url = `${this.apiUrl.replace(/^http/, "ws")}${path}`;
+    return new (WebSocket as unknown as NodeWebSocket)(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...CONTROLLER_PROTOCOL,
+        ...this.requestId(),
+      },
     });
+  }
+
+  /**
+   * `PUT /v1/management/controllers/{id}/status` — the controller's status
+   * report. Returns how many seconds it may go before the next one.
+   */
+  async reportControllerStatus(
+    controllerId: string,
+    token: string,
+    report: Record<string, unknown>,
+  ): Promise<number> {
+    const body = await this.request<{ report_within_s?: number }>(
+      "PUT",
+      `/v1/management/controllers/${controllerId}/status`,
+      { token, headers: CONTROLLER_PROTOCOL, body: report },
+    );
+    return body.report_within_s ?? 60;
+  }
+
+  /** `DELETE /gateway/management/controllers/{id}` — revoke a controller: its credential and tokens stop working. */
+  async revokeController(controllerId: string): Promise<void> {
+    await this.gateway("DELETE", `/management/controllers/${controllerId}`);
+  }
+
+  /** `GET /gateway/management/controllers` — the signed-in user's controllers, revoked ones included. */
+  async listControllers(): Promise<
+    { id: string; name: string; createdAt: string; revokedAt: string | null }[]
+  > {
+    const rows = await this.gateway<
+      { id: string; name: string; created_at: string; revoked_at: string | null }[]
+    >("GET", "/management/controllers");
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      createdAt: row.created_at,
+      revokedAt: row.revoked_at,
+    }));
   }
 
   // ── agent bridge: acting as an agent ──────────────────────────────────────
 
   /**
-   * Long-poll `GET /agents/{id}/notifications?timeout=` as the agent. Returns
-   * only *notifiable* events (addressed messages and listened-for
-   * joins) and never drains the per-room queues a live session polls, so the
-   * harness can watch the same stream Switch Console's auto-session watcher
-   * watches without stealing a running session's events.
-   *
-   * Returns `[]` on the server's 204 (nothing within the timeout).
+   * The headers that act as `agent` on an agent route: the access token of
+   * the controller it is placed on, and the agent named. The server serves
+   * the request as the agent only while it is placed on that controller.
    */
-  async pollNotifications(
-    agent: RegisteredAgent,
-    timeoutSeconds = 10,
-  ): Promise<AgentEvent[]> {
-    const body = await this.request<{ events?: AgentEvent[] } | undefined>(
-      "GET",
-      `/agents/${agent.id}/notifications?timeout=${timeoutSeconds}`,
-      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 },
-    );
-    return body?.events ?? [];
-  }
-
-  /** As {@link pollNotifications}, but for one room's live event queue. */
-  async pollRoomEvents(
-    agent: RegisteredAgent,
-    roomId: string,
-    timeoutSeconds = 10,
-  ): Promise<AgentEvent[]> {
-    const body = await this.request<{ events?: AgentEvent[] } | undefined>(
-      "GET",
-      `/agents/${agent.id}/rooms/${roomId}/events?timeout=${timeoutSeconds}`,
-      { token: agent.apiKey, timeoutMs: (timeoutSeconds + 15) * 1000 },
-    );
-    return body?.events ?? [];
-  }
-
-  /**
-   * Wait for a notification satisfying `predicate`, collecting everything seen
-   * along the way. Returns `{ match: null, seen }` on timeout rather than
-   * throwing, so a caller can report the stream it did see.
-   */
-  async waitForNotification(
-    agent: RegisteredAgent,
-    predicate: (event: AgentEvent) => boolean,
-    deadlineMs: number,
-  ): Promise<{ match: AgentEvent | null; seen: AgentEvent[] }> {
-    const until = Date.now() + deadlineMs;
-    const seen: AgentEvent[] = [];
-    while (Date.now() < until) {
-      const remaining = Math.max(
-        1,
-        Math.min(10, Math.ceil((until - Date.now()) / 1000)),
-      );
-      const events = await this.pollNotifications(agent, remaining);
-      for (const event of events) {
-        seen.push(event);
-        if (predicate(event)) return { match: event, seen };
-      }
-    }
-    return { match: null, seen };
+  private async actingAs(agent: HarnessAgent): Promise<Record<string, string>> {
+    return {
+      Authorization: `Bearer ${await agent.controller.accessToken()}`,
+      "X-Switch-Agent-Id": agent.id,
+    };
   }
 
   /**
@@ -2032,7 +2056,7 @@ export class SwitchClient {
    * probe that does not wake the agent.
    */
   async roomHistory(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     roomId: string,
     limit = 20,
   ): Promise<
@@ -2051,7 +2075,7 @@ export class SwitchClient {
         timestamp: number | null;
       }[];
     }>("GET", `/agents/${agent.id}/rooms/${roomId}/history?limit=${limit}`, {
-      token: agent.apiKey,
+      headers: await this.actingAs(agent),
     });
     return body.events;
   }
@@ -2062,14 +2086,14 @@ export class SwitchClient {
    * the Matrix event id.
    */
   async sendMessage(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     roomId: string,
     content: string,
   ): Promise<string> {
     const body = await this.request<{ ok: boolean; event_id: string }>(
       "POST",
       `/agents/${agent.id}/message`,
-      { token: agent.apiKey, body: { room_id: roomId, content } },
+      { headers: await this.actingAs(agent), body: { room_id: roomId, content } },
     );
     return body.event_id;
   }
@@ -2079,7 +2103,7 @@ export class SwitchClient {
    * agent (multipart, part `file`). Returns the media URI it was stored under.
    */
   async uploadMedia(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     roomId: string,
     file: { name: string; bytes: Uint8Array<ArrayBuffer>; contentType: string },
   ): Promise<{ eventId: string; mxc: string }> {
@@ -2095,7 +2119,7 @@ export class SwitchClient {
       method: "POST",
       headers: {
         Accept: "application/json",
-        Authorization: `Bearer ${agent.apiKey}`,
+        ...(await this.actingAs(agent)),
         ...this.requestId(),
       },
       body: form,
@@ -2113,14 +2137,14 @@ export class SwitchClient {
    * the headers that name it, as the agent's session host downloads it.
    */
   async downloadMedia(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     roomId: string,
     mxc: string,
   ): Promise<{ bytes: Uint8Array; contentType: string; contentDisposition: string }> {
     const path = `/agents/${agent.id}/rooms/${roomId}/media?mxc=${encodeURIComponent(mxc)}`;
     assertAllowed(this.environment, "GET", path);
     const response = await fetch(`${this.apiUrl}${path}`, {
-      headers: { Authorization: `Bearer ${agent.apiKey}`, ...this.requestId() },
+      headers: { ...(await this.actingAs(agent)), ...this.requestId() },
       redirect: "manual",
       signal: AbortSignal.timeout(30_000),
     });
@@ -2140,13 +2164,16 @@ export class SwitchClient {
    * with a 4xx that says what was wrong.
    */
   async agentAttempt(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     method: "GET" | "POST",
     path: string,
     body: unknown,
   ): Promise<{ status: number; detail: string }> {
     try {
-      await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
+      await this.request(method, path, {
+        headers: await this.actingAs(agent),
+        body: body ?? undefined,
+      });
       return { status: 200, detail: "" };
     } catch (error) {
       if (!(error instanceof SwitchHttpError)) throw error;
@@ -2161,11 +2188,11 @@ export class SwitchClient {
    * parameters, keyed by name. The same registry serves the MCP server, so what this lists is
    * what an agent's session sees as tools.
    */
-  async listOperations(agent: RegisteredAgent): Promise<string[]> {
+  async listOperations(agent: HarnessAgent): Promise<string[]> {
     const body = await this.request<{ operations: Record<string, unknown> }>(
       "GET",
       `/agents/${agent.id}/ops`,
-      { token: agent.apiKey },
+      { headers: await this.actingAs(agent) },
     );
     return Object.keys(body.operations);
   }
@@ -2173,11 +2200,11 @@ export class SwitchClient {
   /**
    * `POST /agents/{id}/ops/{operation}` — run one registry operation as the
    * agent, with `args` as its arguments, and return its `result`. Operations that act on "the room you
-   * are connected to" need a live connection and fail without one; the fast
-   * lane calls those that take the room as an argument.
+   * are connected to" need that room named; the fast lane calls those that
+   * take the room as an argument.
    */
   async callOperation<T>(
-    agent: RegisteredAgent,
+    agent: HarnessAgent,
     operation: string,
     args: Record<string, unknown>,
   ): Promise<T> {
@@ -2185,26 +2212,28 @@ export class SwitchClient {
       "POST",
       `/agents/${agent.id}/ops/${operation}`,
       {
-        token: agent.apiKey,
+        headers: await this.actingAs(agent),
         body: args,
       },
     );
     return body.result;
   }
-
-  /**
-   * `POST /agents/{id}/watch/heartbeat` — the room-agnostic "an operator
-   * connector is watching this agent" beat. Switch Console pings it while its
-   * auto-session watcher is running; it is what makes the agent report DORMANT
-   * rather than DISCONNECTED in rooms with no live session.
-   */
-  async watchHeartbeat(agent: RegisteredAgent): Promise<void> {
-    await this.request("POST", `/agents/${agent.id}/watch/heartbeat`, {
-      token: agent.apiKey,
-      body: {},
-    });
-  }
 }
+
+/**
+ * Node's WebSocket (undici's) sends request headers given with the URL, which
+ * the browser's typing of it, the one in scope here, does not say.
+ */
+type NodeWebSocket = new (
+  url: string,
+  init: { headers: Record<string, string> },
+) => WebSocket;
+
+/** The controller protocol the test controllers speak, declared on each of their requests. */
+const CONTROLLER_PROTOCOL = { "Switch-Controller-Protocol": "2" };
+
+/** What a test controller says it runs on. */
+export const TEST_CONTROLLER_PLATFORM = { os: "linux", arch: "x64", os_version: "e2e" };
 
 interface RawRoomSchedule {
   id: string;

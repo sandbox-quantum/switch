@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 
 from switch_core.addressing import can_address, parse_policy
 from switch_core.agent_refusals import AgentRefused
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.clients.mentions import mention_regex, mentionable_text

@@ -8,7 +8,6 @@ _BASE_KWARGS = dict(
     db_user="postgres",
     db_name="switch",
     id_server_name="switch.local",
-    agent_registration_token="token",
     secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
     gateway_admin_email="admin@example.com",
 )

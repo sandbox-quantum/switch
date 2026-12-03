@@ -306,7 +306,9 @@ class TestPresence:
         agents read live elsewhere, so nobody is told the machine is offline;
         once it is up, a machine that did not come back is offline and its
         owner is told, as nothing else would tell them."""
-        monkeypatch.setattr(process_lease, "MOVE_GRACE", timedelta(seconds=5))
+        # Long enough that the grace is not over before the other process has
+        # seen the holder go, on a loaded runner too; short enough to wait out.
+        monkeypatch.setattr(process_lease, "MOVE_GRACE", timedelta(seconds=8))
         here, there = processes
         owner = await add_member(here.session_factory, "ada")
         told = _owners_told(there, monkeypatch)

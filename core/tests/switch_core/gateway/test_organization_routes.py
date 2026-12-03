@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
 )
@@ -135,9 +135,6 @@ def _app(
     app.dependency_overrides[gw_deps.get_api_key_store] = lambda: ApiKeyStore()
     app.dependency_overrides[gw_deps.get_organization_admin_notices] = lambda: (
         OrganizationAdminNotices(session_factory, mailer, DASHBOARD)
-    )
-    app.dependency_overrides[gw_deps.get_protocol] = lambda: SimpleNamespace(
-        api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
     app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
@@ -1157,7 +1154,6 @@ def _deployment_config(flags: str, setting: bool | None) -> SwitchConfig:
         db_password="placeholder",  # gitleaks:allow
         db_name="switch",
         id_server_name="switch.local",
-        agent_registration_token="token",
         secret_keys="test:" + "organization-routes-test-secret-" + "0" * 32,
         gateway_admin_email="admin@example.com",
         gateway_admin_password="placeholder",  # gitleaks:allow
@@ -1644,7 +1640,7 @@ async def _second_workspace(
     return tenant_id
 
 
-async def _personal_key(
+async def _machine_key(
     session_factory: async_sessionmaker[AsyncSession], tenant_id: str, user_id: str
 ) -> str:
     key_hash = uuid.uuid4().hex
@@ -1656,7 +1652,7 @@ async def _personal_key(
                 key_hash=key_hash,
                 encrypted_key="unused-in-tests",
                 label="test-key",
-                type="registration",
+                type="controller",
             )
         )
         await session.commit()
@@ -1676,16 +1672,6 @@ async def _agent(
         )
         session.add(client)
         await session.flush()
-        key = ApiKey(
-            tenant_id=tenant_id,
-            user_id=owner_id,
-            key_hash=uuid.uuid4().hex,
-            encrypted_key="unused-in-tests",
-            label="agent-key",
-            type="agent",
-        )
-        session.add(key)
-        await session.flush()
         session.add(
             Agent(
                 tenant_id=tenant_id,
@@ -1695,7 +1681,6 @@ async def _agent(
                 connector_type="claude-code",
                 integration_profile={},
                 client_id=client.id,
-                api_key_id=key.id,
                 owner_id=owner_id,
             )
         )
@@ -1725,8 +1710,8 @@ class TestLosingOrgAdmin:
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "org_admin")}
         )
         second = await _second_workspace(session_factory, first)
-        kept = await _personal_key(session_factory, first, bob)
-        dropped = await _personal_key(session_factory, second, bob)
+        kept = await _machine_key(session_factory, first, bob)
+        dropped = await _machine_key(session_factory, second, bob)
 
         async with _client(_app(session_factory), ada, first) as client:
             response = await client.patch(
@@ -1754,7 +1739,7 @@ class TestLosingOrgAdmin:
         )
         second = await _second_workspace(session_factory, first)
         await _agent(session_factory, second, bob)
-        key = await _personal_key(session_factory, second, bob)
+        key = await _machine_key(session_factory, second, bob)
 
         async with _client(_app(session_factory), ada, first) as client:
             response = await client.patch(
@@ -1788,7 +1773,7 @@ class TestLosingOrgAdmin:
                 )
             )
             await session.commit()
-        dropped = await _personal_key(session_factory, second, bob)
+        dropped = await _machine_key(session_factory, second, bob)
 
         async with _client(_app(session_factory), ada, first) as client:
             response = await client.delete(f"/organizations/current/members/{bob}")

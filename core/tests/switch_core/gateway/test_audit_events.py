@@ -11,14 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import AuditEvent
 from switch_core.db.session_scope import tenant_session
-from switch_core.gateway import api_keys
 from tests.conftest import RLSHarness
 from tests.switch_core.gateway.test_tenant_api_routes import (
     TENANT_A,
     TENANT_B,
     _app,
     _client,
-    _fake_protocol,
     _make_member,
     _make_tenant,
     _token,
@@ -145,39 +143,6 @@ class TestInvitationEvents:
         assert {e.actor_user_id for e in events} == {admin_id}
         assert events[0].details is not None
         assert events[0].details["role"] == "member"
-
-
-class TestApiKeyEvents:
-    async def test_create_reveal_and_delete_are_recorded_without_the_key(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(api_keys, "get_protocol", _fake_protocol)
-        user_id, token = await _admin(session_factory, TENANT_A, "key-owner")
-        app = _app(session_factory)
-        app.include_router(api_keys.router, prefix="/api-keys")
-
-        async with _client(app, token) as client:
-            created = await client.post("/api-keys", json={"label": "laptop"})
-            assert created.status_code == 200, created.text
-            key_id = created.json()["id"]
-            plaintext = created.json()["key"]
-            revealed = await client.get(f"/api-keys/{key_id}/reveal")
-            assert revealed.status_code == 200, revealed.text
-            deleted = await client.delete(f"/api-keys/{key_id}")
-            assert deleted.status_code == 200, deleted.text
-
-        events = await _events(session_factory, TENANT_A)
-        assert [e.action for e in events] == [
-            AuditAction.API_KEY_CREATED,
-            AuditAction.API_KEY_REVEALED,
-            AuditAction.API_KEY_DELETED,
-        ]
-        assert {e.target_id for e in events} == {key_id}
-        assert {e.actor_user_id for e in events} == {user_id}
-        for event in events:
-            assert plaintext not in str(event.details)
 
 
 class TestReadingTheLog:

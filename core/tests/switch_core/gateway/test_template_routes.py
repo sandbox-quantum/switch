@@ -71,7 +71,6 @@ def _config(**overrides: object) -> SwitchConfig:
         "db_password": "p",
         "db_name": "d",
         "matrix_server_name": "test",
-        "agent_registration_token": "t",
         "secret_keys": "test:" + "x" * 40,
         "gateway_admin_email": "admin@test",
         "gateway_admin_password": "pw",

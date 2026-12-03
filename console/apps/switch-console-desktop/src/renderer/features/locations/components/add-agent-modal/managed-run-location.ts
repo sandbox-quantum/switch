@@ -3,20 +3,19 @@ import type { NewAgentMachine } from '@shared/core/agent-migration/agent-migrati
 
 /** What the create form says under the run location about where a new agent runs. */
 export type MachineNotice =
-  | { kind: 'console'; text: string }
   | { kind: 'managed'; text: string }
   | { kind: 'blocked'; text: string; enable: { label: string } | null };
+
+/** Every agent runs on an agent controller, which only a server with agent management places it on. */
+export const NO_AGENT_MANAGEMENT =
+  'This server does not have agent management turned on. Every agent runs on an agent controller, which needs it, so no agent can be added here.';
 
 /** `location` is the run location as the form names it: "This computer", or the host's name. */
 export function newAgentMachineNotice(
   machine: NewAgentMachine,
   location: { label: string; sshHost: string | null }
 ): MachineNotice {
-  if (!machine.management)
-    return {
-      kind: 'console',
-      text: 'This server does not have agent management turned on, so this Console runs the agent.',
-    };
+  if (!machine.management) return { kind: 'blocked', text: NO_AGENT_MANAGEMENT, enable: null };
   if (machine.blocker)
     return {
       kind: 'blocked',
@@ -34,7 +33,7 @@ export function newAgentMachineNotice(
     name && name !== location.label ? `${location.label} (machine “${name}”)` : location.label;
   return {
     kind: 'managed',
-    text: `Runs as a managed agent on ${where}: Switch places it on the machine’s agent controller, which runs it. You can bring it back to this Console later from its settings.`,
+    text: `Runs as a managed agent on ${where}: Switch places it on the machine’s agent controller, which runs it.`,
   };
 }
 
@@ -50,6 +49,7 @@ export function machineDisabledReason(input: {
       input.error,
       'Console could not ask the server whether it runs managed agents.'
     );
-  if (input.machine?.management && input.machine.blocker) return input.machine.blocker;
+  if (input.machine && !input.machine.management) return NO_AGENT_MANAGEMENT;
+  if (input.machine?.blocker) return input.machine.blocker;
   return null;
 }

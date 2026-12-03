@@ -528,7 +528,9 @@ async def delete_managed_agent(
     management: Management,
     broker: Broker,
 ) -> dict[str, bool]:
-    """Stop managing the agent: its owner's, or anyone's to an admin."""
+    """Stop managing the agent: its owner's, or anyone's to an admin. The
+    agent stays registered, and runs again only once it is placed on a
+    controller (`PUT /agents/{agent_id}`)."""
     await management.delete_managed_agent(
         session,
         require_tenant_id(),

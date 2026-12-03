@@ -68,8 +68,8 @@ export function removalDescription(
   const where = workspaceName ?? "this workspace";
   const place = workspaceName === null ? "here" : "there";
   const lose = leaving
-    ? `You will lose access to ${where}, along with your API keys and connector sign-ins ${place}.`
-    : `${member.name} will lose access to ${where}, along with their API keys and connector sign-ins ${place}.`;
+    ? `You will lose access to ${where}, along with your connector sign-ins ${place}.`
+    : `${member.name} will lose access to ${where}, along with their connector sign-ins ${place}.`;
   const owned = leaving ? "you own" : "they own";
   if (heir === null) {
     return `${lose} The workspace has no other admin, so what ${owned} here stays ${leaving ? "yours" : "theirs"}.`;

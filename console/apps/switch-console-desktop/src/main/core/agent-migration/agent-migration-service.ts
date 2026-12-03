@@ -12,7 +12,6 @@ import type {
   MigrationOperation,
   MigrationStage,
   MigrationTarget,
-  MoveToManagedResult,
 } from '@shared/core/agent-migration/agent-migration';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import type { ManagedAgentRecord, MovedIdentity } from './managed-agents-store';
@@ -106,16 +105,6 @@ export interface MigrationManagementPort {
 
 /** The agent's machine: this computer, or its SSH host. */
 export interface MigrationMachinePort {
-  /** The rooms where one of the agent's sessions is mid-turn now. */
-  roomsMidTurn(agent: MigrationAgent): Promise<string[]>;
-  /**
-   * Says in each room, as the agent, that the move cut its turn off. Resolves
-   * with the rooms it could not tell, and why; a move goes on regardless.
-   */
-  tellTurnsCut(
-    agent: MigrationAgent,
-    roomIds: string[]
-  ): Promise<{ roomId: string; reason: string }[]>;
   /** Stops Console's watcher for the agent, and every session it runs. */
   stopConsoleWatcher(agent: MigrationAgent): Promise<void>;
   /**
@@ -126,18 +115,6 @@ export interface MigrationMachinePort {
   /** Puts Console's watcher for the agent back as its settings say. */
   startConsoleWatcher(agent: MigrationAgent): Promise<void>;
   handoff(agent: MigrationAgent, request: HandoffRequest): Promise<HandoffResult>;
-}
-
-/** The agent's credentials file in its working directory, kept aside while it is managed. */
-export interface MigrationCredentialsPort {
-  /** Keeps the file's token in the encrypted secrets store and removes the file. False when there was none. */
-  stash(agent: MigrationAgent, identity: { slug: string; switchAgentId: string }): Promise<boolean>;
-  /** `stash` for several agents on one machine at once: per agent, the outcome or the error. */
-  stashMany(
-    items: { agent: MigrationAgent; identity: { slug: string; switchAgentId: string } }[]
-  ): Promise<Map<string, boolean | Error>>;
-  /** Writes the file back, from the kept token or, failing that, from Switch; then forgets the kept one. */
-  restore(agent: MigrationAgent, identity: { slug: string; switchAgentId: string }): Promise<void>;
 }
 
 export interface MigrationStorePort {
@@ -182,7 +159,6 @@ export type AgentMigrationDeps = {
   };
   management: MigrationManagementPort;
   machine: MigrationMachinePort;
-  credentials: MigrationCredentialsPort;
   store: MigrationStorePort;
   emit: (event: AgentMigrationEvent) => void;
   log: MigrationLog;
@@ -269,31 +245,24 @@ function message(error: unknown): string {
 }
 
 /**
- * Moves a Console agent onto an agent controller ("Move to managed") and
- * back ("Stop managing"), one agent at a time.
+ * Moves a Console agent onto an agent controller ("Move to managed"), one
+ * agent at a time. There is no way back: an agent runs on a controller.
  *
  * A move goes straight ahead, in order:
  * 1. Checks it can run. Nothing has changed if it stops here.
- * 2. Tells each room where one of its sessions is mid-turn that the turn is
- *    cut, while the agent's own key still works.
- * 3. Places the agent on the controller, stopped (`PUT`). Switch now refuses
- *    the agent's own key and closes its connection. Refused: nothing changed.
- * 4. Records it as managed, so nothing in Console starts its watcher again,
+ * 2. Places the agent on the controller, stopped (`PUT`). Refused: nothing
+ *    changed.
+ * 3. Records it as managed, so nothing in Console starts its watcher again,
  *    and stops Console's watcher and its sessions, cutting any turn. Failing:
  *    the placement is undone and Console's watcher put back.
- * 5. Keeps its credentials file aside, clears what an earlier stay left on
- *    the controller, and sets it running there. Failing: all of the above is
- *    undone.
+ * 4. Clears what an earlier stay left on the controller, and sets it running
+ *    there. Failing: all of the above is undone.
+ *
+ * The agent's credentials file in its working directory is left as it is:
+ * nothing keeps or restores it, and its controller does not read it.
  *
  * Conversations do not move: the controller starts each room afresh on its
  * next message.
- *
- * A return reverses it: stop managing (`DELETE`), wait for the controller to
- * stop it, start Console's watcher afresh at the stream's head (so it is not
- * sent again what the controller answered), restore its credentials file, and
- * start Console's watcher. Once Switch has let the agent go there is nothing
- * to undo to, so a return that fails after that keeps the record and can be
- * run again; a `DELETE` that finds it already gone carries on.
  */
 export class AgentMigrationService {
   private readonly operations = new Map<string, MigrationOperation>();
@@ -329,24 +298,10 @@ export class AgentMigrationService {
     return (await this.isManaged(agent)) ? 'managed' : 'console';
   }
 
-  async moveToManaged(agentId: string): Promise<MoveToManagedResult> {
-    let untold: MoveToManagedResult['untold'] = [];
+  async moveToManaged(agentId: string): Promise<void> {
     await this.exclusive(agentId, 'moving', async () => {
       const agent = await this.requireAgent(agentId);
-      const moving = await this.prepareMove(agent);
-      untold = await this.tellTurnsCut(agent);
-      await this.move(moving);
-    });
-    return { untold };
-  }
-
-  async stopManaging(agentId: string): Promise<void> {
-    await this.exclusive(agentId, 'returning', async () => {
-      const agent = await this.requireAgent(agentId);
-      const record = await this.deps.store.get(agent.id);
-      if (!record)
-        throw new MigrationBlockedError(`${agent.name} is not managed; Console runs it.`);
-      await this.giveBack(agent, record);
+      await this.move(await this.prepareMove(agent));
     });
   }
 
@@ -582,8 +537,8 @@ export class AgentMigrationService {
 
   /**
    * Moves several agents on one machine onto its controller together: what
-   * happens on the machine (turning Console's watchers off, keeping their
-   * credentials aside, starting them on the controller) is one command for all
+   * happens on the machine (turning Console's watchers off, starting them on
+   * the controller) is one command for all
    * of them rather than one per agent. Each agent still goes through the
    * steps of `move`, and one that fails at any step is undone on its own,
    * leaving the rest to carry on. Returns why each agent that did not move
@@ -649,7 +604,6 @@ export class AgentMigrationService {
             switchAgentId: agent.switchAgentId!,
             slug: agent.name,
             subagent: null,
-            credentialsStashed: false,
             controllerRoot: target.watcherRoot(agent.switchAgentId!),
           },
         });
@@ -657,8 +611,6 @@ export class AgentMigrationService {
         failures.set(agent.id, error);
       }
     }
-
-    await Promise.all(batch.map((moving) => this.tellTurnsCut(moving.agent)));
 
     const adopted: Moving[] = [];
     for (const moving of batch) {
@@ -714,35 +666,6 @@ export class AgentMigrationService {
         )
       );
       return 'undone';
-    });
-
-    for (const moving of batch) this.stage(moving.agent.id, 'releasing');
-    let stashed: Map<string, boolean | Error>;
-    try {
-      stashed = await this.deps.credentials.stashMany(
-        batch.map((moving) => ({ agent: moving.agent, identity: moving.identity }))
-      );
-    } catch (error) {
-      stashed = new Map(
-        batch.map((moving) => [
-          moving.agent.id,
-          error instanceof Error ? error : new Error(message(error)),
-        ])
-      );
-    }
-    batch = await this.keep(batch, async (moving) => {
-      const outcome =
-        stashed.get(moving.agent.id) ??
-        new Error('The machine did not report on its credentials file.');
-      if (outcome instanceof Error) {
-        await this.undoInBatch(moving, records.get(moving.agent.id)!, false, outcome, fail);
-        return 'undone';
-      }
-      moving.identity.credentialsStashed = outcome;
-      await this.deps.store.set({
-        ...records.get(moving.agent.id)!,
-        identities: [moving.identity],
-      });
     });
 
     if (batch.length) {
@@ -1061,7 +984,7 @@ export class AgentMigrationService {
         unreadable:
           unreadable ??
           (view === null
-            ? 'Switch no longer manages this agent. Stop managing brings it back to this Console.'
+            ? 'Switch no longer manages this agent, so nothing runs it. Place it on a machine again to run it.'
             : view.controllerId !== record.controllerId
               ? 'Switch has placed this agent on another machine since it moved.'
               : null),
@@ -1112,38 +1035,9 @@ export class AgentMigrationService {
         switchAgentId: agent.switchAgentId!,
         slug: agent.name,
         subagent: null,
-        credentialsStashed: false,
         controllerRoot: lookup.target.watcherRoot(agent.switchAgentId!),
       },
     };
-  }
-
-  /**
-   * Tells each room where the agent is mid-turn that the move cuts the turn
-   * off. Best effort: a room it could not tell is logged and returned, and the
-   * move goes on.
-   */
-  private async tellTurnsCut(agent: MigrationAgent): Promise<{ roomId: string; reason: string }[]> {
-    this.stage(agent.id, 'telling-rooms');
-    let rooms: string[];
-    try {
-      rooms = await this.deps.machine.roomsMidTurn(agent);
-    } catch (error) {
-      this.deps.log.warn('Could not tell which rooms an agent being moved is working in', {
-        agentId: agent.id,
-        error: message(error),
-      });
-      return [];
-    }
-    if (!rooms.length) return [];
-    const untold = await this.deps.machine.tellTurnsCut(agent, rooms);
-    for (const { roomId, reason } of untold)
-      this.deps.log.warn('Could not tell a room that a move cut the agent’s turn off', {
-        agentId: agent.id,
-        roomId,
-        reason,
-      });
-    return untold;
   }
 
   private async move(moving: Moving): Promise<void> {
@@ -1181,9 +1075,6 @@ export class AgentMigrationService {
     const identities = this.handoffIdentities([identity]);
     let ranOnController = false;
     try {
-      this.stage(agent.id, 'releasing');
-      identity.credentialsStashed = await this.deps.credentials.stash(agent, identity);
-      await this.deps.store.set({ ...record, identities: [identity] });
       await this.deps.machine.handoff(agent, { op: 'start-fresh', side: 'controller', identities });
       ranOnController = !moving.stoppedByHand;
       if (!moving.stoppedByHand)
@@ -1227,43 +1118,10 @@ export class AgentMigrationService {
         error: message(error),
       });
     }
-    if (identity.credentialsStashed)
-      await this.quietly('restore the credentials file', () =>
-        this.deps.credentials.restore(agent, identity)
-      );
     await this.quietly('forget the managed record', () => this.deps.store.delete(agent.id));
     await this.quietly('start Console’s watcher again', () =>
       this.deps.machine.startConsoleWatcher(agent)
     );
-  }
-
-  // ── Returning ──────────────────────────────────────────────────────────────
-
-  private async giveBack(agent: MigrationAgent, record: ManagedAgentRecord): Promise<void> {
-    this.stage(agent.id, 'releasing');
-    for (const identity of record.identities) {
-      const outcome = await this.deps.management.release(
-        record.workspaceId,
-        identity.switchAgentId
-      );
-      if (outcome === 'already_gone')
-        this.deps.log.warn('Switch no longer managed an agent being brought back', {
-          agentId: agent.id,
-          switchAgentId: identity.switchAgentId,
-        });
-    }
-    const identities = this.handoffIdentities(record.identities);
-    this.stage(agent.id, 'waiting-for-controller');
-    await this.waitForControllerStop(agent, identities);
-    this.stage(agent.id, 'restoring-console-watcher');
-    await this.deps.machine.handoff(agent, { op: 'start-fresh', side: 'console', identities });
-    for (const identity of record.identities) await this.deps.credentials.restore(agent, identity);
-    await this.deps.store.delete(agent.id);
-    await this.deps.machine.startConsoleWatcher(agent);
-    this.deps.log.info('Brought a managed agent back to Console', {
-      agentId: agent.id,
-      controllerId: record.controllerId,
-    });
   }
 
   /**
@@ -1300,9 +1158,7 @@ export class AgentMigrationService {
         turnedOff = true;
       }
       if (this.deps.now() >= deadline)
-        throw new Error(
-          'The agent’s watcher on its managed machine has not stopped, so Console cannot take it back yet. Try Stop managing again in a moment.'
-        );
+        throw new Error('The agent’s watcher on its managed machine has not stopped.');
       await this.deps.sleep(this.deps.pollMs);
     }
   }
@@ -1343,7 +1199,7 @@ export class AgentMigrationService {
     current.stage = stage;
     this.deps.emit({
       agentId,
-      runner: current.kind === 'moving' ? 'console' : 'managed',
+      runner: 'console',
       operation: { ...current },
     });
   }

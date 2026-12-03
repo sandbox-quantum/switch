@@ -398,16 +398,8 @@ class WorkspacePreview:
     handed_over: dict[str, int]
 
 
-class AgentKeys(Protocol):
-    def invalidate(self, key_hash: str) -> None: ...
-
-
 class AgentRemoval(Protocol):
-    """Deletes one of the person's agents, and forgets a key deleted with
-    them. The agent bridge's (`AgentCore`)."""
-
-    @property
-    def api_key_cache(self) -> AgentKeys: ...
+    """Deletes one of the person's agents. The agent bridge's (`AgentCore`)."""
 
     async def delete_agent(
         self, *, agent_id: str | None = None, agent_name: str | None = None
@@ -1167,7 +1159,6 @@ class AccountDeletion:
                     f"in workspace {tenant_id}: {error}"
                 ) from error
             keys = await self.api_keys.get_by_user(session, user_id)
-            key_hashes = [key.key_hash for key in keys]
             for key in keys:
                 await self.api_keys.delete(session, key.id)
             await self.sign_in_flows.discard_for_user(session, user_id, None)
@@ -1213,8 +1204,6 @@ class AccountDeletion:
             )
             await session.commit()
 
-            for key_hash in key_hashes:
-                self.protocol.api_key_cache.invalidate(key_hash)
             warning = await self.broker.finish_disconnect(
                 session, user_id, removed_services
             )
@@ -1305,7 +1294,7 @@ class AccountDeletion:
                 )
                 return
             try:
-                key_hashes = await delete_workspace(
+                await delete_workspace(
                     session, tenant_id, user_id, actor_id, members_block_deletion=True
                 )
             except WorkspaceDeletionRefused as refused:
@@ -1319,8 +1308,6 @@ class AccountDeletion:
                 )
                 return
             await session.commit()
-        for key_hash in key_hashes:
-            self.protocol.api_key_cache.invalidate(key_hash)
         await self.clients.reconcile_tenant(tenant_id)
         self.clients.announce(tenant_id)
         logger.info(

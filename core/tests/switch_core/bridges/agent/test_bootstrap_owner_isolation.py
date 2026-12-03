@@ -1,32 +1,23 @@
-"""Agents added with the shared registration token are all owned on record by
-the bootstrap account, but none of them acts for it: to every same-owner rule
-they are agents nobody owns. One cannot see another's rooms, join them by
-inviting itself, change or remove another, take another's name over or
-register under another with the token alone, or address another through the
-owner's-agents rule, or act for the shared account in its context or its
-agent management. Agents of one person keep all of that. Real Postgres.
+"""Agents added with the old shared registration token are all owned on
+record by the bootstrap account, but none of them acts for it: to every
+same-owner rule they are agents nobody owns. One cannot see another's rooms,
+join them by inviting itself, change or remove another, or address another
+through the owner's-agents rule, or act for the shared account in its context
+or its agent management. Agents of one person keep all of that. Real Postgres.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.api.handlers import (
-    _require_own_parent,
-    register_known_agent_endpoint,
-    register_known_agents_bulk_endpoint,
+from switch_core.bridges.agent.bootstrap_owner import (
+    BOOTSTRAP_OWNER_EMAIL,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    acting_owner_id,
 )
-from switch_core.bridges.agent.api.schemas import (
-    BulkSubagentSpec,
-    RegisterKnownAgentBulkRequest,
-    RegisterKnownAgentRequest,
-)
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
     Permitted,
@@ -38,19 +29,13 @@ from switch_core.bridges.agent.operations.callctx import (
     set_call_context,
 )
 from switch_core.bridges.agent.operations.my_context import get_my_context
-from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.agent_detail import AgentProfileUpdate
-from switch_core.bridges.agent.registration_bootstrap import (
-    acting_owner_id,
-    ensure_bootstrap_owner,
-)
-from switch_core.db.models import Agent, ApiKey, Room
+from switch_core.db.models import Agent, Room, User
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.db.stores.user_store import UserStore
 from switch_core.room_invites import InviteRefused
 from switch_core.room_policy import RoomPermissionError
 from tests.switch_core.bridges.agent.protocol.test_room_roster_authz import (
-    _PROFILE,
     _make_user,
     _register,
     _service,
@@ -59,7 +44,13 @@ from tests.switch_core.bridges.agent.protocol.test_room_roster_authz import (
 
 async def _bootstrap_owner(session_factory: async_sessionmaker[AsyncSession]) -> str:
     async with session_factory() as session:
-        owner = await ensure_bootstrap_owner(session, UserStore())
+        owner = User(
+            name="agent-bootstrap",
+            email=BOOTSTRAP_OWNER_EMAIL,
+            role="user",
+            metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True},
+        )
+        session.add(owner)
         await session.commit()
         return owner.id
 
@@ -115,7 +106,6 @@ def _core(
     svc = _service(session_factory)
     rooms = _RecordingRoomService()
     svc.room_service = rooms  # type: ignore[assignment]
-    svc.api_key_cache = ApiKeyCache(ttl_seconds=0, max_entries=1)
     return svc, rooms
 
 
@@ -133,18 +123,6 @@ async def _agent(
         agent = await session.get(Agent, agent_id)
         assert agent is not None
         return agent
-
-
-async def _expire_key(
-    session_factory: async_sessionmaker[AsyncSession], agent_id: str
-) -> None:
-    async with session_factory() as session:
-        agent = await session.get(Agent, agent_id)
-        assert agent is not None
-        key = await session.get(ApiKey, agent.api_key_id)
-        assert key is not None
-        key.expires_at = datetime.now(UTC) - timedelta(minutes=1)
-        await session.commit()
 
 
 @pytest.fixture
@@ -275,224 +253,6 @@ class TestManagingSiblings:
             assert await svc._can_address(
                 session, target, room_id="", group_id=None, sender_agent_id=alice_two
             )
-
-
-class TestOverwrite:
-    async def _overwrite(
-        self, svc: AgentCore, name: str, owner_id: str, current_api_key: str | None
-    ) -> str:
-        result = await svc.register_agent(
-            name=name,
-            description="replaced",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=owner_id,
-            overwrite=True,
-            current_api_key=current_api_key,
-        )
-        return result.api_key
-
-    async def test_the_token_alone_does_not_overwrite_a_bootstrap_agent(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        first = await svc.register_agent(
-            name="shared",
-            description="original",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=bootstrap,
-        )
-
-        for key in (None, "not-its-key"):
-            with pytest.raises(AgentExistsError, match="current API key"):
-                await self._overwrite(svc, "shared", bootstrap, key)
-        assert (await _agent(session_factory, first.agent_id)).description == "original"
-
-        rotated = await self._overwrite(svc, "shared", bootstrap, first.api_key)
-        assert rotated != first.api_key
-        with pytest.raises(AgentExistsError, match="current API key"):
-            await self._overwrite(svc, "shared", bootstrap, first.api_key)
-        await self._overwrite(svc, "shared", bootstrap, rotated)
-
-    async def test_an_expired_key_does_not_overwrite_a_bootstrap_agent(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        first = await svc.register_agent(
-            name="shared",
-            description="original",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=bootstrap,
-        )
-        await _expire_key(session_factory, first.agent_id)
-
-        with pytest.raises(AgentExistsError, match="current API key"):
-            await self._overwrite(svc, "shared", bootstrap, first.api_key)
-
-    async def test_a_person_still_overwrites_their_own_agent_without_its_key(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        alice = await _make_user(session_factory, "alice")
-        agent_id = await _register(svc, "hers", alice)
-
-        await self._overwrite(svc, "hers", alice, None)
-
-        assert (await _agent(session_factory, agent_id)).description == "replaced"
-
-
-class TestParent:
-    async def test_the_token_alone_does_not_register_under_a_bootstrap_parent(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        parent = await svc.register_agent(
-            name="shared",
-            description="parent",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=bootstrap,
-        )
-
-        async with session_factory() as session:
-            for key in (None, "not-its-key"):
-                with pytest.raises(HTTPException, match="parent_api_key") as refused:
-                    await _require_own_parent(
-                        session, svc, parent.agent_id, bootstrap, key
-                    )
-                assert refused.value.status_code == 403
-            found = await _require_own_parent(
-                session, svc, parent.agent_id, bootstrap, parent.api_key
-            )
-            assert found.id == parent.agent_id
-
-    async def test_a_person_still_registers_under_their_own_parent_without_its_key(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        alice = await _make_user(session_factory, "alice")
-        parent_id = await _register(svc, "hers", alice)
-
-        async with session_factory() as session:
-            found = await _require_own_parent(session, svc, parent_id, alice, None)
-            assert found.id == parent_id
-
-    async def test_an_expired_parent_key_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        parent = await svc.register_agent(
-            name="shared",
-            description="parent",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=bootstrap,
-        )
-        await _expire_key(session_factory, parent.agent_id)
-
-        async with session_factory() as session:
-            with pytest.raises(HTTPException, match="parent_api_key"):
-                await _require_own_parent(
-                    session, svc, parent.agent_id, bootstrap, parent.api_key
-                )
-
-
-def _bulk(parent_id: str, parent_api_key: str | None) -> RegisterKnownAgentBulkRequest:
-    return RegisterKnownAgentBulkRequest(
-        agent_type="claude-code",
-        parent_agent_id=parent_id,
-        subagents=[BulkSubagentSpec(subagent_name="reviewer", description="Reviews")],
-        overwrite=True,
-        parent_api_key=parent_api_key,
-    )
-
-
-class TestSubagentOverwrite:
-    async def _parent(self, svc: AgentCore, name: str, owner_id: str):  # type: ignore[no-untyped-def]
-        return await svc.register_agent(
-            name=name,
-            description="parent",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=owner_id,
-        )
-
-    async def _bulk(
-        self,
-        svc: AgentCore,
-        session_factory: async_sessionmaker[AsyncSession],
-        owner_id: str,
-        request: RegisterKnownAgentBulkRequest,
-    ) -> str:
-        async with session_factory() as session:
-            response = await register_known_agents_bulk_endpoint(
-                request, owner_id, svc, session
-            )
-        return response.results[0].api_key
-
-    async def test_the_parents_key_overwrites_its_own_subagents(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        parent = await self._parent(svc, "main", bootstrap)
-        first = await self._bulk(
-            svc, session_factory, bootstrap, _bulk(parent.agent_id, parent.api_key)
-        )
-
-        again = await self._bulk(
-            svc, session_factory, bootstrap, _bulk(parent.agent_id, parent.api_key)
-        )
-        assert again != first
-        async with session_factory() as session:
-            await register_known_agent_endpoint(
-                RegisterKnownAgentRequest(
-                    agent_type="claude-code",
-                    name="main.reviewer",
-                    description="Reviews",
-                    parent_agent_id=parent.agent_id,
-                    overwrite=True,
-                    parent_api_key=parent.api_key,
-                ),
-                bootstrap,
-                svc,
-                session,
-            )
-
-        for key in (None, "not-its-key"):
-            with pytest.raises(HTTPException, match="parent_api_key") as refused:
-                await self._bulk(
-                    svc, session_factory, bootstrap, _bulk(parent.agent_id, key)
-                )
-            assert refused.value.status_code == 403
-
-    async def test_another_parents_key_does_not_overwrite_a_subagent(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, _ = _core(session_factory)
-        bootstrap = await _bootstrap_owner(session_factory)
-        parent = await self._parent(svc, "main", bootstrap)
-        other = await self._parent(svc, "other", bootstrap)
-        await svc.register_agent(
-            name="other.reviewer",
-            description="Belongs to main",
-            connector_type="test",
-            integration_profile=_PROFILE,
-            owner_id=bootstrap,
-            parent_agent_id=parent.agent_id,
-        )
-
-        with pytest.raises(HTTPException, match="current API key") as refused:
-            await self._bulk(
-                svc, session_factory, bootstrap, _bulk(other.agent_id, other.api_key)
-            )
-        assert refused.value.status_code == 409
 
 
 class TestOwnerContextAndManagement:

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 from collections import deque
 from collections.abc import AsyncGenerator
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, cast
@@ -22,14 +20,11 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
 from switch_core.body_limit import PartTooLarge, PostTooLarge, read_parts
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
-    BulkRegisterResult,
     ConnectionPlacementsRequest,
     ConnectionRenewRequest,
     ConnectionSubscribeRequest,
@@ -40,11 +35,6 @@ from switch_core.bridges.agent.api.schemas import (
     HistoryResponse,
     ParticipantInfo,
     ParticipantsResponse,
-    RegisterAgentRequest,
-    RegisterAgentResponse,
-    RegisterKnownAgentBulkRequest,
-    RegisterKnownAgentBulkResponse,
-    RegisterKnownAgentRequest,
     ReportEventsRequest,
     RuntimeStateRequest,
     SendMessageRequest,
@@ -56,10 +46,8 @@ from switch_core.bridges.agent.auth import (
     get_agent_from_scope,
 )
 from switch_core.bridges.agent.dependencies import (
-    get_api_key_store,
     get_config,
     get_protocol,
-    get_session,
 )
 from switch_core.bridges.agent.long_polls import held_long_poll
 from switch_core.bridges.agent.protocol import positions
@@ -80,7 +68,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     UnknownConnectionError,
     evicted_session_warning,
 )
-from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
+from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import (
     TICKET_FLOOR,
     Reader,
@@ -94,25 +82,15 @@ from switch_core.bridges.agent.protocol.stream import (
     event_frames,
 )
 from switch_core.bridges.agent.protocol.types import ReportRefused
-from switch_core.bridges.agent.registration_bootstrap import (
-    BOOTSTRAP_KEY_TYPE,
-    REGISTRATION_KEY_TYPES,
-    acting_owner_id,
-    resolve_registration_owner_id,
-)
 from switch_core.budgets import BudgetExceeded
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
-from switch_core.gateway.known_agents import known_agent
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
-from switch_core.quotas import QuotaExceeded, require_agent_room
-from switch_core.request_validation import public_errors
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
 
@@ -145,345 +123,6 @@ def parse_timestamp_ms(name: str, iso: str) -> int:
     # Integer arithmetic: through a float, a time in the last millisecond of
     # 9999 rounds up into the year 10000.
     return (dt - _EPOCH) // timedelta(milliseconds=1)
-
-
-async def _resolve_registration_user_id(
-    authorization: Annotated[str, Header()],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> str:
-    """Validate the registration token in the Authorization header and
-    return the user_id new agents should be owned by.
-
-    A personal ``"registration"`` key resolves to the user who minted it. The
-    deployment-wide ``"bootstrap"`` key (see ``registration_bootstrap.py``)
-    resolves to a dedicated, non-admin account instead of the admin who
-    seeded it, so holding it never confers admin authority.
-    """
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Invalid authorization header")
-    token = authorization[7:]
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    key = await api_key_store.get_by_hash(session, token_hash)
-    if key is None or key.type not in REGISTRATION_KEY_TYPES:
-        raise HTTPException(status_code=401, detail="Invalid registration token")
-    if key.expired(datetime.now(UTC)):
-        raise HTTPException(status_code=401, detail="Registration token has expired")
-    # Which credential this was is worth keeping: a deployment bootstrapping
-    # its first agents through the shared key and a user minting a key of
-    # their own are different moments in adoption, and the key type is the
-    # only place that distinction exists.
-    _REGISTRATION_PATH.set(
-        "bootstrap" if key.type == BOOTSTRAP_KEY_TYPE else "personal_key"
-    )
-    try:
-        owner_id = await resolve_registration_owner_id(
-            session, protocol.user_store, key
-        )
-    except RuntimeError as exc:
-        logger.error("Agent-registration bootstrap owner resolution failed: %s", exc)
-        raise HTTPException(
-            status_code=503, detail="Agent registration is temporarily unavailable"
-        ) from exc
-    # Not held across registration, which opens its own session and calls every bridge.
-    await session.commit()
-    return owner_id
-
-
-# How the current registration authenticated. A contextvar rather than a
-# parameter because the owner-id dependency is where the credential is
-# resolved and the endpoint body is where the agent is registered — threading
-# it would mean changing the dependency's return type and every caller of it.
-_REGISTRATION_PATH: ContextVar[str] = ContextVar("switch_registration_path")
-
-
-def registration_path() -> str:
-    """How this registration authenticated, or `other` outside one."""
-    return _REGISTRATION_PATH.get("other")
-
-
-# Registration endpoints
-
-
-@router.post("")
-async def register_agent_endpoint(
-    req: RegisterAgentRequest,
-    owner_id: Annotated[str, Depends(_resolve_registration_user_id)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> RegisterAgentResponse:
-    try:
-        result = await protocol.register_agent(
-            registration_path=registration_path(),
-            name=req.name,
-            description=req.description,
-            icon_url=req.icon_url,
-            display_name=req.display_name,
-            connector_type=req.connector_type,
-            integration_profile=req.integration_profile,
-            tools=req.tools,
-            models=req.models,
-            metadata=req.metadata or None,
-            owner_id=owner_id,
-            overwrite=req.overwrite,
-            current_api_key=req.current_api_key,
-        )
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    except AgentExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return RegisterAgentResponse(id=result.agent_id, api_key=result.api_key)
-
-
-async def _register_known(
-    *,
-    agent_type: str,
-    name: str,
-    description: str,
-    icon_url: str | None,
-    display_name: str | None,
-    options_raw: dict,
-    parent_agent_id: str | None,
-    overwrite: bool,
-    current_api_key: str | None,
-    owner_id: str,
-    protocol: AgentCore,
-) -> tuple[str, str]:
-    """Register one known agent, translating domain errors to HTTP errors.
-
-    Returns ``(agent_id, api_key)``. Shared by the single and bulk
-    register-known endpoints.
-    """
-    spec = known_agent(agent_type)
-    if spec is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unknown agent type: {agent_type}",
-        )
-
-    try:
-        options = spec.parse_options(options_raw)
-    except ValidationError as exc:
-        raise HTTPException(status_code=400, detail=public_errors(exc)) from exc
-
-    integration_profile = spec.build_profile(options)
-    metadata = {
-        "known_agent_type": agent_type,
-        "known_agent_options": options.model_dump(),
-    }
-
-    try:
-        result = await protocol.register_agent(
-            registration_path=registration_path(),
-            name=name,
-            description=description,
-            icon_url=icon_url,
-            display_name=display_name,
-            connector_type=spec.connector_type,
-            integration_profile=integration_profile,
-            tools=spec.tools,
-            models=spec.models,
-            metadata=metadata,
-            owner_id=owner_id,
-            parent_agent_id=parent_agent_id,
-            overwrite=overwrite,
-            current_api_key=current_api_key,
-        )
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
-    except AgentExistsError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return result.agent_id, result.api_key
-
-
-async def _require_own_parent(
-    session: AsyncSession,
-    protocol: AgentCore,
-    parent_agent_id: str,
-    owner_id: str,
-    parent_api_key: str | None,
-) -> Agent:
-    """Load the parent a registration names, refusing one the registering
-    user does not own: a child inherits its parent's name and settings, so
-    naming someone else's agent would read and impersonate it. A parent added
-    with the shared registration token also needs `parent_api_key`, its own
-    key, since every holder of that token owns it on record."""
-    parent = await protocol.agent_store.get(session, parent_agent_id)
-    if parent is None:
-        raise HTTPException(
-            status_code=404, detail=f"Parent agent not found: {parent_agent_id}"
-        )
-    if parent.owner_id != owner_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Only the parent agent's owner can register agents under it.",
-        )
-    shared = await acting_owner_id(session, parent) is None
-    if shared and not await protocol.is_current_key(session, parent, parent_api_key):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "The parent agent was added with the shared registration token, "
-                "so registering agents under it needs its current API key "
-                "(parent_api_key)."
-            ),
-        )
-    return parent
-
-
-@router.post("/register-known")
-async def register_known_agent_endpoint(
-    req: RegisterKnownAgentRequest,
-    owner_id: Annotated[str, Depends(_resolve_registration_user_id)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> RegisterAgentResponse:
-    if req.parent_agent_id is not None:
-        await _require_own_parent(
-            session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
-        )
-        # Not held across registration, which opens its own session.
-        await session.commit()
-    agent_id, api_key = await _register_known(
-        agent_type=req.agent_type,
-        name=req.name,
-        description=req.description,
-        icon_url=req.icon_url,
-        display_name=req.display_name,
-        options_raw=req.options,
-        parent_agent_id=req.parent_agent_id,
-        overwrite=req.overwrite,
-        current_api_key=(
-            req.current_api_key
-            if req.current_api_key is not None
-            else req.parent_api_key
-        ),
-        owner_id=owner_id,
-        protocol=protocol,
-    )
-    return RegisterAgentResponse(id=agent_id, api_key=api_key)
-
-
-@router.post("/register-known-bulk")
-async def register_known_agents_bulk_endpoint(
-    req: RegisterKnownAgentBulkRequest,
-    owner_id: Annotated[str, Depends(_resolve_registration_user_id)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> RegisterKnownAgentBulkResponse:
-    """Register many Claude Code subagents under one parent agent.
-
-    Each Switch agent name is derived as ``<parent-name>.<subagent_name>``.
-    Names are pre-checked against existing agents (unless ``overwrite``) so a
-    name clash fails the whole batch up front rather than leaving a partial
-    set registered.
-    """
-    if not req.subagents:
-        raise HTTPException(status_code=400, detail="No subagents provided")
-
-    parent = await _require_own_parent(
-        session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
-    )
-
-    # Subagents inherit the parent's operational settings unless the caller
-    # overrides them: they should run in the same channels mode and use the
-    # same repo dir as their parent.
-    # The bridge exposes no GET-profile endpoint, so inheriting here means the
-    # caller doesn't have to recover these from the parent — passing just
-    # `parent_agent_id` is enough.
-    parent_md = parent.metadata_ if isinstance(parent.metadata_, dict) else {}
-    parent_opts = parent_md.get("known_agent_options")
-    inherited: dict[str, Any] = {}
-    if isinstance(parent_opts, dict):
-        for key in ("channels_enabled", "repo_dir"):
-            if parent_opts.get(key) is not None:
-                inherited[key] = parent_opts[key]
-
-    # Derive names and reject duplicates within the batch.
-    derived: list[tuple[str, str, str]] = []  # (subagent_name, name, description)
-    seen: set[str] = set()
-    for sub in req.subagents:
-        name = f"{parent.name}.{sub.subagent_name}"
-        if name in seen:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Duplicate subagent in batch: {sub.subagent_name!r}",
-            )
-        seen.add(name)
-        derived.append((sub.subagent_name, name, sub.description))
-
-    # Pre-check existence so a clash fails the batch before any registration.
-    if not req.overwrite:
-        clashes = [
-            name
-            for _, name, _ in derived
-            if await protocol.agent_store.get_by_name(session, name) is not None
-        ]
-        if clashes:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Subagents already exist: "
-                    + ", ".join(clashes)
-                    + ". Pass overwrite=true to re-register."
-                ),
-            )
-    # The whole batch against the quota, so it is refused before any is made.
-    new = [
-        name
-        for _, name, _ in derived
-        if await protocol.agent_store.get_by_name(session, name) is None
-    ]
-    try:
-        await require_agent_room(
-            session, protocol.quotas, owner_id, parent.id, len(new)
-        )
-    except QuotaExceeded as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # Not held across registration, which opens its own session and calls every bridge.
-    await session.commit()
-    results: list[BulkRegisterResult] = []
-    for subagent_name, name, description in derived:
-        # Inherited parent settings are the base; explicit request options
-        # win over them; the per-subagent name is always set last.
-        options = {**inherited, **req.options, "subagent_name": subagent_name}
-        agent_id, api_key = await _register_known(
-            agent_type=req.agent_type,
-            name=name,
-            description=description,
-            # Subagents deliberately do not inherit the parent's icon: sharing
-            # one would make every child render identically in a list, whereas
-            # no icon lets each fall back to something derived from its own
-            # name. An individual subagent can still be given one afterwards.
-            icon_url=None,
-            # Nor a display name: the whole point of a subagent's derived
-            # `<parent>.<child>` identifier is that it says which parent it
-            # belongs to, and one shared human label would erase that.
-            display_name=None,
-            options_raw=options,
-            parent_agent_id=req.parent_agent_id,
-            overwrite=req.overwrite,
-            current_api_key=req.parent_api_key,
-            owner_id=owner_id,
-            protocol=protocol,
-        )
-        results.append(
-            BulkRegisterResult(
-                subagent_name=subagent_name,
-                name=name,
-                id=agent_id,
-                api_key=api_key,
-            )
-        )
-
-    return RegisterKnownAgentBulkResponse(results=results)
 
 
 @router.patch("/{agent_id}")

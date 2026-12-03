@@ -1,5 +1,6 @@
 import type { Persona } from '../../../../../gateway/src/routes/roleMatrix.ts';
 import type { SwitchClient } from '../../clients/switch-client.ts';
+import { placeAgent, startTestController } from '../../clients/test-controller.ts';
 import type { SwitchEnv } from '../../core/env.ts';
 import type { NameScope } from '../../core/run.ts';
 import type { Fixtures } from '../../fixtures/fixtures.ts';
@@ -176,11 +177,20 @@ export class RoleWorld {
     const { client } = account;
     const description = `Made by the Switch end-to-end harness (run ${this.names.runId}). Safe to delete.`;
 
-    const agent = await client.registerAgentAsUser({
-      name: this.names.name(`${tag}-agent`),
-      description,
-    });
-    this.fixtures.defer(`agent ${agent.name}`, () => client.deleteAgentByName(agent.name));
+    const defer = (label: string, run: () => Promise<void>): void =>
+      this.fixtures.defer(label, run);
+    const controller = await startTestController(
+      client,
+      { name: this.names.name(`${tag}-ctl`), description },
+      defer
+    );
+    const agent = await placeAgent(
+      controller,
+      { name: this.names.name(`${tag}-agent`), description },
+      defer
+    );
+    // Its page opens on the agent alone; the socket has done its part.
+    await controller.close();
 
     const room = await client.createRoom({
       name: this.names.name(`${tag}-room`),

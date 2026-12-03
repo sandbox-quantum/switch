@@ -200,19 +200,6 @@ class TestOwnAgentCreated:
 
         assert _reached(sink) == []
 
-    async def test_a_subagent_is_its_parents_doing(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        svc, sink = await self._registering(session_factory)
-        owner = await _person(session_factory)
-        with making_from_template(BUDDY_TEMPLATE_ID):
-            parent = await register(svc, "buddy", owner)  # type: ignore[arg-type]
-
-        await register(svc, "buddy-sub", owner, parent_agent_id=parent)  # type: ignore[arg-type]
-        await _settled()
-
-        assert _reached(sink) == []
-
 
 class TestFirstRoom:
     def _rooms(

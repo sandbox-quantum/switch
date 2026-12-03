@@ -1,7 +1,7 @@
 """Rows the agent-route tests write straight into Postgres.
 
-An Agent cannot exist without a Client and an ApiKey, and the routes under test
-care about neither, so both are built here at their minimum shape.
+An Agent cannot exist without a Client, and the routes under test do not care
+about it, so it is built here at its minimum shape.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Agent, ApiKey, Client, User
+from switch_core.db.models import Agent, Client, User
 from switch_core.db.stores.user_store import UserStore
 
 _USER_STORE = UserStore()
@@ -52,16 +52,6 @@ async def add_agent(
     session.add(client)
     await session.flush()
 
-    api_key = ApiKey(
-        type="agent",
-        key_hash=f"hash-{name}",
-        encrypted_key=f"enc-{name}",
-        label=name,
-        user_id=owner_id,
-    )
-    session.add(api_key)
-    await session.flush()
-
     agent = Agent(
         name=name,
         description=f"{name} desc",
@@ -71,7 +61,6 @@ async def add_agent(
         connector_type="external",
         integration_profile={"connection_model": "session_passive"},
         client_id=client.id,
-        api_key_id=api_key.id,
         owner_id=owner_id,
     )
     session.add(agent)

@@ -119,7 +119,6 @@ DB_RUNTIME_PASSWORD: {{ .Values.secrets.dbRuntimePassword | b64enc | quote }}
 {{- if and .Values.postgresql.owner.username (not .Values.postgresql.owner.existingSecret) }}
 DB_OWNER_PASSWORD: {{ required "secrets.dbOwnerPassword is required when postgresql.owner.username is set (unless postgresql.owner.existingSecret is set)" .Values.secrets.dbOwnerPassword | b64enc | quote }}
 {{- end }}
-AGENT_REGISTRATION_TOKEN: {{ required "secrets.agentRegistrationToken is required" .Values.secrets.agentRegistrationToken | b64enc | quote }}
 SECRET_KEYS: {{ required "secrets.secretKeys is required (\"<id>:<secret>\", see values.yaml)" .Values.secrets.secretKeys | b64enc | quote }}
 {{- with .Values.secrets.jwtSecretKey }}
 JWT_SECRET_KEY: {{ . | b64enc | quote }}
@@ -819,11 +818,6 @@ a pod out of service. */}}
 this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: MATRIX_SERVER_NAME
   value: {{ .Values.clientIdentity.serverName | quote }}
-- name: AGENT_REGISTRATION_TOKEN
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "switch.secretName" . }}
-      key: AGENT_REGISTRATION_TOKEN
 - name: SECRET_KEYS
   valueFrom:
     secretKeyRef:

@@ -1,7 +1,7 @@
 /**
  * Moving an agent Console runs itself onto an agent controller, so that
- * Switch's agent management runs it instead: "Move to managed", and back with
- * "Stop managing".
+ * Switch's agent management runs it instead: "Move to managed". There is no
+ * way back: every agent runs on a controller.
  *
  * A local agent moves onto this computer's embedded controller; an agent on
  * an SSH host moves onto the controller Console installed on that host.
@@ -15,19 +15,11 @@ export type MigrationTarget =
   | { kind: 'this-computer'; serverId: string; machineName: string | null }
   | { kind: 'ssh-host'; sshHost: string; serverId: string; machineName: string | null };
 
-/** The step a move or a return is at, so the UI can say what it is waiting for. */
-export type MigrationStage =
-  | 'checking'
-  /** Telling the rooms where a turn was running that it is cut. */
-  | 'telling-rooms'
-  | 'adopting'
-  | 'stopping-console-watcher'
-  | 'releasing'
-  | 'waiting-for-controller'
-  | 'restoring-console-watcher';
+/** The step a move is at, so the UI can say what it is waiting for. */
+export type MigrationStage = 'checking' | 'adopting' | 'stopping-console-watcher';
 
 export type MigrationOperation = {
-  kind: 'moving' | 'returning';
+  kind: 'moving';
   stage: MigrationStage;
 };
 
@@ -68,10 +60,7 @@ export type AgentMigrationState = {
   operation: MigrationOperation | null;
   /** Where it would move to, or where it runs now. Null when there is no such machine. */
   target: MigrationTarget | null;
-  /**
-   * Why the action offered now ("Move to managed", or "Stop managing" once
-   * moved) cannot run, or null when it can.
-   */
+  /** Why "Move to managed" cannot run, or null when it can (always null once moved). */
   blocker: string | null;
   /**
    * The target machine is not running managed agents yet, and Console can turn
@@ -85,9 +74,6 @@ export type AgentMigrationState = {
   notCarried: string[];
   managed: ManagedPlacement | null;
 };
-
-/** A move that went through. `untold` lists the rooms where a turn was cut that could not be told so, and why. */
-export type MoveToManagedResult = { untold: { roomId: string; reason: string }[] };
 
 /** An agent the automatic move to managed could not move, and why. */
 export type MigrationProblem = {
@@ -143,13 +129,6 @@ export type AgentMigrationEvent = {
 };
 
 /**
- * What a move or a return does to work in progress and to conversations, said
- * once so the UI and the errors agree.
- */
-export const MOVE_RULE =
-  'It moves straight away: a turn still running is cut, and its room is asked to send the request again. Conversations do not move with it: the next message in each room starts a fresh conversation.';
-
-/**
  * A machine cannot be turned off or removed while it runs agents this Console
  * moved onto it: Switch keeps a managed agent on its controller after the
  * controller is gone, where nothing would run it. The message says what to do
@@ -171,7 +150,7 @@ export class MovedAgentsHereError extends Error {
  * on this computer or an SSH host through that machine's controller.
  */
 export type NewAgentMachine =
-  /** The server does not run agent management: the agent is one Console runs. */
+  /** The server does not run agent management, so no agent can be added there. */
   | { management: false }
   | {
       management: true;

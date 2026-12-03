@@ -52,9 +52,6 @@ vi.mock('@main/core/locations/store', () => ({
 vi.mock('@main/core/locations/location-manager', () => ({
   locationManager: { openLocation: vi.fn(async () => {}) },
 }));
-vi.mock('@main/core/switch-rooms/switch-credentials', () => ({
-  readSwitchAgentCredentials: vi.fn(async () => null),
-}));
 vi.mock('@main/core/switch-servers/servers-store', () => ({
   getServer: vi.fn(async () => h.server),
 }));
@@ -90,7 +87,6 @@ vi.mock('./agent-events', () => ({ agentEvents: { _emit: h.emit } }));
 vi.mock('@main/core/switch-rooms/auto-session-watcher', () => ({
   autoSessionWatcher: { bringUp: vi.fn(async () => {}) },
 }));
-vi.mock('./write-switch-settings', () => ({ writeAgentNeutralSettings: vi.fn(async () => {}) }));
 vi.mock('./agent-workdir-fs', () => ({
   resolveWorkdirFsFor: vi.fn(async () => ({ fs: {}, close: () => {} })),
 }));

@@ -324,10 +324,10 @@ be loaded.
 
 ## An SSH host as a machine, and moving Console agents onto controllers
 
-A Console agent can be handed to Switch's agent management ("Move to managed"
-on the agent's Room watcher panel, or Move all on a machine's card): it then
-runs on an agent controller instead of Console's own watcher, and "Stop
-managing" brings it back. A local agent moves onto this computer's embedded
+Console moves the agents it ran itself onto Switch's agent management
+automatically, once their machine runs a controller for their server: each
+then runs on an agent controller instead of Console's own watcher, and there
+is no way back to Console's watcher. A local agent moves onto this computer's embedded
 controller; an agent on an SSH host onto the controller Console installs on
 that host (`src/main/core/host-controllers/`, the "This host as a machine"
 card on the host's page). Moves are in `src/main/core/agent-migration/`.
@@ -358,20 +358,18 @@ card on the host's page). Moves are in `src/main/core/agent-migration/`.
   model, instructions, auto mode, auto-approve and working directory; whatever else the
   agent's configuration says (effort or variant, a provider agent definition,
   launch-profile settings, shell setup, a pinned CLI) is listed in the move's
-  confirmation as not carried. Its credentials file is removed from the
-  working directory and kept in the encrypted app secrets store until it comes
-  back (Switch refuses the key while the agent is managed anyway; keys are not
-  rotated, so the same key works again after). Subagents watched under it move
-  and come back with it.
+  confirmation as not carried. A move leaves the agent's credentials file in
+  its working directory as it is, and nothing keeps or restores it: Switch
+  accepts no agent keys, and on the controller the agent's sessions get a
+  relay token from the controller's local relay instead. Subagents watched
+  under it move with it.
 - **Conversations.** A session's saved state is bound to the Switch address it
   started against, and a controller's sessions reach Switch through its local
   relay, so sessions do not move: each room starts a fresh session on the
-  controller. Console's watcher keeps its room placements, so on the way back
-  each room resumes the conversation it had before the move; its stream
-  position is moved on to where the controller's watcher stopped, or Switch
-  would send it again what the controller already answered.
-- **Moves happen between turns.** A move or a return waits until none of the
-  agent's sessions is mid-turn, and never interrupts one.
+  controller.
+- **A move cuts a turn.** A session mid-turn when its agent moves is stopped
+  with Console's watcher; the room's next message starts the agent afresh on
+  the controller.
 
 ## Persistent execution
 

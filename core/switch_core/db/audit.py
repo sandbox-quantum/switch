@@ -66,9 +66,6 @@ class AuditAction(StrEnum):
     ACCOUNT_DELETED = "account.deleted"
     JOIN_DOMAIN_ADDED = "join_domain.added"
     JOIN_DOMAIN_REMOVED = "join_domain.removed"
-    API_KEY_CREATED = "api_key.created"
-    API_KEY_REVEALED = "api_key.revealed"
-    API_KEY_DELETED = "api_key.deleted"
     BRIDGE_CREATED = "collaboration_bridge.created"
     BRIDGE_UPDATED = "collaboration_bridge.updated"
     BRIDGE_DEFAULT_SET = "collaboration_bridge.default_set"
@@ -150,8 +147,6 @@ class AuditAction(StrEnum):
     ROOM_MEMBER_ADDED = "room.member_added"
     ROOM_MEMBER_REMOVED = "room.member_removed"
     AGENT_REGISTERED = "agent.registered"
-    # An existing agent registered again, which issues it a new key.
-    AGENT_REREGISTERED = "agent.reregistered"
     AGENT_MANAGEMENT_GRANTED = "agent.can_manage_agents_granted"
     AGENT_MANAGEMENT_REVOKED = "agent.can_manage_agents_revoked"
     # A managed agent was created with, or changed to, `auto_approve`: its
@@ -172,12 +167,11 @@ class AuditAction(StrEnum):
     ROOM_FROZEN = "room.frozen"
     ROOM_UNFROZEN = "room.unfrozen"
 
-    # Suspending and lifting a suspension (`accounts/suspension.py`), and
-    # re-issuing an agent's key on request; `details.reason` says why. A
-    # person's are recorded in every workspace they are in or own agents in.
+    # Suspending and lifting a suspension (`accounts/suspension.py`);
+    # `details.reason` says why. A person's are recorded in every workspace
+    # they are in or own agents in.
     AGENT_SUSPENDED = "agent.suspended"
     AGENT_UNSUSPENDED = "agent.unsuspended"
-    AGENT_KEY_ROTATED = "agent.key_rotated"
     USER_SUSPENDED = "user.suspended"
     USER_UNSUSPENDED = "user.unsuspended"
 

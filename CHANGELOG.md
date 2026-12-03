@@ -617,6 +617,59 @@ version of their own to them without also giving them a release of their own.
   machine and managed-agent data `list_machines` and `list_managed_agents`
   already refuse it.
 
+#### Removed
+- **Breaking: agent keys, registration keys and `AGENT_REGISTRATION_TOKEN`.**
+  Agents run only on agent controllers, which act for them with credentials
+  of their own; nothing registers an agent with a key, and no agent signs in
+  with one. Removed:
+  - the agent bridge's `POST /agents`, `POST /agents/register-known` and
+    `POST /agents/register-known-bulk`, and the gateway's
+    `POST /gateway/agents/register`, `/register-known-bulk` and
+    `/register-other`. Agents are created with
+    `POST /gateway/management/agents` (or the agent operations that call it),
+    placed on a controller. Subagents can no longer be registered;
+    existing ones stay.
+  - bearer authentication with an agent's own key, and with a registration
+    key. An agent route answers only a controller acting for an agent placed
+    on it (`X-Switch-Agent-Id`); anything else is 401. That leaves `/mcp`
+    with no credential it accepts: the OIDC tokens it also takes are refused
+    by the agent bridge's own check before they reach it, as they were
+    before.
+  - `POST /gateway/agents/{id}/key/rotate` and the whole `/gateway/api-keys`
+    API (list, `/workspace`, create, `/{id}/reveal`, delete), with the
+    dashboard's API keys page (`/settings/api-keys`, and its
+    `/registration-keys` redirect). Controller credentials were never listed
+    there and are unchanged.
+  - transferring an agent no longer re-issues a key, and
+    `POST /gateway/ownership/transfer` no longer answers
+    `agent_key_reissued`.
+  - `AGENT_REGISTRATION_TOKEN` is no longer read: a value left in the
+    environment is ignored, with a warning at startup. The Helm chart drops
+    `secrets.agentRegistrationToken`; an existing Secret holding the key is
+    harmless. The standalone compose still passes the variable through when
+    `.env` sets it, for the releases before this one, which require it.
+  - `QUOTA_API_KEYS_PER_USER`, `QUOTA_SUBAGENTS_PER_AGENT` and
+    `AGENT_UNKNOWN_TOKEN_LOOKUPS` are no longer read.
+  - the `api_key_created` and `api_key_revoked` telemetry events;
+    `agent_registered` now only ever says `registration_path: managed`.
+  - the audit actions `api_key.created`, `api_key.revealed`,
+    `api_key.deleted`, `agent.reregistered` and `agent.key_rotated` are no
+    longer recorded.
+
+  Releasing an agent from its controller
+  (`DELETE /gateway/management/agents/{id}`) leaves it registered, with its
+  rooms, but nothing runs it until it is placed on a controller again
+  (`PUT /gateway/management/agents/{id}`). The upgrade (migration
+  `a00f9ddb7afb`) deletes every agent, registration, bootstrap and retired
+  key, keeps controller credentials, and empties `agents.api_key_id`, which
+  the next release drops. Agents that ran with their own key and are on no
+  controller are counted per workspace in the upgrade log; they stay
+  registered and run again once placed on one. Not expand only: a pod of the
+  release before this one that restarts during the deploy is refused, and
+  its agents' keys stop working when the upgrade commits. Self-run agents,
+  connector plugins and Switch Console builds that add agents with a key
+  stop working.
+
 #### Fixed
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
@@ -6214,6 +6267,17 @@ version of their own to them without also giving them a release of their own.
   replaced.
 
 #### Removed
+- **Breaking: agent keys.** Every agent Switch Console adds, from the
+  new-agent form or a template, is a managed agent on a machine (this
+  computer, an SSH host or Switch Cloud); on a server without agent
+  management, Console says it can't add agents there. Removed with it: adding
+  an agent that Console runs itself with its own key, the API keys settings
+  page (old links to it open your account settings), copying a configured
+  directory's token into `.switch/agents/<name>.json` when onboarding it, and
+  keeping or restoring an agent's key file when it moves onto a controller,
+  with the way back to Console's own watcher. An agent Console still runs
+  with its own key can't connect to a server from this release until it is
+  moved onto a controller.
 - **The "Environment variables" and "Additional parameters" fields in a
   provider's settings.** Nothing ever applied them to an agent, and they were
   stored unencrypted. Values saved by earlier versions are deleted from the

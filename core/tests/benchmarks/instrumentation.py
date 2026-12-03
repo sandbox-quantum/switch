@@ -33,7 +33,9 @@ Scope = dict[str, Any]
 Receive = Callable[[], Awaitable[dict[str, Any]]]
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 
-_EVENT_STREAM = re.compile(r"^/agents/(?P<agent>[^/]+)/events$")
+_CONTROLLER_SOCKET = re.compile(
+    r"^/v1/controllers/(?P<controller>[^/]+)/connection/ws$"
+)
 _POST_MESSAGE = re.compile(r"^/agents/(?P<agent>[^/]+)/ops/post_message$")
 _ACTIVITY = re.compile(r"^/agent-sessions/(?P<session>[^/]+)/activity$")
 _APPROVALS = re.compile(r"^/agent-sessions/(?P<session>[^/]+)/approvals$")
@@ -65,50 +67,44 @@ def reply_correlation(text: str) -> str | None:
     return correlation_for(matched["room"], matched["message"])
 
 
-def _sse_correlations(chunk: bytes) -> list[str]:
-    """Correlations for every room message in one SSE write.
+def _pushed_correlation(text: str) -> str | None:
+    """The correlation of the room message one controller socket frame
+    carries, or None for any other frame.
 
-    A single ASGI body chunk may carry several frames, and most frames are not
-    room messages at all — `connection_state`, `gap`, `evicted`,
-    `room_released`, keepalive comments. The measured workload is addressed
-    room messages, so only `message` frames count; the others have no message
-    id to correlate on and are not what the latency figures describe.
+    Most frames are not room messages at all — `connection_state`, pings,
+    `agent.attached`, `agent.gap`, the management nudges. The measured
+    workload is addressed room messages, so only an `agent.event` carrying a
+    `message` counts; the others have no message id to correlate on and are
+    not what the latency figures describe.
 
     `room_id` sits on the event, `message_id` inside its payload — the shape
     `AgentEvent` and `MessagePayload` define.
     """
-    found: list[str] = []
-    for block in chunk.split(b"\n\n"):
-        if not block.strip() or block.lstrip().startswith(b":"):
-            continue
-        name = None
-        data: dict[str, Any] | None = None
-        for line in block.split(b"\n"):
-            if line.startswith(b"event: "):
-                name = line[len(b"event: ") :].decode()
-            elif line.startswith(b"data: "):
-                try:
-                    parsed = json.loads(line[len(b"data: ") :])
-                except ValueError:
-                    continue
-                if isinstance(parsed, dict):
-                    data = parsed
-        if name != "message" or data is None:
-            continue
-        room_id = data.get("room_id")
-        payload = data.get("payload")
-        message_id = payload.get("message_id") if isinstance(payload, dict) else None
-        if isinstance(room_id, str) and isinstance(message_id, str):
-            found.append(correlation_for(room_id, message_id))
-    return found
+    try:
+        frame = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(frame, dict) or frame.get("event") != "agent.event":
+        return None
+    data = frame.get("data")
+    event = data.get("event") if isinstance(data, dict) else None
+    if not isinstance(event, dict) or event.get("type") != "message":
+        return None
+    room_id = event.get("room_id")
+    payload = event.get("payload")
+    message_id = payload.get("message_id") if isinstance(payload, dict) else None
+    if isinstance(room_id, str) and isinstance(message_id, str):
+        return correlation_for(room_id, message_id)
+    return None
 
 
 class TracingMiddleware:
-    """Pure-ASGI wrapper recording the server-side HTTP points.
+    """Pure-ASGI wrapper recording the server-side points: the HTTP ones,
+    and each room message pushed on a controller's socket.
 
     Deliberately ASGI rather than a Starlette `BaseHTTPMiddleware`: the latter
-    buffers a streaming response through a queue, which would both change the
-    timing being measured and defeat the point of an SSE stream.
+    buffers a streaming response through a queue, which would change the
+    timing being measured, and does not see a WebSocket at all.
     """
 
     def __init__(self, app: Any, collector: TraceCollector) -> None:
@@ -116,14 +112,15 @@ class TracingMiddleware:
         self._collector = collector
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
+        if scope.get("type") == "websocket" and _CONTROLLER_SOCKET.match(path):
+            await self._socket(scope, receive, send)
+            return
         if scope.get("type") != "http":
             await self._app(scope, receive, send)
             return
-        path = scope.get("path", "")
         method = scope.get("method")
-        if method == "GET" and _EVENT_STREAM.match(path):
-            await self._stream(scope, receive, send)
-        elif method == "POST" and _POST_MESSAGE.match(path):
+        if method == "POST" and _POST_MESSAGE.match(path):
             await self._reply(scope, receive, send)
         elif method == "POST" and _ACTIVITY.match(path):
             await self._activity(scope, receive, send)
@@ -198,13 +195,13 @@ class TracingMiddleware:
                 detail={"request_id": request.get("request_id")},
             )
 
-    async def _stream(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _socket(self, scope: Scope, receive: Receive, send: Send) -> None:
         async def tracing_send(message: dict[str, Any]) -> None:
-            if message.get("type") == "http.response.body":
-                chunk = message.get("body", b"")
-                if chunk:
-                    for correlation in _sse_correlations(chunk):
-                        self._collector.record(SSE_PUSH, correlation)
+            text = message.get("text")
+            if message.get("type") == "websocket.send" and isinstance(text, str):
+                correlation = _pushed_correlation(text)
+                if correlation is not None:
+                    self._collector.record(SSE_PUSH, correlation)
             await send(message)
 
         await self._app(scope, receive, tracing_send)

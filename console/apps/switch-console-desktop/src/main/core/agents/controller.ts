@@ -4,7 +4,6 @@ import type { OnboardAgentParams } from '@shared/core/agents/onboarding';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import type { AgentVerifyResult } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
-import { addAgent, type AddAgentParams } from './add-agent';
 import {
   getAgentAdvancedSettings,
   readAgentAdvancedConfig,
@@ -37,7 +36,6 @@ import { resetRemoteAgent } from './reset-remote-agent';
 import { setAgentPermission, type AgentPermissionParams } from './setAgentPermission';
 
 export const agentsController = createRPCController({
-  addAgent: (params: AddAgentParams) => addAgent(params),
   /**
    * Where the provider keeps the per-agent advanced configuration — a
    * repo-agent definition (Claude) or a launch profile (Codex) — and which of

@@ -31,15 +31,18 @@ It exits non-zero if any journey fails. Output goes to
    `switch-e2e`, removed afterwards), applies migrations, and starts
    switch-core with the `follow_the_conversation` flag on. The follow-up window
    is set to 20 seconds so the "too late" journey doesn't take 5 minutes.
-2. `harness.py setup` registers three test agents:
+2. `harness.py setup` signs in to the gateway as its admin, enrolls an agent
+   controller, and places three test agents on it:
    - `helper` and `reviewer`, which anyone may instruct
-   - `private-bot`, which only its owner may instruct
+   - `private-bot`, which no person may instruct (only the `helper` agent).
+     Its owner, the admin, is the Mattermost `user`, so owner-only would not
+     keep `user` out.
 
    It also adds a second Mattermost person, `bob`, and creates the rooms.
-3. `harness.py agents` runs the agents. Each opens its event stream and
-   receives every message with Switch's own answer to "is this for you?".
-   When the answer is yes, the agent replies, and the reply says which rule
-   delivered the message.
+3. `harness.py agents` runs the controller. Its one connection carries every
+   message for each of its agents with Switch's own answer to "is this for
+   you?". When the answer is yes, that agent replies through the controller,
+   and the reply says which rule delivered the message.
 4. `harness.py run` plays each journey as `user` and `bob`, then checks
    Switch's answer for every agent against the expected one. It collects the
    server's `Follow the conversation:` log line for each message, and writes

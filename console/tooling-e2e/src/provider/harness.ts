@@ -9,20 +9,21 @@ import {
   sleep,
   type AgentRef,
   type ManagedAgentDefinition,
-  type RegisteredAgent,
+  type HarnessAgent,
   type RoomDetail,
   type SwitchClient,
 } from '../clients/switch-client.ts';
+import {
+  NOT_READY_CODES,
+  placeAgent,
+  startTestController,
+  TestController,
+  type SavedController,
+} from '../clients/test-controller.ts';
 import type { HarnessAgentType, HarnessEnv } from '../core/env.ts';
 import { RunContext } from '../core/run.ts';
 import { message, type LaneTarget } from '../core/suite.ts';
 import { waitForBridgeReady } from '../fixtures/fixtures.ts';
-import {
-  removeAgentCredentials,
-  removeClaudeAgentDefinition,
-  writeAgentCredentials,
-  writeClaudeAgentDefinition,
-} from './console-credentials.ts';
 
 /**
  * Everything a scenario needs: the two clients, the throwaway agent, the
@@ -33,19 +34,15 @@ export interface Harness {
   env: HarnessEnv;
   switch: SwitchClient;
   mattermost: MattermostClient;
+  /** The agent under test, run by the agent controller `SWITCH_E2E_CONTROLLER_ID` names. */
   agent: AgentRef;
   /**
-   * The agent's own API key, for a Console session to run as. Null for an agent
-   * created on a controller: the controller acts for it, and no key is issued.
+   * A silent second agent in the room, placed on a test controller of the
+   * harness's own that runs nothing. The bridge-readiness probe reads the room
+   * through it: the harness cannot act as the agent under test, whose
+   * controller is not its own.
    */
-  agentApiKey: string | null;
-  /**
-   * A silent second agent in the room, registered with the deployment key and
-   * run by nobody. The bridge-readiness probe reads the room through it,
-   * because an agent run by a controller cannot use its own key: the server
-   * refuses it while the controller acts for the agent.
-   */
-  witness: RegisteredAgent;
+  witness: HarnessAgent;
   /** The agent's Mattermost bot account — `username === agent.name`. */
   bot: MattermostUser;
   channel: MattermostChannel;
@@ -53,8 +50,6 @@ export interface Harness {
   /** The human user the harness posts as. */
   human: MattermostUser;
   runId: string;
-  /** Where the agent's credentials were written, when `SWITCH_E2E_AGENT_DIR` is set. */
-  credentialsPath?: string;
 }
 
 /**
@@ -96,13 +91,6 @@ export const PROVIDER_BY_AGENT_TYPE: Record<HarnessAgentType, string> = {
 
 /** How long to keep asking a controller to take the agent while it comes up. */
 export const PLACEMENT_DEADLINE_MS = 120_000;
-
-/** The placement refusals that clear once the controller is up and signed in. */
-export const NOT_READY_CODES = new Set([
-  'controller_offline',
-  'provider_not_installed',
-  'provider_login_missing',
-]);
 
 /**
  * Create the agent on the controller, owned by the admin, retrying while the
@@ -146,26 +134,6 @@ async function createOnController(
   }
 }
 
-/** Register the agent with the deployment key, for a Switch Console session to run as. */
-async function registerForConsole(
-  switchClient: SwitchClient,
-  env: HarnessEnv,
-  name: string,
-  runId: string
-): Promise<RegisteredAgent> {
-  // `ClaudeCodeOptions` and `OpencodeOptions` agree on the two keys used here
-  // (`auto_session`, `repo_dir`), so the payload is the same for both types.
-  return switchClient.registerKnownAgent({
-    agentType: env.provider.agentType,
-    name,
-    description: `Switch end-to-end harness agent (run ${runId}). Safe to delete.`,
-    options: {
-      auto_session: true,
-      ...(env.provider.agentRepoDir ? { repo_dir: env.provider.agentRepoDir } : {}),
-    },
-  });
-}
-
 /**
  * What a setup has made so far, undone newest first if a later step fails, so a
  * failed setup does not leave its agents and room behind.
@@ -189,16 +157,16 @@ class SetupUndo {
 }
 
 /**
- * Register a throwaway agent, create a room on the Mattermost bridge for it,
- * and wait for the bridge to carry a message.
+ * Create a throwaway agent on the agent controller, create a room on the
+ * Mattermost bridge for it, and wait for the bridge to carry a message.
  *
  * Order matters and is not interchangeable: the bot account only exists once the
- * agent is registered (registration is what calls `create_agent_identity` on
- * every collaboration bridge), and the room is created with that bot in it.
+ * agent is created (creating it is what calls `create_agent_identity` on every
+ * collaboration bridge), and the room is created with that bot in it.
  *
  * Unlike the fast lane's fixtures this setup outlives a single test: the
  * provider scenarios share one agent and one channel, and the agent may have
- * been registered by an earlier process (see {@link HarnessManifest}).
+ * been created by an earlier process (see {@link HarnessManifest}).
  */
 export async function setupHarness(target: LaneTarget): Promise<Harness> {
   const { env } = target;
@@ -206,6 +174,12 @@ export async function setupHarness(target: LaneTarget): Promise<Harness> {
   if (!mattermost || !env.mattermost) {
     throw new Error(
       'The provider lane needs Mattermost (MATTERMOST_URL, MATTERMOST_TOKEN, MATTERMOST_TEAM).'
+    );
+  }
+  if (env.provider.controllerId === null) {
+    throw new Error(
+      'The provider lane runs its agent on an agent controller: set SWITCH_E2E_CONTROLLER_ID ' +
+        'to one enrolled in the admin account, with the provider installed and signed in.'
     );
   }
   const reused = await readManifest(env.provider.manifestPath);
@@ -239,40 +213,43 @@ async function buildHarness(
   const human = await mattermost.me();
   const bridgeId = await switchClient.defaultBridgeId('mattermost');
   const controllerId = env.provider.controllerId;
-  const deleteByName = (name: string) => () => switchClient.deleteAgentByName(name);
+  if (controllerId === null) throw new Error('SWITCH_E2E_CONTROLLER_ID is not set.');
 
-  let agent: AgentRef;
-  let agentApiKey: string | null;
-  if (controllerId !== null) {
-    agent = await createOnController(switchClient, env, agentName, runId, controllerId);
-    agentApiKey = null;
-  } else {
-    const registered = await registerForConsole(switchClient, env, agentName, runId);
-    agent = { id: registered.id, name: registered.name };
-    agentApiKey = registered.apiKey;
-  }
-  // By name, as the admin: an agent run by a controller cannot delete itself
-  // with its own key, which the server refuses while the controller acts for it.
-  undo.add(`agent ${agent.name} (${agent.id})`, deleteByName(agent.name));
+  const agent = await createOnController(switchClient, env, agentName, runId, controllerId);
+  // By name, as the admin, who owns it.
+  undo.add(`agent ${agent.name} (${agent.id})`, () => switchClient.deleteAgentByName(agent.name));
 
   // Owner-only by default, and the human the harness posts as is an unclaimed
   // Mattermost identity, so its messages would be refused rather than delivered.
   await switchClient.openAddressing(agent.id);
 
-  const witness = await switchClient.registerKnownAgent({
-    agentType: 'opencode',
-    name: names.name('witness'),
-    description: `Switch end-to-end harness bridge witness (run ${runId}). Safe to delete.`,
-    options: { auto_session: false },
-  });
-  undo.add(`agent ${witness.name} (${witness.id})`, deleteByName(witness.name));
+  const witnessController = await startTestController(
+    switchClient,
+    {
+      name: names.name('wctl'),
+      description: `Switch end-to-end harness bridge witness's controller (run ${runId}). Safe to delete.`,
+    },
+    (label, step) => undo.add(label, step)
+  );
+  const witness = await placeAgent(
+    witnessController,
+    {
+      name: names.name('witness'),
+      description: `Switch end-to-end harness bridge witness (run ${runId}). Safe to delete.`,
+    },
+    (label, step) => undo.add(label, step)
+  );
+  // The witness only reads the room, over HTTP, which its placement allows
+  // whether or not the controller is connected; and the provider lane may
+  // outlast the access token the socket was opened with.
+  await witnessController.close();
 
   // Creating the room invites the witness, which the server refuses for an
   // agent the inviter may not address.
   await switchClient.openAddressing(witness.id);
 
-  // Registration is what mints the bots; wait for them so the room has them
-  // as members and a later `@name` mention has something to resolve to.
+  // Creating an agent is what mints its bot; wait for them so the room has
+  // them as members and a later `@name` mention has something to resolve to.
   const bot = await mattermost.waitForBotUser(agent.name, 60_000);
   await mattermost.waitForBotUser(witness.name, 60_000);
 
@@ -304,7 +281,6 @@ async function buildHarness(
     switch: switchClient,
     mattermost,
     agent,
-    agentApiKey,
     witness,
     bot,
     channel,
@@ -313,55 +289,21 @@ async function buildHarness(
     runId,
   };
 
-  if (agentApiKey !== null && env.provider.agentRepoDir) {
-    const workingDir = env.provider.agentRepoDir;
-    // Provision the agent's identity into that working directory so a Console
-    // session started there IS this agent. Without it the operator has to add
-    // the agent in Switch Console by hand before the run.
-    harness.credentialsPath = await writeAgentCredentials({
-      workingDir,
-      agent: { ...agent, apiKey: agentApiKey },
-      apiEndpoint: env.switch.apiUrl,
-    });
-    undo.add(`credentials for ${agent.name}`, () =>
-      removeAgentCredentials({ workingDir, agentName: agent.name })
-    );
-    // A Claude Code session runs *as* a named definition, so the definition has
-    // to be on disk before the console starts one — see the writer's docblock.
-    if (env.provider.agentType === 'claude-code') {
-      await writeClaudeAgentDefinition({
-        workingDir,
-        agentName: agent.name,
-        description: `Switch Console end-to-end harness agent (run ${runId}).`,
-        instructions: AGENT_INSTRUCTIONS,
-        model: CLAUDE_MODEL,
-        effort: 'low',
-      });
-      undo.add(`Claude definition for ${agent.name}`, () =>
-        removeClaudeAgentDefinition({ workingDir, agentName: agent.name })
-      );
-    }
-  }
-
   await waitForBridgeReady({ switchClient, mattermost, agent: witness, room, channel, runId });
   return harness;
 }
 
 /**
- * What a setup made, written down so another process can act on it.
- *
- * A Switch Console session can only be started for an agent that already exists
- * in the console's database, and the console reads that database at launch. So
- * a run that needs a live provider session is necessarily two processes: one
- * that registers the agent and creates the room, then the console, then the
- * scenarios. Everything here is what the second process cannot re-derive —
- * above all the agent's API key, which registration returns exactly once.
+ * What a setup made, written down so another process can act on it: a run
+ * that seeds first (`seed.ts`) and runs the scenarios later, in another
+ * process. Everything here is what that process cannot re-derive, above all
+ * the witness's controller credential, which enrolling returns exactly once.
  */
 export interface HarnessManifest {
   runId: string;
   agent: AgentRef;
-  agentApiKey: string | null;
-  witness: RegisteredAgent;
+  witness: AgentRef;
+  witnessController: SavedController;
   roomId: string;
   channelId: string;
 }
@@ -371,12 +313,16 @@ async function writeManifest(path: string | null, harness: Harness): Promise<voi
   const manifest: HarnessManifest = {
     runId: harness.runId,
     agent: harness.agent,
-    agentApiKey: harness.agentApiKey,
-    witness: harness.witness,
+    witness: { id: harness.witness.id, name: harness.witness.name },
+    witnessController: harness.witness.controller.saved(),
     roomId: harness.room.id,
     channelId: harness.channel.id,
   };
-  await fs.writeFile(path, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  // It holds the witness's controller credential: readable by its owner alone.
+  await fs.writeFile(path, `${JSON.stringify(manifest, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
 }
 
 async function readManifest(path: string | null): Promise<HarnessManifest | null> {
@@ -402,21 +348,19 @@ async function readManifest(path: string | null): Promise<HarnessManifest | null
 
 function manifestProblems(manifest: Partial<HarnessManifest>): string[] {
   const problems: string[] = [];
-  const isAgent = (value: unknown, withKey: boolean): boolean => {
+  const named = (value: unknown, secret: boolean): boolean => {
     if (typeof value !== 'object' || value === null) return false;
-    const agent = value as Record<string, unknown>;
+    const entry = value as Record<string, unknown>;
     return (
-      typeof agent.id === 'string' &&
-      typeof agent.name === 'string' &&
-      (!withKey || typeof agent.apiKey === 'string')
+      typeof entry.id === 'string' &&
+      typeof entry.name === 'string' &&
+      (!secret || typeof entry.credential === 'string')
     );
   };
   if (typeof manifest.runId !== 'string') problems.push('no runId');
-  if (!isAgent(manifest.agent, false)) problems.push('no agent');
-  if (manifest.agentApiKey !== null && typeof manifest.agentApiKey !== 'string') {
-    problems.push('no agentApiKey');
-  }
-  if (!isAgent(manifest.witness, true)) problems.push('no witness');
+  if (!named(manifest.agent, false)) problems.push('no agent');
+  if (!named(manifest.witness, false)) problems.push('no witness');
+  if (!named(manifest.witnessController, true)) problems.push('no witnessController');
   if (typeof manifest.roomId !== 'string') problems.push('no roomId');
   if (typeof manifest.channelId !== 'string') problems.push('no channelId');
   return problems;
@@ -438,8 +382,10 @@ async function reuseHarness(
     switch: switchClient,
     mattermost,
     agent: manifest.agent,
-    agentApiKey: manifest.agentApiKey,
-    witness: manifest.witness,
+    witness: {
+      ...manifest.witness,
+      controller: TestController.resume(switchClient, manifest.witnessController),
+    },
     bot: await mattermost.waitForBotUser(manifest.agent.name, 30_000),
     channel: await mattermost.getChannel(manifest.channelId),
     room: await switchClient.getRoom(manifest.roomId),
@@ -463,7 +409,7 @@ const READY_STATUSES = new Set(['live', 'dormant']);
 
 /**
  * Wait until Switch reports the agent as `live` (a session is attending the
- * room) or `dormant` (an auto-session connector is watching and will spawn one
+ * room) or `dormant` (its controller is running it and will start a session
  * when the agent is addressed) before any scenario runs.
  *
  * Without this the suite spends four full reply deadlines discovering the same
@@ -479,12 +425,9 @@ export async function waitForSession(harness: Harness, deadlineMs = 120_000): Pr
     await sleep(5_000);
   }
   const remedy =
-    harness.env.provider.controllerId !== null
-      ? `The agent controller (${harness.env.provider.controllerId}) did not start a session ` +
-        `for it: check the controller's log, and that the provider CLI is installed and ` +
-        `signed in for the user running the controller.`
-      : `Start a Switch Console session for this agent (or start its auto-session watcher) ` +
-        `and re-run — see README.md.`;
+    `The agent controller (${harness.env.provider.controllerId}) did not start a session ` +
+    `for it: check the controller's log, and that the provider CLI is installed and ` +
+    `signed in for the user running the controller.`;
   throw new Error(
     `Switch reports agent '${harness.agent.name}' as '${last ?? 'unknown'}' in room ` +
       `${harness.room.name} after ${deadlineMs}ms, not live or dormant. ${remedy}`
@@ -492,9 +435,9 @@ export async function waitForSession(harness: Harness, deadlineMs = 120_000): Pr
 }
 
 /**
- * Delete the agent and archive the channel. Never throws: teardown failures are
- * reported (so a leak is visible and can be cleaned up by hand) but must not
- * mask the result of the run.
+ * Delete the agents, revoke the witness's controller and archive the channel.
+ * Never throws: teardown failures are reported (so a leak is visible and can be
+ * cleaned up by hand) but must not mask the result of the run.
  */
 export async function teardownHarness(
   harness: Harness | null,
@@ -525,16 +468,6 @@ export async function teardownHarness(
     await attempt(`manifest ${manifestPath}`, () => fs.rm(manifestPath, { force: true }));
   }
 
-  const workingDir = env.provider.agentRepoDir;
-  if (workingDir && harness.agentApiKey !== null) {
-    await attempt(`credentials for ${agent.name}`, () =>
-      removeAgentCredentials({ workingDir, agentName: agent.name })
-    );
-    await attempt(`Claude definition for ${agent.name}`, () =>
-      removeClaudeAgentDefinition({ workingDir, agentName: agent.name })
-    );
-  }
-
   // Deleting the room usually archives its channel; the archive is the safety
   // net when it does not.
   await attempt(`room ${room.name} (${room.id}) and channel ${channel.id}`, async () => {
@@ -543,11 +476,13 @@ export async function teardownHarness(
     if (!left.delete_at) await harness.mattermost.archiveChannel(channel.id);
   });
 
-  // By name, as the admin: an agent run by a controller cannot delete itself
-  // with its own key, which the server refuses while the controller acts for it.
+  // By name, as the admin, who owns both; then the witness's controller.
   for (const each of [agent, witness]) {
     await attempt(`agent ${each.name} (${each.id})`, () =>
       harness.switch.deleteAgentByName(each.name)
     );
   }
+  await attempt(`test controller ${witness.controller.name} (${witness.controller.id})`, () =>
+    witness.controller.revoke()
+  );
 }

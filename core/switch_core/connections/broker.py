@@ -41,7 +41,7 @@ from sqlalchemy import exists, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,

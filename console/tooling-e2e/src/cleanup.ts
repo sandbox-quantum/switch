@@ -1,8 +1,8 @@
 /**
  * Remove artefacts that interrupted runs left behind: Switch agents, Switch
- * rooms and Mattermost channels named the way the harness names things
- * (`e2e-<runId><scope>-<role>`, see `isHarnessArtifact`) and older than
- * `--older-than <minutes>`.
+ * rooms, the harness's test controllers (revoked) and Mattermost channels
+ * named the way the harness names things (`e2e-<runId><scope>-<role>`, see
+ * `isHarnessArtifact`) and older than `--older-than <minutes>`.
  *
  * Scoped strictly to that shape, not just the `e2e-` prefix: people name their
  * own test agents and rooms `e2e-…` too. The script prints everything it
@@ -48,6 +48,20 @@ export async function cleanup(
     } catch (error) {
       failures += 1;
       log(`could not delete agent ${agent.name}: ${message(error)}`);
+    }
+  }
+
+  // After the agents: a controller still running one is revoked all the same,
+  // but an agent left on a revoked controller stays until it is deleted.
+  for (const controller of await switchClient.listControllers()) {
+    if (controller.revokedAt !== null) continue;
+    if (!stale(controller.name, timestampMs(controller.createdAt))) continue;
+    try {
+      await switchClient.revokeController(controller.id);
+      log(`revoked test controller ${controller.name} (${controller.id})`);
+    } catch (error) {
+      failures += 1;
+      log(`could not revoke test controller ${controller.name}: ${message(error)}`);
     }
   }
 

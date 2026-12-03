@@ -312,7 +312,7 @@ async def test_an_agent_s_management_tools_are_refused_in_an_unlisted_workspace(
     workspace management isn't on for, with the same sentence, even for an agent its owner lets manage agents."""
     from switch_core.bridges.agent.operations import context as op_context
     from tests.switch_core.management.test_agent_operations import (
-        _agent_with_key,
+        _agent_with_credential,
         _call,
     )
 
@@ -320,7 +320,7 @@ async def test_an_agent_s_management_tools_are_refused_in_an_unlisted_workspace(
     op_context.init_operations_protocol(harness.protocol)
     try:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(
+        agent_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         async with harness.client() as client:

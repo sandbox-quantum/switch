@@ -13,7 +13,7 @@ from tests.switch_core.gateway.test_tenant_api_routes import (
     TENANT_A,
     _app,
     _client,
-    _make_agent_with_key,
+    _make_agent,
     _make_member,
     _make_tenant,
     _token,
@@ -43,7 +43,7 @@ async def test_awake_budgets_follow_the_flag(
     user_id = await _make_member(
         session_factory, name="awake-admin", tenant_id=TENANT_A, role="admin"
     )
-    agent_id, _, _ = await _make_agent_with_key(
+    agent_id, _ = await _make_agent(
         session_factory, tenant_id=TENANT_A, owner_id=user_id
     )
     token = _token(user_id, "awake-admin@example.invalid", TENANT_A)

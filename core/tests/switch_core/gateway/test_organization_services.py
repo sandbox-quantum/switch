@@ -53,8 +53,8 @@ from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
     STORE,
-    agent_with_key,
     build_service_harness,
+    service_agent,
 )
 from tests.switch_core.gateway.test_workspace_services import (
     _granted,
@@ -178,7 +178,7 @@ class TestLocked:
             session_factory, "workspace-admin", member_role="admin"
         )
         ada = await add_member(session_factory, "ada")
-        agent_id, _ = await agent_with_key(session_factory, ada, "builder")
+        agent_id, _ = await service_agent(session_factory, ada, "builder")
         github = await _granted(session_factory, ada, agent_id, "github")
         async with session_factory() as session:
             session.add(_issuance(github, ada.id, "github", "ghs_here"))
@@ -327,7 +327,7 @@ class TestUnlocked:
             {"enabled": True, "locked": True},
         )
         ada = await add_member(session_factory, "ada")
-        agent_id, _ = await agent_with_key(session_factory, ada, "builder")
+        agent_id, _ = await service_agent(session_factory, ada, "builder")
         github = await _granted(session_factory, ada, agent_id, "github")
         async with session_factory() as session:
             session.add(_issuance(github, ada.id, "github", "ghs_here"))
@@ -454,7 +454,7 @@ class TestWithdrawingSafely:
     ) -> None:
         admin = await _org_admin(session_factory)
         ada = await add_member(session_factory, "ada")
-        agent_id, _ = await agent_with_key(session_factory, ada, "builder")
+        agent_id, _ = await service_agent(session_factory, ada, "builder")
         github = await _granted(session_factory, ada, agent_id, "github")
         async with session_factory() as session:
             session.add(_issuance(github, ada.id, "github", "ghs_here"))

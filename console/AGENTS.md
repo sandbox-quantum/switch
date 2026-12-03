@@ -550,40 +550,34 @@ pnpm run lint
     to solve.
   - Anything contributed via `registerDiagnosticSection()` passes through the same
     export scrub. Never read the raw log file from outside `file-logger.ts`.
-- **An agent's Switch API token lives in exactly one file:**
-  `<working dir>/.switch/agents/<slug>.json`, beside a generated `.gitignore`
-  containing `*`. For the agents **Switch Console** manages it also writes
-  `.claude/settings.local.json` carrying the endpoint and agent id only — Claude
-  Code's own file, read by every session in the directory, which does not need
-  the credential. Do not add a token back to it: two copies is how one goes stale
-  and authenticates as the wrong agent.
+- **Console writes no new Switch credential into an agent's working directory.**
+  Every agent runs on an agent controller, and Switch accepts no per-agent API
+  keys: a controller's sessions reach Switch through its loopback relay with a
+  relay-only `swlr_…` token, kept in the controller's own data directory (see
+  `packages/agent-controller/README.md`). Do not add code that mints, reveals,
+  rotates or writes an agent key.
+  - A Console agent an older Console set up still has
+    `<working dir>/.switch/agents/<slug>.json`, beside a generated `.gitignore`
+    containing `*`, and `.claude/settings.local.json` carrying the endpoint and
+    agent id only. Console's own watcher for such an agent reads the file until
+    the agent moves onto a controller (`src/main/core/agent-migration/`), which
+    leaves the file as it is. Do not add a token back to
+    `.claude/settings.local.json`.
   - **It is readable by its owner alone:** `0600` in a `0700` `.switch/agents/`,
-    with owner-only ACLs on Windows. Every write of it is a secret write:
-    `PluginFs.write` with `{ secret: true }`, or what that calls —
-    `writeSecretFile` in `src/main/core/providers/plugin-fs.ts` locally,
-    `SshFileSystem.writeSecret` over SFTP. A plain write takes the umask,
-    typically leaving the token readable by every account on the machine. A
-    directory another account owns is left as it is, with a warning, rather
-    than failing the write; the file is private either way.
-  - To tighten a file already there, use `PluginFs.protectSecret`, which
-    changes permissions only; rewriting the content to the same end can undo a
-    concurrent write. `{ fileOnly: true }` leaves the directory alone, for a
-    legacy file in `.claude/` that still holds a token.
+    with owner-only ACLs on Windows. Every write of it (the storage migration,
+    a rename) is a secret write: `PluginFs.write` with `{ secret: true }`, or
+    what that calls — `writeSecretFile` in `src/main/core/providers/plugin-fs.ts`
+    locally, `SshFileSystem.writeSecret` over SFTP. A plain write takes the
+    umask. To tighten a file already there, use `PluginFs.protectSecret`, which
+    changes permissions only.
   - A secret write that is cut off leaves its temporary `<file>.<uuid>` copy
     behind, so `PluginFs.delete` removes those too: delete the file through it,
-    or through `deleteFiles` on a host, never with a bare `rm`.
-  - **Where Switch Console writes the settings file, Claude Code makes it live.**
-    Its `env` block becomes real process environment for everything a session
-    spawns, so keep the agent id in it in step with `.switch/agents/`; changing
-    one means changing the other.
-  - Two consumers read this layout: Switch Console and the sidecar. A session
-    host reads it through `readSharedCredentials` in
+    never with a bare `rm`.
+  - A session host reads a credentials file through `readSharedCredentials` in
     `packages/agent-providers/src/host/shared-config.ts` and refuses a file
-    naming a different agent. Changing the shape means changing both.
-  - The token being in a working tree at all is a known exposure — a
-    `.gitignore` stops `git add` and not an archive, a sync or `git add -f`.
-    Moving it out is tracked separately; it is deliberately not solved by
-    writing it to a second location as well.
+    naming a different agent: Console's watcher points it at the working-tree
+    file, a controller at the relay credentials it writes for the agent.
+    Changing the shape means changing both.
 - **The embedded agent controller's credential** (`embedded-controller/`) lives only in
   the encrypted app secrets store. It reaches the controller child on stdin
   (`--credential-stdin`), never on argv, in the environment or in a file, so the

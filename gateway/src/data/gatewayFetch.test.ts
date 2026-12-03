@@ -29,7 +29,7 @@ describe("the workspace a write names", () => {
   it("names the workspace the page shows on a write", async () => {
     setShownWorkspace("ws-default");
     const fetchMock = respond(200, {});
-    await gatewayFetch("/gateway/api-keys", { method: "POST" });
+    await gatewayFetch("/gateway/rooms", { method: "POST" });
     expect(sentHeaders(fetchMock).get(WORKSPACE_HEADER)).toBe("ws-default");
   });
 
@@ -101,7 +101,7 @@ describe("what the server's answers say about the session", () => {
         message: "This tab is showing another workspace. Reload to continue.",
       },
     });
-    const res = await gatewayFetch("/gateway/api-keys", { method: "POST" });
+    const res = await gatewayFetch("/gateway/rooms", { method: "POST" });
     expect(heard).toEqual([
       {
         kind: "workspace_mismatch",

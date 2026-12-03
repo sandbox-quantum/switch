@@ -2,98 +2,17 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from switch_core.bridges.agent.protocol.types import (
-    SUBAGENTS_MAX,
     AgentEvent,
     AgentStatus,
     IntegrationProfile,
     LlmCallReport,
-    ModelSpec,
     ToolCallReport,
-    ToolSpec,
 )
 
-# ── Registration ──────────────────────────────────────────────────────────────
-
-
-class RegisterAgentRequest(BaseModel):
-    name: str
-    description: str
-    icon_url: str | None = None
-    display_name: str | None = None
-    connector_type: str
-    integration_profile: IntegrationProfile
-    tools: list[ToolSpec] = []
-    models: list[ModelSpec] = []
-    metadata: dict[str, Any] = {}
-    overwrite: bool = False
-    # The agent's own key, which overwriting one added with the shared
-    # registration token needs (`AgentCore.register_agent`).
-    current_api_key: str | None = None
-
-
-class RegisterAgentResponse(BaseModel):
-    id: str
-    api_key: str
-
-
-class RegisterKnownAgentRequest(BaseModel):
-    agent_type: str
-    name: str
-    description: str
-    icon_url: str | None = None
-    display_name: str | None = None
-    options: dict[str, Any] = {}
-    # When set, register this agent as a child of `parent_agent_id` (e.g. a
-    # Claude Code subagent under the user's main agent). None = top-level.
-    parent_agent_id: str | None = None
-    overwrite: bool = False
-    current_api_key: str | None = None
-    # The parent's own key, which registering under a parent added with the
-    # shared registration token needs (`_require_own_parent`).
-    parent_api_key: str | None = None
-
-
-class BulkSubagentSpec(BaseModel):
-    """One Claude Code subagent to register under a parent agent.
-
-    `subagent_name` is the bare Claude Code subagent identifier (the `name`
-    frontmatter field, used for the `--agent <name>` launch flag); the Switch
-    agent name is derived server-side as `<parent-name>.<subagent_name>`.
-    """
-
-    subagent_name: str
-    description: str
-
-
-class RegisterKnownAgentBulkRequest(BaseModel):
-    """Register many subagents under one parent agent in a single call.
-
-    `options` is the shared base (e.g. `channels_enabled`, `repo_dir`) applied
-    to every subagent; the per-subagent `subagent_name`
-    is merged in on top. Brings a user's existing `.claude/agents/*.md`
-    subagents into Switch in one step.
-    """
-
-    agent_type: str
-    parent_agent_id: str
-    options: dict[str, Any] = {}
-    subagents: list[BulkSubagentSpec] = Field(max_length=SUBAGENTS_MAX)
-    overwrite: bool = False
-    parent_api_key: str | None = None
-
-
-class BulkRegisterResult(BaseModel):
-    subagent_name: str
-    name: str
-    id: str
-    api_key: str
-
-
-class RegisterKnownAgentBulkResponse(BaseModel):
-    results: list[BulkRegisterResult]
+# ── Agents ──────────────────────────────────────────────────────────────────
 
 
 class UpdateAgentRequest(BaseModel):

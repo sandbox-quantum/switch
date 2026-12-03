@@ -188,19 +188,20 @@ describe('explore lane', () => {
 });
 
 /**
- * Something on the pages: an agent, in two rooms (an internal room needs one).
- * The explorer may delete them before teardown does, so one already gone is
- * not a leftover.
+ * Something on the pages: an agent on a test controller, in two rooms (an
+ * internal room needs one). The explorer may delete them before teardown does,
+ * so one already gone is not a leftover.
  */
 async function seed(fixtures: Fixtures, client: SwitchClient, names: NameScope): Promise<void> {
   const agentName = names.name('agent');
-  await client.registerKnownAgent({
-    agentType: 'opencode',
+  const controller = await fixtures.controller();
+  await controller.createAgent({
     name: agentName,
     description: `Switch end-to-end harness agent (run ${names.runId}). Safe to delete.`,
-    options: { auto_session: false },
   });
   fixtures.defer(`agent ${agentName}`, () => unlessGone(client.deleteAgentByName(agentName)));
+  // The pages show the agent; nothing here acts as it.
+  await controller.close();
   for (const role of ['room', 'other-room']) {
     const name = names.name(role);
     const room = await client.createRoom({

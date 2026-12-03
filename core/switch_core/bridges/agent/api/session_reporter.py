@@ -51,8 +51,9 @@ _RECONNECT_GRACE_SECONDS = HEARTBEAT_TTL_SECONDS * 4
 def end_reason(closure: Closure | None) -> str:
     """Why an agent went offline, as `agent_disconnected` reports it.
 
-    `normal` for a close Switch made on purpose: the agent deleted, its key
-    re-issued, it moved onto an agent controller, its controller revoked.
+    `normal` for a close Switch made on purpose: the agent deleted, suspended
+    or its workspace archived, it moved onto an agent controller, its
+    controller revoked.
     `room_claimed` for a stream closed because a room it declared could not be
     served to it. `replaced` for another stream taking the connection over,
     `heartbeat_lapsed` for a client that stopped beating, and `error` for a

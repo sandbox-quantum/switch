@@ -115,7 +115,6 @@ const {
   gatewayFetch,
   ownsOwnerAddressedAgent,
   recordTemplateRun,
-  registerKnownAgent,
   updateAgentDisplayName,
   renameAgent,
   updateBridge,
@@ -977,74 +976,6 @@ describe('room creation', () => {
         access: null,
       })
     ).rejects.toMatchObject({ status: 502, detail: undefined });
-  });
-});
-
-describe('registerKnownAgent', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.stubGlobal('fetch', fetchMock);
-    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
-    fetchMock.mockImplementation(
-      async () =>
-        ({
-          status: 200,
-          ok: true,
-          json: async () => ({ id: 'sw-1', api_key: 'tok-123' }),
-          headers: { get: () => null, getSetCookie: () => [] },
-          text: async () => '',
-        }) as unknown as Response
-    );
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('sends the caller-supplied agent_type rather than a hardcoded default', async () => {
-    // The type governs the agent's provider label and the replies the gateway
-    // builds for it, so a default here would silently mislabel every
-    // non-Claude agent (CHOO-1436).
-    const registered = await registerKnownAgent(SERVER, {
-      name: 'codex-agent',
-      description: 'Codex running in repo',
-      agentType: 'codex',
-      options: { channels_enabled: true, repo_dir: '/repo' },
-      iconUrl: null,
-      displayName: null,
-    });
-
-    expect(registered).toEqual({ id: 'sw-1', apiKey: 'tok-123' });
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
-    expect(JSON.parse(init.body)).toEqual({
-      agent_type: 'codex',
-      name: 'codex-agent',
-      description: 'Codex running in repo',
-      options: { channels_enabled: true, repo_dir: '/repo' },
-      icon_url: null,
-      display_name: null,
-      overwrite: false,
-    });
-  });
-
-  it('sends the human display name alongside the identifier', async () => {
-    // The two are different strings on purpose: `name` routes, `display_name`
-    // is what a chat platform renders. Dropping the label here would leave the
-    // create form's field with nowhere to land.
-    await registerKnownAgent(SERVER, {
-      name: 'switch-dev',
-      description: 'Codex running in repo',
-      agentType: 'codex',
-      options: { channels_enabled: true, repo_dir: '/repo' },
-      iconUrl: null,
-      displayName: 'Switch Dev',
-    });
-
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
-    expect(JSON.parse(init.body)).toMatchObject({
-      name: 'switch-dev',
-      display_name: 'Switch Dev',
-    });
   });
 });
 

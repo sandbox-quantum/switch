@@ -34,7 +34,7 @@ from tests.switch_core.management.harness import (
     enroll_console,
 )
 from tests.switch_core.management.test_agent_operations import (
-    _agent_with_key,
+    _agent_with_credential,
     _assigned,
     _call,
     _created,
@@ -102,10 +102,10 @@ class TestTheToolRenames:
         """A rename changes what everyone types to reach the agent, so it takes
         the capability a model or machine change takes."""
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
 
@@ -125,10 +125,10 @@ class TestTheToolRenames:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=False
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
 
@@ -147,10 +147,10 @@ class TestTheToolRenames:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
         await _set_display_name(harness, target_id, "Notes Taker")
@@ -183,10 +183,10 @@ class TestTheToolRenames:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
         await _set_display_name(harness, target_id, "Scribe")
@@ -208,10 +208,10 @@ class TestTheToolRenames:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
 
@@ -238,7 +238,7 @@ class TestTheToolRenames:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -268,10 +268,10 @@ class TestTheToolRenames:
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
-        target_id, _ = await _agent_with_key(
+        target_id, _ = await _agent_with_credential(
             harness, owner, "notes-taker", can_manage_agents=False
         )
 
@@ -294,7 +294,7 @@ class TestTheToolRenames:
         laptop = await enroll_console(harness, client, owner, name="laptop")
         await enroll_console(harness, client, owner, name="desktop")
         await _online(client, laptop)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -319,7 +319,7 @@ class TestTheMachineHearsOfTheRename:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -351,7 +351,7 @@ class TestTheMachineHearsOfTheRename:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -374,7 +374,7 @@ class TestTheMachineHearsOfTheRename:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        helper_id, key = await _agent_with_key(
+        helper_id, key = await _agent_with_credential(
             harness, owner, "helper", can_manage_agents=True
         )
         new_id = await _created(client, helper_id, key, "laptop")
@@ -400,7 +400,7 @@ class TestTheMachineHearsOfTheRename:
 
     async def test_an_unmanaged_agent_is_left_alone(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await _agent_with_key(
+        agent_id, _ = await _agent_with_credential(
             harness, owner, "plain", can_manage_agents=False
         )
 

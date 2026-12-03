@@ -217,8 +217,8 @@ async def _fill(
             session,
             tenant_id=tenant_id,
             actor_user_id=owner_id,
-            action=AuditAction.API_KEY_CREATED,
-            target_type="api_key",
+            action=AuditAction.JOIN_DOMAIN_ADDED,
+            target_type="join_domain",
             target_id="k",
             details=None,
         )

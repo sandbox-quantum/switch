@@ -20,7 +20,6 @@ from starlette.websockets import WebSocketDisconnect
 
 from switch_core.bridges.agent.api import handlers
 from switch_core.bridges.agent.api.session_reporter import SessionReporter
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import BearerAuthMiddleware
 from switch_core.bridges.agent.dependencies import get_config, get_protocol
 from switch_core.bridges.agent.protocol.agent_connections import (
@@ -35,7 +34,6 @@ from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.observability.bootstrap import RuntimeProbes, _state_readings
 from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.transport.room_cache import RoomCacheStats
@@ -351,8 +349,6 @@ async def _unauthenticated_socket(path: str) -> None:
     middleware = BearerAuthMiddleware(
         app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         session_factory=None,  # type: ignore[arg-type]
     )
     inbox = [{"type": "websocket.connect"}]

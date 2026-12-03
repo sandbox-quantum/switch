@@ -17,7 +17,6 @@ const SOURCES = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,t
  * Discord's name for a guild. */
 const RETIRED: { word: RegExp; instead: string; alone: boolean }[] = [
   { word: /\bmachines?\b/i, instead: "device", alone: true },
-  { word: /\bregistration keys?\b/i, instead: "API key", alone: true },
   { word: /\bregister agents?\b/i, instead: "Add agent", alone: true },
   {
     word: /(?<!\b(?:Discord|Mattermost) )\bservers?\b/i,

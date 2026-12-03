@@ -205,6 +205,9 @@ def test_the_report_goes_to_the_switch_room_as_its_agent(monkeypatch, capsys):
         def raise_for_status(self) -> None:
             pass
 
+        def json(self) -> dict:
+            return {"access_token": "swct_t1", "expires_at": "2026-12-04T03:00:00Z"}
+
     def post(url, json, headers, timeout):
         posts.append((url, json, headers))
         return Response()
@@ -213,12 +216,15 @@ def test_the_report_goes_to_the_switch_room_as_its_agent(monkeypatch, capsys):
     nightly.post_switch(_cfg(), "report")
     assert posts == [] and "no Switch room set" in capsys.readouterr().out
 
-    with pytest.raises(ValueError, match="LOADTEST_SWITCH_TOKEN not set"):
+    with pytest.raises(
+        ValueError, match="LOADTEST_SWITCH_CONTROLLER_CREDENTIAL not set"
+    ):
         nightly.post_switch(
             _cfg(
                 SWITCH_URL="https://switch.example",
                 SWITCH_AGENT_ID="a1",
                 SWITCH_ROOM_ID="r1",
+                SWITCH_CONTROLLER_ID="c1",
             ),
             "report",
         )
@@ -227,17 +233,23 @@ def test_the_report_goes_to_the_switch_room_as_its_agent(monkeypatch, capsys):
         SWITCH_URL="https://switch.example/",
         SWITCH_AGENT_ID="a1",
         SWITCH_ROOM_ID="r1",
-        SWITCH_TOKEN="t1",
+        SWITCH_CONTROLLER_ID="c1",
+        SWITCH_CONTROLLER_CREDENTIAL="swcc_secret",
     )
     nightly.post_switch(cfg, "report")
     assert posts == [
         (
+            "https://switch.example/v1/management/controllers/c1/token",
+            {"credential": "swcc_secret"},
+            {"Switch-Controller-Protocol": "2"},
+        ),
+        (
             "https://switch.example/agents/a1/message",
             {"room_id": "r1", "content": "report"},
-            {"Authorization": "Bearer t1"},
-        )
+            {"Authorization": "Bearer swct_t1", "X-Switch-Agent-Id": "a1"},
+        ),
     ]
-    assert "t1" not in repr(cfg)
+    assert "swcc_secret" not in repr(cfg)
 
 
 def test_comparison_needs_three_nights_and_flags_a_drop():

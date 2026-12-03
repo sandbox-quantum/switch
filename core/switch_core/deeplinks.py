@@ -253,7 +253,6 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
             "decision-routing": "the workspace's decision routing",
             "guardrails": "the server's Switch Trust guardrails",
             "connector-apps": "the apps connectors sign in through",
-            "api-keys": "your API keys",
             "devices": "your devices",
             "remote-hosts": "the SSH hosts Switch Console reaches",
             "managed-agents": "Switch Console's managed agents settings",
@@ -263,6 +262,7 @@ CONSOLE_PAGES: Mapping[str, ConsolePage] = {
         former_tabs={
             "general": "preferences",
             "interface": "preferences",
+            "api-keys": "account",
         },
     ),
 }

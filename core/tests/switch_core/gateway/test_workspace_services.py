@@ -33,10 +33,10 @@ from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
     STORE,
-    agent_with_key,
     build_service_harness,
     connect,
     grant_directly,
+    service_agent,
     services_on_by_default,
 )
 from tests.switch_core.gateway.test_tenant_api_routes import TENANT_A, _make_tenant
@@ -335,7 +335,7 @@ class TestResults:
         bob = await add_member(harness.session_factory, "bob")
         await connect(harness.session_factory, ada.id, account_id="1001")
         await connect(harness.session_factory, bob.id, account_id="1002")
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "builder")
         await grant_directly(harness.session_factory, agent_id, ada.id)
 
         services = _by_slug(await _get(harness, admin))
@@ -354,7 +354,7 @@ class TestResults:
     ) -> None:
         ada = await add_member(harness.session_factory, "ada")
         await connect(harness.session_factory, ada.id, account_id="1001")
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "builder")
         await grant_directly(harness.session_factory, agent_id, ada.id)
 
         listed = await _get(harness, ada)
@@ -434,7 +434,7 @@ class TestSwitchingOff:
     ) -> None:
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         ada = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "builder")
         github = await _granted(harness.session_factory, ada, agent_id, "github")
         atlassian = await _granted(harness.session_factory, ada, agent_id, "atlassian")
         await _make_tenant(session_factory, TENANT_A)
@@ -473,7 +473,7 @@ class TestSwitchingOff:
     ) -> None:
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         ada = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "builder")
         github = await _granted(harness.session_factory, ada, agent_id, "github")
         async with harness.session_factory() as session:
             session.add(_issuance(github, ada.id, "github", "ghs_here"))
@@ -497,7 +497,7 @@ class TestSwitchingOff:
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         ada = await add_member(harness.session_factory, "ada")
         await connect(harness.session_factory, ada.id)
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "builder")
         grant = await grant_directly(harness.session_factory, agent_id, ada.id)
 
         await _put(harness, admin, "github", {"enabled": False})

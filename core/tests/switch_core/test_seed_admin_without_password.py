@@ -34,7 +34,6 @@ def _config(*, password: str | None, password_login: bool) -> SwitchConfig:
         db_password="unused",
         db_name="unused",
         id_server_name="test",
-        agent_registration_token="unused",
         secret_keys="test:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         gateway_admin_email=ADMIN_EMAIL,
         gateway_admin_password=password,

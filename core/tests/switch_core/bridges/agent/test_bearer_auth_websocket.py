@@ -11,10 +11,8 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import BearerAuthMiddleware, ControllerPrincipal
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 
 
 def _middleware() -> tuple[BearerAuthMiddleware, list[Any]]:
@@ -26,8 +24,6 @@ def _middleware() -> tuple[BearerAuthMiddleware, list[Any]]:
     mw = BearerAuthMiddleware(
         _app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         session_factory=None,  # type: ignore[arg-type]
     )
     return mw, reached
@@ -121,8 +117,6 @@ async def test_a_controller_refused_on_the_socket_is_told_why_in_a_close() -> No
     mw = BearerAuthMiddleware(
         _app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         session_factory=None,  # type: ignore[arg-type]
         controller_auth=_NotAssigned(),  # type: ignore[arg-type]
     )

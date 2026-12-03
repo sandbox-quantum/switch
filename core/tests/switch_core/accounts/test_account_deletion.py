@@ -83,10 +83,6 @@ class _Protocol:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
         self.deleted: list[str] = []
-        self.api_key_cache = self
-
-    def invalidate(self, _key_hash: str) -> None:
-        pass
 
     async def delete_agent(self, *, agent_id: str) -> None:
         tenant_id = current_tenant_id()
@@ -236,15 +232,7 @@ async def _agent(
         display_name=name,
         type="agent",
     )
-    key = ApiKey(
-        tenant_id=tenant_id,
-        user_id=owner.id,
-        key_hash=uuid.uuid4().hex,
-        encrypted_key="enc",
-        label=name,
-        type="agent",
-    )
-    session.add_all([client, key])
+    session.add(client)
     await session.flush()
     agent = Agent(
         tenant_id=tenant_id,
@@ -254,7 +242,6 @@ async def _agent(
         connector_type="claude_code",
         integration_profile={"connection_model": "always_on"},
         client_id=client.id,
-        api_key_id=key.id,
         owner_id=owner.id,
     )
     session.add(agent)
@@ -704,7 +691,7 @@ async def test_deleting_a_member_hands_over_and_clears_what_others_need(
                 key_hash=uuid.uuid4().hex,
                 encrypted_key="enc",
                 label="mine",
-                type="user",
+                type="controller",
             )
         )
         session.add(OidcIdentity(user_id=leaving.id, iss="https://idp", sub="s1"))

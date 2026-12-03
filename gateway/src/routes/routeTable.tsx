@@ -22,7 +22,6 @@ import {
 import type { SettingsArea } from "../data/settingsLanding";
 import AccountPage from "../pages/account/AccountPage";
 import AgentDetailPage from "../pages/agents/AgentDetailPage";
-import ApiKeysPage from "../pages/api-keys/ApiKeysPage";
 import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
@@ -240,7 +239,6 @@ export const ROUTES: readonly AppRoute[] = [
   // Where the pages were before the settings areas.
   redirect("/machines", "/settings/devices"),
   redirect("/collaborations", "/settings/messaging-apps"),
-  redirect("/registration-keys", "/settings/api-keys"),
   redirect("/workspace", "/settings/users"),
   redirect("/workspace/private-channel-rooms", "/settings/general/private-channel-rooms"),
   redirect("/organization", "/settings/org"),
@@ -280,7 +278,6 @@ export const ROUTES: readonly AppRoute[] = [
     serviceConnections,
     <WorkspaceConnectorsPage />,
   ),
-  settingsPage("/settings/api-keys", "workspace", "API keys", everyone, <ApiKeysPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", messageRoutingManagers, <MessageRoutingPage />),
   // Usage & budget (pages/usage) is off until it is offered.

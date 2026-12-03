@@ -517,7 +517,7 @@ class AgentConnectionStore:
     ) -> None:
         """Delete every connection row of an agent that stays, with their
         claims and placements, so every process ends the connections when it
-        reads them (`AgentConnectionRegistry.agent_key_reissued`). Under the
+        reads them (`AgentConnectionRegistry.agent_workspace_archived`). Under the
         agent's slot lock, so no move lands between."""
         await self.lock_agent(session, agent_id)
         await session.execute(

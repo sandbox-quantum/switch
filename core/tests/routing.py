@@ -35,7 +35,6 @@ from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
     AgentEventRow,
-    ApiKey,
     Client,
     ClientRoom,
     Message,
@@ -439,25 +438,18 @@ async def make_agent(
     addressing_policy: dict[str, Any] | None = None,
     tenant_id: str = TENANT_ZERO_ID,
 ) -> tuple[Agent, Client]:
-    """An agent, its client, and the owner and key it needs."""
+    """An agent, and the client and owner it needs."""
     async with tenant_session(session_factory, tenant_id) as session:
         suffix = uuid.uuid4().hex[:8]
         user = User(name=f"owner-{suffix}", email=f"{suffix}@test.local", role="user")
         session.add(user)
         await session.flush()
-        key = ApiKey(
-            user_id=user.id,
-            key_hash=f"hash-{suffix}",
-            encrypted_key="enc",
-            label=name,
-            type="agent",
-        )
         client = Client(
             transport_user_id=f"@{name}-{suffix}:test",
             display_name=name,
             type="agent",
         )
-        session.add_all([key, client])
+        session.add(client)
         await session.flush()
         agent = Agent(
             name=name,
@@ -466,7 +458,6 @@ async def make_agent(
             connector_type="claude_code",
             integration_profile={"connection_model": connection_model},
             client_id=client.id,
-            api_key_id=key.id,
             owner_id=user.id,
             addressing_policy=addressing_policy,
         )

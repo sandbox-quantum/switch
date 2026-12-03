@@ -30,7 +30,6 @@ import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { type ListScope, agentsInScope, listScopeOf } from "../../data/listScope";
 import { useLoad } from "../workspace/useLoad";
 import { NewAgentDialog } from "./NewAgentDialog";
-import RegisterAgentDialog from "./RegisterAgentDialog";
 import RenameAgentDialog from "./RenameAgentDialog";
 
 /** Filter values for an agent with no parent, owner or device. None can be
@@ -169,11 +168,6 @@ function AgentList({
   const { data, error, loading, refetch } = useLoad(loadAgents);
   const avatars = useLoad(fetchAvatarSettings);
   const [newOpen, setNewOpen] = useState(false);
-  const [registerOpen, setRegisterOpen] = useState(false);
-  // Switch runs a new agent on one of the person's devices where it manages
-  // agents; elsewhere the only way to add one is to connect an agent that runs
-  // on its own, which an admin can also do from the New agent dialog.
-  const managed = capabilities.features[AGENT_MANAGEMENT];
   const [renaming, setRenaming] = useState<AgentListEntry | null>(null);
   const [transferring, setTransferring] = useState<AgentListEntry | null>(null);
   // What the delete dialog shows, taken when it opens and kept after it
@@ -384,7 +378,7 @@ function AgentList({
           </p>
         )}
         <AgentCardGrid>
-          <AddAgentTile onClick={() => (managed ? setNewOpen(true) : setRegisterOpen(true))} />
+          <AddAgentTile onClick={() => setNewOpen(true)} />
           {shown.map(card)}
         </AgentCardGrid>
       </>
@@ -428,7 +422,6 @@ function AgentList({
       {body}
 
       <NewAgentDialog open={newOpen} onClose={() => setNewOpen(false)} />
-      <RegisterAgentDialog open={registerOpen} onClose={() => setRegisterOpen(false)} onRegistered={refetch} />
 
       {renaming && (
         <RenameAgentDialog

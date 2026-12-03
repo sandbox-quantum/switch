@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import (
     Agent,
     AgentConnectionRecord,
-    ApiKey,
     Client,
     CollaborationBridge,
     Room,
@@ -52,14 +51,6 @@ class _Connections:
         self.ended.append((agent_id, current_tenant_id()))
 
 
-class _ApiKeyCache:
-    def __init__(self) -> None:
-        self.invalidated: list[str] = []
-
-    def invalidate_agent(self, agent_id: str) -> None:
-        self.invalidated.append(agent_id)
-
-
 class _Bridges:
     def __init__(self) -> None:
         self.reconciled: list[str] = []
@@ -82,21 +73,13 @@ async def _agent(session: AsyncSession, tenant_id: str, suffix: str) -> str:
     owner = User(name=suffix, email=f"{suffix}@example.test", role="user")
     session.add(owner)
     await session.flush()
-    api_key = ApiKey(
-        tenant_id=tenant_id,
-        user_id=owner.id,
-        key_hash=f"hash-{suffix}",
-        encrypted_key="enc",
-        label=suffix,
-        type="agent",
-    )
     client = Client(
         tenant_id=tenant_id,
         transport_user_id=f"@{suffix}:test",
         display_name=suffix,
         type="agent",
     )
-    session.add_all([api_key, client])
+    session.add(client)
     await session.flush()
     agent = Agent(
         tenant_id=tenant_id,
@@ -106,7 +89,6 @@ async def _agent(session: AsyncSession, tenant_id: str, suffix: str) -> str:
         connector_type="claude_code",
         integration_profile={"connection_model": "always_on"},
         client_id=client.id,
-        api_key_id=api_key.id,
         owner_id=owner.id,
     )
     session.add(agent)
@@ -205,7 +187,6 @@ async def _next_run(harness: RLSHarness, workspace: _Workspace) -> RoomSchedule:
 @dataclass
 class _Parts:
     connections: _Connections = field(default_factory=_Connections)
-    cache: _ApiKeyCache = field(default_factory=_ApiKeyCache)
     bridges: _Bridges = field(default_factory=_Bridges)
     management: _Management = field(default_factory=_Management)
 
@@ -214,7 +195,6 @@ def _archive(harness: RLSHarness, parts: _Parts, *, managed: bool) -> WorkspaceA
     return WorkspaceArchive(
         session_factory=harness.restricted,
         connections=parts.connections,  # type: ignore[arg-type]
-        api_key_cache=parts.cache,  # type: ignore[arg-type]
         bridges=parts.bridges,  # type: ignore[arg-type]
         management=parts.management if managed else None,
     )
@@ -231,7 +211,6 @@ async def test_closing_cuts_off_its_agents_and_stops_its_bridges_and_devices(
     await _archive(rls_harness, parts, managed=True).closed(archived.tenant_id)
 
     assert await _connection_agents(rls_harness) == set(other.agent_ids)
-    assert sorted(parts.cache.invalidated) == sorted(archived.agent_ids)
     assert sorted(parts.connections.ended) == sorted(
         (agent_id, archived.tenant_id) for agent_id in archived.agent_ids
     )
@@ -257,7 +236,6 @@ async def test_reopening_starts_its_bridges_and_devices(
     assert (await _next_run(rls_harness, restored)).next_run_at == missed
     assert parts.bridges.reconciled == restored.bridge_ids
     assert parts.management.changed == [(restored.tenant_id, restored.tenant_id)]
-    assert parts.cache.invalidated == []
     assert parts.connections.ended == []
     assert await _connection_agents(rls_harness) == set(
         restored.agent_ids + other.agent_ids
@@ -275,5 +253,7 @@ async def test_without_agent_management_the_rest_still_happens(
     await archive.reopened(archived.tenant_id)
 
     assert parts.bridges.reconciled == archived.bridge_ids * 2
-    assert sorted(parts.cache.invalidated) == sorted(archived.agent_ids)
+    assert sorted(parts.connections.ended) == sorted(
+        (agent_id, archived.tenant_id) for agent_id in archived.agent_ids
+    )
     assert parts.management.changed == []

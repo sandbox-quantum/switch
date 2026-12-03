@@ -105,7 +105,7 @@ def test_an_admin_bulk_window_passes_when_every_click_changed_its_rooms():
 
 def test_an_admin_bulk_window_fails_on_a_failed_click_or_errors_beside_it():
     stats = Stats(phase="admin-bulk@200")
-    stats.event("drop", "a1", why="1011")
+    stats.event("controller_drop", "load-r1-c000", why="1011")
     s = _bulk_window(
         [{"rooms": 200, "status": 500, "ms": 30000.0, "error": "timeout"}], stats
     )

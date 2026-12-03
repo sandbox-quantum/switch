@@ -25,10 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import messaging_platforms
 from switch_core.addressing import policy_kind
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     Agent,

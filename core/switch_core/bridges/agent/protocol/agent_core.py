@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import logging
 import re
-import secrets
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
@@ -18,7 +16,6 @@ from sqlalchemy import ColumnElement, select
 
 from switch_core import room_admins, room_policy
 from switch_core.addressing import (
-    AddressingPolicy,
     can_address,
     default_agent_policy,
     parse_policy,
@@ -44,7 +41,7 @@ from switch_core.authz import (
     require_manage,
 )
 from switch_core.bridges.agent.api.session_reporter import SessionReporter
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
     ClientDeclaration,
@@ -68,7 +65,6 @@ from switch_core.bridges.agent.protocol.types import (
     LlmCallReport,
     ModelSpec,
     ParticipantDescriptor,
-    RegistrationResult,
     ReportRefused,
     RoomDescriptor,
     RoomDetailDescriptor,
@@ -79,7 +75,6 @@ from switch_core.bridges.agent.protocol.types import (
     ToolSpec,
     TrustFeedback,
 )
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
@@ -104,7 +99,6 @@ from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
     Agent,
     AgentRuntimeState,
-    ApiKey,
     Client,
     CollaborationBridge,
     Message,
@@ -221,7 +215,6 @@ if TYPE_CHECKING:
     from switch_core.connections.broker import ServiceBroker
     from switch_core.db.stores.agent_session_store import AgentSessionStore
     from switch_core.db.stores.agent_store import AgentStore
-    from switch_core.db.stores.api_key_store import ApiKeyStore
     from switch_core.db.stores.collaboration_bridge_store import (
         CollaborationBridgeStore,
     )
@@ -511,8 +504,6 @@ class AgentCore:
         event_buffer: EventBuffer,
         connections: AgentConnectionRegistry,
         resource_service: ResourceService,
-        api_key_store: ApiKeyStore,
-        api_key_cache: ApiKeyCache,
         external_user_store: ExternalUserStore,
         bridge_store: CollaborationBridgeStore,
         session_factory: async_sessionmaker[AsyncSession],
@@ -550,11 +541,6 @@ class AgentCore:
         # connection set in two.
         self.connections = connections
         self.resource_service = resource_service
-        self.api_key_store = api_key_store
-        # Shared with the bearer-auth middleware for the same reason as
-        # `connections`: a key this service rotates must stop authenticating
-        # requests on every door at once.
-        self.api_key_cache = api_key_cache
         self.external_user_store = external_user_store
         self.bridge_store = bridge_store
         self.session_factory = session_factory
@@ -568,74 +554,45 @@ class AgentCore:
         *,
         name: str,
         description: str,
-        icon_url: str | None = None,
-        display_name: str | None = None,
+        icon_url: str | None,
+        display_name: str | None,
         connector_type: str,
         integration_profile: IntegrationProfile,
-        tools: list[ToolSpec] | None = None,
-        models: list[ModelSpec] | None = None,
-        metadata: dict[str, Any] | None = None,
+        tools: list[ToolSpec],
+        models: list[ModelSpec],
+        metadata: dict[str, Any],
         owner_id: str,
-        parent_agent_id: str | None = None,
-        oauth_client_id: str | None = None,
-        overwrite: bool = False,
-        current_api_key: str | None = None,
-        addressing_policy: AddressingPolicy | None = default_agent_policy(),
-        registration_path: str = "other",
-        placement: str = "none",
-        from_template: bool = False,
-    ) -> RegistrationResult:
-        """Register or re-register an agent.
+        registration_path: str,
+        placement: str,
+        from_template: bool,
+    ) -> str:
+        """Register a new agent and return its id.
 
-        The caller resolves ``owner_id``: the gateway from the signed-in
-        person, the HTTP registration endpoint from the registration token.
+        The caller resolves ``owner_id`` from the signed-in person. Who may
+        address the new agent starts as `default_agent_policy`: the owner and
+        the owner's own agents, from any room.
 
-        ``parent_agent_id`` links this agent as a child of another (a Claude
-        Code subagent registered under the user's main agent); None for an
-        ordinary top-level agent.
-
-        ``addressing_policy`` is who may address a new agent. It defaults to
-        `default_agent_policy`: the owner and the owner's own agents, from any
-        room. Pass another policy to choose differently, or None for an agent
-        anyone may address. Re-registration leaves an existing agent's policy
-        alone either way.
-
-        If an agent with this name already exists, the call fails with
-        ``AgentExistsError`` unless ``overwrite=True`` is passed. Re-registering
-        rotates the API key and replaces the integration profile, so callers
-        must explicitly opt in. Re-registering an agent added with the shared
-        registration token also needs ``current_api_key``: the agent's own key,
-        or, for a subagent, its parent's. That token is shared by people with
-        nothing in common, so holding it does not show the agent is yours.
+        The agent has no credential of its own: it runs on an agent
+        controller, which acts for it (`bridges/agent/auth.py`).
 
         ``icon_url`` is the agent's icon as an absolute https URL, or None for
-        no icon. On re-registration None leaves any existing icon alone rather
-        than clearing it, so re-registering an agent does not silently discard
-        a picture the owner chose. With third-party avatars off, an icon on
-        one of those services counts as None (`drop_third_party_avatar`).
-
-        ``display_name`` is the human-readable label shown beside the machine
-        identifier ``name``, or None for none. It behaves like ``icon_url`` on
-        re-registration: None keeps whatever the agent already has.
+        no icon. With third-party avatars off, an icon on one of those services
+        counts as None (`drop_third_party_avatar`). ``display_name`` is the
+        human-readable label shown beside the machine identifier ``name``, or
+        None for none.
 
         Raises:
             ValueError: name is invalid (lowercase alphanumeric, dots, hyphens,
-                or underscores — no spaces), or is a room-wide mention word
-                and no agent already has it.
+                or underscores — no spaces), or is a room-wide mention word.
             RuntimeError: no tenant is bound. Checked before anything is
                 written, because the agent's row and its bridge identities
                 both belong to a tenant and neither can be placed without one.
             InvalidIconUrl: ``icon_url`` is malformed or points somewhere unsafe.
             InvalidDisplayName: ``display_name`` is over-long or unsafe to render.
-            QuotaExceeded: a new agent past its owner's or the workspace's
-                quota (`quotas.py`). A ValueError, so every caller refuses it
-                as it does a bad name, with the reason.
-            AgentExistsError: agent with this name exists and ``overwrite`` is
-                False, or the existing agent is owned by another user
-                (``agents.name`` is unique per tenant, but re-registration
-                stays within the owner's tenant), or it was added with the
-                shared registration token and ``current_api_key`` is neither
-                its key nor its parent's.
+            QuotaExceeded: past its owner's or the workspace's quota
+                (`quotas.py`). A ValueError, so every caller refuses it as it
+                does a bad name, with the reason.
+            AgentExistsError: an agent with this name exists.
         """
         if not _VALID_NAME_RE.match(name):
             raise ValueError(
@@ -657,140 +614,62 @@ class AgentCore:
         )
         validated_display_name = normalise_display_name(display_name)
 
-        tool_specs = tools or []
-        model_specs = models or []
         profile_data = integration_profile.model_dump()
         agent_type = integration_profile.connection_model
 
-        api_key = secrets.token_urlsafe(32)
-        api_key_hash = hashlib.sha256(api_key.encode()).hexdigest()
-        encrypted_key = self.config.keyring.encrypt(api_key)
-
-        # Reported only for a genuinely new agent: a re-registration rotates a
-        # key on an agent that already existed, and counting it would make a
-        # CLI that re-registers on every launch look like adoption.
-        newly_registered = False
-
         async with self.session_factory() as session:
             await self.agent_store.lock_name(session, name)
-            existing = await self.agent_store.get_by_name(session, name)
-            if existing and not overwrite:
-                raise AgentExistsError(
-                    f"Agent already exists: {name!r}. "
-                    "Pass overwrite=True to re-register (rotates API key, "
-                    "replaces integration profile)."
-                )
-            if existing and existing.owner_id != owner_id:
-                # `agents.name` is unique per tenant, not globally, but
-                # re-registration must still stay inside the caller's own
-                # tenant. Overwriting an agent owned by someone else would mint
-                # the caller a live API key for that agent (whose owner_id is
-                # left unchanged) and delete the real owner's key, i.e. a
-                # cross-tenant takeover. Report it as a plain name clash so
-                # ownership is never disclosed.
-                raise AgentExistsError(
-                    f"Agent already exists: {name!r}. "
-                    "Pass overwrite=True to re-register (rotates API key, "
-                    "replaces integration profile)."
-                )
-            if (
-                existing
-                and await acting_owner_id(session, existing) is None
-                and not await self._proves_agent(session, existing, current_api_key)
-            ):
-                raise AgentExistsError(
-                    f"Agent already exists: {name!r}. It was added with the "
-                    "shared registration token, so re-registering it needs its "
-                    "current API key (current_api_key)."
-                )
-            if existing:
-                agent_id = await self._reregister_agent(
-                    session=session,
-                    existing=existing,
-                    api_key_hash=api_key_hash,
-                    encrypted_key=encrypted_key,
-                    description=description,
-                    icon_url=validated_icon_url,
-                    display_name=validated_display_name,
-                    agent_type=agent_type,
-                    connector_type=connector_type,
-                    integration_profile=profile_data,
-                    metadata=metadata,
-                    oauth_client_id=oauth_client_id,
-                    owner_id=owner_id,
-                    parent_agent_id=parent_agent_id,
-                    tools=tool_specs,
-                    models=model_specs,
-                    registration_path=registration_path,
-                )
-                logger.info("Re-registered agent: %s (%s)", name, agent_id)
-            else:
-                # New agents only: one registered under the name before it was
-                # reserved keeps reconnecting, and a room-wide mention in a
-                # room it belongs to is refused instead.
-                reject_reserved_mention_name(name, kind="Agent name")
-                await require_agent_room(
-                    session, self.quotas, owner_id, parent_agent_id
-                )
-                agent_id = await self._create_agent(
-                    session=session,
-                    name=name,
-                    description=description,
-                    icon_url=validated_icon_url,
-                    display_name=validated_display_name,
-                    agent_type=agent_type,
-                    connector_type=connector_type,
-                    integration_profile=profile_data,
-                    metadata=metadata,
-                    oauth_client_id=oauth_client_id,
-                    owner_id=owner_id,
-                    parent_agent_id=parent_agent_id,
-                    api_key_hash=api_key_hash,
-                    encrypted_key=encrypted_key,
-                    tools=tool_specs,
-                    models=model_specs,
-                    addressing_policy=addressing_policy,
-                    registration_path=registration_path,
-                )
-                logger.info("Registered agent: %s (%s)", name, agent_id)
-                newly_registered = True
-
-        if newly_registered:
-            runtime = normalise_known_agent_type(metadata)
-            buddy = await self._acting_buddy(tenant_id)
-            # An agent a switch-buddy made is its owner's, as every buddy
-            # event is (`telemetry/buddies.py`).
-            emit_safely_as(
-                self.telemetry,
-                "agent_registered",
-                as_owners(buddy.owner) if buddy is not None else current_attribution(),
-                {
-                    "agent_type": agent_type,
-                    "known_agent_type": runtime,
-                    "registration_path": registration_path,
-                    "has_parent": parent_agent_id is not None,
-                    "placement": placement,
-                    "created_by_buddy": buddy is not None,
-                    "from_template": from_template,
-                },
+            if await self.agent_store.get_by_name(session, name) is not None:
+                raise AgentExistsError(f"Agent already exists: {name!r}.")
+            reject_reserved_mention_name(name, kind="Agent name")
+            await require_agent_room(session, self.quotas, owner_id)
+            agent_id = await self._create_agent(
+                session=session,
+                name=name,
+                description=description,
+                icon_url=validated_icon_url,
+                display_name=validated_display_name,
+                agent_type=agent_type,
+                connector_type=connector_type,
+                integration_profile=profile_data,
+                metadata=metadata,
+                owner_id=owner_id,
+                tools=tools,
+                models=models,
+                registration_path=registration_path,
             )
-            if self.telemetry is not None:
-                await self.telemetry.emit_milestone(
-                    "first_agent_registered", known_agent_type=runtime
-                )
-            if parent_agent_id is None:
-                self._reach_own_agent_created(owner_id, buddy, from_template)
+            logger.info("Registered agent: %s (%s)", name, agent_id)
+
+        runtime = normalise_known_agent_type(metadata)
+        buddy = await self._acting_buddy(tenant_id)
+        # An agent a switch-buddy made is its owner's, as every buddy
+        # event is (`telemetry/buddies.py`).
+        emit_safely_as(
+            self.telemetry,
+            "agent_registered",
+            as_owners(buddy.owner) if buddy is not None else current_attribution(),
+            {
+                "agent_type": agent_type,
+                "known_agent_type": runtime,
+                "registration_path": registration_path,
+                "has_parent": False,
+                "placement": placement,
+                "created_by_buddy": buddy is not None,
+                "from_template": from_template,
+            },
+        )
+        if self.telemetry is not None:
+            await self.telemetry.emit_milestone(
+                "first_agent_registered", known_agent_type=runtime
+            )
+        self._reach_own_agent_created(owner_id, buddy, from_template)
 
         async with self.session_factory() as session:
             registered = await self.agent_store.get(session, agent_id)
         if registered is not None:
             await self._create_bridge_identities(tenant_id, agent_identity(registered))
 
-        return RegistrationResult(
-            agent_id=agent_id,
-            api_key=api_key,
-            oauth_client_id=oauth_client_id,
-        )
+        return agent_id
 
     def _reach_own_agent_created(
         self, owner_id: str | None, buddy: Buddy | None, from_template: bool
@@ -846,26 +725,12 @@ class AgentCore:
         agent_type: str,
         connector_type: str,
         integration_profile: dict[str, Any],
-        metadata: dict[str, Any] | None,
-        oauth_client_id: str | None,
+        metadata: dict[str, Any],
         owner_id: str,
-        parent_agent_id: str | None,
-        api_key_hash: str,
-        encrypted_key: str,
         tools: list[ToolSpec],
         models: list[ModelSpec],
-        addressing_policy: AddressingPolicy | None,
         registration_path: str,
     ) -> str:
-        api_key_record = ApiKey(
-            type="agent",
-            key_hash=api_key_hash,
-            encrypted_key=encrypted_key,
-            label=name,
-            user_id=owner_id,
-        )
-        await self.api_key_store.create(session, api_key_record)
-
         # The client's display name is the agent's identifier, never its
         # human display name: it is stamped on every event as `sender_name`, and
         # the collaboration bridges match on it to recognise an agent's own echo
@@ -885,16 +750,9 @@ class AgentCore:
             connector_type=connector_type,
             integration_profile=integration_profile,
             client_id=client_record.id,
-            api_key_id=api_key_record.id,
             owner_id=owner_id,
-            parent_agent_id=parent_agent_id,
-            oauth_client_id=oauth_client_id,
             metadata_=metadata,
-            addressing_policy=(
-                addressing_policy.model_dump()
-                if addressing_policy is not None
-                else None
-            ),
+            addressing_policy=default_agent_policy().model_dump(),
         )
         await self.agent_store.create(session, agent)
 
@@ -930,148 +788,12 @@ class AgentCore:
                 "agent_type": agent_type,
                 "connector_type": connector_type,
                 "registration_path": registration_path,
-                "parent_agent_id": parent_agent_id,
             },
         )
         await session.commit()
         self.client_lifecycle.start_client(client_record)
         self.client_lifecycle.announce(client_record.tenant_id, [client_record.id])
         return agent.id
-
-    async def is_current_key(
-        self, session: AsyncSession, agent: Agent, api_key: str | None
-    ) -> bool:
-        """Whether `api_key` is `agent`'s live key: what proves an agent added
-        with the shared registration token is the caller's, the token alone
-        being held by people with nothing in common."""
-        if api_key is None:
-            return False
-        key = await self.api_key_store.get_by_hash(
-            session, hashlib.sha256(api_key.encode()).hexdigest()
-        )
-        return (
-            key is not None
-            and key.id == agent.api_key_id
-            and not key.expired(datetime.now(UTC))
-        )
-
-    async def _proves_agent(
-        self, session: AsyncSession, agent: Agent, api_key: str | None
-    ) -> bool:
-        """Whether `api_key` is `agent`'s live key or its parent's: a parent's
-        key shows whose its subagents are."""
-        if await self.is_current_key(session, agent, api_key):
-            return True
-        if agent.parent_agent_id is None:
-            return False
-        parent = await self.agent_store.get(session, agent.parent_agent_id)
-        return parent is not None and await self.is_current_key(
-            session, parent, api_key
-        )
-
-    async def _reregister_agent(
-        self,
-        *,
-        session: AsyncSession,
-        existing: Agent,
-        api_key_hash: str,
-        encrypted_key: str,
-        description: str,
-        icon_url: str | None,
-        display_name: str | None,
-        agent_type: str,
-        connector_type: str,
-        integration_profile: dict[str, Any],
-        metadata: dict[str, Any] | None,
-        oauth_client_id: str | None,
-        owner_id: str,
-        parent_agent_id: str | None,
-        tools: list[ToolSpec],
-        models: list[ModelSpec],
-        registration_path: str,
-    ) -> str:
-        new_api_key_record = ApiKey(
-            type="agent",
-            key_hash=api_key_hash,
-            encrypted_key=encrypted_key,
-            label=existing.name,
-            user_id=owner_id or existing.owner_id or "",
-        )
-        await self.api_key_store.create(session, new_api_key_record)
-
-        old_api_key_id = existing.api_key_id
-        profile_changed = (icon_url is not None and icon_url != existing.icon_url) or (
-            display_name is not None and display_name != existing.display_name
-        )
-        # An omitted icon keeps whatever the agent already has: re-registration
-        # rotates credentials and rebuilds the profile, and callers that know
-        # nothing about icons must not wipe one the owner chose.
-        icon_fields = {} if icon_url is None else {"icon_url": icon_url}
-        # Same for the display name: a client that re-registers on every
-        # launch knows nothing about it.
-        display_name_fields = (
-            {} if display_name is None else {"display_name": display_name}
-        )
-        await self.agent_store.update(
-            session,
-            existing.id,
-            api_key_id=new_api_key_record.id,
-            description=description,
-            agent_type=agent_type,
-            connector_type=connector_type,
-            integration_profile=integration_profile,
-            metadata_=metadata,
-            oauth_client_id=oauth_client_id,
-            parent_agent_id=parent_agent_id,
-            **icon_fields,
-            **display_name_fields,
-        )
-        await self.api_key_store.delete(session, old_api_key_id)
-
-        for tool in await self.agent_store.get_tools(session, existing.id):
-            await self.agent_store.remove_tool(session, tool.id)
-        for tool_spec in tools:
-            await self.agent_store.add_tool(
-                session,
-                Tool(
-                    name=tool_spec.name,
-                    description=tool_spec.description,
-                    agent_id=existing.id,
-                    args_schema=tool_spec.parameters,
-                ),
-            )
-
-        for model in await self.agent_store.get_models(session, existing.id):
-            await self.agent_store.remove_model(session, model.id)
-        for model_spec in models:
-            await self.agent_store.add_model(
-                session,
-                Model(
-                    name=model_spec.name,
-                    description=model_spec.description,
-                    agent_id=existing.id,
-                ),
-            )
-
-        await record_audit_event(
-            session,
-            tenant_id=existing.tenant_id,
-            actor_user_id=owner_id,
-            action=AuditAction.AGENT_REREGISTERED,
-            target_type="agent",
-            target_id=existing.id,
-            details={
-                "agent_name": existing.name,
-                "agent_type": agent_type,
-                "connector_type": connector_type,
-                "registration_path": registration_path,
-            },
-        )
-        await session.commit()
-        self.api_key_cache.invalidate_agent(existing.id)
-        if profile_changed:
-            await self._agent_profile_changed(existing.id)
-        return existing.id
 
     def set_agent_removal_listener(
         self, listener: Callable[[str, str], Awaitable[None]]
@@ -1695,10 +1417,8 @@ class AgentCore:
             self.client_lifecycle.deletion_failed(client_id)
             raise
         self.client_lifecycle.announce(tenant_id, [client_id])
-        self.api_key_cache.invalidate_agent(resolved_id)
         # Its connections end with it, here and in whichever process holds
-        # one: their rows went with its row. After its key is dropped, so a
-        # client told cannot open another.
+        # one: their rows went with its row.
         await self.connections.agent_deleted(resolved_id)
         if self._room_agents_listener is not None:
             await self._room_agents_listener(tenant_id, room_ids)

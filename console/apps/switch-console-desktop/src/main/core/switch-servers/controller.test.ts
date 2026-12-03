@@ -61,10 +61,6 @@ const { DuplicateServerUrlError, NotTheServerAddressError } = vi.hoisted(() => (
 // ssh / agent side effects at load.
 vi.mock('@main/core/agents/agent-defaults', () => ({ suggestAgentDefaults: vi.fn() }));
 vi.mock('@main/core/agents/propagate-server-api-url', () => ({ propagateServerApiUrl }));
-vi.mock('@main/core/agents/write-remote-switch-settings', () => ({
-  writeRemoteSwitchSettings: vi.fn(),
-}));
-vi.mock('@main/core/agents/write-switch-settings', () => ({ writeSwitchSettings: vi.fn() }));
 vi.mock('@main/core/app/service', () => ({ appService: { openExternal: vi.fn() } }));
 // Holds the embedded agent controllers, and through them electron and the secrets store.
 vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
@@ -141,7 +137,6 @@ vi.mock('./gateway-client', () => ({
   acceptInvitation,
   fetchRoomRoles: vi.fn(),
   fetchRooms: vi.fn(),
-  registerKnownAgent: vi.fn(),
   probeGateway,
   resetMyTestAccount,
   GatewayError: MockGatewayError,

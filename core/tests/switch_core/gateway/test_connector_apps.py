@@ -64,7 +64,7 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
-from tests.switch_core.connections.service_harness import agent_with_key, bound_to
+from tests.switch_core.connections.service_harness import bound_to, service_agent
 from tests.switch_core.connections.standing import read_only
 from tests.switch_core.management.harness import Harness, build_harness, cookies_for
 
@@ -1332,7 +1332,7 @@ class TestCheckAndImpact:
                 if name == "ada" and tenant == "default":
                     bound = bound_to(session_factory, tenant_id)
                     for agent_name in ("builder", "planner"):
-                        agent_id, _ = await agent_with_key(bound, user, agent_name)
+                        agent_id, _ = await service_agent(bound, user, agent_name)
                         async with tenant_session(
                             session_factory, tenant_id
                         ) as session:

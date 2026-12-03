@@ -86,11 +86,6 @@
       ]
     },
     {
-      "route": "DELETE /gateway/api-keys/{key_id}",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "DELETE /gateway/auth/me",
       "auth": "session",
       "flags": []
@@ -410,21 +405,6 @@
       "flags": [
         "service_connections"
       ]
-    },
-    {
-      "route": "GET /gateway/api-keys",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/api-keys/workspace",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "GET /gateway/api-keys/{key_id}/reveal",
-      "auth": "session",
-      "flags": []
     },
     {
       "route": "GET /gateway/auth/config",
@@ -1292,37 +1272,12 @@
       "flags": []
     },
     {
-      "route": "POST /gateway/agents/register",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "POST /gateway/agents/register-known-bulk",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "POST /gateway/agents/register-other",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "POST /gateway/agents/{agent_id}/key/rotate",
-      "auth": "session",
-      "flags": []
-    },
-    {
       "route": "POST /gateway/agents/{agent_id}/suspend",
       "auth": "session",
       "flags": []
     },
     {
       "route": "POST /gateway/agents/{agent_id}/unsuspend",
-      "auth": "session",
-      "flags": []
-    },
-    {
-      "route": "POST /gateway/api-keys",
       "auth": "session",
       "flags": []
     },

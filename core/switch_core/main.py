@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import hashlib
 import logging
 import os
 import signal
@@ -51,15 +50,6 @@ from switch_core.bridges.agent.protocol.controller_presence import ControllerPre
 from switch_core.bridges.agent.protocol.event_buffer import (
     EventBuffer,
     session_slots_for,
-)
-from switch_core.bridges.agent.registration_bootstrap import (
-    BOOTSTRAP_KEY_LABEL,
-    BOOTSTRAP_KEY_TYPE,
-    BOOTSTRAP_LAST_SEEDED_HASH_META_KEY,
-    BOOTSTRAP_REVOKED_HASHES_META_KEY,
-    LEGACY_BOOTSTRAP_KEY_LABEL,
-    RETIRED_KEY_TYPE,
-    ensure_bootstrap_owner,
 )
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
@@ -146,7 +136,6 @@ from switch_core.db.key_rotation import (
 )
 from switch_core.db.models import (
     TENANT_ZERO_ID,
-    ApiKey,
     User,
     agent_event_boot_sequence,
 )
@@ -972,19 +961,16 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     box_cluster = box_cluster_at_boot(config)
     enforce_awake_budgets(config.hosted_awake_budgets_enabled and box_cluster)
 
-    # ── Seed admin user + agent-registration bootstrap key ──────────────────
+    # ── Seed admin user ─────────────────────────────────────────────────────
     # A second acquisition of the boot lock, distinct from the one around the
     # migration in `main._migrate_and_grant`: nothing between the two needs
     # another replica kept out, so there is nothing to gain from holding one
-    # lock across the whole of boot instead of two narrower ones. This one
-    # cannot be a transaction-scoped `pg_advisory_xact_lock` the way a single
-    # migration transaction could be, though — the seeding below reads its own
-    # state and writes it back across several separate sessions (see
-    # `_seed_agent_registration_bootstrap_key`'s docstring), so only a
-    # session-level lock, held for the whole span, actually serialises it.
+    # lock across the whole of boot instead of two narrower ones. The seeding
+    # below reads its own state and writes it back across separate sessions,
+    # so only a session-level lock, held for the whole span, serialises it.
     async with boot_lock(config):
-        await _seed_admin_and_bootstrap_key(
-            session_factory, user_store, api_key_store, agent_store, config, process_id
+        await _check_front_key_and_seed_admin(
+            session_factory, user_store, config, process_id
         )
         async with engine.begin() as connection:
             event_boot = await connection.scalar(agent_event_boot_sequence.next_value())
@@ -1060,7 +1046,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         async with tenant_session(session_factory, tenant_id) as session:
             await resource_service.log_builtin_shadowing(session)
     # Under the boot lock, so two processes starting together do not rewrite
-    # the same secrets at once, and after `_seed_admin_and_bootstrap_key` has
+    # the same secrets at once, and after `_check_front_key_and_seed_admin` has
     # checked that every process still running can read the key they are
     # rewritten under.
     async with boot_lock(config):
@@ -1365,7 +1351,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         collab_lifecycle=collab_lifecycle,
         event_buffer=event_buffer,
         resource_service=resource_service,
-        api_key_store=api_key_store,
         external_user_store=external_user_store,
         bridge_store=bridge_store,
         session_factory=session_factory,
@@ -1391,7 +1376,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Every close reports, whichever of the five paths did it — and only for a
     # connection the handler saw start.
     connections.set_close_listener(protocol.sessions.on_close)
-    connections.set_ended_elsewhere_listener(protocol.api_key_cache.invalidate_agent)
 
     # ── Messaging app installs ──────────────────────────────────────────────
     # Registration is the feature flag. An installer exists for a platform when
@@ -1645,7 +1629,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.workspace_archive = WorkspaceArchive(
         session_factory=session_factory,
         connections=protocol.connections,
-        api_key_cache=protocol.api_key_cache,
         bridges=collab_lifecycle,
         management=management.service if management is not None else None,
     )
@@ -1706,7 +1689,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     gateway_app.state.suspension_effects = SuspensionEffects(
         session_factory=session_factory,
         connections=protocol.connections,
-        api_key_cache=protocol.api_key_cache,
         broker=service_broker,
         management=management.service if management is not None else None,
     )
@@ -1767,7 +1749,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     agent_store=agent_store,
                     api_key_store=api_key_store,
                     broker=service_broker,
-                    protocol=protocol,
                     sign_in_flows=gateway_app.state.sign_in_flows,
                 ),
                 organization_store=organization_store,
@@ -2182,27 +2163,21 @@ def _freeze_boot_objects() -> None:
     )
 
 
-async def _seed_admin_and_bootstrap_key(
+async def _check_front_key_and_seed_admin(
     session_factory: async_sessionmaker[AsyncSession],
     user_store: UserStore,
-    api_key_store: ApiKeyStore,
-    agent_store: AgentStore,
     config: SwitchConfig,
     process_id: str,
 ) -> None:
-    """Seed the admin user and the agent-registration bootstrap key, after
-    checking that every live process can read this one's front key.
+    """Seed the admin user, after checking that every live process can read
+    this one's front key.
 
-    The check comes first because the bootstrap key is the first thing a boot
-    encrypts: it is written under the front key when it is created or
-    AGENT_REGISTRATION_TOKEN changes, and a process refused only after that
-    would already have stored a value the others cannot decrypt.
+    The check comes first because boot goes on to write values under the front
+    key, and a process refused only after that would already have stored a
+    value the others cannot decrypt.
     """
     await require_front_key_readable(session_factory, config.keyring, process_id)
     await _seed_admin_user(session_factory, user_store, config)
-    await _seed_agent_registration_bootstrap_key(
-        session_factory, user_store, api_key_store, agent_store, config
-    )
 
 
 async def _seed_admin_user(
@@ -2279,390 +2254,6 @@ async def _seed_admin_user(
         await user_store.create(session, admin)
         await session.commit()
         logger.info("Seeded admin user: %s", admin.id)
-
-
-async def _seed_agent_registration_bootstrap_key(
-    session_factory: async_sessionmaker[AsyncSession],
-    user_store: UserStore,
-    api_key_store: ApiKeyStore,
-    agent_store: AgentStore,
-    config: SwitchConfig,
-) -> None:
-    """Seed the deployment-wide agent-registration bootstrap key.
-
-    Unlike a personal registration key (minted by, and owned by, a single
-    gateway user), this key is handed out to bring up the first agents
-    against a fresh deployment before anyone has logged in. Agents it
-    registers are attributed to a dedicated, non-admin account (see
-    ``registration_bootstrap.py``), not to the admin user this key's ApiKey
-    row is filed under — the row lives on the admin so it is listed and
-    revocable from the admin's own API Keys page, but holding the token
-    itself confers no admin authority.
-
-    Existence and rotation are resolved by the key's own hash and type
-    globally, never by which user the configured admin email currently
-    resolves to: an admin row is looked up here only to own a freshly
-    created key, and can be swapped out (``GATEWAY_ADMIN_EMAIL`` changed to a
-    different account) without this re-inserting a duplicate of a key that
-    already exists under the old one, which would collide on the unique
-    ``key_hash`` and fail the whole boot.
-    """
-    # This was one unscoped session, and it is the one place in the tree where
-    # "unscoped session" and "scoped write" met — the design doc named it as
-    # the path the runtime role would have to come back for. It has, and this
-    # is what it became: three phases, each scoped to the tenant it is
-    # actually acting in, and the only cross-tenant question left ("which
-    # tenants are there") answered by the exemption in `db/tenant_lookup.py`.
-    tenant_ids = await all_tenant_ids(session_factory)
-
-    # ── The two accounts, in tenant zero ────────────────────────────────────
-    # `users` is global, so the lookups need no tenant; `ensure_bootstrap_owner`
-    # writes a `tenant_members` row, which does. It named tenant zero before
-    # and still does — the deployment's own accounts belong to the tenant the
-    # migration created — but it now does so on a session that was bound
-    # *before* its transaction opened, which is what makes the write land at
-    # all: a `tenant_scope` entered inside an already-begun transaction changes
-    # nothing, because the `set_config` rides `after_begin`.
-    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-        admin = await user_store.get_by_email(session, config.gateway_admin_email)
-        if admin is None:
-            raise RuntimeError(
-                "Cannot seed agent-registration bootstrap key: no user has "
-                "the GATEWAY_ADMIN_EMAIL address"
-            )
-        admin_id = admin.id
-        bootstrap_owner = await ensure_bootstrap_owner(session, user_store)
-        bootstrap_owner_id = bootstrap_owner.id
-        owner_metadata = dict(bootstrap_owner.metadata_ or {})
-        await session.commit()
-
-    # ── The admin-owned-agent warning, over every tenant ────────────────────
-    # It has to see every tenant's agents or it under-reports exactly the case
-    # it exists to flag, and it now does so one tenant at a time. The names
-    # are collected rather than the rows: nothing here needs an `Agent` past
-    # the session that read it.
-    admin_owned_agents: list[str] = []
-    for tenant_id in tenant_ids:
-        async with tenant_session(session_factory, tenant_id) as session:
-            # Filtered on the row's own tenant as well as the owner: on an
-            # owner connection no policy narrows the read, and every tenant's
-            # agents would be counted once per tenant. See
-            # `db/tenant_lookup.py`.
-            admin_owned_agents.extend(
-                agent.name
-                for agent in await agent_store.get_all(session)
-                if agent.owner_id == admin_id and agent.tenant_id == tenant_id
-            )
-    if admin_owned_agents:
-        logger.warning(
-            "%d agent(s) are owned by the admin user (id %s) and carry "
-            "admin-equivalent authority over every room and resource in "
-            "this deployment, not just their own: %s. If any were "
-            "registered through AGENT_REGISTRATION_TOKEN, reassign or "
-            "re-register them under a non-admin owner.",
-            len(admin_owned_agents),
-            admin_id,
-            ", ".join(admin_owned_agents),
-        )
-
-    # ── The key itself, in the one tenant that holds it ─────────────────────
-    key_tenant_id = await _bootstrap_key_tenant(
-        session_factory, api_key_store, tenant_ids
-    )
-    # Retiring a stale legacy key is deployment-wide even though adopting one
-    # is not. The block below works in a single tenant, which is right for the
-    # key — it is one per deployment — and wrong for the sweep beside it: a
-    # legacy admin-owned registration row in some *other* tenant still
-    # authenticates and still registers agents with admin authority, which is
-    # the case that sweep exists to stop. It reads every tenant, one at a
-    # time, and hands back what it revoked so the owner's record below covers
-    # those hashes too.
-    retired_elsewhere = await _retire_legacy_keys_outside(
-        session_factory, api_key_store, tenant_ids, key_tenant_id
-    )
-    async with tenant_session(session_factory, key_tenant_id) as session:
-        token_hash = hashlib.sha256(
-            config.agent_registration_token.encode()
-        ).hexdigest()
-        encrypted_key = config.keyring.encrypt(config.agent_registration_token)
-
-        # Filtered on this tenant as well as on the type, for the same reason
-        # every other fan-out in this change is: `get_by_type` carries no
-        # tenant filter of its own, so on an owner connection it answers with
-        # every tenant's keys and this block would adopt or retire one that
-        # belongs to somebody else. See `db/tenant_lookup.py`.
-        bootstrap_keys = [
-            row
-            for row in await api_key_store.get_by_type(session, BOOTSTRAP_KEY_TYPE)
-            if row.tenant_id == key_tenant_id
-        ]
-        if len(bootstrap_keys) > 1:
-            raise RuntimeError(
-                f"Found {len(bootstrap_keys)} agent-registration bootstrap "
-                "keys; expected at most one. This needs a direct database fix."
-            )
-        bootstrap_key = bootstrap_keys[0] if bootstrap_keys else None
-
-        last_seeded_hash = owner_metadata.get(BOOTSTRAP_LAST_SEEDED_HASH_META_KEY)
-        raw_revoked_hashes = owner_metadata.get(BOOTSTRAP_REVOKED_HASHES_META_KEY)
-        if raw_revoked_hashes is not None and not isinstance(raw_revoked_hashes, list):
-            raise RuntimeError(
-                f"{BOOTSTRAP_REVOKED_HASHES_META_KEY} on the agent-registration "
-                "bootstrap owner is not a list; refusing to guess which "
-                "hashes are revoked. This needs a direct database fix."
-            )
-        revoked_hashes: list[str] = list(raw_revoked_hashes or [])
-        meta_dirty = False
-        for retired in retired_elsewhere:
-            if retired not in revoked_hashes:
-                revoked_hashes.append(retired)
-                meta_dirty = True
-
-        if (
-            bootstrap_key is None
-            and last_seeded_hash is not None
-            and last_seeded_hash not in revoked_hashes
-        ):
-            # A key was active as of the last seed call and is gone now: it
-            # was deleted (revoked) since then. Remember its value forever,
-            # not just until the next rotation — see the constant's docstring.
-            revoked_hashes.append(last_seeded_hash)
-            meta_dirty = True
-            logger.warning(
-                "Agent-registration bootstrap key was deleted since the "
-                "last restart; its value is now permanently refused, even "
-                "if AGENT_REGISTRATION_TOKEN is later set back to it."
-            )
-
-        if bootstrap_key is None:
-            # Every row carrying the legacy label, not just one matching the
-            # current token: an admin who rotated AGENT_REGISTRATION_TOKEN at
-            # or before this upgrade leaves the old row's hash stale, so a
-            # hash-only lookup for the current token would miss it — and a
-            # `type: "registration"` row at that label is otherwise
-            # indistinguishable from a live credential that still
-            # authenticates as the admin. Scoped to "no bootstrap key yet":
-            # once one exists, any startup that still finds a legacy-labeled
-            # row here already retired it on an earlier pass.
-            legacy_rows = [
-                row
-                for row in await api_key_store.get_by_label(
-                    session, LEGACY_BOOTSTRAP_KEY_LABEL
-                )
-                if row.type == "registration" and row.tenant_id == key_tenant_id
-            ]
-            matching_legacy = next(
-                (row for row in legacy_rows if row.key_hash == token_hash), None
-            )
-            if matching_legacy is not None:
-                matching_legacy.type = BOOTSTRAP_KEY_TYPE
-                matching_legacy.label = BOOTSTRAP_KEY_LABEL
-                matching_legacy.encrypted_key = encrypted_key
-                bootstrap_key = matching_legacy
-                logger.info(
-                    "Migrated the legacy admin-owned registration key to a "
-                    "scoped agent-registration bootstrap key"
-                )
-            for stale in legacy_rows:
-                if stale is matching_legacy:
-                    continue
-                # Retired, not deleted: every consumer already refuses
-                # RETIRED_KEY_TYPE (it is not in REGISTRATION_KEY_TYPES), so
-                # this stops it authenticating exactly as deletion would —
-                # but the row stays on the API Keys page (filtered on type,
-                # not existence) with a label that says why, so an operator
-                # can tell a stale bootstrap key apart from a personal key
-                # that coincidentally shared the label, and delete it
-                # themselves once they have. Its hash is also permanently
-                # revoked: restoring an old .env or values file must not
-                # bring it back to life via the rotation path below.
-                stale.type = RETIRED_KEY_TYPE
-                stale.label = f"{stale.label} (retired: stale, no longer authenticates)"
-                if stale.key_hash not in revoked_hashes:
-                    revoked_hashes.append(stale.key_hash)
-                    meta_dirty = True
-                logger.warning(
-                    "Retired a stale admin-owned registration key (id %s, "
-                    "label %r): its value no longer matches "
-                    "AGENT_REGISTRATION_TOKEN, so it predates a token "
-                    "rotation and would otherwise keep registering agents "
-                    "with admin authority indefinitely. It is now visible "
-                    "on the API Keys page for a human to review and delete.",
-                    stale.id,
-                    LEGACY_BOOTSTRAP_KEY_LABEL,
-                )
-
-        if bootstrap_key is not None:
-            if bootstrap_key.key_hash != token_hash:
-                if token_hash in revoked_hashes:
-                    logger.warning(
-                        "AGENT_REGISTRATION_TOKEN matches a previously "
-                        "revoked agent-registration bootstrap key; refusing "
-                        "to rotate onto it. Set a new, never-used value to "
-                        "change the active key."
-                    )
-                else:
-                    bootstrap_key.key_hash = token_hash
-                    bootstrap_key.encrypted_key = encrypted_key
-                    logger.info(
-                        "Rotated the agent-registration bootstrap key from "
-                        "AGENT_REGISTRATION_TOKEN"
-                    )
-        elif token_hash in revoked_hashes:
-            logger.warning(
-                "Agent-registration bootstrap key was revoked; not "
-                "reseeding it from AGENT_REGISTRATION_TOKEN. Set a new, "
-                "never-used value to re-enable deployment-wide bootstrap "
-                "registration, or mint per-user registration keys from the "
-                "gateway's API Keys page instead."
-            )
-        else:
-            # No explicit `tenant_id`: the session is bound to the tenant this
-            # key belongs to, so the column default writes it, the same way
-            # every other scoped insert in the tree does. Naming a constant
-            # here was the shape that only worked while nothing enforced it.
-            bootstrap_key = ApiKey(
-                user_id=admin_id,
-                key_hash=token_hash,
-                encrypted_key=encrypted_key,
-                label=BOOTSTRAP_KEY_LABEL,
-                type=BOOTSTRAP_KEY_TYPE,
-            )
-            await api_key_store.create(session, bootstrap_key)
-            logger.info(
-                "Seeded the agent-registration bootstrap key from "
-                "AGENT_REGISTRATION_TOKEN"
-            )
-
-        new_last_seeded_hash = bootstrap_key.key_hash if bootstrap_key else None
-        if new_last_seeded_hash != last_seeded_hash:
-            meta_dirty = True
-
-        if meta_dirty:
-            # `users` carries no tenant, so the owner row is writable from
-            # this session whichever tenant holds the key. Re-read rather than
-            # carried over from the block above: the object there belonged to
-            # a session that has since closed, and mutating a detached row
-            # persists nothing.
-            owner = await user_store.get(session, bootstrap_owner_id)
-            if owner is None:
-                raise RuntimeError(
-                    "The agent-registration bootstrap owner vanished between "
-                    "being seeded and being updated; this needs a direct "
-                    "database fix."
-                )
-            meta = dict(owner.metadata_ or {})
-            meta[BOOTSTRAP_LAST_SEEDED_HASH_META_KEY] = new_last_seeded_hash
-            meta[BOOTSTRAP_REVOKED_HASHES_META_KEY] = revoked_hashes
-            owner.metadata_ = meta
-
-        await session.commit()
-
-
-async def _retire_legacy_keys_outside(
-    session_factory: async_sessionmaker[AsyncSession],
-    api_key_store: ApiKeyStore,
-    tenant_ids: list[str],
-    key_tenant_id: str,
-) -> list[str]:
-    """Retire every legacy admin-owned registration key outside `key_tenant_id`.
-
-    The seeding proper works in one tenant, because the bootstrap key is one
-    per deployment. This sweep cannot: a `type: "registration"` row carrying
-    the legacy label is indistinguishable from a live credential that
-    authenticates as the admin, and one sitting in another tenant goes on
-    doing so. Adoption stays where the key is; retirement goes everywhere,
-    because "no longer authenticates" is not a per-tenant claim.
-
-    Retired rather than deleted, for the reason the seeding gives at length:
-    every consumer already refuses `RETIRED_KEY_TYPE`, so this stops it
-    authenticating exactly as deletion would, while the row stays on the API
-    Keys page with a label saying why. The hashes come back so the bootstrap
-    owner's `revoked_hashes` covers them and restoring an old .env cannot
-    bring one back through the rotation path.
-    """
-    retired: list[str] = []
-    for tenant_id in tenant_ids:
-        if tenant_id == key_tenant_id:
-            continue
-        async with tenant_session(session_factory, tenant_id) as session:
-            stale_rows = [
-                row
-                for row in await api_key_store.get_by_label(
-                    session, LEGACY_BOOTSTRAP_KEY_LABEL
-                )
-                if row.type == "registration" and row.tenant_id == tenant_id
-            ]
-            for stale in stale_rows:
-                stale.type = RETIRED_KEY_TYPE
-                stale.label = f"{stale.label} (retired: stale, no longer authenticates)"
-                retired.append(stale.key_hash)
-                logger.warning(
-                    "Retired a stale admin-owned registration key (id %s) in "
-                    "tenant %s: the deployment's agent-registration bootstrap "
-                    "key lives in tenant %s, so this one authenticates nothing "
-                    "the operator intends and would otherwise keep registering "
-                    "agents with admin authority indefinitely. It is now "
-                    "visible on the API Keys page for a human to review.",
-                    stale.id,
-                    tenant_id,
-                    key_tenant_id,
-                )
-            if stale_rows:
-                await session.commit()
-    return retired
-
-
-async def _bootstrap_key_tenant(
-    session_factory: async_sessionmaker[AsyncSession],
-    api_key_store: ApiKeyStore,
-    tenant_ids: list[str],
-) -> str:
-    """Which tenant holds the deployment's agent-registration bootstrap key.
-
-    The key is one per deployment and `api_keys` is scoped, so "one per
-    deployment" is a claim about a set of per-tenant tables rather than about
-    one table. This asks each tenant in turn and refuses if two answer — the
-    same "expected at most one" rule the seeding already enforced within a
-    tenant, now enforced across them, which is where a second one could
-    actually appear.
-
-    Tenant zero when nobody holds one, because that is where a fresh
-    deployment's key is created. A legacy admin-owned registration row counts
-    as holding it: the seeding is about to adopt or retire that row, and it has
-    to do so in the tenant the row is actually in.
-    """
-    holders: list[str] = []
-    legacy_holders: list[str] = []
-    for tenant_id in tenant_ids:
-        async with tenant_session(session_factory, tenant_id) as session:
-            # Both reads are filtered on the row's own tenant as well: on an
-            # owner connection neither store method narrows by tenant, so
-            # every tenant would look like a holder as soon as one was. See
-            # `db/tenant_lookup.py`.
-            if any(
-                row.tenant_id == tenant_id
-                for row in await api_key_store.get_by_type(session, BOOTSTRAP_KEY_TYPE)
-            ):
-                holders.append(tenant_id)
-            elif any(
-                row.type == "registration" and row.tenant_id == tenant_id
-                for row in await api_key_store.get_by_label(
-                    session, LEGACY_BOOTSTRAP_KEY_LABEL
-                )
-            ):
-                legacy_holders.append(tenant_id)
-    if len(holders) > 1:
-        raise RuntimeError(
-            f"Tenants {sorted(holders)} each hold an agent-registration "
-            "bootstrap key; the key is one per deployment and expected in at "
-            "most one. This needs a direct database fix."
-        )
-    if holders:
-        return holders[0]
-    if legacy_holders:
-        return legacy_holders[0]
-    return TENANT_ZERO_ID
 
 
 def build_connector_apps(

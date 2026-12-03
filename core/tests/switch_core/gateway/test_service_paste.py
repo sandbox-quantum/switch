@@ -33,8 +33,8 @@ from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeSites, FakeVendor
 from tests.switch_core.connections.service_harness import (
     STORE,
-    agent_with_key,
     build_service_harness,
+    service_agent,
 )
 from tests.switch_core.connections.test_loader import _write_example
 from tests.switch_core.connections.test_loader_paste import PASTE_ENTRY
@@ -362,7 +362,7 @@ class TestUse:
         world = _world(session_factory, tmp_path / "c", monkeypatch)
         world.vendor.pasted_tokens[TOKEN] = True
         ada = await add_member(session_factory, "ada")
-        agent_id, key = await agent_with_key(session_factory, ada, "planner")
+        agent_id, key = await service_agent(session_factory, ada, "planner")
         assert (await world.paste(ada, "token", {"pat": TOKEN})).status_code == 200
         async with world.harness.client() as client:
             granted = await client.put(

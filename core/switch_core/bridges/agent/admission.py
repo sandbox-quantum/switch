@@ -16,18 +16,14 @@ path names as well, so a controller acting for many agents waits in a line for
 each of them. A request with no bearer token counts as its address. Sockets,
 long polls and the MCP event stream are not counted: they hold no connection
 while they wait for news. How many long polls an agent holds is bounded
-instead (`long_polls.py`), and so are the lookups made for tokens nobody has seen
-succeed (`TokenLookups`). The state is this process's own, as its pool is.
+instead (`long_polls.py`). The state is this process's own, as its pool is.
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import re
 import time
-from collections import OrderedDict
-from collections.abc import AsyncIterator
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -44,9 +40,6 @@ _LOG_EVERY_S = 60.0
 _COUNTED_PREFIXES = ("/agents/", "/agent-sessions/", "/mcp", "/v1/")
 _AGENT_ROUTE = re.compile(r"^/agents/([^/]+)/")
 _LONG_POLLS = re.compile(r"^/agents/[^/]+/(events|notifications|rooms/[^/]+/events)$")
-# Past this many tokens remembered as having succeeded, the oldest is
-# forgotten: about the most agents one deployment has been tested with.
-_VOUCHED_MAX = 10_000
 
 
 def counted(scope: Scope) -> bool:
@@ -151,52 +144,3 @@ class AgentAdmission:
                 message="Switch is running as many requests as it can take right now.",
                 retry_after_s=RETRY_AFTER_S,
             )
-
-
-class TokenLookupsBusy(Exception):
-    """As many lookups of unknown tokens are running as this process allows."""
-
-
-class TokenLookups:
-    """Bounds the database lookups this process makes for bearer tokens it has
-    not seen succeed. One shared by every door into the agent bridge.
-
-    A token that resolved here is remembered, by its hash, as vouched for, and
-    its later lookups (once the token cache has let it go) run without waiting
-    on the bound. Any other lookup takes one of `limit` turns, waiting in
-    order for up to `wait_s`, and is refused when none comes: a stream of
-    made-up tokens holds at most that many connections, a caller with a token
-    seen here is not held behind it, and the agents reconnecting after a
-    restart, when no token has been seen yet, are looked up a few at a time
-    rather than refused.
-    """
-
-    def __init__(self, *, limit: int, wait_s: float) -> None:
-        self.limit = limit
-        self._wait_s = wait_s
-        self._line = _Line(limit)
-        self._vouched: OrderedDict[str, None] = OrderedDict()
-
-    def vouched(self, token_hash: str) -> bool:
-        return token_hash in self._vouched
-
-    def vouch(self, token_hash: str) -> None:
-        self._vouched[token_hash] = None
-        self._vouched.move_to_end(token_hash)
-        while len(self._vouched) > _VOUCHED_MAX:
-            self._vouched.popitem(last=False)
-
-    def forget(self, token_hash: str) -> None:
-        self._vouched.pop(token_hash, None)
-
-    @contextlib.asynccontextmanager
-    async def unknown(self) -> AsyncIterator[None]:
-        """Run one lookup of a token not vouched for, or raise
-        `TokenLookupsBusy` when no turn came within the wait."""
-        if not await self._line.take(self._wait_s):
-            metrics().increment(AGENT_REQUESTS_TURNED_AWAY, {"reason": "token_lookup"})
-            raise TokenLookupsBusy
-        try:
-            yield
-        finally:
-            self._line.give_back()

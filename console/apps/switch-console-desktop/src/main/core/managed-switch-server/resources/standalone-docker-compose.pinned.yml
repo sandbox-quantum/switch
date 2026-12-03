@@ -152,7 +152,11 @@ services:
       # before the rename, which reads only this one. Drop it once the oldest
       # supported release reads ID_SERVER_NAME.
       MATRIX_SERVER_NAME: localhost
-      AGENT_REGISTRATION_TOKEN: ${AGENT_REGISTRATION_TOKEN}
+      # No longer read. Passed through, as a bare key (see LOG_FORMAT below),
+      # for a SWITCH_VERSION released before its removal, which refuses to
+      # start without it: such a release needs it set in .env. Drop it once
+      # the oldest supported release no longer reads it.
+      AGENT_REGISTRATION_TOKEN:
       SECRET_KEYS: ${SECRET_KEYS:?required, set it in .env (just init-env generates one)}
       # Legacy, optional: keeps what it signed and encrypted working until the
       # first boot has re-encrypted stored credentials under SECRET_KEYS.

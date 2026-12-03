@@ -512,18 +512,8 @@ def connection_transport(conn: AgentConnection) -> str:
 
 
 #: How a deleted agent's connections end, in whichever process holds them. A
-#: client that reopens is refused: its key names no agent any more.
+#: client that reopens is refused: its credential names no agent any more.
 AGENT_DELETED = Closure(code="closed", message="the agent was deleted", room_id=None)
-
-#: How an agent's connections end when its key is re-issued, as handing the
-#: agent to a new owner does. Its connections authenticated with the old key
-#: once, when they opened, so they would otherwise outlive it. A client that
-#: reopens with the old key is refused.
-KEY_REISSUED = Closure(
-    code="closed",
-    message="the agent's key was re-issued; reconnect with the new key",
-    room_id=None,
-)
 
 #: How a connection ends when the block that opened it could not record it,
 #: so no other process could see it (`connection_rows.py`).
@@ -531,8 +521,6 @@ UNRECORDED = Closure(
     code="closed", message="the connection could not be recorded", room_id=None
 )
 
-#: Why an agent's connections were ended by deleting their rows, by the name a
-#: signal carries to the other processes (`connection_rows.py`).
 #: How an agent's connections end when its workspace is archived. A client that
 #: reopens is refused until the workspace is restored.
 WORKSPACE_ARCHIVED = Closure(
@@ -546,9 +534,10 @@ AGENT_SUSPENDED = Closure(
     code="closed", message="the agent was suspended", room_id=None
 )
 
+#: Why an agent's connections were ended by deleting their rows, by the name a
+#: signal carries to the other processes (`connection_rows.py`).
 ENDINGS: dict[str, Closure] = {
     "deleted": AGENT_DELETED,
-    "key_reissued": KEY_REISSUED,
     "workspace_archived": WORKSPACE_ARCHIVED,
     "suspended": AGENT_SUSPENDED,
 }
@@ -614,9 +603,6 @@ class AgentConnectionRegistry:
         # and two room-claim failures — and a sixth added later would silently
         # report nothing. The registry stays unaware of what the callback does.
         self._on_close: Callable[[AgentConnection], None] = lambda conn: None
-        # Called with the id of an agent whose connections another process
-        # ended (`set_ended_elsewhere_listener`).
-        self._on_ended_elsewhere: Callable[[str], None] = lambda agent_id: None
         self._by_id: dict[str, AgentConnection] = {}
         self._by_agent: dict[str, set[str]] = {}
         self._slot_locks: dict[str, tuple[asyncio.Lock, int]] = {}
@@ -833,19 +819,6 @@ class AgentConnectionRegistry:
         closed state rather than a connection mid-teardown.
         """
         self._on_close = listener
-
-    def set_ended_elsewhere_listener(self, listener: Callable[[str], None]) -> None:
-        """Register a callback for an agent whose connections another process
-        ended, called as soon as this process is told, before it reads the
-        agent's rows. The wiring drops the agent's cached keys with it, so a
-        client of an agent whose key was re-issued cannot reopen here on a key
-        this process still remembers. One listener, set once at wiring time;
-        it must not raise."""
-        self._on_ended_elsewhere = listener
-
-    def ended_elsewhere(self, agent_id: str) -> None:
-        """Another process ended this agent's connections (`connection_rows.py`)."""
-        self._on_ended_elsewhere(agent_id)
 
     def _forget(self, connection_id: str) -> AgentConnection | None:
         conn = self._by_id.pop(connection_id, None)
@@ -1420,24 +1393,18 @@ class AgentConnectionRegistry:
         """
         await self._end_agent(agent_id, "deleted")
 
-    async def agent_key_reissued(self, agent_id: str) -> None:
-        """End the connections of an agent whose key was re-issued, here and
-        in every other process, as `agent_deleted` does. The caller deleted
-        their rows with the old key (`AgentConnectionStore.delete_agent`), so
-        each process closes what it holds when it reads them, even one that
-        missed being told."""
-        await self._end_agent(agent_id, "key_reissued")
-
     async def agent_workspace_archived(self, agent_id: str) -> None:
         """End the connections of an agent whose workspace was archived, here
-        and in every other process, as `agent_key_reissued` does: the caller
-        deleted their rows (`AgentConnectionStore.delete_agent`), and the
-        agent is refused when it tries again (`bridges/agent/auth.py`)."""
+        and in every other process, as `agent_deleted` does: the caller
+        deleted their rows (`AgentConnectionStore.delete_agent`), so each
+        process closes what it holds when it reads them, even one that missed
+        being told, and the agent is refused when it tries again
+        (`bridges/agent/auth.py`)."""
         await self._end_agent(agent_id, "workspace_archived")
 
     async def agent_suspended(self, agent_id: str) -> None:
         """End the connections of an agent that was suspended, or whose owner
-        was, here and in every other process, as `agent_key_reissued` does:
+        was, here and in every other process, as `agent_workspace_archived` does:
         the caller deleted their rows (`accounts/suspension.py`), and the
         agent is refused when it tries again (`bridges/agent/auth.py`)."""
         await self._end_agent(agent_id, "suspended")
@@ -1551,7 +1518,7 @@ class AgentConnectionRegistry:
         A connection held here that another process (or a later incarnation)
         has taken over is closed `taken_over`, so its stream tells its client.
         One whose row was written and is gone is closed too, with `row_gone`:
-        deleting the agent deletes its rows, and so does re-issuing its key.
+        deleting the agent deletes its rows, and so do archiving its workspace and suspending it.
         Copies of other processes' connections are replaced by what is live
         now. Claims and placements are set from the rows, and a connection
         held here whose rooms changed is woken, so its stream reports the

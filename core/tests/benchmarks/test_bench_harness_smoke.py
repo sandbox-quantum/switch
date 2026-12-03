@@ -2,10 +2,11 @@
 
 No measurement is asserted here — only that the machinery the measurements
 rest on works, without the Node side: the real agent-bridge app serves on a
-real socket, an agent opens a stream and states where its session is, an
-addressed message is delivered over the stream, and the session's reply and
-turn row come back through the routes a session host uses. Every server-side
-point fires and correlates to the same message.
+real socket, a controller connects and an agent is placed on it, an addressed
+message is delivered on the controller's stream, and the session's reply and
+turn row come back through the routes a session host uses, acting for the
+agent with the controller's token. Every server-side point fires and
+correlates to the same message.
 
 The `reply_committed` assertion is the load-bearing one. It is recorded by a
 SQLAlchemy engine listener that reads a context variable set by the ASGI
@@ -22,7 +23,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from tests.benchmarks.client import AgentConnection
+from tests.benchmarks.client import ControllerConnection
 from tests.benchmarks.server import BenchServer
 from tests.benchmarks.trace import (
     REPLY_ACCEPTED,
@@ -41,64 +42,48 @@ pytestmark = [pytest.mark.benchmark, pytest.mark.asyncio(loop_scope="session")]
 async def test_harness_serves_and_instruments_one_message(
     bench: BenchServer, collector: TraceCollector
 ) -> None:
-    target = await bench.register_agent("bench-target")
-    poster = await bench.register_agent("bench-poster")
-    await bench.start_clients(timeout=30.0)
-
-    room_id = await bench.create_room(
-        "bench-smoke-room", [target.agent_id, poster.agent_id]
-    )
-    connection_id = str(uuid.uuid4())
-    session_id = str(uuid.uuid4())
-
-    connection = AgentConnection(
+    controller = await bench.enroll_controller("bench-machine")
+    connection = ControllerConnection(
         base_url=bench.base_url,
-        api_key=target.api_key,
-        agent_id=target.agent_id,
-        connection_id=connection_id,
-        scope="all",
-        delivery_filter="addressed",
-        spawn_capable=False,
+        controller_id=controller.controller_id,
+        access_token=controller.access_token,
     )
     await connection.open(timeout=15.0)
-    async with httpx.AsyncClient(
-        base_url=bench.base_url,
-        headers={"Authorization": f"Bearer {target.api_key}"},
-        timeout=30.0,
-    ) as client:
-        try:
-            state = await connection.next_frame("connection_state", timeout=10.0)
-            assert state.data["agent_id"] == target.agent_id
+    try:
+        target = await bench.place_agent(controller, "bench-target")
+        # It posts in-process, so it needs no controller.
+        poster = await bench.register_agent("bench-poster")
+        await bench.start_clients(timeout=30.0)
 
-            placed = await client.post(
-                f"/agents/{target.agent_id}/connection/placements",
-                json={
-                    "connection_id": connection_id,
-                    "placements": {session_id: room_id},
-                },
-            )
-            assert placed.status_code == 200, placed.text
-            assert bench.placed_sessions(target.agent_id, [room_id]) == {
-                room_id: session_id
-            }
+        room_id = await bench.create_room(
+            "bench-smoke-room", [target.agent_id, poster.agent_id]
+        )
+        session_id = str(uuid.uuid4())
+        attached = await connection.next_frame("agent.attached", timeout=10.0)
+        assert attached.data["agent_id"] == target.agent_id
 
-            posted = await bench.address(
-                sender=poster,
-                room_id=room_id,
-                target=target.name,
-                body=f"@{target.name} baseline benchmark harness check",
-            )
+        posted = await bench.address(
+            sender=poster,
+            room_id=room_id,
+            target=target.name,
+            body=f"@{target.name} baseline benchmark harness check",
+        )
 
-            frame = await connection.next_frame("message", timeout=20.0)
-            message_id = frame.data["payload"]["message_id"]
-            correlation = correlation_for(frame.data["room_id"], message_id)
-            # The driver has no stream of its own — the real watcher holds it —
-            # so it names the message it posted from what `address` returned.
-            assert posted == message_id
-            # The watcher routes by its own map; Switch no longer says which
-            # session an event is for.
-            assert "session_id" not in frame.data
+        event = await connection.next_agent_event(
+            target.agent_id, "message", timeout=20.0
+        )
+        message_id = event["payload"]["message_id"]
+        correlation = correlation_for(event["room_id"], message_id)
+        # The driver has no stream of its own — the controller holds it — so
+        # it names the message it posted from what `address` returned.
+        assert posted == message_id
+        # The controller routes by its own map; Switch does not say which
+        # session an event is for.
+        assert "session_id" not in event
 
+        # The controller acts for its agent: its own token, the agent named.
+        acting = {**controller.headers, "X-Switch-Agent-Id": target.agent_id}
+        async with httpx.AsyncClient(base_url=bench.base_url, timeout=30.0) as client:
             turn = await client.post(
                 f"/agent-sessions/{session_id}/activity",
                 json={
@@ -115,6 +100,7 @@ async def test_harness_serves_and_instruments_one_message(
                     "message_id": message_id,
                     "occurred_at": datetime.now(UTC).isoformat(),
                 },
+                headers=acting,
             )
             assert turn.status_code == 200, turn.text
 
@@ -125,15 +111,16 @@ async def test_harness_serves_and_instruments_one_message(
                     f"message={message_id}"
                 },
                 headers={
-                    "X-Switch-Connection-Id": connection_id,
+                    **acting,
+                    "X-Switch-Room-Id": room_id,
                     "X-Switch-Session-Id": session_id,
                 },
             )
             assert reply.status_code == 200, reply.text
-        finally:
-            await connection.close()
+    finally:
+        await connection.close()
 
-    # Posted where Switch has the session placed, which is the room.
+    # Posted in the room the controller named.
     assert (await bench.replies())[correlation] == [room_id]
     rows = await bench.activity_rows(target.agent_id)
     assert [(row.session_id, row.kind, row.message_id) for row in rows] == [
@@ -160,7 +147,7 @@ async def test_harness_serves_and_instruments_one_message(
         collector,
         start_point=SSE_PUSH,
         end_point=REPLY_RECEIVED,
-        name="sse push → reply received",
+        name="push → reply received",
     )
     assert missing == []
     assert report.samples == 1

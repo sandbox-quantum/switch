@@ -6,7 +6,7 @@ import type {
 import {
   eventText,
   sleep,
-  type RegisteredAgent,
+  type HarnessAgent,
   type SwitchClient,
 } from "../clients/switch-client.ts";
 import { WRITABLE, type FastScenario } from "./scenario.ts";
@@ -202,12 +202,12 @@ async function reachesAgent(
   switchClient: SwitchClient,
   mm: MattermostClient,
   marker: string,
-  agent: RegisteredAgent,
+  agent: HarnessAgent,
   channelId: string,
   name: string,
 ): Promise<boolean> {
   await mm.post({ channelId, message: `@${name} ping ${marker}` });
-  const seen = await switchClient.waitForNotification(
+  const seen = await agent.controller.waitForNotification(
     agent,
     (event) => eventText(event).includes(marker),
     20_000,

@@ -31,8 +31,7 @@ from switch_core.authz import (
     effective_tenant_role,
 )
 from switch_core.box_cluster import box_cluster_on
-from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
     is_bootstrap_owner,
 )
@@ -139,7 +138,6 @@ from switch_core.gateway.dependencies import (
     get_join_domain_store,
     get_organization_directory,
     get_organization_store,
-    get_protocol,
     get_retention_store,
     get_room_service,
     get_session,
@@ -776,7 +774,6 @@ async def delete_tenant(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     user: Annotated[User, Depends(get_current_user)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> dict[str, bool]:
@@ -831,7 +828,7 @@ async def delete_tenant(
     )
     age = age_days(tenant.created_at)
     try:
-        key_hashes = await delete_workspace(
+        await delete_workspace(
             session,
             tenant_id,
             user.id,
@@ -849,8 +846,6 @@ async def delete_tenant(
         {"age_days": age, "member_count": member_count or 0},
     )
 
-    for key_hash in key_hashes:
-        protocol.api_key_cache.invalidate(key_hash)
     # The clients the server ran for it stop here, and everywhere else on the
     # announcement.
     await client_lifecycle.reconcile_tenant(tenant_id)
@@ -2892,7 +2887,6 @@ async def remove_member(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
     admin: Annotated[User, Depends(require_tenant_admin)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
@@ -2911,8 +2905,8 @@ async def remove_member(
     a bearer credential resolves its tenant from its own row and never
     consults membership, so leaving it behind would leave the person with
     working, invisible access (`docs/old/multi-tenancy-phase2-tenants.md`,
-    §3). Concretely, this deletes every personal API key the member holds
-    here, and every service connection they hold here (their grants go with
+    §3). Concretely, this deletes the credentials of the machines the member
+    enrolled here, and every service connection they hold here (their grants go with
     them), revoking what was issued on those once the removal has committed.
 
     What the member owns here (rooms, packages, references, reference types,
@@ -2946,7 +2940,6 @@ async def remove_member(
         agent_store=agent_store,
         api_key_store=api_key_store,
         broker=broker,
-        protocol=protocol,
         sign_in_flows=request.app.state.sign_in_flows,
     )
     try:
@@ -3004,7 +2997,6 @@ async def remove_member_from_workspace(
         membership,
         actor_id=actor_id,
         details={},
-        keep_agent_keys=False,
     )
     report_workspace_leave(
         session,

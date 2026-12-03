@@ -1,11 +1,11 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { deleteFiles, readFiles, stopWatchers } from './host-batch';
+import { stopWatchers } from './host-batch';
 import type { MachineScript } from './session-handoff';
 
 const execute = promisify(execFile);
@@ -91,39 +91,5 @@ describe('stopping several watchers at once', () => {
     const outcome = await stopWatchers(run, ['agent-other'], { waitMs: 200, killWaitMs: 200 });
     expect(outcome['agent-other']).toMatch(/did not stop/);
     expect(exited(other)).toBe(false);
-  });
-});
-
-describe('credentials files on a host', () => {
-  it('reads several in one command, and removes the ones asked', async () => {
-    const one = join(home, 'one.json');
-    const two = join(home, 'two.json');
-    await writeFile(one, '{"a":1}');
-    expect(await readFiles(run, [one, two])).toEqual({ [one]: '{"a":1}', [two]: null });
-    await deleteFiles(run, [one, two]);
-    expect(await readFiles(run, [one])).toEqual({ [one]: null });
-  });
-
-  it('removes the copies an interrupted secret write left beside each, and nothing else', async () => {
-    const dir = join(home, 'agents');
-    await mkdir(dir);
-    const uuid = '0b6f1d2e-3c4a-4b5d-8e9f-a0b1c2d3e4f5';
-    for (const name of [
-      'a.json',
-      `a.json.${uuid}`,
-      'a.json.bak',
-      'b.json',
-      `b.json.${uuid}`,
-      `c.json.${uuid}`,
-    ])
-      await writeFile(join(dir, name), '{"a":1}');
-
-    await deleteFiles(run, [
-      join(dir, 'a.json'),
-      join(dir, 'b.json'),
-      join(home, 'gone', 'd.json'),
-    ]);
-
-    expect((await readdir(dir)).sort()).toEqual(['a.json.bak', `c.json.${uuid}`]);
   });
 });

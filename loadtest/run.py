@@ -7,7 +7,7 @@
     uv run --project core python loadtest/run.py --namespace <namespace> \\
         --scenarios idle --steps 300 --rates 10,15,20,25
 
-    # the same agents behind 25 fake controllers, as most real agents connect
+    # the agents behind 25 fake controllers rather than one per 20 agents
     uv run --project core python loadtest/run.py --namespace <namespace> \\
         --controllers 25 --scenarios idle,steady --steps 500,1000 --rate 2
 
@@ -15,7 +15,9 @@
     uv run --project core python loadtest/run.py --namespace <namespace> \\
         --scenarios admin-bulk --steps 200 --rate 5 --bulk-rooms 400
 
-Seeds its own agents and rooms, runs the scenarios at each step, samples
+Seeds its own controllers, agents and rooms (every agent run by one of the
+fake controllers, as every agent is run by a controller), runs the scenarios
+at each step, samples
 every switch-core pod and the database while it does, then removes what it
 made, on Ctrl-C and on failure too. `--cleanup <run_id>` removes leftovers.
 It never restarts, scales or edits anything in Kubernetes: `kubectl get` and
@@ -29,6 +31,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import signal
@@ -44,7 +47,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from agents import Agent, Stats, play  # noqa: E402
+from agents import Stats, play  # noqa: E402
 from consoles import MODES, Console, tracked_agents  # noqa: E402
 from controllers import FakeController, ManagedAgent  # noqa: E402
 from kube import (  # noqa: E402
@@ -67,7 +70,6 @@ from seed import (  # noqa: E402
     create_controllers,
     revoke_controllers,
     seed,
-    seed_managed,
     teardown,
 )
 from workload import (  # noqa: E402
@@ -86,6 +88,9 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 BULK = "admin-bulk"
 # The server's own cap on one "Make N Private", and on one bulk archive.
 BULK_BATCH_MAX = 200
+# Agents per fake controller when --controllers is not given: the nightly's
+# share (1,000 agents behind 50 controllers).
+AGENTS_PER_CONTROLLER = 20
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -136,9 +141,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     w.add_argument(
         "--controllers",
         type=int,
-        default=0,
-        help="run the agents behind this many fake agent controllers, spread "
-        "evenly, instead of each on a socket of its own",
+        help="fake agent controllers the agents run behind, spread evenly; "
+        f"default one per {AGENTS_PER_CONTROLLER} agents of the largest step",
     )
     w.add_argument("--room-size", type=int, default=4)
     w.add_argument(
@@ -231,19 +235,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--connect-rate", type=float, default=20.0, help="agents opened per second"
     )
     w.add_argument(
-        "--retry",
-        choices=["harness", "runtime"],
-        default="harness",
-        help="how a dropped agent socket reopens: the harness's jittered backoff, "
-        "or as the real agent runtime does (fast retries for a minute after a "
-        "restart, unjittered doubling otherwise, standing down when refused as "
-        "taken over)",
-    )
-    w.add_argument(
         "--honor-busy",
         action="store_true",
-        help="wait out the retry_after_s of an open refused as busy, as clients "
-        "with the open gate's change do",
+        help="wait out the retry_after_s of a controller's open refused as busy, "
+        "as controllers with the open gate's change do",
     )
     w.add_argument(
         "--calls",
@@ -348,11 +343,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if not _increasing(a.steps) or min(a.steps) < 2:
         ap.error("--steps must be increasing and at least 2")
     a.rooms = a.rooms or max(1, max(a.steps) // 2)
-    if a.controllers < 0 or a.controllers > max(a.steps):
-        ap.error("--controllers must be between 0 and the largest step")
-    if (a.keep or a.reuse) and not a.controllers:
-        # Agents of their own carry an API key each, which is not kept.
-        ap.error("--keep and --reuse need agents behind --controllers")
+    if a.controllers is None:
+        a.controllers = math.ceil(max(a.steps) / AGENTS_PER_CONTROLLER)
+    if a.controllers < 1 or a.controllers > max(a.steps):
+        ap.error("--controllers must be between 1 and the largest step")
     if a.seed_only and (not a.keep or a.reuse):
         ap.error("--seed-only needs --keep, and makes agents rather than reusing them")
     if a.concurrency < 1:
@@ -417,7 +411,7 @@ def take_over(
         )
     if len(kept["agents"]) < n_agents:
         raise RuntimeError(f"{kept['kept_by']} kept {len(kept['agents'])} agents")
-    return [SeededAgent(x["index"], x["id"], x["name"], "") for x in kept["agents"]]
+    return [SeededAgent(x["index"], x["id"], x["name"]) for x in kept["agents"]]
 
 
 def plan(a: argparse.Namespace) -> tuple[list[list[int]], dict[str, list]]:
@@ -599,7 +593,7 @@ async def cleanup(a: argparse.Namespace, kube: Kube) -> int:
         if pf:
             pf.close()
     print(json.dumps(done))
-    left = ("left_agents", "left_rooms", "left_keys", "left_controllers")
+    left = ("left_agents", "left_rooms", "left_controllers")
     return 1 if any(done.get(k) for k in left) else 0
 
 
@@ -661,7 +655,7 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
     sampler = Sampler(kube, interval=a.sample_interval)
     sampler_task = asyncio.create_task(sampler.run())
     admin = Admin(a.gateway_url, ids)
-    state: dict = {"api_key_id": None, "agents": [], "rooms": []}
+    state: dict = {"agents": [], "rooms": []}
     clients = {
         b: httpx.AsyncClient(
             base_url=b,
@@ -670,7 +664,7 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
         )
         for b in bases
     }
-    agents: list[Agent] = []
+    agents: list[ManagedAgent] = []
     controllers: list[FakeController] = []
     consoles: list[Console] = []
     console_tasks: list[asyncio.Task] = []
@@ -813,8 +807,8 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
                 f"{time.monotonic() - t:.1f}s",
                 flush=True,
             )
-        elif a.controllers:
-            seeded, room_ids, made = await seed_managed(
+        else:
+            seeded, room_ids, made = await seed(
                 admin,
                 run_id,
                 max(a.steps),
@@ -824,17 +818,6 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
                 concurrency=a.concurrency,
             )
             taken_over = True
-        else:
-            seeded, room_ids = await seed(
-                admin,
-                a.api_url,
-                run_id,
-                max(a.steps),
-                membership,
-                state,
-                concurrency=a.concurrency,
-            )
-            made = []
         for c in made:
             base = bases[c.index % len(bases)]
             controllers.append(
@@ -852,9 +835,8 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
             )
         if not a.reuse:
             print(
-                f"seeded {len(seeded)} agents, {len(room_ids)} rooms"
-                + (f", {len(controllers)} controllers" if controllers else "")
-                + f" in {time.monotonic() - t:.1f}s",
+                f"seeded {len(seeded)} agents, {len(room_ids)} rooms, "
+                f"{len(controllers)} controllers in {time.monotonic() - t:.1f}s",
                 flush=True,
             )
         if BULK in a.scenarios and not a.seed_only:
@@ -885,39 +867,22 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
             for m in members:
                 rooms_of.setdefault(m, []).append(room_ids[j])
         for s in seeded:
-            base = bases[s.index % len(bases)]
-            if controllers:
-                owner = controllers[s.index % len(controllers)]
-                agents.append(
-                    ManagedAgent(
-                        s,
-                        rooms_of.get(s.index, []),
-                        ids,
-                        stats,
-                        owner.http,
-                        a.read_fraction,
-                        a.seed,
-                        owner,
-                        admin,
-                        calls=a.calls,
-                    )
-                )
-                continue
+            owner = controllers[s.index % len(controllers)]
             agents.append(
-                Agent(
+                ManagedAgent(
                     s,
                     rooms_of.get(s.index, []),
-                    base,
                     ids,
                     stats,
-                    clients[base],
+                    owner.http,
                     a.read_fraction,
                     a.seed,
-                    retry=a.retry,
-                    honor_busy=a.honor_busy,
+                    owner,
+                    admin,
+                    calls=a.calls,
                 )
             )
-        if controllers and not a.seed_only:
+        if not a.seed_only:
             # Placing an agent needs its controller online with a fresh status
             # report, so every controller connects and reports first.
             stats.phase = sampler.phase = "controllers"
@@ -1076,8 +1041,7 @@ async def run(a: argparse.Namespace, kube: Kube) -> int:
                 if (
                     td["left_agents"]
                     or td["left_rooms"]
-                    or td["left_keys"]
-                    or td.get("left_controllers")
+                    or td["left_controllers"]
                     or td["errors"]
                 ):
                     code = code or 1

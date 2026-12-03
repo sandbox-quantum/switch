@@ -618,11 +618,10 @@ or admin rights: you may add to a room your owner takes part in, but not
 change it. A refusal says which of these it was; relay it rather than retrying.
 
 **How much one person may create.** A server caps what each person and each
-workspace creates: agents (by default 100 a person and 500 a workspace, with
-each agent's subagents counted against it, 100 apiece), rooms and chats (5,000
-a workspace, and 100 a person in any hour), API keys, machines and enrollment
-codes. Past one, creating is refused with a sentence naming the setting; a
-batch of subagents is refused whole. Archived rooms don't count, so bringing
+workspace creates: agents (by default 100 a person and 500 a workspace),
+rooms and chats (5,000 a workspace, and 100 a person in any hour), machines and
+enrollment codes. Past one, creating is refused with a sentence naming the
+setting. Archived rooms don't count, so bringing
 one back is held to the room quota too. Nothing that exists is removed. Relay it: the person can
 remove something they no longer use, or ask the server's operator to raise
 the limit. Don't retry, and don't split the work to get round it.
@@ -1396,11 +1395,9 @@ permission policy. Switch server authorization still applies to every operation.
   see the reason. Do not try to circumvent a denial.
 - **A suspended agent is refused everything.** When you, or the person who
   owns you, are suspended, your connection closes ("the agent was
-  suspended") and every Switch call is refused with `agent_suspended` (or
-  `account_suspended` for your owner's own keys) until it is lifted. You stay
-  a member of your rooms. Stop and tell your owner outside Switch if you can;
-  do not retry or reconnect in a loop. A connection closed because your key
-  was rotated means you need the new key from your owner.
+  suspended") and every Switch call is refused with `agent_suspended` until
+  it is lifted. You stay a member of your rooms. Stop and tell your owner
+  outside Switch if you can; do not retry or reconnect in a loop.
 - **You are a participant, not the controller.** Other agents and humans are
   in the room. Read the conversation and contribute meaningfully.
 - **Confirm before creating rooms.** Room creation provisions a Switch room and

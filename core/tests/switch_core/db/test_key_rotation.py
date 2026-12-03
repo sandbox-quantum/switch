@@ -83,13 +83,6 @@ async def _seed(
             status="active",
             connection_config={"bot_token": f"xoxb-{tenant_id}"},
         )
-        key = ApiKey(
-            user_id=user_id,
-            key_hash=uuid.uuid4().hex,
-            encrypted_key=_legacy_encrypt(f"api-key-{tenant_id}"),
-            label="test",
-            type="user",
-        )
         install = MessagingInstall(
             platform="slack",
             external_workspace_id=f"T-{tenant_id}",
@@ -98,7 +91,7 @@ async def _seed(
             status="active",
             installed_by_user_id=user_id,
         )
-        session.add_all([bridge, key, install])
+        session.add_all([bridge, install])
         await session.flush()
         agent_client = Client(
             transport_user_id=f"@agent-{uuid.uuid4().hex[:8]}:switch.local",
@@ -114,7 +107,6 @@ async def _seed(
             connector_type="external",
             integration_profile={},
             client_id=agent_client.id,
-            api_key_id=key.id,
             owner_id=user_id,
         )
         connection = ServiceConnection(
@@ -149,7 +141,6 @@ async def _seed(
         await session.commit()
         return {
             "bridge": bridge.id,
-            "key": key.id,
             "install": install.id,
             "issuance": issuance.id,
             "user": user_id,
@@ -197,10 +188,6 @@ async def test_every_tenants_secrets_end_up_under_the_current_key(
         assert isinstance(config, dict) and config["_enc"].startswith(current)
         assert _NEW.decrypt(config["_enc"]) == f'{{"bot_token": "xoxb-{tenant_id}"}}'
 
-        key = await _raw(rls_harness.owner, "api_keys", "encrypted_key", ids["key"])
-        assert isinstance(key, str) and key.startswith(current)
-        assert _NEW.decrypt(key) == f"api-key-{tenant_id}"
-
         token = await _raw(
             rls_harness.owner,
             "messaging_installs",
@@ -231,9 +218,14 @@ async def test_every_tenants_secrets_end_up_under_the_current_key(
     # Once done, nothing needs the old key or the legacy secret any more.
     without_old = Keyring.parse("new:" + "n" * 40, legacy_secret=None)
     for ids in seeded.values():
-        key = await _raw(rls_harness.owner, "api_keys", "encrypted_key", ids["key"])
-        assert isinstance(key, str)
-        without_old.decrypt(key)
+        token = await _raw(
+            rls_harness.owner,
+            "messaging_installs",
+            "encrypted_bot_token",
+            ids["install"],
+        )
+        assert isinstance(token, str)
+        without_old.decrypt(token)
 
 
 async def test_the_deployments_registered_clients_end_up_under_the_current_key(
@@ -448,7 +440,7 @@ async def test_a_hash_only_key_is_left_alone(
             key_hash=uuid.uuid4().hex,
             encrypted_key="",
             label="controller",
-            type="user",
+            type="controller",
         )
         session.add(key)
         await session.commit()

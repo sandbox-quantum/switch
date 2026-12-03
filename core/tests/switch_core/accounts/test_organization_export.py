@@ -195,7 +195,7 @@ async def _fill(
         key_hash=secrets[2],
         encrypted_key=secrets[3],
         label=f"key {marker}",
-        type="agent",
+        type="controller",
     )
     room = Room(
         transport_room_id=f"!{uuid.uuid4().hex}:test",
@@ -212,7 +212,6 @@ async def _fill(
         connector_type="claude_code",
         integration_profile={"connection_model": "always_on", "note": marker},
         client_id=agent_client.id,
-        api_key_id=key.id,
         owner_id=user_id,
     )
     session.add(agent)
@@ -278,8 +277,8 @@ async def _fill(
         session,
         tenant_id=tenant_id,
         actor_user_id=user_id,
-        action=AuditAction.API_KEY_CREATED,
-        target_type="api_key",
+        action=AuditAction.JOIN_DOMAIN_ADDED,
+        target_type="join_domain",
         target_id=key.id,
         details={"note": marker},
     )

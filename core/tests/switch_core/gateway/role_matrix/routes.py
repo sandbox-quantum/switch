@@ -161,46 +161,12 @@ ROUTES: dict[str, Case] = {
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
     ),
-    "POST /gateway/agents/register": post(
-        f"{G}/agents/register",
-        SELF,
-        json={"agent_type": "claude-code", "name": "{tag}-new", "description": ""},
-    ),
-    "POST /gateway/agents/register-other": post(
-        f"{G}/agents/register-other",
-        SELF,
-        json={"name": "{tag}-other", "description": ""},
-    ),
-    "POST /gateway/agents/register-known-bulk": post(
-        f"{G}/agents/register-known-bulk",
-        owner(refused=403),
-        json={
-            "agent_type": "claude-code",
-            "parent_agent_id": "{agent}",
-            "subagents": [{"subagent_name": "reviewer", "description": ""}],
-        },
-        why="Its owner's alone: the subagents sit under the parent, in its working directory.",
-    ),
     "GET /gateway/agent-sessions/approvals": get(f"{G}/agent-sessions/approvals", SELF),
     "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer": post(
         f"{G}/agent-sessions/{{agent}}/session-1/approvals/request-1/answer",
         anyone(ok=404),
         json={"answer": "allow"},
         why="Whoever may address the agent, which is open; there is no such request.",
-    ),
-    # ── API keys ─────────────────────────────────────────────────────────
-    "GET /gateway/api-keys": get(f"{G}/api-keys", SELF),
-    "GET /gateway/api-keys/workspace": get(f"{G}/api-keys/workspace", admins()),
-    "POST /gateway/api-keys": post(f"{G}/api-keys", SELF, json={"label": "mine"}),
-    "GET /gateway/api-keys/{key_id}/reveal": get(
-        f"{G}/api-keys/{{registration_key}}/reveal",
-        owner(refused=403),
-        why="A key is a credential: not even an admin may read another's.",
-    ),
-    "DELETE /gateway/api-keys/{key_id}": delete(
-        f"{G}/api-keys/{{registration_key}}",
-        owner_or_admins(),
-        why="A key for adding agents: its owner's, and the workspace's admins'.",
     ),
     # ── Your account ─────────────────────────────────────────────────────
     "GET /gateway/version": get(f"{G}/version", SELF),
@@ -432,9 +398,6 @@ ROUTES: dict[str, Case] = {
         f"{G}/agents/{{agent}}/unsuspend",
         owner_or_admins(ok=409),
         why="Who may suspend it may ask; this one is not suspended.",
-    ),
-    "POST /gateway/agents/{agent_id}/key/rotate": post(
-        f"{G}/agents/{{agent}}/key/rotate", owner_or_admins()
     ),
     "POST /gateway/users/{user_id}/suspend": post(
         f"{G}/users/{{member_target}}/suspend",

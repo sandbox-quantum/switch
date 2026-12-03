@@ -21,7 +21,6 @@ from switch_core.accounts.suspension import (
     SuspensionEffects,
     unsuspend_user,
 )
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.protocol.agent_connections import (
     AgentConnectionRegistry,
 )
@@ -72,7 +71,6 @@ async def threat_app(session_factory):
     app.state.suspension_effects = SuspensionEffects(
         session_factory=session_factory,
         connections=cast(Any, None),
-        api_key_cache=cast(Any, None),
         broker=None,
         management=None,
     )
@@ -308,7 +306,6 @@ async def test_the_hours_limit_holds_when_every_halt_fails_after_suspending(
     app.fastapi.state.suspension_effects = _FailingEffects(
         session_factory=session_factory,
         connections=cast(Any, None),
-        api_key_cache=cast(Any, None),
         broker=None,
         management=None,
     )
@@ -364,11 +361,10 @@ async def test_a_halt_that_failed_part_way_is_finished_by_a_retry(
         agent = await add_agent(session, name="halted-agent", owner_id=app.owner.id)
         await session.commit()
         agent_id = agent.id
-    # The agent's keys are dropped and its connections told, once suspended.
+    # The agent's connections are told, once suspended.
     app.fastapi.state.suspension_effects = SuspensionEffects(
         session_factory=session_factory,
         connections=AgentConnectionRegistry(),
-        api_key_cache=ApiKeyCache(ttl_seconds=5, max_entries=8),
         broker=None,
         management=None,
     )

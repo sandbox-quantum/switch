@@ -105,7 +105,6 @@ describe('explore lane', () => {
       SWITCH_API_URL: 'http://switch.invalid',
       SWITCH_GATEWAY_ADMIN_EMAIL: 'admin@example.invalid',
       SWITCH_GATEWAY_ADMIN_PASSWORD: 'placeholder',
-      SWITCH_AGENT_REGISTRATION_TOKEN: 'placeholder',
       SWITCH_E2E_ENVIRONMENT: 'ephemeral',
     };
     expect(() => loadEnv('fast', { ...base, ...malformed }, {})).not.toThrow();

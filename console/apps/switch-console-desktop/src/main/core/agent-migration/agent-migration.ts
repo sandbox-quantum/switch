@@ -5,13 +5,10 @@ import { promisify } from 'node:util';
 import { resolveAgentControllerBundlePath } from '@main/core/agent-runtime/impl/resolve-sidecar-bundle';
 import { agentLaunchConfig } from '@main/core/agents/agent-launch-config';
 import { getAgentLocation } from '@main/core/agents/agent-location';
-import { resolveWorkdirFsFor } from '@main/core/agents/agent-workdir-fs';
 import { connectRemoteAgent } from '@main/core/agents/connect-remote-agent';
 import { pruneAgent } from '@main/core/agents/deleteAgent';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { getAgents } from '@main/core/agents/getAgents';
-import { agentSettingsRelativePath } from '@main/core/agents/switch-settings-paths';
-import { writeNeutralAgentSettingsFs } from '@main/core/agents/write-switch-settings';
 import { hostDependencyStore } from '@main/core/dependencies/host-dependency-store';
 import {
   embeddedControllerDataDir,
@@ -23,14 +20,9 @@ import { hostControllerService } from '@main/core/host-controllers/host-controll
 import { locationManager } from '@main/core/locations/location-manager';
 import { resolveSessionEnv } from '@main/core/locations/location-runtime-factory';
 import { locationTransport } from '@main/core/locations/location-transport';
-import { connectionHealth } from '@main/core/sdk-host/connection-health';
-import { listHostSessionsFor } from '@main/core/sdk-host/host-sessions';
 import { stopLocalSessionsOf } from '@main/core/sdk-host/local-host';
-import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secrets-store';
 import { listStoppedControllerAgentIds } from '@main/core/switch-rooms/auto-session-store';
 import { autoSessionWatcher } from '@main/core/switch-rooms/auto-session-watcher';
-import { parseSwitchAgentCredentials } from '@main/core/switch-rooms/switch-credentials';
-import { postRoomMessage } from '@main/core/switch-rooms/switch-room-client';
 import { CLIENT_HEADERS } from '@main/core/switch-servers/client-header';
 import {
   AgentManagementUnavailableError,
@@ -43,7 +35,6 @@ import {
   GatewayError,
   managementErrorMessage,
   putManagedAgent,
-  revealAgentApiKey,
   setManagedAgentDesiredState,
   updateManagedAgent,
 } from '@main/core/switch-servers/gateway-client';
@@ -58,15 +49,13 @@ import {
   AgentMigrationService,
   type MachineHealth,
   type MigrationAgent,
-  type MigrationCredentialsPort,
   type MigrationMachinePort,
   type MigrationManagementPort,
   type TargetLookup,
 } from './agent-migration-service';
 import { createControllerRefusalProbe } from './controller-protocol-probe';
-import { deleteFiles, readFiles, stopWatchers } from './host-batch';
+import { stopWatchers } from './host-batch';
 import {
-  credentialsStashKey,
   deleteManagedAgentRecord,
   getManagedAgentRecord,
   listManagedAgentRecords,
@@ -104,21 +93,6 @@ async function requireRow(agentId: string): Promise<Agent> {
   const agent = await getAgentById(agentId);
   if (!agent) throw new Error(`Agent ${agentId} does not exist.`);
   return agent;
-}
-
-/** The Switch identity in a credentials file, or null when there is no file. */
-async function identityInFile(agent: MigrationAgent, slug: string): Promise<string | null> {
-  const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
-  try {
-    const raw = await workdir.fs.read(agentSettingsRelativePath(slug));
-    if (raw === null) return null;
-    const env = (JSON.parse(raw) as { env?: { SWITCH_AGENT_ID?: unknown } }).env;
-    return typeof env?.SWITCH_AGENT_ID === 'string' && env.SWITCH_AGENT_ID
-      ? env.SWITCH_AGENT_ID
-      : null;
-  } finally {
-    workdir.close();
-  }
 }
 
 /** `node -e` on the agent's machine: Electron's binary as Node here, the host's Node over SSH. */
@@ -362,51 +336,7 @@ const management: MigrationManagementPort = {
     }),
 };
 
-/** What a room is told when a move cuts the agent's turn there off. */
-const TURN_CUT_NOTE =
-  'Moved to a managed machine mid-task, so this request was cut off. Please send it again.';
-
 const machine: MigrationMachinePort = {
-  roomsMidTurn: async (agent) => {
-    const busy = (await listHostSessionsFor(agent.id, [agent.switchAgentId!])).filter(
-      (session) =>
-        session.status !== 'stopped' &&
-        session.connectivity === 'online' &&
-        (session.status === 'running' || session.pendingRequestIds.length > 0)
-    );
-    if (!busy.length) return [];
-    const { placements } = await connectionHealth(agent.serverId!);
-    const rooms = new Set<string>();
-    for (const session of busy) {
-      const roomId = placements[session.sessionId];
-      if (roomId) rooms.add(roomId);
-    }
-    return [...rooms];
-  },
-  tellTurnsCut: async (agent, roomIds) => {
-    const relPath = agentSettingsRelativePath(agent.name);
-    const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
-    let raw: string | null;
-    try {
-      raw = await workdir.fs.read(relPath);
-    } finally {
-      workdir.close();
-    }
-    const creds = raw === null ? null : parseSwitchAgentCredentials(raw, credentialsLog);
-    if (!creds)
-      return roomIds.map((roomId) => ({
-        roomId,
-        reason: `${relPath} holds no Switch credentials to post with.`,
-      }));
-    const untold: { roomId: string; reason: string }[] = [];
-    for (const roomId of roomIds)
-      try {
-        await postRoomMessage(creds, roomId, TURN_CUT_NOTE);
-      } catch (error) {
-        untold.push({ roomId, reason: error instanceof Error ? error.message : String(error) });
-      }
-    return untold;
-  },
   stopConsoleWatcher: async (agent) => {
     await autoSessionWatcher.stopForAgent(agent.id);
     // On an SSH host a session is the sidecar watcher's child and stopped
@@ -447,128 +377,6 @@ const machine: MigrationMachinePort = {
     await autoSessionWatcher.bringUp(agent.id, 'explicit');
   },
   handoff: (agent, request) => runHandoff(machineScript(agent), request),
-};
-
-const credentialsLog = { warn: (...input: unknown[]) => log.warn('agent-migration:', ...input) };
-
-/**
- * Keeps the token of an agent's credentials file in the encrypted secrets
- * store, refusing a file that is incomplete or names another agent. The
- * caller removes the file once this returns.
- */
-async function keepCredentials(
-  agent: MigrationAgent,
-  identity: { slug: string; switchAgentId: string },
-  raw: string
-): Promise<void> {
-  const relPath = agentSettingsRelativePath(identity.slug);
-  const parsed = parseSwitchAgentCredentials(raw, credentialsLog);
-  if (!parsed)
-    throw new Error(
-      `${relPath} does not hold complete Switch credentials, so it is left as it is.`
-    );
-  if (parsed.agentId !== identity.switchAgentId)
-    throw new Error(
-      `${relPath} names Switch agent ${parsed.agentId}, not ${identity.switchAgentId}; it is left as it is.`
-    );
-  await encryptedAppSecretsStore.setSecret(
-    credentialsStashKey(agent.id, identity.switchAgentId),
-    JSON.stringify({ endpoint: parsed.apiEndpoint, token: parsed.token })
-  );
-}
-
-const credentials: MigrationCredentialsPort = {
-  stash: async (agent, identity) => {
-    const relPath = agentSettingsRelativePath(identity.slug);
-    const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
-    try {
-      const raw = await workdir.fs.read(relPath);
-      if (raw === null) return false;
-      await keepCredentials(agent, identity, raw);
-      await workdir.fs.delete(relPath);
-      return true;
-    } finally {
-      workdir.close();
-    }
-  },
-  stashMany: async (items) => {
-    const outcomes = new Map<string, boolean | Error>();
-    const first = items[0];
-    if (!first) return outcomes;
-    if (!first.agent.sshHost) {
-      for (const { agent, identity } of items)
-        try {
-          outcomes.set(agent.id, await credentials.stash(agent, identity));
-        } catch (error) {
-          outcomes.set(agent.id, error instanceof Error ? error : new Error(String(error)));
-        }
-      return outcomes;
-    }
-    const run = machineScript(first.agent);
-    const pathOf = (item: (typeof items)[number]) =>
-      posix.join(item.agent.dir, agentSettingsRelativePath(item.identity.slug));
-    const files = await readFiles(run, items.map(pathOf));
-    const kept: string[] = [];
-    for (const item of items) {
-      const raw = files[pathOf(item)] ?? null;
-      if (raw === null) {
-        outcomes.set(item.agent.id, false);
-        continue;
-      }
-      try {
-        await keepCredentials(item.agent, item.identity, raw);
-        kept.push(pathOf(item));
-        outcomes.set(item.agent.id, true);
-      } catch (error) {
-        outcomes.set(item.agent.id, error instanceof Error ? error : new Error(String(error)));
-      }
-    }
-    if (kept.length) await deleteFiles(run, kept);
-    return outcomes;
-  },
-  restore: async (agent, identity) => {
-    const key = credentialsStashKey(agent.id, identity.switchAgentId);
-    if ((await identityInFile(agent, identity.slug)) === identity.switchAgentId) {
-      await encryptedAppSecretsStore.deleteSecret(key);
-      return;
-    }
-    const kept = await encryptedAppSecretsStore.getSecret(key);
-    let endpoint: string;
-    let token: string;
-    if (kept) {
-      ({ endpoint, token } = JSON.parse(kept) as { endpoint: string; token: string });
-    } else {
-      const row = await requireRow(agent.id);
-      if (!row.apiEndpoint || !agent.workspaceId)
-        throw new Error(
-          `The credentials of ${identity.slug} were not kept, and the agent has no Switch endpoint to fetch them for.`
-        );
-      log.warn(
-        'agent-migration: the kept credentials are gone; revealing the agent’s key from Switch',
-        {
-          agentId: agent.id,
-          switchAgentId: identity.switchAgentId,
-        }
-      );
-      endpoint = row.apiEndpoint;
-      token = await withReachableWorkspaceSession(agent.workspaceId, async (server) =>
-        revealAgentApiKey(server, (await fetchAgentDetail(server, identity.switchAgentId)).name)
-      );
-    }
-    const workdir = await resolveWorkdirFsFor(agent.sshHost, agent.dir);
-    try {
-      await writeNeutralAgentSettingsFs(workdir, {
-        slug: identity.slug,
-        apiEndpoint: endpoint,
-        apiToken: token,
-        agentId: identity.switchAgentId,
-        expectedAgentId: identity.switchAgentId,
-      });
-    } finally {
-      workdir.close();
-    }
-    await encryptedAppSecretsStore.deleteSecret(key);
-  },
 };
 
 /** The advanced configuration fields the agent's server takes for its provider. */
@@ -761,7 +569,6 @@ export const agentMigrationService = new AgentMigrationService({
   },
   management,
   machine,
-  credentials,
   store: {
     list: listManagedAgentRecords,
     get: getManagedAgentRecord,

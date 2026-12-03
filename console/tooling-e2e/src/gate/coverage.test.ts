@@ -91,7 +91,7 @@ describe('coverage gate rules', () => {
     );
   });
 
-  it('fails on a header covering what the server does not have, trusting only agent-bridge routes', () => {
+  it('fails on a header covering what the server does not have, trusting only agent-bridge and controller routes', () => {
     const problems = coverageProblems(SURFACE, exemptions({}), [
       ...covering,
       header('stale', [
@@ -99,7 +99,8 @@ describe('coverage gate rules', () => {
         'GET /gateway/nowhere',
         'POST /gatway/rooms',
         'POST gateway/rooms',
-        'POST /agents/register-known',
+        'POST /agents/{agent_id}/message',
+        'POST /v1/controllers/{controller_id}/connection',
       ]),
     ]);
     expect(problems).toHaveLength(4);

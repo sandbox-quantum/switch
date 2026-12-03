@@ -27,7 +27,6 @@ from switch_core.connections.flows import KIND as SERVICE_FLOW
 from switch_core.db.models import (
     Agent,
     AgentDefinition,
-    ApiKey,
     Client,
     CollaborationBridge,
     Document,
@@ -301,32 +300,6 @@ class World:
             return agent_id
 
         return str(await self._once("granted_agent", make))
-
-    async def agent_key(self) -> str:
-        """The owner's agent's own API key."""
-        agent_id = await self.agent()
-
-        async def make(session: AsyncSession) -> str:
-            agent = await session.get(Agent, agent_id)
-            assert agent is not None
-            return agent.api_key_id
-
-        return str(await self._once("agent_key", make))
-
-    async def registration_key(self) -> str:
-        async def make(session: AsyncSession) -> str:
-            key = ApiKey(
-                user_id=self.owner_id,
-                key_hash=f"matrix-{uuid.uuid4().hex}",
-                encrypted_key=config().keyring.encrypt("matrix-secret"),
-                label="matrix",
-                type="registration",
-            )
-            session.add(key)
-            await session.flush()
-            return key.id
-
-        return str(await self._once("registration_key", make))
 
     # ── People to act on ─────────────────────────────────────────────────
 

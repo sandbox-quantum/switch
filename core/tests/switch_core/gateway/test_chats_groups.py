@@ -16,10 +16,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import room_changes as room_changes_module
-from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
+from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.chats.service import ChatError, ChatService
 from switch_core.db.models import Agent, Client, Message, Room, User, room_agents
 from switch_core.db.stores.room_store import RoomStore

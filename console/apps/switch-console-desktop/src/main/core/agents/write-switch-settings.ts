@@ -1,19 +1,14 @@
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import {
   RECOGNISED_SWITCH_TOOL_RULES,
   SWITCH_TOOL_RULES,
 } from '@switch-console/core/agents/plugins';
 import type { PluginFs } from '@switch-console/core/agents/plugins';
-import { createPluginFs } from '@main/core/providers/plugin-fs';
 import { sameApiEndpoint } from '@shared/core/switch-servers/switch-servers';
 import type { WorkdirFs } from './agent-workdir-fs';
-import { localGitIgnoreCheck } from './git-ignore-check';
 import {
   agentSettingsRelativePath,
   SWITCH_AGENTS_GITIGNORE_CONTENT,
   SWITCH_AGENTS_GITIGNORE_RELATIVE,
-  SWITCH_SETTINGS_RELATIVE_PATH,
 } from './switch-settings-paths';
 
 export interface SwitchSettingsCredentials {
@@ -304,60 +299,6 @@ export function stripSwitchToken(
 }
 
 /**
- * Write the `SWITCH_*` env block into a local directory's
- * `.claude/settings.local.json`, the Claude Code settings file every session in
- * the directory reads.
- *
- * No token: it lives in the per-agent `.switch/agents/<slug>.json` alone. Claude
- * Code reads this file natively, so the endpoint and agent id being here is what
- * lets any session in the directory know which agent it is.
- */
-export async function writeSwitchSettings(params: {
-  dir: string;
-  apiEndpoint: string;
-  agentId: string;
-}): Promise<void> {
-  const settingsPath = path.join(params.dir, SWITCH_SETTINGS_RELATIVE_PATH);
-
-  let existingRaw: string | null = null;
-  try {
-    existingRaw = await fs.readFile(settingsPath, 'utf8');
-  } catch (error) {
-    // Start fresh only when the file is genuinely absent. Any other read
-    // failure must propagate — merging into "nothing" would rewrite the file
-    // without its hooks block.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      throw error;
-    }
-  }
-
-  const merged = mergeSwitchSettings(existingRaw, params);
-  await fs.mkdir(path.dirname(settingsPath), { recursive: true });
-  await fs.writeFile(settingsPath, merged, 'utf8');
-}
-
-/**
- * Write an agent's Switch credentials to its provider-neutral per-agent file
- * `.switch/agents/<slug>.json` (CHOO-1440), alongside
- * `.claude/settings.local.json`. Switch Console injects this file's env at launch, so
- * it is the authoritative per-agent identity — letting multiple agents share a
- * location without colliding on the single `settings.local.json` identity.
- *
- * `apiToken` is the agent's secret API key — written here and never returned to
- * the renderer or logged. A `.gitignore` keeps the directory out of version
- * control.
- */
-export async function writeAgentNeutralSettings(
-  params: { dir: string; slug: string } & SwitchSettingsCredentials
-): Promise<void> {
-  await writeNeutralAgentSettingsFs(
-    { fs: createPluginFs(params.dir), ignored: localGitIgnoreCheck(params.dir) },
-    params
-  );
-}
-
-/**
  * The Switch deployment an existing per-agent credentials file belongs to, when
  * that is a DIFFERENT deployment from the one about to be written — otherwise
  * null (no file, not a provisioned agent, or the same deployment).
@@ -458,22 +399,6 @@ export class ExistingAgentCredentialsError extends Error {
 }
 
 /**
- * Read the per-agent credentials slot for `slug` and report the Switch
- * deployment it already belongs to, when that is a different one. Callers use
- * this BEFORE minting an identity, so a collision is refused without leaving an
- * orphaned agent (and an unrecoverable token) behind on the server; the writer
- * below re-checks, so a path that skips this one still cannot clobber.
- */
-export async function foreignCredentialsOwnerFs(
-  workdirFs: PluginFs,
-  slug: string,
-  apiEndpoint: string
-): Promise<string | null> {
-  const existingRaw = await workdirFs.read(agentSettingsRelativePath(slug));
-  return foreignCredentialsEndpoint(existingRaw, apiEndpoint);
-}
-
-/**
  * The `SWITCH_AGENT_ID` already in a credentials slot when the file belongs to
  * the SAME deployment — otherwise null (no file, not a provisioned agent, or a
  * different deployment).
@@ -570,8 +495,8 @@ export async function prepareAgentCredentialsFile(
  * layer their definition on top.
  *
  * Being the single writer is what makes it the place to refuse a slot that is
- * another deployment's: every create path funnels through here, so none of them
- * can overwrite one (CHOO-1960). It throws {@link ForeignAgentCredentialsError}
+ * another deployment's: every path that writes one funnels through here, so
+ * none of them can overwrite one (CHOO-1960). It throws {@link ForeignAgentCredentialsError}
  * rather than writing.
  *
  * The `.gitignore` is written, and git asked, before the credentials: it is
@@ -580,7 +505,7 @@ export async function prepareAgentCredentialsFile(
  */
 export async function writeNeutralAgentSettingsFs(
   workdir: Pick<WorkdirFs, 'fs' | 'ignored'>,
-  params: { slug: string; expectedAgentId?: string } & SwitchSettingsCredentials
+  params: { slug: string } & SwitchSettingsCredentials
 ): Promise<void> {
   const relPath = agentSettingsRelativePath(params.slug);
   const existingRaw = await workdir.fs.read(relPath);
@@ -596,15 +521,9 @@ export async function writeNeutralAgentSettingsFs(
 
   // Defence in depth: if the slot holds a same-endpoint identity that is NOT
   // the one we are about to write, refuse — it belongs to a colleague's agent
-  // and overwriting it would destroy their token (CHOO-2560). Callers that have
-  // already verified the overwrite is safe pass `expectedAgentId` to bypass this
-  // guard for their own agent (e.g. runAddAgent after its pre-mint DB lookup).
+  // and overwriting it would destroy their token (CHOO-2560).
   const slotAgentId = existingAgentIdInSlot(existingRaw, params.apiEndpoint);
-  if (
-    slotAgentId !== null &&
-    slotAgentId !== params.agentId &&
-    slotAgentId !== params.expectedAgentId
-  ) {
+  if (slotAgentId !== null && slotAgentId !== params.agentId) {
     throw new ExistingAgentCredentialsError({
       slug: params.slug,
       relPath,

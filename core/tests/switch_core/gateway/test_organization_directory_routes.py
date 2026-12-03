@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.connections.broker import INTERNAL, ServiceError
 from switch_core.db.models import (
-    ApiKey,
+    Agent,
     Invitation,
     OidcIdentity,
     Organization,
@@ -55,8 +55,8 @@ from tests.switch_core.gateway.test_organization_routes import (
     _app,
     _client,
     _key_exists,
+    _machine_key,
     _name,
-    _personal_key,
     _second_workspace,
     _user,
     _workspace,
@@ -554,7 +554,7 @@ class TestChangingRoles:
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "org_admin")}
         )
         second = await _second_workspace(session_factory, first)
-        key = await _personal_key(session_factory, second, bob)
+        key = await _machine_key(session_factory, second, bob)
 
         async with _client(_with(session_factory, unavailable), ada, first) as client:
             response = await client.patch(
@@ -721,16 +721,16 @@ class TestRemoving:
         organization_id = await _organization_of(session_factory, tenant_id)
         assert directory.asked == [("remove", organization_id, bob)]
 
-    async def test_an_agent_made_during_the_removal_keeps_its_key(
+    async def test_an_agent_made_during_the_removal_stays_with_its_owner(
         self, session_factory
     ) -> None:
         """Owning agents is refused before the directory is asked; one made
-        while it answers keeps the key it signs in with, and is warned of."""
+        while it answers stays, and is warned of."""
         ada, bob = _name("ada"), _name("bob")
         tenant_id = await _workspace(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
         )
-        personal = await _personal_key(session_factory, tenant_id, bob)
+        machine_key = await _machine_key(session_factory, tenant_id, bob)
         made: list[str] = []
 
         class _AgentMeanwhile(_Directory):
@@ -749,16 +749,14 @@ class TestRemoving:
         assert "they own agents here" in response.json()["warning"]
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is None
-        assert not await _key_exists(session_factory, personal)
-        async with session_factory() as session:
-            agent_keys = (
+        assert not await _key_exists(session_factory, machine_key)
+        async with tenant_session(session_factory, tenant_id) as session:
+            owners = (
                 await session.scalars(
-                    select(ApiKey.key_hash).where(
-                        ApiKey.user_id == bob, ApiKey.type == "agent"
-                    )
+                    select(Agent.owner_id).where(Agent.name.in_(made))
                 )
             ).all()
-        assert len(agent_keys) == 1
+        assert owners == [bob]
 
     async def test_a_sign_in_during_the_removal_gives_no_workspace_back(
         self, session_factory

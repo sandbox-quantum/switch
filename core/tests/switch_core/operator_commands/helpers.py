@@ -38,7 +38,6 @@ def command_config(rls_harness: RLSHarness) -> SwitchConfig:
         db_password=url.password,
         db_name=url.database,
         id_server_name="switch.test",
-        agent_registration_token=secrets.token_urlsafe(16),
         secret_keys="test:" + "column-encryption-secret" * 2,
         gateway_admin_email=ADMIN_EMAIL,
         gateway_admin_password=secrets.token_urlsafe(16),

@@ -9,9 +9,7 @@ for an agent bound to that controller now, and refuses it otherwise with
 
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 from collections.abc import Iterator
 from typing import Any
 
@@ -33,20 +31,18 @@ from switch_core.bridges.agent.protocol.controller_presence import Binding
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.db.models import (
     TENANT_ZERO_ID,
-    Agent,
     AgentSession,
-    ApiKey,
-    Client,
     User,
 )
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.tenant_context import current_tenant_id
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
+    OIDCByClientId,
     add_member,
     add_room,
+    agent_with_credential,
     bearer,
     build_harness,
     cookies_for,
@@ -62,37 +58,6 @@ from tests.switch_core.management.harness import (
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
-
-
-async def _agent_with_key(harness: Harness, owner: User, name: str) -> tuple[str, str]:
-    """An agent with a real API key. Returns its id and the key."""
-    key = secrets.token_urlsafe(32)
-    async with harness.session_factory() as session:
-        client = Client(
-            type="agent", transport_user_id=f"@{name}:test", display_name=name
-        )
-        api_key = ApiKey(
-            type="agent",
-            key_hash=hashlib.sha256(key.encode()).hexdigest(),
-            encrypted_key="",
-            label=name,
-            user_id=owner.id,
-        )
-        session.add_all([client, api_key])
-        await session.flush()
-        agent = Agent(
-            name=name,
-            description=f"{name} desc",
-            agent_type="auto_session",
-            connector_type="claude_code",
-            integration_profile={"connection_model": "auto_session"},
-            client_id=client.id,
-            api_key_id=api_key.id,
-            owner_id=owner.id,
-        )
-        session.add(agent)
-        await session.commit()
-        return agent.id, key
 
 
 async def _adopt(
@@ -125,9 +90,8 @@ def _middleware(harness: Harness) -> tuple[BearerAuthMiddleware, dict[str, Any]]
     mw = BearerAuthMiddleware(
         _app,
         agent_store=AgentStore(),
-        api_key_store=ApiKeyStore(),
-        api_key_cache=harness.cache,
         session_factory=harness.session_factory,
+        oidc_validator=OIDCByClientId(),  # type: ignore[arg-type]
         controller_auth=harness.management.authenticator,
     )
     return mw, captured
@@ -178,13 +142,12 @@ class TestTheAuthorizationMatrix:
             key_id=await credential_key_id(harness, controller.credential),
         )
         assert captured["tenant_id"] == TENANT_ZERO_ID
-        # A controller token never becomes an agent key's cached answer.
-        token_hash = hashlib.sha256(controller.access_token.encode()).hexdigest()
-        assert harness.cache.get(token_hash) is None
 
     async def test_an_unmanaged_agent_is_not_assigned(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await _agent_with_key(harness, owner, "loose")
+        agent_id, _ = await agent_with_credential(
+            harness.session_factory, owner, "loose"
+        )
         async with harness.client() as client:
             controller = await enroll_console(harness, client, owner)
         mw, _ = _middleware(harness)
@@ -322,7 +285,7 @@ class TestTheAuthorizationMatrix:
                 mw, f"/agents/{agent_id}/{suffix}", controller.access_token
             ) == (200, None), suffix
 
-    async def test_registration_and_other_routes_refuse_a_controller_token(
+    async def test_routes_that_are_not_an_agents_refuse_a_controller_token(
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -330,7 +293,7 @@ class TestTheAuthorizationMatrix:
             controller = await enroll_console(harness, client, owner)
         mw, _ = _middleware(harness)
 
-        for path in ("/agents", "/agents/register-known", "/mcp/", "/version"):
+        for path in ("/agents", "/mcp/", "/version"):
             result = await _dispatch(mw, path, controller.access_token)
             assert _code(result) == (403, "forbidden"), path
 
@@ -340,7 +303,9 @@ class TestTheAgentsOwnCredential:
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(harness, owner, "adopted")
+        agent_id, key = await agent_with_credential(
+            harness.session_factory, owner, "adopted"
+        )
         mw, captured = _middleware(harness)
         before = await _dispatch(mw, f"/agents/{agent_id}/events", key)
         async with harness.client() as client:
@@ -368,7 +333,9 @@ class TestTheAgentsOwnCredential:
         self, harness: Harness
     ) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await _agent_with_key(harness, owner, "adopted")
+        agent_id, _ = await agent_with_credential(
+            harness.session_factory, owner, "adopted"
+        )
         registry_ = harness.protocol.connections
         conn = registry_.open(
             agent_id=agent_id,
@@ -389,7 +356,9 @@ class TestTheAgentsOwnCredential:
 
     async def test_with_the_flag_off_nothing_is_refused(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await _agent_with_key(harness, owner, "plain")
+        agent_id, key = await agent_with_credential(
+            harness.session_factory, owner, "plain"
+        )
         harness.protocol.connections.controllers.bind(
             Binding(
                 agent_id=agent_id,
@@ -409,9 +378,8 @@ class TestTheAgentsOwnCredential:
         mw = BearerAuthMiddleware(
             _app,
             agent_store=AgentStore(),
-            api_key_store=ApiKeyStore(),
-            api_key_cache=harness.cache,
             session_factory=harness.session_factory,
+            oidc_validator=OIDCByClientId(),  # type: ignore[arg-type]
         )
         assert await _dispatch(mw, f"/agents/{agent_id}/events", key) == (200, None)
         assert captured["agent"].id == agent_id

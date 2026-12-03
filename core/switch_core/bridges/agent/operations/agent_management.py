@@ -25,6 +25,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     new_agent_fields_to_confirm,
     record_new_agent_by_agent,
 )
+from switch_core.bridges.agent.bootstrap_owner import acting_owner_id
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,
@@ -39,7 +40,6 @@ from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementPort,
     NewManagedAgent,
 )
-from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import User, require_tenant_id
 from switch_core.providers.registry import agent_provider, new_agent_auto_mode
 from switch_core.tenant_context import current_tenant_id

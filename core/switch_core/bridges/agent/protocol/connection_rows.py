@@ -26,7 +26,7 @@ After each write the other processes are told to look, over the `SignalBus`
 holding a connection that lost a room is told which, so it can send
 `room_released`. A connection whose row now names another process or a later
 incarnation was taken over, and its holder closes it `taken_over`. One whose
-row is gone was ended, with its agent or because the agent's key was re-issued,
+row is gone was ended, with its agent, its workspace's archive or its suspension,
 and its holder closes it too: told by the process that ended it, with why, or
 on its next read of every tenant.
 
@@ -521,7 +521,6 @@ class SharedConnections:
         for agent_id in archived:
             self._publish_changed(tenant_id, agent_id, [], ending="workspace_archived")
         for agent_id in suspended:
-            self._registry.ended_elsewhere(agent_id)
             self._publish_changed(tenant_id, agent_id, [], ending="suspended")
         self._deliver(relayed)
         # Only what this pass read and applied in full may stand in for a read:
@@ -544,8 +543,6 @@ class SharedConnections:
     def _on_changed(self, signal: dict[str, Any]) -> None:
         key = (signal["tenant_id"], signal["agent_id"])
         ending = signal.get("ending")
-        if ending is not None:
-            self._registry.ended_elsewhere(signal["agent_id"])
         if ending in ENDINGS:
             self._endings[signal["agent_id"]] = ending
         elif ending is not None:

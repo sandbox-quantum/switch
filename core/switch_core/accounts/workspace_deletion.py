@@ -44,7 +44,6 @@ from switch_core.db.audit import (
 from switch_core.db.base import Base
 from switch_core.db.models import (
     TENANT_ZERO_ID,
-    ApiKey,
     CloudMachine,
     Room,
     ServiceTokenIssuance,
@@ -311,13 +310,12 @@ async def delete_workspace(
     actor_user_id: str | None,
     *,
     members_block_deletion: bool,
-) -> list[str]:
+) -> None:
     """Delete the workspace on `session`, which is bound to it; the caller
     commits. Raises `WorkspaceDeletionRefused`, having deleted nothing, unless
     it is empty (`refusal` says what `members_block_deletion` does). Records
     the deletion in the workspace's audit log and the server's, naming
-    `actor_user_id`. Returns the hashes of the API keys deleted with it, for
-    the caller to drop from its cache once this has committed."""
+    `actor_user_id`."""
     tenant = await session.scalar(
         select(Tenant).where(Tenant.id == tenant_id).with_for_update()
     )
@@ -328,9 +326,7 @@ async def delete_workspace(
     )
     if reason is not None:
         raise WorkspaceDeletionRefused(reason)
-    key_hashes = await _record_deletion(
-        session, tenant, actor_user_id, {"slug": tenant.slug}
-    )
+    await _record_deletion(session, tenant, actor_user_id, {"slug": tenant.slug})
     # Children before parents, so no foreign key between two of these tables
     # holds a delete back.
     for table in reversed(Base.metadata.sorted_tables):
@@ -348,12 +344,9 @@ async def delete_workspace(
         await session.execute(delete(table).where(table.c.tenant_id == tenant_id))
     await session.execute(delete(Tenant).where(Tenant.id == tenant_id))
     await session.flush()
-    return key_hashes
 
 
-async def purge_workspace(
-    session: AsyncSession, tenant_id: str, request: str
-) -> list[str]:
+async def purge_workspace(session: AsyncSession, tenant_id: str, request: str) -> None:
     """Delete the workspace and everything in it, whatever is left: what
     `REFUSED` names goes too, and only `KEPT` stays. On `session`, which is
     bound to it; the caller commits.
@@ -361,8 +354,7 @@ async def purge_workspace(
     For the operator purging an organization at its owner's request
     (`organization_purge.py`), who has already withdrawn what outside Switch
     these rows drive. `request` is the operator's reference to that request,
-    recorded in both audit logs; no account acts, so neither names one.
-    Returns the hashes of the API keys deleted with it."""
+    recorded in both audit logs; no account acts, so neither names one."""
     if tenant_id == TENANT_ZERO_ID:
         raise WorkspaceDeletionRefused(
             "The server's default workspace can't be deleted."
@@ -372,7 +364,7 @@ async def purge_workspace(
     )
     if tenant is None:
         raise WorkspaceDeletionRefused("That workspace doesn't exist.")
-    key_hashes = await _record_deletion(
+    await _record_deletion(
         session, tenant, None, {"slug": tenant.slug, "purged_on_request": request}
     )
     for table in reversed(Base.metadata.sorted_tables):
@@ -384,7 +376,6 @@ async def purge_workspace(
         await session.execute(delete(table).where(table.c.tenant_id == tenant_id))
     await session.execute(delete(Tenant).where(Tenant.id == tenant_id))
     await session.flush()
-    return key_hashes
 
 
 async def _record_deletion(
@@ -392,14 +383,8 @@ async def _record_deletion(
     tenant: Tenant,
     actor_user_id: str | None,
     details: dict[str, str],
-) -> list[str]:
-    """Record the deletion in the workspace's audit log and the server's,
-    and return the hashes of the API keys about to go with it."""
-    key_hashes = list(
-        await session.scalars(
-            select(ApiKey.key_hash).where(ApiKey.tenant_id == tenant.id)
-        )
-    )
+) -> None:
+    """Record the deletion in the workspace's audit log and the server's."""
     await record_audit_event(
         session,
         tenant_id=tenant.id,
@@ -417,4 +402,3 @@ async def _record_deletion(
         target_id=tenant.id,
         details=details,
     )
-    return key_hashes

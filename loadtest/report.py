@@ -102,10 +102,8 @@ def phase_summary(
         + stats.read_errors.get(name, 0)
         + console_errors
         + count["refused"]
-        + count["drop"]
         + count["controller_drop"]
         + count["connect_failed"]
-        + count["evicted"]
     )
     return {
         "phase": name + (" (stopped early)" if phase.get("stopped") else ""),
@@ -131,14 +129,10 @@ def phase_summary(
         "context_reads": len(stats.reads.get(name, [])),
         "context_read_errors": stats.read_errors.get(name, 0),
         "context_read_ms_p99": pct(stats.reads.get(name, []), 0.99),
-        "drops": count["drop"],
         "refusals": count["refused"],
         "connect_failures": count["connect_failed"],
-        "evictions": count["evicted"],
         "gaps": count["gap"],
-        # Agents that gave up for good (`--retry runtime`, refused as taken
-        # over), and controller sockets that dropped or were refused.
-        "stood_down": count["stood_down"],
+        # Controller sockets that dropped.
         "controller_drops": count["controller_drop"],
         # Agents a dropped controller socket took offline with it.
         "detached": count["detached"],
@@ -200,8 +194,8 @@ def render(meta: dict, phases: list[dict], teardown: dict | None) -> str:
         "",
         "Delivery latency is from the moment the sender's POST went out to the moment the "
         "receiving agent read the frame, both on the harness clock. `errors` counts failed "
-        "sends, failed context reads, refused or failed connects, evictions, dropped sockets "
-        "and failed Console requests.",
+        "sends, failed context reads, refused or failed connects, dropped controller "
+        "sockets and failed Console requests.",
         "",
         "## Traffic",
         "",
@@ -312,8 +306,8 @@ def render(meta: dict, phases: list[dict], teardown: dict | None) -> str:
             return "\n".join(lines) + "\n"
         lines += [
             f"Agents deleted {teardown.get('agents_deleted')}, rooms archived {teardown.get('rooms_archived')}, "
-            f"keys deleted {teardown.get('keys_deleted')}, errors {teardown.get('errors')}. "
+            f"controllers revoked {teardown.get('controllers_revoked')}, errors {teardown.get('errors')}. "
             f"Left behind: {teardown.get('left_agents')} agents, {teardown.get('left_rooms')} active rooms, "
-            f"{teardown.get('left_keys')} keys.",
+            f"{teardown.get('left_controllers')} controllers.",
         ]
     return "\n".join(lines) + "\n"

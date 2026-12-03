@@ -76,14 +76,13 @@ export const CONSOLE_PAGES = {
       'decision-routing',
       'guardrails',
       'connector-apps',
-      'api-keys',
       'devices',
       'remote-hosts',
       'managed-agents',
       'status',
       'account',
     ],
-    formerTabs: ['general', 'interface'],
+    formerTabs: ['general', 'interface', 'api-keys'],
   },
 } as const satisfies Record<string, PageSpec>;
 

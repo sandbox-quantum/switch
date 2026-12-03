@@ -18,17 +18,8 @@ vi.mock('./auth', () => ({
 }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
-const {
-  changeMyPassword,
-  createRegistrationKey,
-  deleteApiKey,
-  deleteMyAccount,
-  fetchMyApiKeys,
-  mintBrowserHandoff,
-  resetMyTestAccount,
-  revealApiKey,
-  updateMyName,
-} = await import('./gateway-client');
+const { changeMyPassword, deleteMyAccount, mintBrowserHandoff, resetMyTestAccount, updateMyName } =
+  await import('./gateway-client');
 const { onSessionEnded } = await import('./session-ended');
 const { clearAssertedTenant, setAssertedTenant } =
   await import('@main/core/workspaces/asserted-tenant');
@@ -208,86 +199,6 @@ describe('deleting and resetting the account', () => {
     await expect(resetMyTestAccount(SERVER, 'ada@example.test')).rejects.toThrow(
       'Test-account reset is not enabled on this server.'
     );
-  });
-});
-
-describe('API keys', () => {
-  it('lists the signed-in person’s keys', async () => {
-    fetchMock.mockImplementation(async () =>
-      response(200, [
-        {
-          id: 'k1',
-          label: 'My scripts',
-          type: 'registration',
-          key_prefix: 'abc',
-          created_at: 'd1',
-          expires_at: 'e1',
-        },
-        { id: 'k2', label: 'release-bot', type: 'agent', key_prefix: 'def', created_at: 'd2' },
-      ])
-    );
-    await expect(fetchMyApiKeys(SERVER)).resolves.toEqual([
-      {
-        id: 'k1',
-        label: 'My scripts',
-        type: 'registration',
-        keyPrefix: 'abc',
-        createdAt: 'd1',
-        expiresAt: 'e1',
-      },
-      {
-        id: 'k2',
-        label: 'release-bot',
-        type: 'agent',
-        keyPrefix: 'def',
-        createdAt: 'd2',
-        expiresAt: null,
-      },
-    ]);
-    expect(lastCall().url).toMatch(/\/api-keys$/);
-  });
-
-  it('creates a registration key and returns its value once', async () => {
-    fetchMock.mockImplementation(async () =>
-      response(200, {
-        id: 'k3',
-        label: 'CI',
-        key: 'secret-value',
-        created_at: 'd3',
-        expires_at: 'e3',
-      })
-    );
-    await expect(createRegistrationKey(SERVER, 'CI', 90)).resolves.toEqual({
-      id: 'k3',
-      label: 'CI',
-      key: 'secret-value',
-      createdAt: 'd3',
-      expiresAt: 'e3',
-    });
-    expect(lastCall()).toMatchObject({
-      method: 'POST',
-      body: { label: 'CI', expires_in_days: 90 },
-    });
-  });
-
-  it('asks for a key that never expires', async () => {
-    fetchMock.mockImplementation(async () =>
-      response(200, { id: 'k4', label: 'CI', key: 'v', created_at: 'd4', expires_at: null })
-    );
-    await expect(createRegistrationKey(SERVER, 'CI', 'never')).resolves.toMatchObject({
-      expiresAt: null,
-    });
-    expect(lastCall()).toMatchObject({ body: { label: 'CI', expires_in_days: 'never' } });
-  });
-
-  it('reveals and deletes a key by id', async () => {
-    fetchMock.mockImplementation(async () => response(200, { key: 'full-key' }));
-    await expect(revealApiKey(SERVER, 'k1')).resolves.toBe('full-key');
-    expect(lastCall().url).toMatch(/\/api-keys\/k1\/reveal$/);
-    fetchMock.mockImplementation(async () => response(200, { ok: true }));
-    await deleteApiKey(SERVER, 'k1');
-    expect(lastCall()).toMatchObject({ method: 'DELETE' });
-    expect(lastCall().url).toMatch(/\/api-keys\/k1$/);
   });
 });
 

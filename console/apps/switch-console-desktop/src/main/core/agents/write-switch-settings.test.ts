@@ -5,27 +5,22 @@ import path from 'node:path';
 import type { PluginFs } from '@switch-console/core/agents/plugins';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createPluginFs } from '@main/core/providers/plugin-fs';
-import { detectSwitchAgent } from './detect';
 import { localGitIgnoreCheck } from './git-ignore-check';
 import {
   agentSettingsRelativePath,
   SWITCH_AGENTS_GITIGNORE_RELATIVE,
-  SWITCH_SETTINGS_RELATIVE_PATH,
 } from './switch-settings-paths';
 import {
   ExistingAgentCredentialsError,
   ForeignAgentCredentialsError,
   foreignCredentialsEndpoint,
-  foreignCredentialsOwnerFs,
   holdsSwitchToken,
   mergeSwitchApiEndpoint,
   mergeSwitchSettings,
   removeSwitchSettings,
   stripSwitchToken,
   UnignoredAgentCredentialsError,
-  writeAgentNeutralSettings,
   writeNeutralAgentSettingsFs,
-  writeSwitchSettings,
 } from './write-switch-settings';
 
 let dir: string;
@@ -40,71 +35,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
-});
-
-async function readSettings(): Promise<Record<string, unknown>> {
-  const raw = await fs.readFile(path.join(dir, SWITCH_SETTINGS_RELATIVE_PATH), 'utf8');
-  return JSON.parse(raw) as Record<string, unknown>;
-}
-
-describe('writeSwitchSettings', () => {
-  it('creates .claude/settings.local.json naming the agent, with no token in it', async () => {
-    await writeSwitchSettings({
-      dir,
-      apiEndpoint: 'https://switch.example.com',
-      agentId: 'agent-123',
-    });
-
-    const settings = await readSettings();
-    // Claude Code reads this file natively, so the identity belongs here — but
-    // it is in the working tree, so the token does not (CHOO-1962).
-    expect(settings.env).toEqual({
-      SWITCH_API_ENDPOINT: 'https://switch.example.com',
-      SWITCH_AGENT_ID: 'agent-123',
-    });
-    // The Switch tools are auto-approved ("don't ask").
-    expect(settings.permissions).toEqual({
-      allow: ['mcp__switch'],
-    });
-
-    // The detector should now recognise the directory as a configured agent.
-    const detected = await detectSwitchAgent(dir);
-    expect(detected).toEqual({
-      agentId: 'agent-123',
-      apiEndpoint: 'https://switch.example.com',
-      dir,
-    });
-  });
-
-  it('merges into an existing file, preserving unrelated keys and env entries', async () => {
-    const claudeDir = path.join(dir, '.claude');
-    await fs.mkdir(claudeDir, { recursive: true });
-    await fs.writeFile(
-      path.join(dir, SWITCH_SETTINGS_RELATIVE_PATH),
-      JSON.stringify({
-        permissions: { allow: ['Bash'] },
-        env: { EXISTING_KEY: 'keep-me', SWITCH_API_TOKEN: 'old' },
-      }),
-      'utf8'
-    );
-
-    await writeSwitchSettings({
-      dir,
-      apiEndpoint: 'https://switch.example.com',
-      agentId: 'agent-999',
-    });
-
-    const settings = await readSettings();
-    // Existing allow rules are preserved; the Switch rules are unioned in.
-    expect(settings.permissions).toEqual({
-      allow: ['Bash', 'mcp__switch'],
-    });
-    expect(settings.env).toEqual({
-      EXISTING_KEY: 'keep-me',
-      SWITCH_API_ENDPOINT: 'https://switch.example.com',
-      SWITCH_AGENT_ID: 'agent-999',
-    });
-  });
 });
 
 describe('writeNeutralAgentSettingsFs', () => {
@@ -347,29 +277,26 @@ describe('writeNeutralAgentSettingsFs, against another install of Switch Console
       env: {
         SWITCH_API_ENDPOINT: 'https://switch.example.com/',
         SWITCH_API_TOKEN: 'old-token',
-        SWITCH_AGENT_ID: 'old-agent',
+        SWITCH_AGENT_ID: 'our-agent',
       },
     });
 
-    // The caller passes expectedAgentId to confirm it owns the slot — without
-    // this, the same-endpoint guard refuses the write (CHOO-2560).
     await writeNeutralAgentSettingsFs(workdirAt(dir), {
       slug: 'ours',
       apiEndpoint: 'https://switch.example.com',
       apiToken: 'new-token',
-      agentId: 'new-agent',
-      expectedAgentId: 'old-agent',
+      agentId: 'our-agent',
     });
 
     const raw = await fs.readFile(path.join(dir, agentSettingsRelativePath('ours')), 'utf8');
     expect((JSON.parse(raw) as { env: Record<string, string> }).env).toEqual({
       SWITCH_API_ENDPOINT: 'https://switch.example.com',
       SWITCH_API_TOKEN: 'new-token',
-      SWITCH_AGENT_ID: 'new-agent',
+      SWITCH_AGENT_ID: 'our-agent',
     });
   });
 
-  it('refuses when same-endpoint slot holds a different agent and no expectedAgentId is given (CHOO-2560)', async () => {
+  it('refuses when a same-endpoint slot holds a different agent (CHOO-2560)', async () => {
     await seed('colleague', {
       env: {
         SWITCH_API_ENDPOINT: 'https://switch.example.com',
@@ -386,20 +313,6 @@ describe('writeNeutralAgentSettingsFs, against another install of Switch Console
         agentId: 'our-agent',
       })
     ).rejects.toBeInstanceOf(ExistingAgentCredentialsError);
-  });
-
-  it('reports the owning server through foreignCredentialsOwnerFs, for a caller checking before it registers', async () => {
-    await seed('shared-name', otherInstall);
-    const workdirFs = createPluginFs(dir);
-
-    expect(
-      await foreignCredentialsOwnerFs(workdirFs, 'shared-name', 'https://switch.example.com')
-    ).toBe('https://other-switch.example.com');
-    expect(
-      await foreignCredentialsOwnerFs(workdirFs, 'shared-name', 'https://other-switch.example.com')
-    ).toBeNull();
-    expect(await foreignCredentialsOwnerFs(workdirFs, 'absent', 'https://switch.example.com')) //
-      .toBeNull();
   });
 });
 
@@ -465,26 +378,6 @@ describe('foreignCredentialsEndpoint', () => {
     expect(foreignCredentialsEndpoint('[]', ours)).toBeNull();
     expect(foreignCredentialsEndpoint('{"env":{}}', ours)).toBeNull();
     expect(foreignCredentialsEndpoint('{"env":{"SWITCH_API_ENDPOINT":"  "}}', ours)).toBeNull();
-  });
-});
-
-describe('writeAgentNeutralSettings', () => {
-  it('produces the same file as the PluginFs writer, for a plain directory path', async () => {
-    await writeAgentNeutralSettings({
-      dir,
-      slug: 'agent-abc',
-      apiEndpoint: 'https://switch.example.com',
-      apiToken: 'secret-token',
-      agentId: 'switch-agent-1',
-    });
-
-    const raw = await fs.readFile(path.join(dir, agentSettingsRelativePath('agent-abc')), 'utf8');
-    expect((JSON.parse(raw) as { env: Record<string, string> }).env).toEqual({
-      SWITCH_API_ENDPOINT: 'https://switch.example.com',
-      SWITCH_API_TOKEN: 'secret-token',
-      SWITCH_AGENT_ID: 'switch-agent-1',
-    });
-    expect(await fs.readFile(path.join(dir, SWITCH_AGENTS_GITIGNORE_RELATIVE), 'utf8')).toBe('*\n');
   });
 });
 
@@ -636,22 +529,6 @@ describe('removeSwitchSettings', () => {
 
     expect(removeSwitchSettings(existing, 'agent-sibling')).toEqual({ kind: 'skip' });
     expect(removeSwitchSettings(existing, null)).toEqual({ kind: 'skip' });
-  });
-
-  it('leaves the directory undetectable as a Switch agent after teardown', async () => {
-    await writeSwitchSettings({
-      dir,
-      apiEndpoint: 'https://switch.example.com',
-      agentId: 'agent-123',
-    });
-    const raw = await fs.readFile(path.join(dir, SWITCH_SETTINGS_RELATIVE_PATH), 'utf8');
-
-    const result = removeSwitchSettings(raw, 'agent-123');
-    // The file was ours alone -> delete it, which makes the dir undetectable.
-    expect(result).toEqual({ kind: 'delete' });
-    await fs.rm(path.join(dir, SWITCH_SETTINGS_RELATIVE_PATH), { force: true });
-
-    expect(await detectSwitchAgent(dir)).toBeNull();
   });
 });
 

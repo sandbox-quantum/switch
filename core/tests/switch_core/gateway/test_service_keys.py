@@ -31,8 +31,8 @@ from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
     STORE,
-    agent_with_key,
     build_service_harness,
+    service_agent,
 )
 from tests.switch_core.connections.test_loader import API_KEY_ENTRY, _write_example
 from tests.switch_core.management.harness import (
@@ -205,7 +205,7 @@ class TestConnect:
     ) -> None:
         harness, _ = service
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "builder")
         await _connected_before(harness.session_factory, owner.id, agent_id)
         async with harness.client() as client:
             listed = await client.get(
@@ -238,7 +238,7 @@ class TestConnect:
     ) -> None:
         harness, _ = service
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "sre")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "sre")
         await _connected_before(harness.session_factory, owner.id, agent_id)
 
         async with harness.client() as client:
@@ -256,7 +256,7 @@ class TestConnect:
         harness, broker = service
         ada = await add_member(harness.session_factory, "ada")
         grace = await add_member(harness.session_factory, "grace")
-        agent_id, _ = await agent_with_key(harness.session_factory, ada, "sre")
+        agent_id, _ = await service_agent(harness.session_factory, ada, "sre")
         await _connected_before(harness.session_factory, ada.id, agent_id)
         # Example keys are refused before this check; the stand-in accepts one.
         monkeypatch.setattr(
@@ -291,7 +291,7 @@ class TestUse:
     ) -> None:
         harness, _ = service
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, key = await agent_with_key(harness.session_factory, owner, "sre")
+        agent_id, key = await service_agent(harness.session_factory, owner, "sre")
         await _connected_before(harness.session_factory, owner.id, agent_id)
         async with harness.client() as client:
             grants = await client.get(
@@ -317,8 +317,8 @@ class TestUse:
     async def test_a_new_grant_is_refused(self, service) -> None:
         harness, _ = service
         owner = await add_member(harness.session_factory, "ada")
-        agent_id, _ = await agent_with_key(harness.session_factory, owner, "sre")
-        other_id, _ = await agent_with_key(harness.session_factory, owner, "ops")
+        agent_id, _ = await service_agent(harness.session_factory, owner, "sre")
+        other_id, _ = await service_agent(harness.session_factory, owner, "ops")
         await _connected_before(harness.session_factory, owner.id, other_id)
         async with harness.client() as client:
             granted = await client.put(

@@ -9,11 +9,10 @@ the pieces both rest on.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.aliases import AliasError, validate_alias_format
-from switch_core.db.models import Agent, ApiKey, Room
+from switch_core.db.models import Room
 from switch_core.db.stores.room_role_store import RoomRoleStore, validate_role_name
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.room_wide_mention import (
@@ -177,25 +176,3 @@ class TestAgentNames:
 
         with pytest.raises(ValueError, match="reserved"):
             await register(svc, "everyone", owner)
-
-    async def test_an_agent_that_already_has_one_still_reconnects(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        # Refusing it would disconnect something running today. A room-wide
-        # mention in a room it belongs to is refused instead.
-        svc = make_service(session_factory)
-        owner = await make_owner(session_factory)
-        await register(svc, "legacy", owner)
-        async with session_factory() as session:
-            agent = (
-                await session.execute(select(Agent).where(Agent.name == "legacy"))
-            ).scalar_one()
-            agent.name = "all"
-            key = await session.get(ApiKey, agent.api_key_id)
-            assert key is not None
-            key.label = "all"
-            await session.commit()
-
-        agent_id = await register(svc, "all", owner, overwrite=True)
-
-        assert agent_id == agent.id

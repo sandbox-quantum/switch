@@ -424,12 +424,13 @@ def bench_watcher(
     home: Path,
     base_url: str,
     agent_id: str,
-    api_key: str,
+    token: str,
     environment: Mapping[str, str],
 ) -> Iterator[BenchWatcher]:
     """Start a watcher for one agent and stop its whole tree afterwards.
 
-    It opens the connection Switch Console derives for the agent. `environment`
+    It opens the connection Switch Console derives for the agent, presenting
+    `token` as the agent's credential. `environment`
     is added to the one every process in the tree runs with, such as a park
     timeout for a scenario about sessions parking.
     """
@@ -444,7 +445,7 @@ def bench_watcher(
             {
                 "env": {
                     "SWITCH_API_ENDPOINT": base_url,
-                    "SWITCH_API_TOKEN": api_key,
+                    "SWITCH_API_TOKEN": token,
                     "SWITCH_AGENT_ID": agent_id,
                 }
             }

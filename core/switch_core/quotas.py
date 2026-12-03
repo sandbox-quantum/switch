@@ -4,8 +4,8 @@ Each agent is a credential, a send allowance of its own and an identity on
 every connected chat platform; each room is work for every sweep of its
 workspace. Signing in is all that creating either needs, so they are counted
 here, in the database, so every process agrees: agents per person and per
-workspace, subagents per agent, rooms (Console chats among them) per workspace and per person per
-hour, API keys, controllers and live enrollment codes per person. A person is
+workspace, rooms (Console chats among them) per workspace and per person per
+hour, controllers and live enrollment codes per person. A person is
 counted in the bound workspace.
 
 A request past a quota raises `QuotaExceeded` naming the setting, before
@@ -33,7 +33,6 @@ from switch_core.db.models import (
     Agent,
     AgentController,
     AgentControllerEnrollmentCode,
-    ApiKey,
     Room,
     User,
     require_tenant_id,
@@ -53,10 +52,8 @@ class QuotaExceeded(ValueError):
 class CreationQuotas:
     agents_per_user: int
     agents_per_workspace: int
-    subagents_per_agent: int
     rooms_per_workspace: int
     rooms_per_user_per_hour: int
-    api_keys_per_user: int
     controllers_per_user: int
     enrollment_codes_per_user: int
 
@@ -65,10 +62,8 @@ class CreationQuotas:
         return cls(
             agents_per_user=config.quota_agents_per_user,
             agents_per_workspace=config.quota_agents_per_workspace,
-            subagents_per_agent=config.quota_subagents_per_agent,
             rooms_per_workspace=config.quota_rooms_per_workspace,
             rooms_per_user_per_hour=config.quota_rooms_per_user_per_hour,
-            api_keys_per_user=config.quota_api_keys_per_user,
             controllers_per_user=config.quota_controllers_per_user,
             enrollment_codes_per_user=config.quota_enrollment_codes_per_user,
         )
@@ -87,35 +82,6 @@ async def _count(session: AsyncSession, model: Any, *where: Any) -> int:
         .select_from(model)
         .where(model.tenant_id == require_tenant_id(), *where)
     )
-    return int(count or 0)
-
-
-# How far up a line of subagents the top is looked for. A line longer than
-# this is counted from this far up, which still bounds it.
-_LINE_DEPTH = 32
-
-
-async def _top_agent(session: AsyncSession, agent_id: str) -> str:
-    """The agent with no parent that `agent_id` is, or descends from."""
-    for _ in range(_LINE_DEPTH):
-        parent = await session.scalar(
-            select(Agent.parent_agent_id).where(Agent.id == agent_id)
-        )
-        if parent is None:
-            return agent_id
-        agent_id = parent
-    return agent_id
-
-
-async def _subagents_under(session: AsyncSession, agent_id: str) -> int:
-    """How many agents descend from `agent_id`, at any depth."""
-    line = (
-        select(Agent.id)
-        .where(Agent.parent_agent_id == agent_id)
-        .cte("line", recursive=True)
-    )
-    line = line.union(select(Agent.id).where(Agent.parent_agent_id == line.c.id))
-    count = await session.scalar(select(func.count()).select_from(line))
     return int(count or 0)
 
 
@@ -142,29 +108,11 @@ def _refuse(
 
 
 async def require_agent_room(
-    session: AsyncSession,
-    quotas: CreationQuotas,
-    owner_id: str,
-    parent_agent_id: str | None,
-    adding: int = 1,
+    session: AsyncSession, quotas: CreationQuotas, owner_id: str
 ) -> None:
-    """Refuse `adding` new agents for `owner_id` past a quota. An agent is
-    held to its owner's quota and the workspace's; a subagent to the quota of
-    subagents of the agent at the top of its line, already counted there. A
-    subagent's own subagents count with it, so a line of them, each with one
-    child, is held to the same number as one agent's. Adding none (agents
-    registering again) is never refused."""
-    if adding <= 0 or await is_operator(session, owner_id):
-        return
-    if parent_agent_id is not None:
-        _refuse(
-            await _subagents_under(session, await _top_agent(session, parent_agent_id)),
-            "subagents",
-            quotas.subagents_per_agent,
-            "QUOTA_SUBAGENTS_PER_AGENT",
-            "This agent",
-            adding,
-        )
+    """Refuse a new agent for `owner_id` past their quota or the
+    workspace's. Only agents with no parent are counted."""
+    if await is_operator(session, owner_id):
         return
     top_level = Agent.parent_agent_id.is_(None)
     _refuse(
@@ -173,7 +121,6 @@ async def require_agent_room(
         quotas.agents_per_user,
         "QUOTA_AGENTS_PER_USER",
         "You",
-        adding,
     )
     _refuse(
         await _count(session, Agent, top_level),
@@ -181,7 +128,6 @@ async def require_agent_room(
         quotas.agents_per_workspace,
         "QUOTA_AGENTS_PER_WORKSPACE",
         "This workspace",
-        adding,
     )
 
 
@@ -245,23 +191,6 @@ async def require_unarchive_room(
     )
 
 
-async def require_api_key_room(
-    session: AsyncSession, quotas: CreationQuotas, user_id: str, key_type: str
-) -> None:
-    """Refuse a new API key of `key_type` for `user_id` past their quota."""
-    if await is_operator(session, user_id):
-        return
-    _refuse(
-        await _count(
-            session, ApiKey, ApiKey.user_id == user_id, ApiKey.type == key_type
-        ),
-        "API keys in this workspace",
-        quotas.api_keys_per_user,
-        "QUOTA_API_KEYS_PER_USER",
-        "You",
-    )
-
-
 async def require_controller_room(
     session: AsyncSession, quotas: CreationQuotas, owner_id: str
 ) -> None:
@@ -313,10 +242,8 @@ def utc_now() -> datetime:
 UNLIMITED = CreationQuotas(
     agents_per_user=2**31,
     agents_per_workspace=2**31,
-    subagents_per_agent=2**31,
     rooms_per_workspace=2**31,
     rooms_per_user_per_hour=2**31,
-    api_keys_per_user=2**31,
     controllers_per_user=2**31,
     enrollment_codes_per_user=2**31,
 )

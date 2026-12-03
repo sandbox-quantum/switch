@@ -93,14 +93,6 @@ class AgentStore:
         )
         return list(result.scalars().all())
 
-    async def get_by_api_key_id(
-        self, session: AsyncSession, api_key_id: str
-    ) -> Agent | None:
-        result = await session.execute(
-            select(Agent).where(Agent.api_key_id == api_key_id)
-        )
-        return result.scalar_one_or_none()
-
     async def get_by_oauth_client_id(
         self, session: AsyncSession, oauth_client_id: str
     ) -> Agent | None:
@@ -166,26 +158,10 @@ class AgentStore:
             )
         ) or 0
 
-    async def holders_of_keys(
-        self, session: AsyncSession, key_ids: Collection[str]
-    ) -> dict[str, Agent]:
-        """The agent whose row points at each of `key_ids`, by key id, whatever
-        the key's type: an agent's own key, which it signs in with, or one
-        retired while the agent stays. Either goes with its agent, and deleting
-        it first would fail on the row's reference."""
-        if not key_ids:
-            return {}
-        agents = await session.scalars(
-            select(Agent).where(Agent.api_key_id.in_(list(key_ids)))
-        )
-        return {agent.api_key_id: agent for agent in agents}
-
     async def get_by_owner(self, session: AsyncSession, owner_id: str) -> list[Agent]:
         """Every agent `owner_id` owns in the bound tenant.
 
-        Backs member removal: an owner's agents authenticate with a key that
-        carries the same `user_id`, so this is what a removal cascade walks
-        to find them.
+        Backs member removal, which refuses or reports while they own any.
         """
         result = await session.execute(select(Agent).where(Agent.owner_id == owner_id))
         return list(result.scalars().all())

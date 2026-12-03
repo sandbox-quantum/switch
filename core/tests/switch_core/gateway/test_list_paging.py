@@ -1,5 +1,5 @@
-"""The gateway's lists of rooms, agents, chats and API keys come a page at a
-time, filtered and ordered in the query (`gateway/paging.py`)."""
+"""The gateway's lists of rooms, agents and chats come a page at a time,
+filtered and ordered in the query (`gateway/paging.py`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import ApiKey, Room, User
+from switch_core.db.models import Room, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
@@ -19,7 +19,6 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import paging
 from switch_core.gateway.agents import router as agents_router
-from switch_core.gateway.api_keys import router as api_keys_router
 from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.paging import (
     LIST_PAGE_MAX,
@@ -32,11 +31,6 @@ from switch_core.gateway.rooms import list_rooms
 from switch_core.gateway.rooms import router as rooms_router
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.conftest import _Harness
-from tests.switch_core.gateway.test_api_keys_belong_to_their_owner import (
-    _client as api_keys_client,
-)
-from tests.switch_core.gateway.test_api_keys_belong_to_their_owner import _key
-from tests.switch_core.management.harness import add_member
 from tests.switch_core.statement_counts import StatementCounts
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -51,8 +45,6 @@ SessionFactory = async_sessionmaker[AsyncSession]
         (rooms_router, "/rooms"),
         (agents_router, "/agents"),
         (chats_router, "/chats"),
-        (api_keys_router, "/api-keys"),
-        (api_keys_router, "/api-keys/workspace"),
     ],
 )
 def test_every_list_takes_a_limit_up_to_the_maximum_and_a_cursor(
@@ -218,34 +210,6 @@ async def test_agents_come_a_page_at_a_time_by_name(
 
     assert seen == ["alpha", "bravo", "charlie", "delta", "echo"]
     assert pages == 3
-
-
-# ── API keys ─────────────────────────────────────────────────────────────────
-
-
-async def test_api_keys_come_a_page_at_a_time_and_past_the_maximum_is_refused(
-    session_factory: SessionFactory,
-) -> None:
-    owner = await add_member(session_factory, "keyholder")
-    made: list[ApiKey] = [
-        await _key(session_factory, owner, token=f"token-{n}") for n in range(3)
-    ]
-    async with api_keys_client(session_factory, owner) as client:
-        first = await client.get("/api-keys", params={"limit": 2})
-        second = await client.get(
-            "/api-keys",
-            params={"limit": 2, "cursor": first.headers[NEXT_CURSOR_HEADER]},
-        )
-        too_many = await client.get("/api-keys", params={"limit": LIST_PAGE_MAX + 1})
-        unknown = await client.get("/api-keys", params={"cursor": "not a cursor"})
-
-    assert first.status_code == 200 and second.status_code == 200
-    assert NEXT_CURSOR_HEADER not in second.headers
-    assert [key["id"] for key in first.json() + second.json()] == [
-        key.id for key in made
-    ]
-    assert too_many.status_code == 422
-    assert unknown.status_code == 400
 
 
 # ── Chats ────────────────────────────────────────────────────────────────────

@@ -610,7 +610,6 @@ describe("AgentListPage", () => {
       signedInAs("admin", managed);
       answer({
         "GET /agents": [200, []],
-        "GET /agents/known-types": [200, []],
         "GET /management/controllers": [200, []],
         "GET /management/providers": [200, providers],
       });

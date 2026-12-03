@@ -7,14 +7,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import organization_mirror
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
 )
 from switch_core.connections.broker import ServiceBroker, ServiceError
@@ -86,9 +85,6 @@ def _revocation(session_factory: async_sessionmaker[AsyncSession]) -> AccessRevo
             public_url=None,
             allow_non_expiring_keys=False,
         ),
-        protocol=SimpleNamespace(  # type: ignore[arg-type]
-            api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
-        ),
         sign_in_flows=SignInFlows(session_factory, _KEYRING),
     )
 
@@ -96,7 +92,7 @@ def _revocation(session_factory: async_sessionmaker[AsyncSession]) -> AccessRevo
 class _World:
     """A linked organization with Ada and Bea its `org_admin`s: `joined`, a
     workspace Ada is a member of (Bea owns it), and `reached`, one she
-    stands in only as `org_admin`. Ada holds a personal key in each."""
+    stands in only as `org_admin`. Ada holds a machine's key in each."""
 
     def __init__(self, organization_id: str, joined: str, reached: str) -> None:
         self.organization_id = organization_id
@@ -172,7 +168,7 @@ class _World:
                     )
                 )
             for tenant_id in (world.joined, world.reached):
-                session.add(_key(tenant_id, world.ada, "personal"))
+                session.add(_key(tenant_id, world.ada, "controller"))
             await session.commit()
         return world
 
@@ -197,8 +193,7 @@ async def _agent(owner, tenant_id: str, owner_id: str) -> str:
             display_name="bot",
             type="agent",
         )
-        key = _key(tenant_id, owner_id, "agent")
-        session.add_all([client, key])
+        session.add(client)
         await session.flush()
         agent = Agent(
             tenant_id=tenant_id,
@@ -208,7 +203,6 @@ async def _agent(owner, tenant_id: str, owner_id: str) -> str:
             connector_type="claude-code",
             integration_profile={},
             client_id=client.id,
-            api_key_id=key.id,
             owner_id=owner_id,
         )
         session.add(agent)
@@ -325,7 +319,7 @@ class TestTakingAway:
         await _apply(rls_harness, world, "member")
 
         assert await _role(owner, world.organization_id, world.ada) == "member"
-        assert await _keys(owner, world.joined, world.ada) == ["personal"]
+        assert await _keys(owner, world.joined, world.ada) == ["controller"]
         assert await _keys(owner, world.reached, world.ada) == []
         [(action, _)] = await _organization_events(owner, world.organization_id)
         assert action == OrganizationAuditAction.MEMBER_DEMOTED_FROM_DIRECTORY
@@ -395,7 +389,7 @@ class TestTakingAway:
         await _apply(rls_harness, world, "org_admin")
 
         assert await _organization_events(owner, world.organization_id) == []
-        assert await _keys(owner, world.reached, world.ada) == ["personal"]
+        assert await _keys(owner, world.reached, world.ada) == ["controller"]
 
     async def test_a_removal_blocks_adding_workspace_rows_until_it_ends(
         self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
@@ -450,9 +444,7 @@ class TestConflicts:
             for record in caplog.records
         )
 
-    async def test_agents_stay_with_the_keys_they_run_on(
-        self, rls_harness: RLSHarness
-    ) -> None:
+    async def test_agents_stay_with_their_owner(self, rls_harness: RLSHarness) -> None:
         owner = rls_harness.owner
         world = await _World.make(owner)
         agent_id = await _agent(owner, world.joined, world.ada)
@@ -462,7 +454,7 @@ class TestConflicts:
         async with owner() as session:
             agent = await session.get(Agent, agent_id)
         assert agent is not None and agent.owner_id == world.ada
-        assert await _keys(owner, world.joined, world.ada) == ["agent"]
+        assert await _keys(owner, world.joined, world.ada) == []
         assert (
             OrganizationAuditAction.DIRECTORY_CONFLICT,
             {

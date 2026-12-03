@@ -133,7 +133,7 @@ It must be one of `allowed_instance_types` in both Terraform and the controller
 configuration; `c7i.2xlarge` is recommended. The token authorizes only the
 hosted controller routes, for every machine on the server: their lifecycle
 and the controllers they run, never a workspace's agents, rooms or logins. It
-is not a user or agent API key.
+is not a person's credential or an agent controller's token.
 
 Keep every value and key out of this public repository.
 

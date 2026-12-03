@@ -20,7 +20,7 @@ describe("landingAfterSwitch", () => {
   );
 
   it("carries a settings page across through the area", () => {
-    expect(landingAfterSwitch("/settings/api-keys")).toBe("/settings");
-    expect(landingCarriedAcross()).toBe("/settings/api-keys");
+    expect(landingAfterSwitch("/settings/room-groups")).toBe("/settings");
+    expect(landingCarriedAcross()).toBe("/settings/room-groups");
   });
 });

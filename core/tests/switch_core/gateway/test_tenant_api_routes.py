@@ -32,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.bridges.agent.registration_bootstrap import (
+from switch_core.bridges.agent.bootstrap_owner import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
 )
@@ -152,15 +152,6 @@ class _FailingMailer:
         raise InviteEmailFailed("relay refused the message")
 
 
-def _fake_protocol() -> SimpleNamespace:
-    return SimpleNamespace(
-        api_key_cache=SimpleNamespace(
-            invalidate=lambda key_hash: None,
-            invalidate_agent=lambda agent_id: None,
-        )
-    )
-
-
 def _app(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -196,7 +187,6 @@ def _app(
     app.dependency_overrides[gw_deps.get_budget_store] = lambda: BudgetStore()
     app.dependency_overrides[gw_deps.get_retention_store] = lambda: RetentionStore()
     app.dependency_overrides[gw_deps.get_erasure_store] = lambda: ErasureStore()
-    app.dependency_overrides[gw_deps.get_protocol] = lambda: _fake_protocol()
     app.dependency_overrides[gw_deps.get_invite_mailer] = lambda: mailer
     app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: (
         client_lifecycle or _FakeClientLifecycle(session_factory)
@@ -333,10 +323,10 @@ async def _make_api_key(
     *,
     tenant_id: str,
     user_id: str,
-    key_type: str = "registration",
+    key_type: str = "controller",
 ) -> str:
-    """A personal (non-agent) API key for `user_id` in `tenant_id`. Returns
-    its `key_hash`."""
+    """A key `user_id` holds in `tenant_id`, by default a controller's
+    credential. Returns its `key_hash`."""
     key_hash = uuid.uuid4().hex
     async with session_factory() as session:
         session.add(
@@ -353,19 +343,14 @@ async def _make_api_key(
     return key_hash
 
 
-async def _make_agent_with_key(
+async def _make_agent(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     tenant_id: str,
     owner_id: str,
-) -> tuple[str, str, str]:
-    """An agent owned by `owner_id`, plus the `agents`-type key backing it.
-
-    Returns `(agent_id, agent_name, key_hash)`. The agent's own client and
-    api_key rows are constructed first — `agents.client_id` and
-    `agents.api_key_id` are both foreign keys, not free-form strings.
-    """
-    key_hash = uuid.uuid4().hex
+) -> tuple[str, str]:
+    """An agent owned by `owner_id`. Returns `(agent_id, agent_name)`. Its own
+    client row is constructed first: `agents.client_id` is a foreign key."""
     name = f"agent-{uuid.uuid4().hex[:8]}"
     async with session_factory() as session:
         client = Client(
@@ -377,17 +362,6 @@ async def _make_agent_with_key(
         session.add(client)
         await session.flush()
 
-        api_key = ApiKey(
-            tenant_id=tenant_id,
-            user_id=owner_id,
-            key_hash=key_hash,
-            encrypted_key="unused-in-tests",
-            label="agent-key",
-            type="agent",
-        )
-        session.add(api_key)
-        await session.flush()
-
         agent = Agent(
             tenant_id=tenant_id,
             name=name,
@@ -396,12 +370,11 @@ async def _make_agent_with_key(
             connector_type="claude-code",
             integration_profile={},
             client_id=client.id,
-            api_key_id=api_key.id,
             owner_id=owner_id,
         )
         session.add(agent)
         await session.commit()
-        return agent.id, name, key_hash
+        return agent.id, name
 
 
 class TestCreateTenant:
@@ -1904,8 +1877,7 @@ class TestMemberRoutes:
         their membership — it sits in rooms with other people, and deleting it
         is not recoverable the way reminting a key is. Removal must refuse,
         naming the agent, and this must not be a partial write: not the
-        membership, not the member's unrelated personal key, not the agent's
-        own key may be touched when the route 409s.
+        membership, not the member's keys may be touched when the route 409s.
         """
         await _make_tenant(session_factory, TENANT_A)
         admin_id = await _make_member(
@@ -1914,10 +1886,10 @@ class TestMemberRoutes:
         target_id = await _make_member(
             session_factory, name="agent-owner", tenant_id=TENANT_A, role="member"
         )
-        agent_id, agent_name, agent_key_hash = await _make_agent_with_key(
+        agent_id, agent_name = await _make_agent(
             session_factory, tenant_id=TENANT_A, owner_id=target_id
         )
-        personal_key_hash = await _make_api_key(
+        key_hash = await _make_api_key(
             session_factory, tenant_id=TENANT_A, user_id=target_id
         )
         token = _token(admin_id, "agent-remover@example.invalid", TENANT_A)
@@ -1931,10 +1903,7 @@ class TestMemberRoutes:
         async with session_factory() as session:
             assert await session.get(TenantMember, (TENANT_A, target_id)) is not None
             assert await AgentStore().get(session, agent_id) is not None
-            assert await ApiKeyStore().get_by_hash(session, agent_key_hash) is not None
-            assert (
-                await ApiKeyStore().get_by_hash(session, personal_key_hash) is not None
-            )
+            assert await ApiKeyStore().get_by_hash(session, key_hash) is not None
 
     async def test_a_plain_member_cannot_remove_anyone(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -2816,18 +2785,10 @@ class TestWorkspaceCountsRoute:
             session_factory, name="a-only", tenant_id=TENANT_A, role="admin"
         )
         for _ in range(2):
-            await _make_agent_with_key(
-                session_factory, tenant_id=TENANT_A, owner_id=other_id
-            )
-            await _make_agent_with_key(
-                session_factory, tenant_id=TENANT_B, owner_id=other_id
-            )
-        await _make_agent_with_key(
-            session_factory, tenant_id=TENANT_A, owner_id=member_id
-        )
-        await _make_agent_with_key(
-            session_factory, tenant_id=TENANT_B, owner_id=member_id
-        )
+            await _make_agent(session_factory, tenant_id=TENANT_A, owner_id=other_id)
+            await _make_agent(session_factory, tenant_id=TENANT_B, owner_id=other_id)
+        await _make_agent(session_factory, tenant_id=TENANT_A, owner_id=member_id)
+        await _make_agent(session_factory, tenant_id=TENANT_B, owner_id=member_id)
         token = _token(member_id, "both@example.invalid", TENANT_A)
 
         async with _client(_app(session_factory), token) as client:
@@ -3059,7 +3020,7 @@ class TestBudgetRoutes:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_id, token = await self._admin(session_factory, "budget-admin")
-        agent_id, agent_name, _ = await _make_agent_with_key(
+        agent_id, agent_name = await _make_agent(
             session_factory, tenant_id=TENANT_A, owner_id=user_id
         )
         async with session_factory() as session:
@@ -3178,7 +3139,7 @@ class TestBudgetRoutes:
         their_owner = await _make_member(
             session_factory, name="budget-theirs", tenant_id=TENANT_B, role="admin"
         )
-        their_agent, _, _ = await _make_agent_with_key(
+        their_agent, _ = await _make_agent(
             session_factory, tenant_id=TENANT_B, owner_id=their_owner
         )
 

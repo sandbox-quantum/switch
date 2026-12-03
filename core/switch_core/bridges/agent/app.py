@@ -10,13 +10,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from switch_core.announcer import Announcer
 from switch_core.body_limit import BodyLimit
-from switch_core.bridges.agent.admission import AgentAdmission, TokenLookups
+from switch_core.bridges.agent.admission import AgentAdmission
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
 from switch_core.bridges.agent.api.service_routes import router as service_router
 from switch_core.bridges.agent.api.version_routes import router as version_router
-from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.auth import (
     BearerAuthMiddleware,
     ControllerAuthenticator,
@@ -36,11 +35,9 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
-from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
 from switch_core.observability.http import MetricsMiddleware, route_label
@@ -114,7 +111,6 @@ def create_agent_bridge_app(
     collab_lifecycle: CollaborationBridgeLifecycleService,
     event_buffer: EventBuffer,
     resource_service: ResourceService,
-    api_key_store: ApiKeyStore,
     external_user_store: ExternalUserStore,
     bridge_store: CollaborationBridgeStore,
     session_factory: object,
@@ -135,14 +131,6 @@ def create_agent_bridge_app(
     if connections is None:
         connections = AgentConnectionRegistry()
 
-    # One cache for the whole process, for the same reason as `connections`:
-    # the HTTP door and the MCP door each carry their own auth middleware, and
-    # a rotated key must stop working on both the moment it is rotated.
-    api_key_cache = ApiKeyCache(
-        ttl_seconds=config.agent_auth_cache_ttl_seconds,
-        max_entries=config.agent_auth_cache_max_entries,
-    )
-
     init_dependencies(
         agent_store=agent_store,
         agent_session_store=agent_session_store,
@@ -153,8 +141,6 @@ def create_agent_bridge_app(
         event_buffer=event_buffer,
         connections=connections,
         resource_service=resource_service,
-        api_key_store=api_key_store,
-        api_key_cache=api_key_cache,
         external_user_store=external_user_store,
         bridge_store=bridge_store,
         session_factory=session_factory,
@@ -190,18 +176,10 @@ def create_agent_bridge_app(
 
     app.state.config = config
 
-    # One for both doors, as `api_key_cache` is: a stream of made-up tokens
-    # gets one budget of lookups however it is split between them.
-    token_lookups = TokenLookups(
-        limit=config.agent_unknown_token_lookups,
-        wait_s=WAIT_S,
-    )
     mcp_asgi, mcp_lifespan = create_mcp_app(
         agent_store=agent_store,
-        api_key_store=api_key_store,
         protocol=protocol,
         config=config,
-        token_lookups=token_lookups,
     )
     app.mount("/mcp", mcp_asgi)
     app.router.lifespan_context = mcp_lifespan
@@ -209,11 +187,8 @@ def create_agent_bridge_app(
     app.add_middleware(
         BearerAuthMiddleware,
         agent_store=agent_store,
-        api_key_store=api_key_store,
-        api_key_cache=api_key_cache,
         session_factory=session_factory,  # type: ignore[arg-type]
         controller_auth=controller_auth,
-        token_lookups=token_lookups,
     )
     # Outside the bearer middleware, so a request past its caller's or the
     # process's share waits, or is answered, before its credential is looked
@@ -240,7 +215,7 @@ def create_agent_bridge_app(
     # request is answered before its credential is looked up again.
     app.add_middleware(RefusalBreaker, clock=time.monotonic)
     # Outside the bearer middleware and the breaker, because a page load carries
-    # a cookie and no agent key; inside the metrics, so page loads are counted.
+    # a cookie and no bearer token; inside the metrics, so page loads are counted.
     if gateway_ui is not None:
         app.add_middleware(GatewayUiMiddleware, ui=gateway_ui, router=app.router)
     # Outside the bearer middleware, so a request rejected for bad credentials
