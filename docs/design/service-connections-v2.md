@@ -884,8 +884,8 @@ servers with one name.
   supported-tools page lists the read group as reads only (repositories, files,
   commits, pull requests, pipelines and their logs, deployments, environments),
   so the read level is read-only at the vendor.
-- **Write** can create, update, merge, approve and comment on pull requests,
-  create branches and commits, and run a pipeline, which deploys where the
+- **Write** can create, update, merge, approve, decline and comment on pull
+  requests, create branches and commits, and run a pipeline, which deploys where the
   repository's pipeline does. Tools pass through unclassified, so the skill
   tells the agent to confirm first and never to merge or run a pipeline unasked.
 - **Needs** a Bitbucket workspace linked to an Atlassian organization. An

@@ -42,8 +42,8 @@ listed directly: use `discover` to find the one you need, then run it with the
 
 ## Before you change anything
 
-- Confirm with the user before you create, update, approve, request changes on
-  or merge a pull request, comment or resolve a thread, create a branch or a
+- Confirm with the user before you create, update, approve, request changes on,
+  decline or merge a pull request, comment or resolve a thread, create a branch or a
   commit, or run a pipeline, unless they asked for exactly that. Say which
   repository and pull request, and what will change.
 - Merging and running a pipeline can deploy. Do either only when the user asked

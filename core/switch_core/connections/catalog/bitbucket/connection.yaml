@@ -57,9 +57,10 @@ access:
       - email
       - offline_access
       - read:bitbucket:agent-interface
-  # write_bitbucket adds creating, updating, merging, approving and commenting
-  # on pull requests, tasks, branches, commits, and running a pipeline. A
-  # pipeline run is a deployment where the repository's pipeline deploys.
+  # write_bitbucket adds creating, updating, merging, approving, declining and
+  # commenting on pull requests, tasks, branches, commits, and running a
+  # pipeline. It has no delete operation. A pipeline run is a deployment where
+  # the repository's pipeline deploys.
   write:
     scopes:
       - read:me
