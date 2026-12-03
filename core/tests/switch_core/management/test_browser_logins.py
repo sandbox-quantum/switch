@@ -363,12 +363,11 @@ class TestBrowserSignIn:
             ["has space"],
             ["x" * 65],
             ["provider.login.browser\n"],
-            ["a"] * 33,
             "provider.login.browser",
             [1],
         ],
     )
-    async def test_a_malformed_feature_list_is_refused(
+    async def test_an_unreadable_feature_is_dropped_and_the_report_kept(
         self, harness: Harness, features: object
     ) -> None:
         async with harness.client() as client:
@@ -377,8 +376,51 @@ class TestBrowserSignIn:
             reported = await _report_features(client, controller, 1, features)  # type: ignore[arg-type]
             shown = await _browser_sign_in_shown(client, controller)
 
-        assert reported.status_code == 422, reported.text
+        assert reported.status_code == 200, reported.text
         assert shown is False
+
+    async def test_a_readable_feature_beside_unreadable_ones_still_counts(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            reported = await _report_features(
+                client,
+                controller,
+                1,
+                ["Bad Name", 7, "provider.login.browser"],  # type: ignore[list-item]
+            )
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert reported.status_code == 200, reported.text
+        assert shown is True
+
+    async def test_a_long_feature_list_is_cut_to_the_limit(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            names = [f"feature-{n}" for n in range(40)] + ["provider.login.browser"]
+            reported = await _report_features(client, controller, 1, names)
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert reported.status_code == 200, reported.text
+        # Only the first 32 are kept, so a name past them doesn't count.
+        assert shown is False
+
+    async def test_a_controller_that_has_not_reported_is_told_it_is_starting(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            started = await _start(client, controller)
+
+        assert started.status_code == 409, started.text
+        assert "still starting" in started.text
+        assert "too old" not in started.text
 
     async def test_only_the_owner_sends_a_code_and_only_one_line(
         self, harness: Harness
