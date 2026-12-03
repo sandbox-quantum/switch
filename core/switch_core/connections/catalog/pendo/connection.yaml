@@ -61,7 +61,7 @@ auth:
     # Pendo's authorization server metadata names no revocation endpoint, but
     # each sign-in is listed, with a Revoke button, in the person's own user
     # profile. Until revoked it lasts the admin's OAuth session limit.
-    remove_access: "To revoke it sooner, go to Pendo → User profile (under your avatar) → Active OAuth tokens."
+    remove_access: "To revoke the Pendo sign-in sooner, go to Pendo → User profile (under your avatar) → Active OAuth tokens."
   # The MCP server has no tool that names the caller, and Pendo offers no
   # introspection or id_token. Userinfo answers with userId, email,
   # firstName and lastName (no sub); userId is the access token's subject.

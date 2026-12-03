@@ -1186,7 +1186,7 @@ class TestThroughTheBroker:
             warning = await broker.disconnect(session, owner.id, "example")
 
         assert warning is not None
-        assert "Remove Switch under Connected apps in Example." in warning
+        assert warning == "Remove Switch under Connected apps in Example."
         assert "could not revoke" not in warning
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
         assert vendor.revoked == []
