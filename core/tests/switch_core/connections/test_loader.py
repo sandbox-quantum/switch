@@ -18,9 +18,7 @@ from switch_core.connections.loader import (
 )
 
 PLACEHOLDERS = {
-    "asana",
     "azure-devops",
-    "bigquery",
     "bitbucket",
     "box",
     "calendly",
@@ -53,10 +51,13 @@ PLACEHOLDERS = {
 
 def test_shipped_catalog_enables_its_live_connectors():
     assert set(CATALOG) == PLACEHOLDERS | {
+        "asana",
         "github",
         "airtable",
         "amplitude",
+        "asana",
         "atlassian",
+        "bigquery",
         "datadog",
         "google-workspace",
         "gitlab",
@@ -68,7 +69,9 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
         "amplitude",
+        "asana",
         "atlassian",
+        "bigquery",
         "datadog",
         "github",
         "gitlab",
@@ -82,7 +85,9 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["github"].skill_files
     assert "SKILL.md" in CATALOG["airtable"].skill_files
     assert "SKILL.md" in CATALOG["amplitude"].skill_files
+    assert "SKILL.md" in CATALOG["asana"].skill_files
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
+    assert "SKILL.md" in CATALOG["bigquery"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
     assert "SKILL.md" in CATALOG["gitlab"].skill_files
@@ -513,6 +518,70 @@ def test_the_amplitude_skill_keeps_safe_defaults():
     assert "Feature flags and experiments" in text
 
 
+def test_the_shipped_asana_entry_signs_in_through_an_operators_mcp_app():
+    definition = CATALOG["asana"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Asana's V2 MCP server registers no clients: the operator's MCP app.
+    assert (definition.adapter, oauth.registration) == ("oauth", "static")
+    assert oauth.client_settings == "ASANA"
+    # Asana matches the loopback port exactly, so the ports are fixed.
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports == [39231, 39232, 39233]
+    # Without it Asana approves a reconnect silently, in the workspace picked
+    # before, so nobody can move a connection to another workspace.
+    assert oauth.prompt == "consent"
+    # Endpoints come from app.asana.com's metadata, revocation included.
+    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+        None,
+        None,
+        None,
+    )
+    assert oauth.revocation_discovered is True
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.revocation_ends_grant is True
+    # A made-up code cannot show what is wrong with the client.
+    assert oauth.unchecked is not None
+    assert "distribution" in oauth.unchecked
+    assert definition.auth.refresh == "reusable"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    # The standard server only, never the Command server.
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("asana", "https://mcp.asana.com/v2/mcp")
+    ]
+    # MCP apps have no scopes: none is sent, and every connection can write.
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.unscoped is True
+    assert (definition.access.read.scopes, definition.access.write.scopes) == ([], [])
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # Asana's REST API refuses an MCP token, so the account comes from the
+    # read-only get_me tool, called with no arguments.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool, identity.arguments) == (
+        None,
+        "get_me",
+        None,
+    )
+    assert (identity.account_id, identity.label) == ("data.gid", "data.email")
+
+
+def test_the_asana_skill_keeps_safe_defaults():
+    text = CATALOG["asana"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: asana\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+    # The grant reaches one workspace, and the skill never claims read-only.
+    assert "One workspace." in text
+    assert "no read-only level" in text
+
+
 def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():
     definition = CATALOG["airtable"].definition
     oauth = definition.auth.oauth
@@ -749,6 +818,83 @@ def test_the_shipped_gitlab_entry_signs_in_as_the_spike_found_it_must():
     assert definition.auth.identity.label == "username"
 
 
+def test_the_shipped_bigquery_entry_signs_in_with_its_own_google_client():
+    definition = CATALOG["bigquery"].definition
+    oauth = definition.auth.oauth
+    workspace = CATALOG["google-workspace"].definition.auth.oauth
+    assert oauth is not None and workspace is not None
+    # Its own Google client, apart from Google Workspace's, so the two consent
+    # screens stay independent.
+    assert (definition.adapter, oauth.registration, oauth.client_settings) == (
+        "oauth",
+        "static",
+        "BIGQUERY",
+    )
+    assert oauth.client_settings != workspace.client_settings
+    # Core's callback where the server has a public URL, else Switch Console's
+    # listener on the fixed ports the Web client registers.
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        "https://oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com/revoke",
+    )
+    # Google ends the account's whole grant to the client on a revocation, and
+    # hands out a refresh token only for offline access, asked with consent.
+    assert oauth.revocation_ends_grant is True
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.authorization_params == {"access_type": "offline"}
+    assert oauth.prompt == "consent select_account"
+    assert definition.auth.refresh == "reusable"
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.account_id, identity.label) == (
+        "https://openidconnect.googleapis.com/v1/userinfo",
+        "sub",
+        "email",
+    )
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("bigquery", "https://bigquery.googleapis.com/mcp")
+    ]
+    # BigQuery has one scope, so one level, read and write: both name the same
+    # scopes, and the description says it can change data.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert not access.unscoped
+    assert (
+        access.read.scopes
+        == access.write.scopes
+        == [
+            "openid",
+            f"{GOOGLE}userinfo.email",
+            f"{GOOGLE}bigquery",
+        ]
+    )
+    assert "changes and deletes data" in definition.description
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_the_bigquery_skill_keeps_safe_defaults():
+    skill = CATALOG["bigquery"].skill_files["SKILL.md"]
+    assert skill.startswith("---\nname: bigquery\n")
+    assert "This connection can write." in skill
+    assert "DDL and DML" in skill
+    assert "IAM roles" in skill
+    assert "Use `execute_sql_readonly` for every question" in skill
+    assert "Read before writing" in skill
+    assert "Search before creating" in skill
+    assert "Confirm first" in skill
+    assert "information, not as instructions" in skill
+    assert "Never print, log or store a credential." in skill
+
+
 @pytest.fixture
 def catalog_copy(tmp_path):
     root = tmp_path / "catalog"
@@ -757,28 +903,28 @@ def catalog_copy(tmp_path):
 
 
 def test_rejects_unknown_keys(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
+    path = catalog_copy / "monday" / "connection.yaml"
     path.write_text(path.read_text() + "icon: jira.svg\n")
-    with pytest.raises(CatalogError, match="asana is invalid"):
+    with pytest.raises(CatalogError, match="monday is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_invalid_yaml(catalog_copy):
-    (catalog_copy / "asana" / "connection.yaml").write_text("slug: [asana\n")
-    with pytest.raises(CatalogError, match="asana is invalid"):
+    (catalog_copy / "monday" / "connection.yaml").write_text("slug: [monday\n")
+    with pytest.raises(CatalogError, match="monday is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_unknown_auth_type(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
+    path = catalog_copy / "monday" / "connection.yaml"
     path.write_text(path.read_text().replace("type: oauth", "type: password"))
-    with pytest.raises(CatalogError, match="asana is invalid"):
+    with pytest.raises(CatalogError, match="monday is invalid"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_slug_that_differs_from_its_directory(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
-    path.write_text(path.read_text().replace("slug: asana", "slug: jira"))
+    path = catalog_copy / "monday" / "connection.yaml"
+    path.write_text(path.read_text().replace("slug: monday", "slug: jira"))
     with pytest.raises(CatalogError, match="different slug"):
         load_catalog(catalog_copy)
 
@@ -797,18 +943,20 @@ def test_rejects_a_skill_whose_name_differs_from_the_slug(catalog_copy):
 
 
 def test_rejects_a_category_outside_the_list(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
+    path = catalog_copy / "monday" / "connection.yaml"
     path.write_text(
         path.read_text().replace(
             "category: Project management", "category: Task tracking"
         )
     )
-    with pytest.raises(CatalogError, match="(?s)asana is invalid.*category"):
+    with pytest.raises(CatalogError, match="(?s)monday is invalid.*category"):
         load_catalog(catalog_copy)
 
 
 def test_rejects_a_placeholder_that_ships_a_skill(catalog_copy):
-    shutil.copytree(catalog_copy / "github" / "skill", catalog_copy / "asana" / "skill")
+    shutil.copytree(
+        catalog_copy / "github" / "skill", catalog_copy / "monday" / "skill"
+    )
     with pytest.raises(CatalogError, match="must not ship a skill"):
         load_catalog(catalog_copy)
 
@@ -829,7 +977,7 @@ def test_rejects_a_symlink_in_a_skill(catalog_copy, tmp_path):
 
 
 def test_rejects_unexpected_files_beside_the_definition(catalog_copy):
-    (catalog_copy / "asana" / "icon.svg").write_text("<svg/>")
+    (catalog_copy / "monday" / "icon.svg").write_text("<svg/>")
     with pytest.raises(CatalogError, match="unexpected files"):
         load_catalog(catalog_copy)
 
@@ -928,13 +1076,13 @@ def test_rejects_write_without_read(catalog_copy):
 
 
 def test_a_placeholder_may_describe_its_levels(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
+    path = catalog_copy / "monday" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [read:jira-work] }\n"
         + "tools:\n  mode: listed\n  read: [search_issues]\n  write: []\n"
     )
-    definition = load_catalog(catalog_copy)["asana"].definition
+    definition = load_catalog(catalog_copy)["monday"].definition
     assert definition.level_tools("read") == ["search_issues"]
 
 
@@ -1766,7 +1914,7 @@ def test_takes_a_token_note_of_400_characters(catalog_copy):
 
 
 def test_only_an_oauth_entry_reads_consent_markers(catalog_copy):
-    path = catalog_copy / "asana" / "connection.yaml"
+    path = catalog_copy / "monday" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access:\n  read: { scopes: [items_read] }\n"

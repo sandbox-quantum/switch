@@ -97,6 +97,7 @@ from switch_core.bridges.agent.protocol.types import ReportRefused
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     REGISTRATION_KEY_TYPES,
+    acting_owner_id,
     resolve_registration_owner_id,
 )
 from switch_core.budgets import BudgetExceeded
@@ -225,6 +226,7 @@ async def register_agent_endpoint(
             metadata=req.metadata or None,
             owner_id=owner_id,
             overwrite=req.overwrite,
+            current_api_key=req.current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -246,6 +248,7 @@ async def _register_known(
     options_raw: dict,
     parent_agent_id: str | None,
     overwrite: bool,
+    current_api_key: str | None,
     owner_id: str,
     protocol: AgentCore,
 ) -> tuple[str, str]:
@@ -287,6 +290,7 @@ async def _register_known(
             owner_id=owner_id,
             parent_agent_id=parent_agent_id,
             overwrite=overwrite,
+            current_api_key=current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -299,11 +303,17 @@ async def _register_known(
 
 
 async def _require_own_parent(
-    session: AsyncSession, protocol: AgentCore, parent_agent_id: str, owner_id: str
+    session: AsyncSession,
+    protocol: AgentCore,
+    parent_agent_id: str,
+    owner_id: str,
+    parent_api_key: str | None,
 ) -> Agent:
     """Load the parent a registration names, refusing one the registering
     user does not own: a child inherits its parent's name and settings, so
-    naming someone else's agent would read and impersonate it."""
+    naming someone else's agent would read and impersonate it. A parent added
+    with the shared registration token also needs `parent_api_key`, its own
+    key, since every holder of that token owns it on record."""
     parent = await protocol.agent_store.get(session, parent_agent_id)
     if parent is None:
         raise HTTPException(
@@ -313,6 +323,16 @@ async def _require_own_parent(
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register agents under it.",
+        )
+    shared = await acting_owner_id(session, parent) is None
+    if shared and not await protocol.is_current_key(session, parent, parent_api_key):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "The parent agent was added with the shared registration token, "
+                "so registering agents under it needs its current API key "
+                "(parent_api_key)."
+            ),
         )
     return parent
 
@@ -325,7 +345,9 @@ async def register_known_agent_endpoint(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RegisterAgentResponse:
     if req.parent_agent_id is not None:
-        await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+        await _require_own_parent(
+            session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+        )
         # Not held across registration, which opens its own session.
         await session.commit()
     agent_id, api_key = await _register_known(
@@ -337,6 +359,11 @@ async def register_known_agent_endpoint(
         options_raw=req.options,
         parent_agent_id=req.parent_agent_id,
         overwrite=req.overwrite,
+        current_api_key=(
+            req.current_api_key
+            if req.current_api_key is not None
+            else req.parent_api_key
+        ),
         owner_id=owner_id,
         protocol=protocol,
     )
@@ -360,7 +387,9 @@ async def register_known_agents_bulk_endpoint(
     if not req.subagents:
         raise HTTPException(status_code=400, detail="No subagents provided")
 
-    parent = await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+    parent = await _require_own_parent(
+        session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+    )
 
     # Subagents inherit the parent's operational settings unless the caller
     # overrides them: they should run in the same channels mode and use the
@@ -441,6 +470,7 @@ async def register_known_agents_bulk_endpoint(
             options_raw=options,
             parent_agent_id=req.parent_agent_id,
             overwrite=req.overwrite,
+            current_api_key=req.parent_api_key,
             owner_id=owner_id,
             protocol=protocol,
         )

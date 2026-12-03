@@ -177,6 +177,14 @@ spec:
             - name: AIRTABLE_CLIENT_CONFIG_PATH
               value: /etc/switch-airtable/client.json
             {{- end }}
+            {{- if .Values.switchCore.bigqueryClientSecret }}
+            - name: BIGQUERY_CLIENT_CONFIG_PATH
+              value: /etc/switch-bigquery/client.json
+            {{- end }}
+            {{- if .Values.switchCore.asanaClientSecret }}
+            - name: ASANA_CLIENT_CONFIG_PATH
+              value: /etc/switch-asana/client.json
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: GITLAB_CLIENT_CONFIG_PATH
               value: /etc/switch-gitlab/client.json
@@ -260,6 +268,16 @@ spec:
               mountPath: /etc/switch-airtable
               readOnly: true
             {{- end }}
+            {{- if .Values.switchCore.bigqueryClientSecret }}
+            - name: bigquery-client
+              mountPath: /etc/switch-bigquery
+              readOnly: true
+            {{- end }}
+            {{- if .Values.switchCore.asanaClientSecret }}
+            - name: asana-client
+              mountPath: /etc/switch-asana
+              readOnly: true
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: gitlab-client
               mountPath: /etc/switch-gitlab
@@ -315,6 +333,18 @@ spec:
         - name: airtable-client
           secret:
             secretName: {{ .Values.switchCore.airtableClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.bigqueryClientSecret }}
+        - name: bigquery-client
+          secret:
+            secretName: {{ .Values.switchCore.bigqueryClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.asanaClientSecret }}
+        - name: asana-client
+          secret:
+            secretName: {{ .Values.switchCore.asanaClientSecret | quote }}
             defaultMode: 0400
         {{- end }}
         {{- if .Values.switchCore.gitlabClientSecret }}

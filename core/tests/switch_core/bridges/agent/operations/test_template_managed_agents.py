@@ -36,13 +36,12 @@ from switch_core.bridges.agent.protocol.agent_management import (
     CheckedPlacement,
     NewManagedAgent,
 )
-from switch_core.db.audit import AuditAction
-from switch_core.db.models import Agent, AuditEvent, Room, Template
+from switch_core.db.models import Agent, Room, Template, require_tenant_id
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.official_templates import current_revision
 from switch_core.providers.registry import provider_ids
 from switch_core.template_installs import fingerprint
-from switch_core.template_runs import AgentsNotCreated, RunUndone
+from switch_core.template_runs import AgentsNotCreated, RunUndone, TemplateAgents
 from tests.switch_core.bridges.agent.operations.conftest import _make_agent
 
 MACHINES = [
@@ -523,11 +522,15 @@ agent:
     [
         "  auto_approve: true\n",
         "  advanced_config:\n    permissionMode: bypassPermissions\n",
+        "  can_manage_agents: true\n",
+        "  addressing: anyone\n",
+        "  connections: [github]\n",
     ],
 )
-async def test_an_agent_cannot_make_a_bypass_agent_through_a_template(managed, line):
-    """Bypass waits for the owner when an agent asks for it with create_agent;
-    a template an agent runs is refused it rather than let it skip that."""
+async def test_an_agent_cannot_make_a_stronger_agent_through_a_template(managed, line):
+    """Bypass waits for the owner when an agent asks for it with create_agent,
+    which never gives "can manage agents", open addressing or a connection;
+    a template an agent runs is refused each rather than let it skip that."""
     template_id = await _stored(
         managed,
         "agent:\n"
@@ -575,10 +578,8 @@ async def test_an_agent_run_template_gives_a_cursor_agent_approvals_not_bypass(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("written", "expected"), [("true", True), (None, False)])
-async def test_a_template_says_whether_its_agent_can_manage_agents(
-    managed, written, expected
-):
+@pytest.mark.parametrize("written", ["false", None])
+async def test_an_agent_run_template_agent_cannot_manage_agents(managed, written):
     line = f"  can_manage_agents: {written}\n" if written else ""
     template_id = await _stored(
         managed,
@@ -597,7 +598,7 @@ async def test_a_template_says_whether_its_agent_can_manage_agents(
         agent = (
             await session.execute(select(Agent).where(Agent.name == "helper"))
         ).scalar_one()
-    assert agent.can_manage_agents is expected
+    assert agent.can_manage_agents is False
 
 
 @pytest.mark.asyncio
@@ -626,56 +627,18 @@ async def test_a_template_agent_runs_in_auto_mode_unless_it_says_not(
 
 
 @pytest.mark.asyncio
-async def test_an_agent_granting_can_manage_agents_is_recorded_as_not_by_the_owner(
-    managed,
-):
-    template_id = await _stored(
-        managed,
-        "agent:\n"
-        "  name: helper\n"
-        "  instructions: Help.\n"
-        "  provider: claude\n"
-        "  machine: laptop\n"
-        "  directory: /srv/helper\n"
-        "  can_manage_agents: true\n",
-        kind="agent",
-    )
+async def test_switch_buddy_run_by_an_agent_is_refused(managed):
+    """Switch Buddy can manage agents, so only its owner runs it."""
+    with pytest.raises(AgentsNotCreated) as e:
+        await _as(
+            managed["agent_id"],
+            run_template,
+            template_id="official:switch-buddy",
+            inputs={"agent_name": "switch-buddy-max"},
+        )
 
-    await _as(managed["agent_id"], run_template, template_id=template_id)
-
-    async with managed["session_factory"]() as session:
-        [event] = (
-            await session.execute(
-                select(AuditEvent).where(
-                    AuditEvent.action == AuditAction.AGENT_MANAGEMENT_GRANTED.value
-                )
-            )
-        ).scalars()
-    assert event.details is not None
-    assert event.details["acting_agent_id"] == managed["agent_id"]
-    assert event.details["by_owner"] is False
-
-
-@pytest.mark.asyncio
-async def test_switch_buddy_is_created_under_its_name_and_can_manage_agents(managed):
-    result = await _as(
-        managed["agent_id"],
-        run_template,
-        template_id="official:switch-buddy",
-        inputs={"agent_name": "switch-buddy-max"},
-    )
-
-    assert [a["name"] for a in result["created_agents"]] == ["switch-buddy-max"]
-    async with managed["session_factory"]() as session:
-        agent = (
-            await session.execute(select(Agent).where(Agent.name == "switch-buddy-max"))
-        ).scalar_one()
-    assert agent.can_manage_agents is True
-    # Shown by its own name, which carries its person's.
-    assert managed["management"].created[0].display_name is None
-    assert (
-        managed["management"].created[0].icon_url.endswith("/assets/switch-buddy.png")
-    )
+    assert {p.code for p in e.value.problems} == {"needs_owner_confirmation"}
+    assert managed["management"].created == []
 
 
 @pytest.mark.asyncio
@@ -692,7 +655,9 @@ async def test_an_agent_runs_switch_expert_in_the_folder_the_person_chose(
     the machine asks its person before an agent works outside its
     workspaces. The Switch expert is served where switch-buddy is not."""
     managed["protocol"].config.feature_flags["switch_buddy"] = False
-    inputs = {} if chosen is None else {"directory": chosen}
+    inputs = {"start_in": "new_room"} | (
+        {} if chosen is None else {"directory": chosen}
+    )
 
     result = await _as(
         managed["agent_id"],
@@ -979,8 +944,7 @@ agent:
 
 @pytest.mark.asyncio
 async def test_connections_need_connections_on(managed):
-    template_id = await _stored(
-        managed,
+    (plan,) = _plan(
         """\
 agent:
   name: solo
@@ -989,12 +953,17 @@ agent:
   machine: laptop
   directory: /srv/solo
   connections: [github]
-""",
-        kind="agent",
+"""
+    ).new_agents
+    creator = TemplateAgents(
+        protocol=managed["protocol"],
+        management=managed["management"],
+        broker=None,
+        listen_timeout=0.1,
     )
 
     with pytest.raises(AgentsNotCreated) as e:
-        await _as(managed["agent_id"], run_template, template_id=template_id)
+        await creator.check(require_tenant_id(), managed["user_id"], [plan])
     assert {p.code for p in e.value.problems} == {"connections_off"}
     assert managed["management"].created == []
 
@@ -1156,7 +1125,11 @@ async def test_an_agent_is_opened_to_its_room_before_the_kickoff_is_posted(manag
 
 @pytest.mark.asyncio
 async def test_a_v2_template_with_its_room_off_creates_the_agent_alone(managed):
-    template_id = await _stored(managed, V2_EXPERT, kind="agent")
+    template_id = await _stored(
+        managed,
+        V2_EXPERT.replace("      - value: anyone\n", "      - value: owner-agents\n"),
+        kind="agent",
+    )
 
     result = await _as(
         managed["agent_id"],
@@ -1170,7 +1143,7 @@ async def test_a_v2_template_with_its_room_off_creates_the_agent_alone(managed):
         agent = (
             await session.execute(select(Agent).where(Agent.name == "switch-expert"))
         ).scalar_one()
-    assert agent.addressing_policy is None
+    assert agent.addressing_policy == addressing_policy_for("owner_and_owner_agents")
     assert await _rooms(managed) == []
 
 
@@ -1197,21 +1170,24 @@ async def _install_of(env: dict[str, Any], template_id: str) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_switch_buddy_run_by_an_agent_is_recorded_as_its_install(managed):
+async def test_an_official_template_run_by_an_agent_is_recorded_as_its_install(
+    managed,
+):
+    managed["protocol"].config.feature_flags["switch_buddy"] = False
     result = await _as(
         managed["agent_id"],
         run_template,
-        template_id="official:switch-buddy",
-        inputs={"agent_name": "switch-buddy-max"},
+        template_id="official:switch-expert",
+        inputs={"start_in": "new_room"},
     )
 
-    ((install, (resource,)),) = await _install_of(managed, "official:switch-buddy")
+    ((install, (resource,)),) = await _install_of(managed, "official:switch-expert")
     assert (install.source, install.owner_id, install.revision) == (
         "official",
         managed["user_id"],
-        current_revision("switch-buddy"),
+        current_revision("switch-expert"),
     )
-    assert resource.key == "buddy"
+    assert resource.key == "expert"
     assert resource.agent_id == result["created_agents"][0]["agent_id"]
 
 

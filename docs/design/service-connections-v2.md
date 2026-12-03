@@ -1064,6 +1064,61 @@ back, add `airtable` to `DISABLED_SERVICES`, remove its client under
 Connector apps or unset `AIRTABLE_CLIENT_CONFIG_PATH`, or set the entry's
 `enabled: false`.
 
+## Asana
+
+Built from contributors' sign-in runs against free Asana accounts; the
+operator's setup is in [`docs/old/asana-setup.md`](../old/asana-setup.md).
+
+- Asana's V2 MCP server (`mcp.asana.com/v2/mcp`) has no dynamic registration.
+  The first version, at `/mcp`, registered clients itself and was shut down
+  in November 2026. Each server's operator registers an app of the "MCP app"
+  type in Asana's developer console and saves it under Connector apps, or
+  names it in `ASANA_CLIENT_CONFIG_PATH`. An API app's sign-ins are refused by
+  the MCP server. The app's distribution decides which workspaces may sign
+  in, and Switch cannot see it, so Connector apps asks the operator to
+  confirm the type and distribution before the check.
+- Sign-ins come back to Core's callback where the server names `core`, else
+  to Switch Console. Asana compares the whole redirect URL, the port
+  included, so the entry fixes three loopback ports and the app registers
+  each. Asana's token endpoint answers `invalid_grant` to a made-up code
+  whatever is wrong with the client, so the app check cannot fail a broken
+  one; the entry's `unchecked` says so with every check.
+- The endpoints are discovered from `app.asana.com`, which the
+  protected-resource metadata names. MCP apps have no scopes:
+  `scopes_supported` is `["default"]` and Asana's guide says to send
+  `default` or nothing, so the entry is `access.unscoped`, sends no scope, and
+  every connection is granted the write level. What an agent reaches is the
+  person's own Asana permissions, in one workspace.
+- A sign-in reaches one workspace, picked on Asana's consent page. The
+  account is the user's gid, which is the same in every workspace, so a
+  reconnect to another workspace keeps the account and its grants.
+- Asana skips its consent page when the browser's login approved the app
+  before, even after a revocation, and then signs in to the workspace
+  picked last time. The entry sends `prompt=consent`, which shows the page
+  and its workspace switcher on every connect (measured).
+- An agent that holds a token from before a reconnect keeps it until its
+  `use_until`, at most an hour, and so keeps the earlier workspace: Switch
+  cannot revoke that one sign-in without ending the new one
+  (`revocation_ends_grant`). Disconnecting revokes them all.
+- MCP-app tokens work only with the MCP server: `/api/1.0/users/me` answers
+  401. The account comes from the read-only `get_me` tool, with no
+  arguments, read at `data.gid` and labelled by `data.email`. `get_user` is
+  not used: it takes an optional user to look up.
+- Access tokens live 3600 s, the first and each refreshed one. A refresh
+  returns no new refresh token, and the same one keeps working. Revoking at
+  the advertised endpoint ends the access tokens, and every other sign-in the
+  same person made through the same app, so a reconnect does not revoke the
+  sign-in it replaces (`revocation_ends_grant`).
+- Asana answers a token it no longer takes with a tool error
+  (`{"error": "unauthorized"}`), not HTTP 401, so a session host that holds
+  such a token does not ask for a new one until its `use_until`.
+- Tools pass through unchanged. The separately licensed Command server
+  (`/v2/command/mcp`) is not part of the entry.
+
+To connect: Connectors in Switch Console, then Asana. To roll back, add
+`asana` to `DISABLED_SERVICES`, remove its client under Connector apps or
+unset `ASANA_CLIENT_CONFIG_PATH`, or set the entry's `enabled: false`.
+
 ## Google Workspace
 
 Drive, Docs, Sheets, Slides and Calendar; not Gmail. Google's Workspace MCP
@@ -1130,6 +1185,49 @@ To roll back: add `google-workspace` to `DISABLED_SERVICES`, set the entry's
 `enabled: false`, or remove its client (under Connectors, or by unsetting
 `GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH`). Each lists
 it as unavailable, with its reason, and the next token request fails.
+
+## BigQuery
+
+Google's remote BigQuery MCP server, `https://bigquery.googleapis.com/mcp`,
+with a Web client the operator registers:
+
+- **Its own client per server.** Google offers no dynamic registration, so
+  each server's operator registers a Google app with a Web client
+  (`registration: static`, `BIGQUERY_CLIENT_CONFIG_PATH`, Helm
+  `switchCore.bigqueryClientSecret`; [operator setup](../old/bigquery-setup.md)).
+  It is a setting of its own, not Google Workspace's, so the two consent
+  screens stay apart; one Web client can serve both.
+- **Both ways back.** Core's callback where the server has
+  `GATEWAY_PUBLIC_URL`, so a sign-in can also start in the dashboard, else
+  Switch Console's listener (`redirect: [core, loopback]`). A Web client takes
+  `http://127.0.0.1` redirect URIs and matches the port, so the five ports are
+  fixed, Atlassian's.
+- **Sign-in, refresh and revocation are Google's**, as for Google Workspace:
+  offline access with `prompt: consent select_account`, reusable refresh
+  tokens, hour-long access tokens, the account from userinfo's `sub`, and
+  `revocation_ends_grant` and `revocation_ends_tokens`, since Google ends the
+  account's whole grant to the client. While an External app is in Testing, a
+  refresh token lasts 7 days.
+- **One level, read and write.** The server's protected-resource metadata lists
+  one scope, `bigquery`, and its `execute_sql` runs any SQL, DDL and DML
+  included (`execute_sql_readonly` runs `SELECT` only; its tool annotations say
+  so). Scopes cannot make a connection read-only and OAuth tools pass through,
+  so both levels name the same scopes and Console labels every connection
+  "Read and write". The person's IAM roles narrow it on Google's side. Google
+  lets the person untick `bigquery` on its consent screen; that sign-in is
+  refused, as granting less than a level needs.
+- **Queries cost money.** Every query is billed to the named project as the
+  person, at least 10 MB for each table it reads. The skill steers agents to
+  `execute_sql_readonly`, table metadata first, and `LIMIT`.
+
+Self-hosted servers come first. Switch's hosted service keeps BigQuery off
+through its own deployment settings until Google has verified an app for the
+`bigquery` scope.
+
+To connect: Connectors in Switch Console, then BigQuery. To roll back, add
+`bigquery` to `DISABLED_SERVICES`, remove its client (under Connector apps, or
+by unsetting `BIGQUERY_CLIENT_CONFIG_PATH`), or set the entry's
+`enabled: false`.
 
 ## Notion
 

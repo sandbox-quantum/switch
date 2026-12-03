@@ -498,7 +498,7 @@ class SwitchConfig(BaseSettings):
     hosted_launch_capacity: int = Field(default=0, ge=0)
     # How many live cloud machines may serve any one workspace, under
     # `hosted_launch_capacity`, so one workspace can't take every machine. A box
-    # serving several workspaces counts in each. 0 means no per-workspace limit
+    # counts in the one workspace it serves. 0 means no per-workspace limit
     # (Core warns at start when machines can run), which an operator has to
     # choose: without it a few accounts could hold every machine.
     hosted_launch_capacity_per_workspace: int = Field(default=10, ge=0)

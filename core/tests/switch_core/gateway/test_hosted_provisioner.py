@@ -13,6 +13,8 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from switch_core.bridges.agent import refusals
+from switch_core.bridges.agent.refusals import RefusalGuard
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     CloudMachine,
@@ -107,7 +109,10 @@ async def _entries(factory) -> list[ServerAuditEvent]:
 
 
 @pytest.fixture
-async def provisioner_app(session_factory):
+async def provisioner_app(session_factory, monkeypatch):
+    # A fresh lockout guard per test: the guard is per process, so refusals
+    # from earlier tests would otherwise add up to a 429 lockout here.
+    monkeypatch.setattr(refusals, "_DEFAULT", RefusalGuard())
     owner, machine_id = await _owner_and_machine(session_factory, email="p@example.com")
     settings = HostedControllerSettings(
         allowed_tenant_ids=[require_tenant_id()],

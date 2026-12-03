@@ -9,11 +9,32 @@ The rest of this section describes boxes.
 
 A box is a Kubernetes StatefulSet named `box` in a
 namespace of its own (`agents-user-<keyed id>`) on the box cluster, one per
-user whatever workspaces they use it in. It runs the standard
+user per workspace they use it in. It runs the standard
 `switch-agent-controller`, the program a laptop or an SSH host runs agents
-with, in box mode (`--box` and the image's `/etc/switch/box` marker). The user's managed agents placed on it run there, each as a Linux
-user of its own. Each box keeps its agents' disk on a volume (a PVC) that
-sleeping never touches.
+with, in box mode (`--box` and the image's `/etc/switch/box` marker). The
+user's managed agents placed on it run there, each in a process of its own but
+all as the same OS user, on one shared agents disk, so the agents on one box
+share one trust domain. Each box keeps its agents' disk on a volume (a PVC)
+that sleeping never touches.
+
+Because of that shared OS user, a box serves one workspace: another workspace
+gets a box of its own, and a cleaned-up box is brought back only for the one
+workspace it served. This keeps workspaces apart; it does not separate agents
+within one workspace, which still share one trust domain on their box. A v1
+machine still serves up to eight workspaces, and an operator doesn't move a v1
+machine serving more than one workspace its owner is still a member of to a
+box: the move refuses with `several_workspaces`, at its start or, if the owner
+came back to another of its workspaces meanwhile, before or at the flip, where
+it stops with the v1 machine frozen for the operator to roll back.
+
+### Boxes from before a box served one workspace
+
+A box joined to more than one workspace before this rule is reached only from
+the workspace it serves (`cloud_machines.tenant_id`); another workspace's row
+left on it is not used, and nothing is deleted or stopped automatically. Each
+claim on it logs a warning naming the box and how many workspaces it has rows
+in. Operators should list the live boxes with more than one
+`machine_workspaces` row and clean up the leftover rows with each owner.
 
 This directory holds what runs the boxes:
 
@@ -88,8 +109,8 @@ to set it (with `HOSTED_LAUNCH_CAPACITY` left at 0, nothing else changes).
 server, one per user, 0–100; 0
 means the server cannot run them. **With hosted agents v2 on,**
 `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE` (0 or more) caps the live machines serving
-any one workspace under that, so one workspace can't take them all; a box
-serving several workspaces counts in each. 0 means no per-workspace limit, and
+any one workspace under that, so one workspace can't take them all; each box
+counts in the one workspace it serves. 0 means no per-workspace limit, and
 Core warns at start. A person has one box in each workspace they use hosted
 agents in, and `HOSTED_BOXES_PER_PERSON` (0–100, default 3, 0 for no limit)
 caps how many they may have across workspaces, so making more workspaces can't

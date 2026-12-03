@@ -1468,9 +1468,6 @@ class AccountDeletion:
         await session.execute(
             delete(ServiceGrant).where(ServiceGrant.created_by == user_id)
         )
-        await session.execute(
-            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
-        )
 
     async def _delete_controllers(
         self, session: AsyncSession, user_id: str, controller_ids: list[str]
@@ -1490,6 +1487,10 @@ class AccountDeletion:
                     AgentControllerEnrollmentCode.controller_id.in_(controller_ids),
                 )
             )
+        )
+        # After the codes: a code minted for one of these names it.
+        await session.execute(
+            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
         )
         await session.execute(
             delete(SealedProviderLogin).where(

@@ -44,6 +44,11 @@ changes nothing. One run at a time per person (a lock, refused at once if
 held). Operators only: the caller has checked that, and the operator is the
 actor of every audit entry, which carries the person's and box's keyed ids and
 counts, never names, file names or anything the person wrote. v2 only.
+
+A box serves one workspace, so a move doesn't start, and doesn't flip, for a
+v1 machine serving more than one workspace the person is still a member of
+(`several_workspaces`): one that came to serve another after the start stays
+where it is, the v1 machine frozen, for an operator to roll back or resolve.
 """
 
 from __future__ import annotations
@@ -77,6 +82,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineConflict,
     CloudMachineStore,
     RevokeController,
+    ServesSeveralWorkspaces,
     admin_stopped,
     owner_suspended,
     workspace_on,
@@ -480,6 +486,10 @@ class HostedMigrations:
                             now,
                             box_generation=record.attempt,
                         )
+                    except ServesSeveralWorkspaces as error:
+                        raise MigrationRefused(
+                            "several_workspaces", str(error)
+                        ) from None
                     except CloudMachineConflict as error:
                         raise MigrationRefused("not_frozen", str(error)) from None
                     record.step = "flipped"
@@ -875,6 +885,11 @@ class HostedMigrations:
                 refusals.append("box_not_allowed")
             if (plan.boxes_made or 0) >= self._config.hosted_box_ceiling:
                 refusals.append("box_ceiling")
+            # Again before the flip, for a workspace the person came back to
+            # after the start (checked above when starting). `flip_to_box`
+            # checks again under the machine lock.
+            if not starting and sum(w.still_member for w in plan.workspaces) > 1:
+                refusals.append("several_workspaces")
         if (
             record is not None
             and record.step in BEFORE_FLIP | HELD

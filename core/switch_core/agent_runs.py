@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 
 from switch_core.addressing import can_address, parse_policy
 from switch_core.agent_refusals import AgentRefused
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.clients.mentions import mention_regex, mentionable_text
@@ -333,7 +334,7 @@ class RunService:
                         sender_kind="agent",
                         sender_id=agent.id,
                         sender_user_ids=[],
-                        sender_owner_user_id=agent.owner_id,
+                        sender_owner_user_id=await acting_owner_id(session, agent),
                         owner_user_id=target_owner_id,
                     ):
                         continue

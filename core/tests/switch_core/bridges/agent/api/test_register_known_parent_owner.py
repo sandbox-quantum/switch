@@ -99,8 +99,12 @@ async def test_bulk_registers_under_own_parent() -> None:
         return_value=SimpleNamespace(agent_id="child-1", api_key="key")
     )
 
+    session = AsyncMock()
+    owner = SimpleNamespace(id="alice", metadata_={})
+    session.get = AsyncMock(return_value=owner)
+
     response = await register_known_agents_bulk_endpoint(
-        _bulk_request(), "alice", protocol, AsyncMock()
+        _bulk_request(), "alice", protocol, session
     )
 
     assert [r.name for r in response.results] == ["main.reviewer"]

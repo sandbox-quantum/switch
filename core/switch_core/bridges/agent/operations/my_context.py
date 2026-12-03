@@ -28,6 +28,7 @@ from switch_core.addressing import policy_kind
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     Agent,
@@ -141,12 +142,13 @@ async def get_my_context() -> dict[str, Any]:
         caller = await protocol.agent_store.get(session, get_agent_id())
         if caller is None:
             raise ValueError(f"Unknown agent: {get_agent_id()}")
-        if caller.owner_id is None:
+        owner_id = await acting_owner_id(session, caller)
+        if owner_id is None:
             raise PermissionError(
                 f"Agent {caller.name} has no owner, so there is nobody whose "
                 "context it could describe."
             )
-        owner = await session.get(User, caller.owner_id)
+        owner = await session.get(User, owner_id)
         if owner is None:
             raise PermissionError(f"Agent {caller.name}'s owner no longer exists.")
         tenant = await session.get(Tenant, tenant_id)

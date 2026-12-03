@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 from switch_core.addressing import allows_on_behalf_of, can_address, parse_policy
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -134,7 +135,12 @@ async def _user_may_address(
 
 
 def _admits_agent(
-    target: Agent, *, room_id: str, group_id: str | None, caller: Agent
+    target: Agent,
+    *,
+    room_id: str,
+    group_id: str | None,
+    caller: Agent,
+    caller_owner_id: str | None,
 ) -> bool:
     """Whether the policy admits `caller` itself: by name, or through an
     owner's-agents rule when both share an owner."""
@@ -145,7 +151,7 @@ def _admits_agent(
         sender_kind="agent",
         sender_id=caller.id,
         sender_user_ids=[],
-        sender_owner_user_id=caller.owner_id,
+        sender_owner_user_id=caller_owner_id,
         owner_user_id=target.owner_id,
     )
 
@@ -163,14 +169,21 @@ async def _agent_or_owner_may_address(
     may, or the target trusts that agent itself."""
     if parse_policy(target.addressing_policy).is_open():
         return True
-    if _admits_agent(target, room_id=room_id, group_id=group_id, caller=caller):
-        return True
-    return caller.owner_id is not None and _admits_user(
+    owner_id = await acting_owner_id(session, caller)
+    if _admits_agent(
         target,
         room_id=room_id,
         group_id=group_id,
-        user_id=caller.owner_id,
-        claimed=await _claimed(session, external_user_store, caller.owner_id),
+        caller=caller,
+        caller_owner_id=owner_id,
+    ):
+        return True
+    return owner_id is not None and _admits_user(
+        target,
+        room_id=room_id,
+        group_id=group_id,
+        user_id=owner_id,
+        claimed=await _claimed(session, external_user_store, owner_id),
     )
 
 
@@ -215,7 +228,9 @@ async def require_agent_may_invite(
     in_room = (
         owner_is_admin
         or caller.id in await room_store.get_agent_ids(session, room.id)
-        or await _takes_part(session, room_store, room.id, caller.owner_id)
+        or await _takes_part(
+            session, room_store, room.id, await acting_owner_id(session, caller)
+        )
     )
     if not in_room:
         raise InviteRefused(NOT_IN_ROOM_REFUSAL)
