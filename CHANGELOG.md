@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Bitbucket connection.** A person connects Bitbucket Cloud from Switch
+  Console, and a granted agent reads repositories, files, commits, pull
+  requests and pipelines, and at the write level comments on, creates,
+  approves, declines and merges pull requests, makes branches and commits, and
+  runs pipelines, as that person. It signs in through Atlassian's MCP server,
+  with the same dynamic OAuth as the Atlassian connection, but is its own entry
+  with its own client and MCP server name (`bitbucket`), so granting Jira and
+  Confluence does not give an agent repositories, and the reverse. It asks
+  only for Bitbucket scopes, `read:bitbucket:agent-interface` and, for write,
+  `write:bitbucket:agent-interface`. The workspace must be linked to an
+  Atlassian organization. Tokens last 8 hours, as Atlassian's do (#818).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which

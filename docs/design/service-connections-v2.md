@@ -867,6 +867,48 @@ To connect: Connectors in Switch Console, then Atlassian. Nothing
 needs configuring on the server. To roll back, add `atlassian` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Bitbucket
+
+Bitbucket Cloud is carried by Atlassian's MCP server (`https://mcp.atlassian.com/v2/mcp`);
+there is no separate Bitbucket server. It is its own catalog entry, not part of
+`atlassian`, so a person can grant an agent Jira and Confluence without
+repositories, or the reverse. The entry repeats Atlassian's sign-in (dynamic
+registration, PKCE, loopback ports 39231-39235 or Core's callback, `prompt:
+consent`, rotating refresh, identity from `api.atlassian.com/me`, 8-hour pass-through
+tokens) and names its MCP server `bitbucket`, because a session cannot hold two
+servers with one name.
+
+- **Scopes.** Read asks for the identity scopes and
+  `read:bitbucket:agent-interface`; write adds `write:bitbucket:agent-interface`.
+  No Jira, Confluence, Rovo search or Teamwork Graph scope. Atlassian's
+  supported-tools page lists the read group as reads only (repositories, files,
+  commits, pull requests, pipelines and their logs, deployments, environments),
+  so the read level is read-only at the vendor.
+- **Write** can create, update, merge, approve, decline and comment on pull
+  requests, create branches and commits, and run a pipeline, which deploys where the
+  repository's pipeline does. Tools pass through unclassified, so the skill
+  tells the agent to confirm first, and to ask before every merge, decline or
+  pipeline run however the request is put. Without that, a live agent merged
+  a pull request when asked to "get it into main".
+- **Needs** a Bitbucket workspace linked to an Atlassian organization. An
+  unlinked workspace cannot be chosen at consent.
+- **Measured on a live sign-in** (December 2026). Dynamic registration answers
+  `token_endpoint_auth_method: none` but still returns a client secret, which
+  Core does not use; Bitbucket and Atlassian each register their own client.
+  The consent screen has a Bitbucket workspace picker, a site picker for Jira
+  and Confluence that says permissions are blocked for those sites, and Read
+  and Write boxes, both ticked. Unticking Write gives a read-only token: only
+  read operations in `discover`, and `executeWrite` refused for insufficient
+  scope. No Jira or Confluence operation answers either token. Tokens last
+  28800 s; a refresh rotates the refresh token, but the old one keeps working
+  for a while. Revoking on disconnect ends the access token too.
+- **Reconnecting at a lower level** does not reach a token already passed to a
+  session: it keeps writing until the agent next gets a token. Turning the
+  grant off and on ends it at once.
+
+To connect: Connectors in Switch Console, then Bitbucket. To roll back, add
+`bitbucket` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 ## Datadog
 
 Built from Datadog's public MCP and OAuth metadata at each of its sites, and
