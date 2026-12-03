@@ -23,6 +23,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
 )
 from switch_core.bridges.collaboration.discord.connection import DiscordConnection
 from switch_core.bridges.collaboration.discord.gateway import DiscordGatewayClient
+from switch_core.tenant_context import tenant_scope
 
 from .test_lifecycle_tenant_binding import (
     _make_bridge,
@@ -144,5 +145,6 @@ class TestTheLifecycle:
         await service.start(bridge_id)
 
         assert events[0] == "listener"
-        assert handed == [service.get_adapter(bridge_id)]
+        with tenant_scope(tenant):
+            assert handed == [service.get_adapter(bridge_id)]
         await service.stop_all()
