@@ -306,6 +306,22 @@ async def test_a_card_title_is_left_as_written_because_it_is_not_parsed() -> Non
     assert list(_cards(items)) == [written]
 
 
+async def test_a_plan_post_escapes_its_notification_text_while_keeping_its_title_plain() -> None:
+    """`plan.title` is not parsed by Slack, so escaping it shows literal entities;
+    `SlackMessage.text` is parsed as mrkdwn for notifications, so it must be escaped."""
+    written = "<!channel> & <https://evil.example|click>"
+    drawn = render_activity_plan(
+        [_item(itemId="i1", status="in-progress", title=written)], _turn()
+    )
+
+    assert drawn.blocks[0]["title"] == f"Working… · Running: {written}"
+    assert "<!channel>" not in drawn.text
+    assert "<https://evil.example|click>" not in drawn.text
+    assert drawn.text == (
+        "Working… · Running: &lt;!channel&gt; &amp; &lt;https://evil.example|click&gt;"
+    )
+
+
 async def test_a_long_message_is_cut_rather_than_taking_the_post_with_it() -> None:
     """Slack rejects a section over 3000 characters and rejects the whole post.
 

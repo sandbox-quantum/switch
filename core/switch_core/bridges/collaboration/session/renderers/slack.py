@@ -463,7 +463,7 @@ def render_request(
         message.blocks.append(
             {"type": "context", "elements": [{"type": "mrkdwn", "text": notice}]}
         )
-        message = SlackMessage(text=unavailable_reason, blocks=message.blocks)
+        message = SlackMessage(text=notice, blocks=message.blocks)
     message.blocks[0]["block_id"] = f"switch-request:{reference.token}"
     return message
 
@@ -1240,13 +1240,16 @@ def render_activity_plan(
     """
     shown = [item for item in items if in_activity_log(item)]
     kept = shown[len(shown) - _MAX_SECTION_ITEMS :]
-    title = _activity_title(
-        items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
+    title = _truncate(
+        _activity_title(
+            items, turn, elapsed_seconds=elapsed_seconds, omitted=len(shown) - len(kept)
+        ),
+        _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
         {
             "type": "plan",
-            "title": _truncate(title, _MAX_PLAN_TITLE),
+            "title": title,
             "tasks": [
                 _session_card(live=turn.status not in TURN_ENDED),
                 *(_settled(_plan_task(item), item, turn) for item in kept),
@@ -1261,7 +1264,7 @@ def render_activity_plan(
     control = _interrupt_block(interrupt_turn_id, turn, STREAM_SLOTS[len(blocks)])
     if control is not None:
         blocks.append(control)
-    return SlackMessage(text=title, blocks=blocks)
+    return SlackMessage(text=escape_mrkdwn(title), blocks=blocks)
 
 
 @dataclass
