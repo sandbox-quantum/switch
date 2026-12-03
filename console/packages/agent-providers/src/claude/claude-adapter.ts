@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
@@ -450,9 +450,14 @@ function sessionSettings(
   };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
 /**
  * `path` with every symbolic link resolved, as far as it exists: the real path
- * of its nearest existing ancestor, with the missing rest joined on.
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
  */
 async function realpathOfNearest(path: string): Promise<string> {
   const missing: string[] = [];
@@ -463,6 +468,11 @@ async function realpathOfNearest(path: string): Promise<string> {
     } catch (error) {
       const parent = dirname(current);
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
       missing.push(basename(current));
       current = parent;
     }
@@ -841,7 +851,18 @@ export class ClaudeAdapter implements ProviderAdapter {
         `Invalid attachment path: ${String(attachmentPath)}`
       );
     }
-    const real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
     if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
       throw new ProviderSessionError(
         this.provider,

@@ -1907,6 +1907,31 @@ describe('ClaudeAdapter attachments', () => {
     }
   });
 
+  it('refuses an attachment that is a symbolic link to nothing', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const symlinkPath = join(tmpDir, 'dangling.txt');
+      await symlink(join(tmpDir, '..', 'not-there.txt'), symlinkPath);
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: tmpDir }));
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: SESSION,
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [{ path: symlinkPath, mimeType: 'text/plain' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('accepts valid relative and absolute attachment paths within workspace', async () => {
     const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
     try {
