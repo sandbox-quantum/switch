@@ -38,10 +38,14 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
+    STALLED_START,
     forget_missing_box,
     note_start_click,
     revoke_machine_controller,
+    start_began,
+    start_stalled,
     start_summary,
+    waiting_for_room,
     workspace_reported,
 )
 from switch_core.gateway.dependencies import (
@@ -51,6 +55,7 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
 )
 from switch_core.gateway.hosted_refusals import refusal
+from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
     record_machine_event,
     record_pool_claim,
@@ -67,6 +72,7 @@ from switch_core.telemetry import emit_after_commit
 from switch_core.visibility.box_provision import (
     BOX_MISSING,
     ask_for_box,
+    open_provision_machines,
     pool_pick_for,
     refill_after_claim,
 )
@@ -597,6 +603,16 @@ async def lifecycle(
     assert machine is not None
     if admin_stopped(machine):
         raise refusal(route, "admin_stopped", 409, MACHINE_STOPPED_BY_ADMIN)
+    now = datetime.now(UTC)
+    if (
+        body.action == "retry"
+        and machine.revision == body.revision + 1
+        and _started_over_just_now(machine, now)
+    ):
+        # The same Retry again (a second click, another window): its start
+        # was started over already, so there is nothing more to do.
+        await session.commit()
+        return {"machine": await machine_summary(session, machine, workspace)}
     if machine.revision != body.revision and not (
         idle_sleeping(machine) and machine.revision == body.revision + 1
     ):
@@ -630,7 +646,6 @@ async def lifecycle(
     # move goes on or is rolled back.
     if machine.stop_reason == "migration":
         raise refusal(route, "migrating", 409, MACHINE_MIGRATING)
-    now = datetime.now(UTC)
     if body.action == "stop":
         if machine.desired_state != "stopped":
             emit_after_commit(session, current_telemetry(), "cloud_machine_stopped", {})
@@ -648,11 +663,10 @@ async def lifecycle(
         machines.start(machine, now)
         note_start_click(machine, now)
     else:
-        if machine.state != "error":
-            raise refusal(
-                route, "not_in_error", 409, "Only a machine in error can be retried."
-            )
-        if machine.error_code == BOX_MISSING and machine.backend == "box":
+        starting_over = machine.state != "error"
+        if starting_over:
+            await _refuse_unless_stalled(session, machine, now)
+        elif machine.error_code == BOX_MISSING and machine.backend == "box":
             # Its box is gone: the new one enrols afresh, as on Core's re-ask.
             await forget_missing_box(
                 factory,
@@ -666,5 +680,67 @@ async def lifecycle(
         machines.retry(machine, now)
         # A retry starts the box again: its clock starts now.
         note_start_click(machine, now)
+        if starting_over:
+            record_machine_event(session, "requested", "restarted", machine.backend)
+            logger.info(
+                "Cloud machine %s: its owner started its stalled start over.",
+                machine.id,
+                extra={
+                    STRUCTURED_FIELDS: {
+                        "switch": {
+                            "event": "hosted.start_started_over",
+                            "machine": machine.id,
+                        }
+                    }
+                },
+            )
     await session.commit()
     return {"machine": await machine_summary(session, machine, workspace)}
+
+
+STILL_BEING_MADE = (
+    "Your cloud box is still being made. The first start can take a few minutes."
+)
+WAITING_FOR_ROOM = (
+    "Your cloud box is waiting for room in Switch Cloud. It starts as soon as "
+    "there is room."
+)
+NOT_STALLED = "Your cloud box started less than 2 minutes ago. Give it a moment longer."
+
+
+async def _refuse_unless_stalled(
+    session: AsyncSession, machine: CloudMachine, now: datetime
+) -> None:
+    """Retry on a machine not in error starts a box's stalled start over
+    (`start_stalled`), as the sweep's connect timeout and the Retry after it
+    would, without the wait for the timeout. Refused for anything else: a
+    machine that isn't a box still starting, a start under `STALLED_START`
+    old, one waiting for room (starting over gains nothing), and a box still
+    being made (its request has its own expiry)."""
+    if not (
+        machine.backend == "box"
+        and machine.desired_state == "running"
+        and machine.state in ("queued", "provisioning")
+    ):
+        raise refusal(
+            "retry",
+            "not_in_error",
+            409,
+            "Only a machine in error, or a cloud box that is slow to start, can be retried.",
+        )
+    if waiting_for_room(machine):
+        raise refusal("retry", "waiting_for_room", 409, WAITING_FOR_ROOM)
+    if not start_stalled(machine, now):
+        raise refusal("retry", "not_stalled", 409, NOT_STALLED)
+    if machine.id in await open_provision_machines(session, now):
+        raise refusal("retry", "being_made", 409, STILL_BEING_MADE)
+
+
+def _started_over_just_now(machine: CloudMachine, now: datetime) -> bool:
+    """A box whose start began under `STALLED_START` ago and is still on it."""
+    return (
+        machine.backend == "box"
+        and machine.desired_state == "running"
+        and machine.state in ("queued", "provisioning")
+        and now - start_began(machine) < STALLED_START
+    )

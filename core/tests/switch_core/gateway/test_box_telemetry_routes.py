@@ -213,7 +213,8 @@ async def test_refusals_on_the_box_routes_are_counted_by_fixed_words(
     assert refusals == [
         ("observation", "not_found", 1.0),
         ("prepare", "deleted", 1.0),
-        ("retry", "not_in_error", 1.0),
+        # A box just starting: too soon to start it over.
+        ("retry", "not_stalled", 1.0),
         ("start", "revision_mismatch", 1.0),
         ("stop", "not_found", 1.0),
     ]

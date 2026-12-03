@@ -628,7 +628,9 @@ def note_waiting_for_room(machine: CloudMachine, waiting: bool, now: datetime) -
     machine.heartbeat = heartbeat
 
 
-def _waiting_for_room(machine: CloudMachine) -> bool:
+def waiting_for_room(machine: CloudMachine) -> bool:
+    """The box scaler says the box is waiting for room in the cluster, at
+    this revision."""
     marked = (machine.heartbeat or {}).get(ROOM_KEY)
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
 
@@ -664,11 +666,40 @@ def start_summary(machine: CloudMachine, state: str) -> dict | None:
     return {
         "kind": "first" if first else "wake",
         "since": since,
-        "waiting_for_room": _waiting_for_room(machine),
+        "waiting_for_room": waiting_for_room(machine),
         # A first start only, where the claim recorded it: a box taken from
         # the warm pool, or made from scratch (so slower). Absent for a wake.
         **({"from_pool": from_pool} if first and isinstance(from_pool, bool) else {}),
     }
+
+
+# How long a box's start runs before its owner's Retry may start it over,
+# rather than wait for the connect timeout: the Console's "taking longer than
+# usual" point. A Retry starts the clock again, so one start is started over
+# at most once in this long.
+STALLED_START = timedelta(minutes=2)
+
+
+def start_began(machine: CloudMachine) -> datetime:
+    """When the box's current start began: its start clock at this revision
+    (`note_start_click`), or its last change when there is none."""
+    marker = (machine.heartbeat or {}).get(START_KEY)
+    if isinstance(marker, dict) and marker.get("revision") == machine.revision:
+        clicked = _when(marker.get("clicked_at"))
+        if clicked is not None:
+            return clicked
+    return machine.updated_at
+
+
+def start_stalled(machine: CloudMachine, now: datetime) -> bool:
+    """Whether a box wanted running is still starting (`queued` or
+    `provisioning`) `STALLED_START` after its start began."""
+    return (
+        machine.backend == "box"
+        and machine.desired_state == "running"
+        and machine.state in ("queued", "provisioning")
+        and now - start_began(machine) >= STALLED_START
+    )
 
 
 def start_segments(
