@@ -475,6 +475,7 @@ class TestOnlyTheOperator:
             BIGQUERY,
             "gitlab",
             "salesforce",
+            "asana",
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -498,6 +499,15 @@ class TestOnlyTheOperator:
         assert apps["gitlab"]["redirect_uris"] == [gitlab]
         assert apps["gitlab"]["needs_public_url"] is True
         assert apps["gitlab"]["scopes"] == ["mcp", "api", "read_user"]
+        # Asana matches a loopback port exactly, so its MCP app lists one
+        # redirect per port beside Core's callback, and has no scopes.
+        assert apps["asana"]["redirect_uris"] == [
+            "http://127.0.0.1:39231/switch-services/callback",
+            "http://127.0.0.1:39232/switch-services/callback",
+            "http://127.0.0.1:39233/switch-services/callback",
+            f"{PUBLIC}/gateway/service-connections/asana/flows/callback",
+        ]
+        assert apps["asana"]["scopes"] == []
         assert apps[AIRTABLE]["scopes"] == [
             "data.records:read",
             "schema.bases:read",
