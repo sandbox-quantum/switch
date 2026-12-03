@@ -1723,3 +1723,41 @@ class TestWhereAGenericSignInLands:
             )
         assert _sign_in_error(response) == code
         assert response.headers.get("set-cookie") is None
+
+    async def test_a_refusal_of_a_sign_in_console_started_goes_back_to_console(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Rather than to the dashboard, where Console would wait on it."""
+        config = _config()
+        request = _login_request()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="http://127.0.0.1:5000/switch-sign-in",
+            state="s" * 32,
+            challenge=challenge_of(_VERIFIER),
+        )
+        monkeypatch.setattr(
+            oidc_routes, "_client", lambda: _RefusingClient("access_denied")
+        )
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+        location = urlsplit(response.headers["location"])
+        assert f"{location.scheme}://{location.netloc}{location.path}" == (
+            "http://127.0.0.1:5000/switch-sign-in"
+        )
+        assert parse_qs(location.query) == {"error": ["cancelled"], "state": ["s" * 32]}
+        assert response.headers.get("set-cookie") is None

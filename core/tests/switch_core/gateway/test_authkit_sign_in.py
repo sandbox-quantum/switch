@@ -8,10 +8,11 @@ import base64
 import hashlib
 import json
 import logging
+import time
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -1130,41 +1131,185 @@ class TestLinkingAtSignIn:
         assert (organizations, memberships, counted) == ([], [], [])
 
 
+_CONSOLE_VERIFIER = "v" * 43
+_CONSOLE_STATE = "s" * 24
+_CONSOLE_RETURN_TO = "http://127.0.0.1:51234/switch-sign-in"
+_CONSOLE_HANDOFF = {
+    "return_to": _CONSOLE_RETURN_TO,
+    "state": _CONSOLE_STATE,
+    "challenge": base64.urlsafe_b64encode(
+        hashlib.sha256(_CONSOLE_VERIFIER.encode()).digest()
+    )
+    .rstrip(b"=")
+    .decode(),
+}
+_FROM_CONSOLE = "?" + urlencode(_CONSOLE_HANDOFF)
+
+
+def _back_at_console(response: httpx.Response) -> dict[str, str]:
+    """What a sign-in brought back to the Console listening on this computer."""
+    assert response.status_code == 303, response.text
+    location = urlsplit(response.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == (
+        _CONSOLE_RETURN_TO
+    )
+    return {key: values[0] for key, values in parse_qs(location.query).items()}
+
+
+def _restarted(response: httpx.Response) -> str:
+    """Where a sign-in AuthKit sent back unknown starts again, as a query."""
+    assert response.status_code == 303, response.text
+    location = urlsplit(response.headers["location"])
+    assert location.path == "/gateway/auth/oidc/login"
+    return location.query
+
+
 class TestHandingTheSignInBackToConsole:
     async def test_the_code_carries_the_session_into_consoles_cookie(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        verifier = "v" * 43
-        challenge = (
-            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-            .rstrip(b"=")
-            .decode()
-        )
         app = _app(session_factory, _WorkOS(), _config())
         async with _client(app) as client:
-            authorize = await _start(
-                client,
-                "?"
-                + "&".join(
-                    [
-                        "return_to=http%3A%2F%2F127.0.0.1%3A51234%2Fswitch-sign-in",
-                        "state=" + "s" * 24,
-                        "challenge=" + challenge,
-                    ]
-                ),
-            )
+            authorize = await _start(client, _FROM_CONSOLE)
             back = await _come_back(client, authorize)
-            assert back.status_code == 303
             assert "switch_auth" not in back.cookies
-            location = urlsplit(back.headers["location"])
-            assert location.netloc == "127.0.0.1:51234"
-            code = parse_qs(location.query)["code"][0]
+            handed = _back_at_console(back)
+            assert handed["state"] == _CONSOLE_STATE
             exchanged = await client.post(
-                "/gateway/auth/oidc/exchange", json={"code": code, "verifier": verifier}
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
             )
         assert exchanged.status_code == 200
         _, row = await _signed_in_as(session_factory, exchanged)
         assert row.session_id == "session_ONE"
+
+    @pytest.mark.parametrize(
+        ("error", "code"), [("access_denied", "cancelled"), ("server_error", "refused")]
+    )
+    async def test_one_workos_sends_back_with_an_error_tells_console_why(
+        self, session_factory: async_sessionmaker[AsyncSession], error: str, code: str
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            response = await client.get(
+                "/gateway/auth/oidc/callback",
+                params={"error": error, "state": authorize["state"]},
+            )
+        assert _back_at_console(response) == {"error": code, "state": _CONSOLE_STATE}
+        assert "switch_auth" not in response.cookies
+
+    async def test_one_refused_after_workos_tells_console_why(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            session.add(User(name="Ada", email="ada@example.test", role="user"))
+            await session.commit()
+        config = _config(
+            organization_directory="workos", gateway_signup_mode="invite_only"
+        )
+        app = _app(session_factory, _WorkOS(), config)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client, _FROM_CONSOLE))
+        assert _back_at_console(response) == {
+            "error": "account_conflict",
+            "state": _CONSOLE_STATE,
+        }
+
+    async def test_one_whose_cookie_is_gone_starts_again_still_handed_back(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A new account's sign-up outlasts the login cookie: the state alone
+        still says the sign-in is Console's."""
+        workos = _WorkOS()
+        app = _app(session_factory, workos, _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            client.cookies.clear()
+            query = _restarted(await _come_back(client, authorize))
+            assert parse_qs(query) == {
+                "restart": ["1"],
+                **{key: [value] for key, value in _CONSOLE_HANDOFF.items()},
+            }
+            again = await _start(client, f"?{query}")
+            handed = _back_at_console(await _come_back(client, again))
+            exchanged = await client.post(
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
+            )
+        assert exchanged.status_code == 200
+        assert len(workos.exchanged) == 1
+
+    async def test_one_pushed_out_by_newer_sign_ins_starts_again_still_handed_back(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            for _ in range(authkit_sign_in._PENDING_LIMIT):
+                await _start(client)
+            query = _restarted(await _come_back(client, authorize))
+        assert parse_qs(query)["return_to"] == [_CONSOLE_RETURN_TO]
+
+    async def test_one_kept_too_long_starts_again_still_handed_back(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            later = time.time() + authkit_sign_in._PENDING_TTL_SECONDS + 60
+            monkeypatch.setattr(authkit_sign_in.time, "time", lambda: later)
+            query = _restarted(await _come_back(client, authorize))
+        assert parse_qs(query)["state"] == [_CONSOLE_STATE]
+
+    async def test_one_that_comes_back_unknown_twice_tells_console_it_expired(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            client.cookies.clear()
+            query = _restarted(await _come_back(client, authorize))
+            again = await _start(client, f"?{query}")
+            client.cookies.clear()
+            response = await _come_back(client, again)
+        assert _back_at_console(response) == {
+            "error": "expired",
+            "state": _CONSOLE_STATE,
+        }
+
+    async def test_a_hand_back_older_than_console_waits_is_not_honoured(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, _FROM_CONSOLE)
+            client.cookies.clear()
+            later = time.time() + authkit_sign_in._SEALED_TTL_SECONDS + 60
+            monkeypatch.setattr(authkit_sign_in.time, "time", lambda: later)
+            response = await _come_back(client, authorize)
+        assert response.headers["location"] == "/gateway/auth/oidc/login?restart=1"
+
+    async def test_a_state_sealed_by_another_key_is_not_handed_back(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        other = _config(secret_keys="other:" + "y" * 40).keyring.encrypt(
+            json.dumps({"handoff": _CONSOLE_HANDOFF, "at": int(time.time())})
+        )
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            response = await client.get(
+                "/gateway/auth/oidc/callback",
+                params={"code": "c", "state": f"h.{other}"},
+            )
+        assert response.headers["location"] == "/gateway/auth/oidc/login?restart=1"
+        assert "cannot open" in caplog.text
 
 
 class TestTheAddressASignInCameFrom:

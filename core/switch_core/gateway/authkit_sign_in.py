@@ -3,10 +3,13 @@ started from and finished at the routes in `oidc_routes.py`."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
 import time
+from dataclasses import dataclass
+from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request
 from starlette.responses import RedirectResponse
@@ -20,6 +23,7 @@ from switch_core.gateway.sign_in_flow import (
     SignInError,
     challenge_of,
 )
+from switch_core.keys import Keyring
 from switch_core.workos_authkit import (
     AuthKit,
     AuthKitOrganization,
@@ -63,11 +67,21 @@ def forwarded_from(request: Request) -> dict[str, str]:
 # that comes back unknown (the cookie expired during a long password reset,
 # say) restarts the sign-in once; the restart's state is marked, so a cookie
 # that never comes back cannot loop with AuthKit's silent sign-in.
+#
+# A sign-in Switch Console started carries its hand-back in the state as well,
+# sealed with the server's key, because the cookie can be gone by the time
+# AuthKit sends the browser back: a new account's sign-up outlasts it, or a
+# newer sign-in pushed it out. Such a sign-in restarts still handed back to
+# Console, and one that cannot finish is still sent back to Console to say
+# why, rather than signing the browser in on the web while Console waits.
 
 _AUTHKIT_SESSION_KEY = "authkit_sign_ins"
 _PENDING_LIMIT = 2
 _PENDING_TTL_SECONDS = 600
 _RESTARTED = "r."
+_SEALED = "h."
+# How long a sealed hand-back is honoured: as long as Console waits for one.
+_SEALED_TTL_SECONDS = 3600
 
 
 def _authkit_of(request: Request) -> AuthKit:
@@ -79,17 +93,49 @@ def _authkit_of(request: Request) -> AuthKit:
     return found
 
 
+def _new_state(keyring: Keyring, handoff: dict[str, str] | None, now: int) -> str:
+    if handoff is None:
+        return secrets.token_urlsafe(24)
+    return _SEALED + keyring.encrypt(
+        json.dumps({"handoff": handoff, "at": now}, separators=(",", ":"))
+    )
+
+
+def _unsealed_handoff(keyring: Keyring, state: str) -> dict[str, str] | None:
+    """The hand-back to Switch Console sealed in `state`, or None for a state
+    that carries none, or one too old to honour."""
+    sealed = state.removeprefix(_RESTARTED)
+    if not sealed.startswith(_SEALED):
+        return None
+    try:
+        opened = json.loads(keyring.decrypt(sealed.removeprefix(_SEALED)))
+    except ValueError as exc:
+        logger.warning(
+            "AuthKit sign-in came back with a sealed state this server cannot "
+            "open, so it is not handed back to Switch Console: %s",
+            exc,
+        )
+        return None
+    if int(opened["at"]) <= int(time.time()) - _SEALED_TTL_SECONDS:
+        return None
+    handoff: dict[str, str] = opened["handoff"]
+    return handoff
+
+
 def authkit_login(
     request: Request,
     redirect_uri: str,
     pending: Pending,
     forwarded: dict[str, str],
+    keyring: Keyring,
     *,
     restarted: bool,
 ) -> RedirectResponse:
-    state = (_RESTARTED if restarted else "") + secrets.token_urlsafe(24)
-    verifier = secrets.token_urlsafe(48)
     now = int(time.time())
+    state = (_RESTARTED if restarted else "") + _new_state(
+        keyring, pending.handoff, now
+    )
+    verifier = secrets.token_urlsafe(48)
     sign_ins = {
         key: value
         for key, value in dict(request.session.get(_AUTHKIT_SESSION_KEY) or {}).items()
@@ -136,13 +182,53 @@ async def _organizations_in_order(
     return [organization.id for organization in organizations]
 
 
-async def authkit_identity(
-    request: Request,
-) -> tuple[Identity, Pending] | RedirectResponse:
+@dataclass(frozen=True)
+class KeptSignIn:
+    """An AuthKit sign-in coming back, as far as this browser and its state
+    tell: where it was going (`pending`), and the verifier that finishes it,
+    or None when the browser no longer keeps it, or has kept it too long, and
+    it starts again."""
+
+    state: str
+    pending: Pending
+    verifier: str | None
+
+
+def take_authkit_sign_in(request: Request, keyring: Keyring) -> KeptSignIn:
+    """The sign-in the state AuthKit came back with names, taken out of the
+    login cookie so it cannot be finished twice."""
     state = request.query_params.get("state") or ""
     sign_ins = dict(request.session.get(_AUTHKIT_SESSION_KEY) or {})
     kept = sign_ins.pop(state, None)
     request.session[_AUTHKIT_SESSION_KEY] = sign_ins
+    if not isinstance(kept, dict):
+        return KeptSignIn(
+            state, Pending(_unsealed_handoff(keyring, state), None), verifier=None
+        )
+    fresh = int(kept.get("at", 0)) > int(time.time()) - _PENDING_TTL_SECONDS
+    return KeptSignIn(
+        state,
+        Pending(kept.get("handoff"), kept.get("next")),
+        verifier=str(kept["verifier"]) if fresh else None,
+    )
+
+
+def _restart_url(request: Request, pending: Pending) -> str:
+    """The sign-in started again, still going where it was: handed back to
+    Switch Console, or to its place on the dashboard, when that is known."""
+    query = {"restart": "1"}
+    if pending.handoff is not None:
+        query.update(
+            (key, pending.handoff[key]) for key in ("return_to", "state", "challenge")
+        )
+    if pending.next is not None:
+        query["next"] = pending.next
+    return f"{request.url_for('oidc_login').path}?{urlencode(query)}"
+
+
+async def authkit_identity(
+    request: Request, kept: KeptSignIn
+) -> Identity | RedirectResponse:
     error = request.query_params.get("error")
     if error is not None:
         logger.info(
@@ -154,11 +240,8 @@ async def authkit_identity(
     code = request.query_params.get("code")
     if not code:
         raise SignInError("refused")
-    if (
-        not isinstance(kept, dict)
-        or int(kept.get("at", 0)) <= int(time.time()) - _PENDING_TTL_SECONDS
-    ):
-        if state.startswith(_RESTARTED):
+    if kept.verifier is None:
+        if kept.state.startswith(_RESTARTED):
             logger.warning(
                 "AuthKit sign-in came back twice with a state this browser did "
                 "not keep; is the login cookie being dropped (a proxy rewriting "
@@ -166,13 +249,12 @@ async def authkit_identity(
             )
             raise SignInError("expired")
         return RedirectResponse(
-            url=f"{request.url_for('oidc_login').path}?restart=1", status_code=303
+            url=_restart_url(request, kept.pending), status_code=303
         )
-    pending = Pending(kept.get("handoff"), kept.get("next"))
     try:
         signed_in = await _authkit_of(request).authenticate(
             code=code,
-            verifier=str(kept["verifier"]),
+            verifier=kept.verifier,
             ip_address=client_ip(request),
             user_agent=request.headers.get("user-agent"),
             choose_organization=_organizations_in_order,
@@ -192,18 +274,15 @@ async def authkit_identity(
             signed_in.user_id,
         )
         raise SignInError("impersonation")
-    return (
-        Identity(
-            iss=WORKOS_IDENTITY_ISSUER,
-            sub=signed_in.user_id,
-            email=signed_in.email,
-            email_verified=signed_in.email_verified,
-            name=signed_in.name or signed_in.email.split("@")[0],
-            match_legacy=False,
-            provider_session=ProviderSession(
-                session_id=signed_in.session_id,
-                refresh_token=signed_in.refresh_token,
-            ),
+    return Identity(
+        iss=WORKOS_IDENTITY_ISSUER,
+        sub=signed_in.user_id,
+        email=signed_in.email,
+        email_verified=signed_in.email_verified,
+        name=signed_in.name or signed_in.email.split("@")[0],
+        match_legacy=False,
+        provider_session=ProviderSession(
+            session_id=signed_in.session_id,
+            refresh_token=signed_in.refresh_token,
         ),
-        pending,
     )

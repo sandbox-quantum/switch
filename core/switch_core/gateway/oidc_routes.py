@@ -45,6 +45,7 @@ from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
     authkit_login,
     forwarded_from,
+    take_authkit_sign_in,
 )
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
@@ -183,6 +184,8 @@ def _callback_host_hop(request: Request, redirect_url: str | None) -> str | None
 # cookie the app could not read. The code is only good with the verifier the
 # app kept to itself (its SHA-256 is the `challenge` it sent), and only for a
 # couple of minutes, so a code seen by anything else on the way is useless.
+# A sign-in that does not finish goes back there too, with the reason in
+# place of the code (`_sign_in_failed`), so the app stops waiting and says why.
 
 _HANDOFF_SESSION_KEY = "oidc_handoff"
 _HANDOFF_PATH = "/switch-sign-in"
@@ -393,15 +396,25 @@ _LOGGED_AS = {
 
 
 def _sign_in_failed(
-    config: SwitchConfig, error: SignInError, landing: str | None
+    config: SwitchConfig, error: SignInError, pending: Pending
 ) -> RedirectResponse:
-    """Back to the sign-in page, saying why, rather than a bare error, and
-    where the sign-in was to land (`landing`, when it got far enough to know),
-    so the page can go back there. The page then waits to be asked rather than
-    handing off again."""
+    """Where a sign-in that did not finish goes, saying why rather than a
+    bare error.
+
+    One Switch Console started goes back to it, to the listener on this
+    computer it named when it began (checked then, `_loopback_return_to`),
+    with the reason and its state, so Console stops waiting and says why.
+    Any other goes to the dashboard's sign-in page, with where it was to land
+    (`pending.next`, when it got far enough to know), so the page can go back
+    there. The page then waits to be asked rather than handing off again."""
+    if pending.handoff is not None:
+        query = urlencode({"error": error.code, "state": pending.handoff["state"]})
+        return RedirectResponse(
+            url=f"{pending.handoff['return_to']}?{query}", status_code=303
+        )
     fields = {"sign_in_error": error.code}
-    if landing is not None:
-        fields["next"] = landing
+    if pending.next is not None:
+        fields["next"] = pending.next
     query = urlencode(fields)
     return RedirectResponse(
         url=_on_dashboard(config, f"/login?{query}"), status_code=303
@@ -492,6 +505,7 @@ async def oidc_login(
             _redirect_uri(request, config),
             pending,
             forwarded_from(request),
+            config.keyring,
             restarted=restart is not None,
         )
     client = _client()
@@ -721,26 +735,29 @@ async def oidc_callback(
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
 ) -> RedirectResponse:
     """A sign-in coming back from the identity provider. A sign-in that does
-    not finish lands on the dashboard's sign-in page, saying why
-    (`SignInError`), rather than on a bare error."""
+    not finish goes back, saying why (`SignInError`), to the Switch Console
+    that started it, or else to the dashboard's sign-in page, rather than to
+    a bare error (`_sign_in_failed`)."""
     # `get_system_session`: nobody is signed in yet, so there is no principal
     # to take a tenant from — the tenant this route writes into is chosen
     # below, deliberately.
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
     method = "authkit" if config.gateway_workos_sign_in else "oidc"
-    landing: str | None = None
+    kept = (
+        take_authkit_sign_in(request, config.keyring)
+        if config.gateway_workos_sign_in
+        else None
+    )
+    pending = _oidc_pending(request) if kept is None else kept.pending
     try:
-        if config.gateway_workos_sign_in:
-            outcome = await authkit_identity(request)
+        if kept is None:
+            identity = await _oidc_identity(request, config)
+        else:
+            outcome = await authkit_identity(request, kept)
             if isinstance(outcome, RedirectResponse):
                 return outcome
-            identity, pending = outcome
-        else:
-            pending = _oidc_pending(request)
-            landing = pending.next
-            identity = await _oidc_identity(request, config)
-        landing = pending.next
+            identity = outcome
         _require_verified(config, identity)
         user, created = await _provision(request, config, session, user_store, identity)
         identity_session = await _record_identity_session(
@@ -754,7 +771,7 @@ async def oidc_callback(
             user_id=None,
             tenant_id=None,
         )
-        return _sign_in_failed(config, error, landing)
+        return _sign_in_failed(config, error, pending)
     referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
     # A sign-in Switch Console started is Console's, though the provider sent
     # it back through the browser.
