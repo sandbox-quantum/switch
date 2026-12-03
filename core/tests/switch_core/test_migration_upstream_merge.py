@@ -115,7 +115,9 @@ _AFTER_SIXTEENTH = (
 # key, and the seventeenth merge joining the two; the merge is the head.
 _MAIN_SEVENTEENTH = "f3a8c1d5e7b9"
 _SEVENTEENTH_MERGE = "a9c4e2f7b1d3"
-_HEAD = _SEVENTEENTH_MERGE
+# Ours after the seventeenth merge, in order; the last is the head.
+_AFTER_SEVENTEENTH = ("d2f7a3c9e5b1",)  # users.email_verified_at
+_HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -360,8 +362,11 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The seventeenth merge last, and main's support requests once, somewhere
-    # after its parent.
+    # Ours after the seventeenth merge last, in order.
+    assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
+    ran = ran[: -len(_AFTER_SEVENTEENTH)]
+    # The seventeenth merge last of the rest, and main's support requests once,
+    # somewhere after its parent.
     assert ran[-1] == _SEVENTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_MAIN_SEVENTEENTH) == 1
@@ -457,6 +462,10 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
         _MAIN_SEVENTEENTH,
     }
     assert script.get_revision(_MAIN_SEVENTEENTH).down_revision == _AFTER_SIXTEENTH[-2]  # type: ignore[union-attr]
+    below = _SEVENTEENTH_MERGE
+    for revision in _AFTER_SEVENTEENTH:
+        assert script.get_revision(revision).down_revision == below  # type: ignore[union-attr]
+        below = revision
     below = _SIXTEENTH_MERGE
     for revision in _AFTER_SIXTEENTH:
         after_sixteenth = script.get_revision(revision)
