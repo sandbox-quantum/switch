@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import PendingAgentRequest, require_tenant_id
+from switch_core.db.session_scope import tenant_session
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -224,7 +225,7 @@ class AgentRequests:
                 },
             )
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             await session.execute(stmt)
             await session.commit()
 
@@ -243,7 +244,7 @@ class AgentRequests:
             )
             .returning(PendingAgentRequest.payload, PendingAgentRequest.expires_at)
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             row = (await session.execute(stmt)).first()
             await session.commit()
         if row is None:
@@ -266,10 +267,11 @@ class AgentRequests:
             )
             return
         expires_at = func.now() + timedelta(seconds=CONFIRM_SECONDS)
+        tenant_id = require_tenant_id()
         stmt = (
             pg_insert(PendingAgentRequest)
             .values(
-                tenant_id=require_tenant_id(),
+                tenant_id=tenant_id,
                 room_id=room_id,
                 kind=_KIND_PERSON_DELETE,
                 target_key=_person_delete_key(sender, agent_id),
@@ -281,7 +283,7 @@ class AgentRequests:
                 set_={"expires_at": expires_at},
             )
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             await session.execute(stmt)
             await session.commit()
 
@@ -293,17 +295,18 @@ class AgentRequests:
         if self._session_factory is None:
             expires = self._person_deletes.pop((room_id, sender, agent_id), None)
             return expires is not None and expires > time.monotonic()
+        tenant_id = require_tenant_id()
         stmt = (
             delete(PendingAgentRequest)
             .where(
-                PendingAgentRequest.tenant_id == require_tenant_id(),
+                PendingAgentRequest.tenant_id == tenant_id,
                 PendingAgentRequest.room_id == room_id,
                 PendingAgentRequest.kind == _KIND_PERSON_DELETE,
                 PendingAgentRequest.target_key == _person_delete_key(sender, agent_id),
             )
             .returning(PendingAgentRequest.expires_at > func.now())
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             live = (await session.execute(stmt)).scalar_one_or_none()
             await session.commit()
         return bool(live)
@@ -315,7 +318,7 @@ class AgentRequests:
         expires_at = func.now() + timedelta(seconds=CONFIRM_SECONDS)
         tenant_id = require_tenant_id()
         target_key = request.agent_name.lower()
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             # Drop any expired row for this target first so it doesn't block a new hold.
             await session.execute(
                 delete(PendingAgentRequest).where(
@@ -377,7 +380,7 @@ class AgentRequests:
             return self.waiting_change(room_id, agent_name)
         tenant_id = require_tenant_id()
         target_key = agent_name.lower()
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             payload = (
                 await session.execute(
                     select(PendingAgentRequest.payload).where(
@@ -409,7 +412,7 @@ class AgentRequests:
             )
             .returning(PendingAgentRequest.payload)
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             payload = (await session.execute(stmt)).scalar_one_or_none()
             await session.commit()
         return ChangeRequest.from_payload(payload) if payload is not None else None
