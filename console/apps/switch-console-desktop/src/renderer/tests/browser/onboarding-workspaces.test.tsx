@@ -522,6 +522,16 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).not.toContain('Create your workspace');
   });
 
+  it('names its one field, so the label reads out with the input', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+
+    const el = await renderAtPickWorkspace();
+
+    const label = [...el.querySelectorAll('label')].find((l) => l.textContent === 'Name');
+    expect(label?.htmlFor).toBeTruthy();
+    expect(el.querySelector(`#${label!.htmlFor}`)?.tagName).toBe('INPUT');
+  });
+
   it('creates a workspace and carries on into it', async () => {
     resolveWorkspaces.mockResolvedValue([]);
     createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));

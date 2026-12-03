@@ -264,12 +264,20 @@ function FieldError({ id, message }: { id: string; message: string | undefined }
  */
 export const ServerSignInFields = observer(function ServerSignInFields({
   signIn,
+  cloud,
   idPrefix,
   serverUrl,
   passwordSubmit,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  /**
+   * Whether this is Switch Cloud, where a person new to Switch signs up as
+   * well as signs in, in the browser. Its one button then says where it goes
+   * rather than naming the identity provider behind it, which means nothing
+   * to someone who has never heard of it.
+   */
+  cloud: boolean;
   /** Distinguishes the label/input pairs when two of these are ever on screen. */
   idPrefix: string;
   /** Shown under the password as the address being signed in to. Omit where
@@ -295,6 +303,7 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     config?.oidcLoginOptions ?? [],
     config?.oidcProviderLabel ?? null
   );
+  const cloudBrowserButton = cloud && oidcButtons.length === 1 && oidcButtons[0].id === null;
 
   if (!config) {
     return (
@@ -333,9 +342,14 @@ export const ServerSignInFields = observer(function ServerSignInFields({
               ) : (
                 <SignInProviderLogo id={option.id} label={option.label} />
               )}
-              Continue with {option.label}
+              {cloudBrowserButton ? 'Continue in your browser' : `Continue with ${option.label}`}
             </Button>
           ))}
+          {cloudBrowserButton && signIn.oidcWaiting === undefined && (
+            <p className="text-xs text-foreground-muted">
+              New to Switch Cloud? You create your account there too.
+            </p>
+          )}
           {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
             <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
               <span>Finish signing in in your browser. This page moves on once you're done.</span>

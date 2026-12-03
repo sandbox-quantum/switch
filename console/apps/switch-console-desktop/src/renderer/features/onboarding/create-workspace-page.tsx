@@ -165,8 +165,9 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
       ) : (
         <FieldGroup>
           <Field>
-            <FieldLabel>Name</FieldLabel>
+            <FieldLabel htmlFor="create-workspace-name">Name</FieldLabel>
             <Input
+              id="create-workspace-name"
               value={name || created?.name || ''}
               onChange={(e) => setName(e.target.value)}
               placeholder="Acme Robotics"

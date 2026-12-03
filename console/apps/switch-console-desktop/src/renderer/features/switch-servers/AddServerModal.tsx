@@ -48,6 +48,7 @@ import {
   useServerSignIn,
 } from './server-sign-in';
 import { affectedSentence } from './shared-consoles';
+import { isSwitchCloudServer } from './switch-cloud-origin';
 import { switchServersStore } from './switch-servers-store';
 import { useSwitchCloud } from './use-switch-cloud';
 
@@ -1468,6 +1469,7 @@ export const SignInStep = observer(function SignInStep({
 }) {
   const signIn = useServerSignIn(server.id);
   const signingUp = signIn.mode === 'signUp';
+  const cloud = isSwitchCloudServer(server);
   const canUsePassword = signingUp || (signIn.config?.passwordLoginEnabled ?? false);
   const canUseOidc = signIn.config?.oidcEnabled ?? false;
 
@@ -1490,7 +1492,13 @@ export const SignInStep = observer(function SignInStep({
 
   return (
     <WizardFrame
-      title={signingUp ? `Create an account on ${server.name}` : `Sign in to ${server.name}`}
+      title={
+        signingUp
+          ? `Create an account on ${server.name}`
+          : cloud
+            ? 'Sign in or sign up for Switch Cloud'
+            : `Sign in to ${server.name}`
+      }
       subtitle={null}
       pager={{ pageName: 'Sign in', onBack: goBack, onNext: null }}
       footer={
@@ -1527,6 +1535,7 @@ export const SignInStep = observer(function SignInStep({
       )}
       <ServerSignInFields
         signIn={signIn}
+        cloud={cloud}
         idPrefix="connect-server-sign-in"
         serverUrl={server.url}
         onSignedIn={onSignedIn}
