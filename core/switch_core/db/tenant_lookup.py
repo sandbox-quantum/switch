@@ -291,6 +291,7 @@ from datetime import datetime
 from sqlalchemy import DDL, MetaData, TextClause, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.db.controller_operation_states import OPEN_STATES
 from switch_core.tenant_context import no_tenant
 
 
@@ -345,6 +346,13 @@ class TenantLookup:
     @property
     def signature(self) -> str:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
+
+
+# `OPEN_STATES` as the SQL list the login-check lookup compares against. A
+# change to the states changes that lookup's body, which the migration's
+# frozen copy then no longer matches (`test_tenant_lookup.py`), so it ships
+# with a migration that redefines it.
+_OPEN_STATES_SQL = "(" + ", ".join(f"'{state}'" for state in OPEN_STATES) + ")"
 
 
 # The twenty-five of them. Ordered as the three shapes above: enumeration, then
@@ -655,8 +663,8 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         query=(
             "SELECT DISTINCT tenant_id FROM agent_controller_operations "
             "WHERE kind = p_kind AND ("
-            "(state IN ('pending', 'claimed') AND created_at < p_cutoff::timestamptz) "
-            "OR (state NOT IN ('pending', 'claimed') AND params ? 'sealed')"
+            f"(state IN {_OPEN_STATES_SQL} AND created_at < p_cutoff::timestamptz) "
+            f"OR (state NOT IN {_OPEN_STATES_SQL} AND params ? 'sealed')"
             ") ORDER BY tenant_id"
         ),
         purpose=(

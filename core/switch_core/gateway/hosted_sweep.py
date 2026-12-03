@@ -69,8 +69,15 @@ async def sweep_once(
             )
             await session.commit()
         if also is not None and box_cluster_on():
-            # Its own transactions: a failure here leaves the machines' pass done.
-            await also(session_factory, now())
+            # Its own transactions: a failure here leaves the machines' pass
+            # done, and is caught so that `after` still runs.
+            try:
+                await also(session_factory, now())
+            except Exception as exc:
+                # A fixed line, as the loop's.
+                logger.error(
+                    "Hosted sweep's extra pass failed (%s)", type(exc).__name__
+                )
         if after is not None:
             await after(now())
     return True

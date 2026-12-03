@@ -183,6 +183,7 @@ export class GatewayUi {
     await expect
       .poll(() => this.mainVisible(), { timeout: 15_000 })
       .toBe(true);
+    await this.closeFreeBeta();
     await this.recordSessionCookie();
     await this.settled();
   }
@@ -325,6 +326,7 @@ export class GatewayUi {
         message: `the dashboard did not open ${path}`,
       })
       .toBe(true);
+    await this.closeFreeBeta();
     await this.settled();
   }
 
@@ -390,7 +392,6 @@ export class GatewayUi {
    */
   async settled(): Promise<void> {
     await this.quiet();
-    await this.closeFreeBeta();
     const alerts = this.page.locator('[role="alert"].MuiAlert-colorError');
     const shown = await alerts.allInnerTexts();
     for (const text of shown) this.problems.push(`${this.path()} shows an error: ${text.trim()}`);
@@ -404,6 +405,10 @@ export class GatewayUi {
    * so until it closes the page behind it is hidden from the accessibility
    * tree, and from every role-based locator here. It opens from an effect
    * once the session and capabilities have loaded, hence quiet first.
+   *
+   * Called only where the dashboard is reached (signing in, opening a page,
+   * switching workspace), never from `settled()`: a scenario that opens the
+   * Free Beta from its pill keeps it open.
    */
   private async closeFreeBeta(): Promise<void> {
     await this.quiet();

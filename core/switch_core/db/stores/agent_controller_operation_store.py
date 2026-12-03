@@ -7,9 +7,8 @@ from typing import Any
 from sqlalchemy import and_, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.controller_operation_states import OPEN_STATES
 from switch_core.db.models import AgentControllerOperation
-
-OPEN_STATES = ("pending", "claimed")
 
 
 class AgentControllerOperationStore:

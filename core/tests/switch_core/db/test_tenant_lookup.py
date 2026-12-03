@@ -99,6 +99,7 @@ from switch_core.db.tenant_lookup import (
     tenants_with_pending_decisions,
     tenants_with_room_schedules_due,
 )
+from switch_core.management.service import CHECK_LOGIN_KIND, sweep_login_checks
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
 
@@ -801,11 +802,6 @@ class TestWhatTheyAnswer:
         tenant, cutting a finished check's sealed copy and expiring a stale
         open one, as a role the policy applies to. Each in its own workspace;
         the check still inside the window is left as it was."""
-        from switch_core.management.service import (
-            CHECK_LOGIN_KIND,
-            sweep_login_checks,
-        )
-
         assert CHECK_LOGIN_KIND == CHECK
         fixture = await _two_populated_tenants(rls_harness)
         now = datetime.now(UTC)
