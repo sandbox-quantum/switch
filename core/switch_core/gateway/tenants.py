@@ -150,6 +150,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.directory_errors import (
     NOTHING_CHANGED,
+    LicenseFirst,
     directory_failed,
 )
 from switch_core.gateway.email_domains import email_domain, join_domain_refusal
@@ -615,7 +616,12 @@ async def current_tenant(
     )
 
 
-@router.post("/tenants", status_code=201, deprecated=True)
+@router.post(
+    "/tenants",
+    status_code=201,
+    deprecated=True,
+    response_model=TenantMembershipResponse,
+)
 async def create_tenant(
     req: TenantCreateRequest,
     request: Request,
@@ -633,27 +639,30 @@ async def create_tenant(
     client_lifecycle: Annotated[ClientLifecycleService, Depends(get_client_lifecycle)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     creator_token: Annotated[CreatorToken, Depends(signed_in_creator_token)],
-) -> TenantMembershipResponse:
+) -> TenantMembershipResponse | JSONResponse:
     """`POST /organizations` under its old name, kept for one release for
     clients that still call it: an organization and its first workspace, both
     named `name`, with the caller switched into the workspace. Answers with the
     workspace alone, as it always has.
     """
-    created = await create_organization_for(
-        response,
-        caller,
-        session,
-        session_factory,
-        user_store,
-        organization_store,
-        organization_directory,
-        client_lifecycle,
-        config,
-        creator_token,
-        name=req.name,
-        workspace_name=req.name,
-        signed_in=session_signed_in(request),
-    )
+    try:
+        created = await create_organization_for(
+            response,
+            caller,
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            client_lifecycle,
+            config,
+            creator_token,
+            name=req.name,
+            workspace_name=req.name,
+            signed_in=session_signed_in(request),
+        )
+    except LicenseFirst as refusal:
+        return refusal.response()
     return created.workspace
 
 
