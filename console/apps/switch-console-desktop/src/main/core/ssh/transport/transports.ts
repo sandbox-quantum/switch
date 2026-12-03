@@ -212,10 +212,10 @@ export function buildProxyJumpArgs(jumpSpec: string, destHost: string, destPort:
 }
 
 export function expandProxyCommandTokens(command: string, tokens: ProxyTokens): string {
-  if (!SAFE_HOSTNAME.test(tokens.host)) {
+  if (tokens.host.startsWith('-') || !SAFE_HOSTNAME.test(tokens.host)) {
     throw new Error(`Resolved hostname contains unsafe characters: ${tokens.host}`);
   }
-  if (!SAFE_USERNAME.test(tokens.username)) {
+  if (tokens.username.startsWith('-') || !SAFE_USERNAME.test(tokens.username)) {
     throw new Error(`Resolved username contains unsafe characters: ${tokens.username}`);
   }
   if (!Number.isInteger(tokens.port) || tokens.port <= 0) {
