@@ -209,9 +209,9 @@ describe('where a new agent runs', () => {
     expect(embeddedEnable).toHaveBeenCalledTimes(2);
   });
 
-  it('says Console runs the agent on a server without agent management', async () => {
+  it('says no agent can be added on a server without agent management', async () => {
     const el = await render(notice({ management: false }, null));
-    expect(el.textContent).toMatch(/so this Console runs the agent/);
+    expect(el.textContent).toMatch(/so no agent can be added here/);
   });
 });
 
