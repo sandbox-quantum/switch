@@ -7,12 +7,14 @@ session host is handed: compact JSON, `{"secret": {...}, "public": {...}}`, so
 the host puts each field where the entry's templates say (an MCP request's
 headers, a CLI run's environment) and redacts every secret one.
 
-A key is the owner's own and does not expire, so nothing is refreshed and
-nothing can be revoked: disconnecting forgets it, and only the vendor can
-revoke it. For the same reason it is never handed to an agent: whatever ran
-beside the agent could keep it for good, and neither a removed grant nor a
-disconnect would end it. The catalog says so (`token.max_lifetime: null`),
-and the broker refuses before it gets here.
+A key is the owner's own: nothing is refreshed, and only the vendor can
+revoke it, so disconnecting forgets it. Where the vendor never ends its keys
+the entry says so (`token.max_lifetime: null`) and the key is never handed to
+an agent: whatever ran beside the agent could keep it for good, and neither a
+removed grant nor a disconnect would end it. An entry whose vendor ends its
+keys on a date (Snowflake's programmatic access tokens) sets a finite
+`max_lifetime`, and the key is handed out for an hour at a time, as a pasted
+credential is.
 """
 
 from __future__ import annotations
@@ -134,7 +136,6 @@ def _path_value(document: Any, path: str) -> Any:
 
 
 class ApiKeyAdapter:
-    can_issue = False
     read_only = False
 
     def __init__(self, definition: ConnectionDefinition, http: httpx.AsyncClient):
@@ -143,6 +144,9 @@ class ApiKeyAdapter:
             raise ValueError(f"{definition.slug} is not a complete api_key entry.")
         self._name = definition.name
         self._sign_in = sign_in
+        # An entry whose keys lapse at the vendor may hand them to agents.
+        token = definition.token
+        self.can_issue = token is not None and token.max_lifetime is not None
         self._http = http
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
@@ -252,8 +256,19 @@ class ApiKeyAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        raise ServiceAdapterError(
-            f"A {self._name} key does not expire, so it is never handed to an agent."
+        if not self.can_issue:
+            raise ServiceAdapterError(
+                f"A {self._name} key does not expire, so it is never handed to "
+                "an agent."
+            )
+        # The owner's own key, handed out as it is with the expiry it was
+        # read with (none the broker knows: the issue is bounded an hour at
+        # a time there, and the vendor ends the key on its own date).
+        return IssuedToken(
+            token=access.token,
+            expires_at=access.expires_at,
+            resources={},
+            revocable=False,
         )
 
     async def revoke_issued(self, token: str) -> None:

@@ -54,12 +54,11 @@ auth:
         X-Snowflake-Authorization-Token-Type: PROGRAMMATIC_ACCESS_TOKEN
     help_url: https://docs.snowflake.com/en/user-guide/programmatic-access-tokens
 # Snowflake ends a programmatic access token on the date set when it is made
-# (15 days by default, 365 at most). Switch cannot read that date, so the
-# entry cannot yet say how long a key may live: until the loader and broker
-# take a finite max_lifetime for a key (a separate commit, offered to the
-# maintainers), a key entry is never handed to an agent: Snowflake is listed
-# but cannot be connected, and says why.
-token: { kind: pass_through, max_lifetime: null }
+# (15 days by default, 365 at most), which Switch cannot read. A key that
+# lapses at the vendor is handed to an agent an hour at a time, as a pasted
+# credential is, and checked again then (see Keys in the design notes); the
+# hour is the cap on how long Switch calls one handed out good.
+token: { kind: pass_through, max_lifetime: 3600 }
 mcp:
   servers:
     # One managed MCP server object, named by the person who connects, in the

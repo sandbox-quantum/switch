@@ -222,3 +222,29 @@ def test_a_pattern_field_refuses_a_value_that_reshapes_its_url(account: str) -> 
         _pattern_adapter().checked_fields(
             {"api_key": "SYNTHETIC-USER-KEY", "account": account}
         )
+
+
+async def test_a_key_that_lapses_at_the_vendor_is_handed_out_as_it_is() -> None:
+    entry = {
+        **ENTRY,
+        "token": {"kind": "pass_through", "max_lifetime": 86400},
+    }
+    definition = ConnectionDefinition.model_validate(entry)
+    adapter = ApiKeyAdapter(
+        definition,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        ),
+    )
+    assert adapter.can_issue is True
+    key = adapter.secret(FIELDS).access_token
+    assert key is not None
+    issued = await adapter.issue(
+        AccessToken(key, None),
+        IssueRequest(
+            service="example", access="write", reach={}, resources={}, pasted=True
+        ),
+    )
+    assert issued.token == key
+    assert issued.expires_at is None
+    assert issued.revocable is False

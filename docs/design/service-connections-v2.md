@@ -594,7 +594,7 @@ auth:
       account_id: user.id       # optional: without it, the key's SHA-256
       label: user.email         # optional: without it, the name and choices
     help_url: https://docs.example.com/keys
-token: { kind: pass_through, max_lifetime: null }   # never handed to an agent
+token: { kind: pass_through, max_lifetime: null }   # null: never handed to an agent
 mcp:
   servers:
     - name: example
@@ -606,7 +606,7 @@ tools: { mode: pass_through }
 
 The loader refuses a template naming an unknown field, a URL naming a secret
 one, a server without headers, an entry naming `access` (a key reaches
-whatever its vendor let it), and a `max_lifetime` other than null.
+whatever its vendor let it), and a token kind other than `pass_through`.
 
 **Pattern fields.** A field that is neither secret nor a choice gives a
 `pattern`, anchored `^...$`, for a value only the person knows, such as
@@ -618,11 +618,19 @@ exactly one of secret, choices or pattern. Core also holds a submitted value
 to URL-unreserved text without `..`, whatever its pattern allows, so `@`, `/`,
 `\`, `%`, `:` and a trailing dot are refused. Fields are 1 to 5.
 
-**A key is never handed to an agent.** It does not expire and only its vendor
-can revoke it, so whatever ran beside the agent could keep it for good, past a
-removed grant or a disconnect. The broker refuses to issue one (403
-`forbidden`), the services list marks it `key_never_expires`, and it can be
-neither connected nor granted; one already connected can be disconnected.
+**A key that never expires is never handed to an agent.** Only its vendor can
+revoke it, so whatever ran beside the agent could keep it for good, past a
+removed grant or a disconnect. With `max_lifetime: null` the broker refuses to
+issue one (403 `forbidden`), the services list marks it `key_never_expires`,
+and it can be neither connected nor granted; one already connected can be
+disconnected.
+
+**A key that lapses at its vendor may be.** An entry whose vendor ends every
+key on a date sets a finite `max_lifetime` (Snowflake's programmatic access
+tokens). Switch cannot read the date, so such a key is handed out as a
+pasted credential is: for an hour at a time, the broker issuing the owner's
+key as it is, never revocable per agent. It is the vendor's date that ends
+it, or the owner revoking it there.
 What follows describes the connection as it was built, which stays in place
 for a later server-side use of the key.
 
@@ -670,8 +678,8 @@ one of three shapes. Pick the first that fits:
    `cli`, a pinned release per platform with its SHA-256, and the allow and
    deny lists that keep it to the vendor's own commands.
 3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Such an entry
-   is refused today, since a key is never handed to an agent (Snowflake is the
-   first, listed with the reason).
+   is refused unless the vendor ends its keys on a date (`max_lifetime` set,
+   Snowflake), since a key that never expires is never handed to an agent.
 
 Then:
 
@@ -1478,11 +1486,10 @@ token (PAT) and names the account, database, schema and server, each a
   forgets it and says to remove it in Snowflake (`ALTER USER ... REMOVE
   PROGRAMMATIC ACCESS TOKEN`). A PAT lasts 15 days unless set otherwise, at
   most 365, and the account may require a network policy for it.
-- **Not yet connectable.** A key entry is never handed to an agent today
-  (`key_never_expires`), and Snowflake's PAT ends on a date Switch cannot read.
-  The entry is listed and says why. A separate change allows a finite
-  `token.max_lifetime` on a key entry, so a key that lapses can be handed out
-  an hour at a time, as a pasted credential is, and checked again then.
+- **A key that lapses.** Snowflake's PAT ends on a date Switch cannot read, so
+  the entry sets `token.max_lifetime: 3600`: the PAT is handed to an agent an
+  hour at a time, as a pasted credential is, and checked again then.
+  Disconnecting forgets it; the owner revokes it at Snowflake.
 
 To connect: Connectors in Switch Console, then Snowflake. Setup for the
 person's administrator is [`docs/old/snowflake-setup.md`](../old/snowflake-setup.md).

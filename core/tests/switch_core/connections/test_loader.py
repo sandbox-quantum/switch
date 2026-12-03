@@ -2423,6 +2423,8 @@ def test_the_shipped_snowflake_entry_names_its_account_and_server_in_the_url():
         "X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN",
     }
     assert definition.access is None
+    assert definition.token is not None
+    assert definition.token.issued_to_agents
     assert "SKILL.md" in CATALOG["snowflake"].skill_files
 
 
@@ -2490,11 +2492,6 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
             "one of the three",
         ),
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
-        (
-            "token: { kind: pass_through, max_lifetime: null }",
-            "token: { kind: pass_through, max_lifetime: 3600 }",
-            "never handed to an agent",
-        ),
         (
             "tools: { mode: pass_through }",
             'tools: { mode: pass_through }\naccess:\n  read: { scopes: ["x"] }',
@@ -2643,6 +2640,20 @@ def test_an_api_key_entry_takes_five_fields_and_no_more(catalog_copy):
     _write_example(catalog_copy, API_KEY_ENTRY.replace(marker, extra + marker))
     with pytest.raises(CatalogError, match="at most 5"):
         load_catalog(catalog_copy)
+
+
+def test_loads_an_api_key_entry_whose_keys_lapse_at_the_vendor(catalog_copy):
+    _write_example(
+        catalog_copy,
+        API_KEY_ENTRY.replace(
+            "token: { kind: pass_through, max_lifetime: null }",
+            "token: { kind: pass_through, max_lifetime: 86400 }",
+        ),
+    )
+    definition = load_catalog(catalog_copy)["example"].definition
+    assert definition.token is not None
+    assert definition.token.max_lifetime == 86400
+    assert definition.token.issued_to_agents
 
 
 def test_rejects_an_oauth_entry_with_key_headers(catalog_copy):

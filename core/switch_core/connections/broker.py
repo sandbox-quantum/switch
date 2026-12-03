@@ -1515,6 +1515,11 @@ class ServiceBroker:
                         retryable=False,
                     )
                 await session.commit()
+                if definition.adapter == "api_key":
+                    # A key's vendor ends it on a date Switch is not told:
+                    # like a pasted credential, it is handed out an hour at
+                    # a time.
+                    return AccessToken(token, None)
                 return AccessToken(token, _expiry(secret))
             try:
                 renewed = await adapter.refresh(secret)

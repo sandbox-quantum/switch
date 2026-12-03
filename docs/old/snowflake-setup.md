@@ -7,10 +7,9 @@ account and MCP server, from Switch Console. How it works is in
 [`docs/design/service-connections-v2.md`](../design/service-connections-v2.md),
 under Snowflake.
 
-**Status.** Snowflake is listed on the server, but cannot be connected yet:
-Switch does not hand a key that never expires to an agent, and a PAT ends on a
-date Switch cannot read. The listing says so until that rule changes. This
-guide is what a Snowflake administrator does once it can.
+A PAT ends on the date you set, and Switch hands it to agents an hour at a
+time and checks it again then, so a token you revoke or let lapse stops working
+within the hour.
 
 ## What you need
 

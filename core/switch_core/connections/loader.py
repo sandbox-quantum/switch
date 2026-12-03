@@ -671,10 +671,13 @@ class TokenPolicy(BaseModel):
     out may stay valid at the vendor; one valid for longer is refused. It is
     null for a credential that never expires (a pasted key): Switch could
     neither take such a credential back nor wait for it to lapse, so it is
-    never handed to an agent. For an OAuth entry it bounds the sign-in's
-    access token only: a credential pasted in place of the sign-in
-    (`auth.paste`) ends when its vendor ends it, and is handed out for an
-    hour at a time.
+    never handed to an agent. An api_key entry whose vendor ends its keys on
+    a date (Snowflake's programmatic access tokens) may set it, bounded by
+    the date the person gives the key at the vendor; the key is then handed
+    out for an hour at a time, as a pasted credential is. For an OAuth entry
+    it bounds the sign-in's access token only: a credential pasted in place
+    of the sign-in (`auth.paste`) ends when its vendor ends it, and is handed
+    out for an hour at a time.
 
     `note` is shown to people beside how long agent access lasts, for a
     vendor that limits it further (Sentry's renewed tokens outlive the cap,
@@ -1096,13 +1099,8 @@ class ConnectionDefinition(BaseModel):
             )
         if self.enabled and (self.auth.api_key is None or not (self.mcp or self.cli)):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
-        if self.token is not None and (
-            self.token.kind != "pass_through" or self.token.max_lifetime is not None
-        ):
-            raise ValueError(
-                "a key does not expire, so it is never handed to an agent: "
-                "token is { kind: pass_through, max_lifetime: null }"
-            )
+        if self.token is not None and self.token.kind != "pass_through":
+            raise ValueError("a key is the owner's own: token's kind is pass_through")
         if self.access is not None:
             raise ValueError("a key reaches whatever its vendor let it: no access")
         if self.tools is not None and self.tools.mode != "pass_through":
