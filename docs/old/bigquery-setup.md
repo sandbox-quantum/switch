@@ -98,10 +98,10 @@ switch-core does not start, and says why.
 
 ## What people do
 
-1. In Switch Console: Connectors, BigQuery, Connect. The browser opens
-   Google's consent page and comes back to Switch. The person ticks
-   **View and manage your data in BigQuery**: Google lets them leave it unticked,
-   and Switch then refuses the sign-in.
+1. In Switch Console: Connectors, BigQuery, Connect. On Google's page, the
+   person ticks the box next to **View and manage your data in Google
+   BigQuery**, then presses Continue. Google does not always tick it for them,
+   and without it Switch refuses the sign-in.
 2. On an agent's page, the agent's owner turns BigQuery on. The agent acts as its
    owner: its queries run, and are billed, as them, and it reaches what their IAM
    roles allow.

@@ -73,8 +73,9 @@ access:
   # every connection is granted the write level, and Console labels it "Read
   # and write". The person's IAM roles are the second layer, on Google's side:
   # with roles/bigquery.dataViewer and jobUser alone, writes are refused.
-  # Google lets the person untick the bigquery scope on its consent screen; a
-  # sign-in without it is refused, as granting less than a level needs.
+  # Google's consent screen gives the bigquery scope its own checkbox, not
+  # always ticked; a sign-in without it is refused, as granting less than a
+  # level needs.
   read:
     scopes:
       - openid
