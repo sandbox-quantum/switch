@@ -4022,6 +4022,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: true,
       oneWorkspacePerOrganization: false,
       organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4035,6 +4037,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: true,
       organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
 
     // Older servers refused nothing up front, so nothing is hidden on them, and
@@ -4045,6 +4049,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4052,6 +4058,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4059,6 +4067,36 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
+    });
+  });
+
+  it('says when the shared directory could not be read, or follows another organization', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        organizations_unreadable: true,
+        in_unfollowed_organization: false,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      canCreate: false,
+      organizationsUnreadable: true,
+      inUnfollowedOrganization: false,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        organizations_unreadable: false,
+        in_unfollowed_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: true,
     });
   });
 

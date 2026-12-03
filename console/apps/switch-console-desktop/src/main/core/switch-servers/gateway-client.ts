@@ -1475,12 +1475,21 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  *   server older than the answer, which refused none up front.
  * - `organizations`: whether the server has organizations at all, which is
  *   what `canCreate` creates.
+ * - `organizationsUnreadable`: where organizations live in the account every
+ *   Switch product shares, the server could not ask it which ones the account
+ *   is in, so a `canCreate` of false is a failure to retry, not an answer.
+ * - `inUnfollowedOrganization`: there, the account is in an organization this
+ *   server does not follow, so it may create none and has nothing to open.
+ *
+ * The last two are false on a server older than them, which said neither.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
   canAddWorkspace: boolean;
   oneWorkspacePerOrganization: boolean;
   organizations: boolean;
+  organizationsUnreadable: boolean;
+  inUnfollowedOrganization: boolean;
 };
 
 /**
@@ -1501,6 +1510,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
         canAddWorkspace: false,
         oneWorkspacePerOrganization: false,
         organizations: false,
+        organizationsUnreadable: false,
+        inUnfollowedOrganization: false,
       };
     }
     throw cause;
@@ -1509,6 +1520,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     can_create_workspace?: unknown;
     can_add_workspace?: unknown;
     one_workspace_per_organization?: unknown;
+    organizations_unreadable?: unknown;
+    in_unfollowed_organization?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
@@ -1521,6 +1534,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     ),
     // Answered by the same release that added organizations.
     organizations: json.can_add_workspace !== undefined,
+    organizationsUnreadable: optionalFlag(server, json, 'organizations_unreadable', false),
+    inUnfollowedOrganization: optionalFlag(server, json, 'in_unfollowed_organization', false),
   };
 }
 

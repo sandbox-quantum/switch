@@ -315,10 +315,24 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 Create your own workspace
               </button>
             </>
+          ) : creation.data?.organizationsUnreadable ? (
+            // Not being allowed to create is no answer when the server could
+            // not ask which organizations the account is in.
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-sm text-destructive">
+                {server.name} couldn’t reach your organization’s account to see which organizations
+                you’re in.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void creation.refetch()}>
+                Retry
+              </Button>
+            </div>
           ) : (
             (workspaces ?? []).length + offers === 0 && (
               <p className="text-sm text-foreground-muted">
-                You’re not in a workspace here yet. Ask a workspace admin to invite you.
+                {creation.data?.inUnfollowedOrganization
+                  ? `${server.name} couldn’t connect your organization. Sign in again, and if that doesn’t help, contact support.`
+                  : 'You’re not in a workspace here yet. Ask a workspace admin to invite you.'}
               </p>
             )
           )}

@@ -428,6 +428,53 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).not.toContain('Create your own workspace');
   });
 
+  it('says the organizations could not be checked, rather than asking for an invitation', async () => {
+    // Where organizations live in the shared directory, an unreadable directory
+    // also leaves the account unable to create: a failure, not an answer.
+    resolveWorkspaces.mockResolvedValue([]);
+    const unreadable = {
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsUnreadable: true,
+      inUnfollowedOrganization: false,
+      workspaceId: 'ws-1',
+    };
+    workspaceCreation.mockResolvedValueOnce(unreadable);
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('couldn’t reach your organization’s account');
+    expect(el.textContent).not.toContain('Ask a workspace admin to invite you.');
+    workspaceCreation.mockResolvedValueOnce({
+      ...unreadable,
+      canCreate: true,
+      organizationsUnreadable: false,
+    });
+    await click(el, 'Retry');
+
+    expect(el.textContent).toContain('Create your own workspace');
+  });
+
+  it('says the organization could not be connected, and how to go on', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('couldn’t connect your organization. Sign in again');
+    expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain('Back');
+  });
+
   it('goes back by a button and not only by a chevron', async () => {
     // The full-window pages have no step pager: Back is the way back.
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
