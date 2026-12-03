@@ -133,6 +133,9 @@ const {
   giveMachineLogin,
   recheckMachineProvider,
   fetchMachineOperation,
+  startMachineBrowserSignIn,
+  fetchMachineBrowserSignIn,
+  sendMachineSignInCode,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -4480,6 +4483,97 @@ describe('agent management calls', () => {
       kind: 'provider.recheck',
       params: { provider: 'codex' },
     });
+  });
+
+  it("reads whether a machine signs in through a browser, and takes a server's silence for no", async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', browser_sign_in: true },
+        { ...base, id: 'old-box', name: 'old-box', browser_sign_in: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.browserSignIn])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', false],
+    ]);
+  });
+
+  it('starts a browser sign-in on a machine, follows it, and sends it the code', async () => {
+    const PAGE = 'https://claude.ai/oauth/authorize?code=true';
+    fetchMock.mockImplementation(async () =>
+      respond(200, {
+        operation: {
+          id: 'op-b',
+          kind: 'provider.login',
+          params: { provider: 'claude', method: 'browser' },
+          state: 'pending',
+          progress: null,
+          result: null,
+        },
+      })
+    );
+    expect(await startMachineBrowserSignIn(SERVER, 'controller-1', 'claude')).toEqual({
+      operationId: 'op-b',
+    });
+    let [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/claude/browser'
+    );
+    expect(init.method).toBe('POST');
+
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { id: 'op-a', state: 'succeeded', progress: null, result: { outcome: 'succeeded' } },
+        {
+          id: 'op-b',
+          state: 'claimed',
+          progress: { sign_in: { url: PAGE, needs_code: true } },
+          result: null,
+        },
+        {
+          id: 'op-c',
+          state: 'claimed',
+          progress: {
+            sign_in: {
+              url: 'https://auth.example.com/device',
+              user_code: 'AB-12',
+              needs_code: false,
+            },
+          },
+          result: null,
+        },
+      ])
+    );
+    expect(await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-b')).toEqual({
+      state: 'claimed',
+      progress: { sign_in: { url: PAGE, needs_code: true } },
+      result: null,
+    });
+    expect(
+      (await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-c'))?.progress?.sign_in
+    ).toEqual({ url: 'https://auth.example.com/device', user_code: 'AB-12', needs_code: false });
+    expect(await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-z')).toBeNull();
+    [url] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/operations?controller_id=controller-1'
+    );
+
+    fetchMock.mockImplementation(async () => respond(200, { ok: true }));
+    await sendMachineSignInCode(SERVER, 'op-b', 'abc#def');
+    [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/management/operations/op-b/sign-in-code');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ code: 'abc#def' });
   });
 
   it("reads each machine's providers from its last status report, and invents none", async () => {

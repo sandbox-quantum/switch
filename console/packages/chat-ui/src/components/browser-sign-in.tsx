@@ -19,6 +19,7 @@ export function BrowserSignInPanel({
   providerName,
   state,
   sendCode,
+  openPage,
   failureText,
   centered,
 }: {
@@ -27,6 +28,8 @@ export function BrowserSignInPanel({
   providerName: string;
   state: BrowserSignInState;
   sendCode: (code: string) => Promise<void>;
+  /** How the app opens the page outside itself; null where the link opens it in a new tab. */
+  openPage: ((url: string) => void) | null;
   failureText: (error: unknown, fallback: string) => string;
   /** Centred, for a card standing on its own rather than a form's field. */
   centered: boolean;
@@ -66,6 +69,14 @@ export function BrowserSignInPanel({
         href={state.url}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={
+          openPage
+            ? (event) => {
+                event.preventDefault();
+                openPage(state.url);
+              }
+            : undefined
+        }
       >
         <ExternalLink className="size-3.5" />
         Open sign-in page

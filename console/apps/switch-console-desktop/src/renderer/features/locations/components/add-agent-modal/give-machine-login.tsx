@@ -1,5 +1,10 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
+import {
+  browserSignInOffer,
+  type LoginKindOption,
+  providerLoginKinds,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,6 +12,7 @@ import { CircleAlert, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import type { MachineSealingKey, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
@@ -137,9 +143,57 @@ function SealingKeyNote({
 }
 
 /**
+ * The ways Console can give `machine` a login for `provider`: signing in
+ * through a browser on the machine first, where its controller can, then
+ * what is pasted or read from this computer. `browserNote` says to update a
+ * machine whose controller is all that stands in the way of a browser sign-in.
+ */
+export function machineLoginKinds(
+  machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
+  provider: AgentProviderId
+): { kinds: LoginKindOption[]; browserNote: string | null } {
+  const { kind: browser, note } = browserSignInOffer(
+    provider,
+    machine.cloud,
+    machine.browserSignIn
+  );
+  const pasted = providerLoginKinds(provider, true, machine.cloud);
+  return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
+}
+
+/**
+ * Runs a browser sign-in for `provider` on the machine, through Switch: the
+ * machine signs in and keeps the login, and Console opens the page it names
+ * in the system browser. Console's window opens no tabs, and a link it
+ * follows goes through a confirmation that would close the dialog this runs in.
+ */
+function browserSignInHost(
+  serverId: string,
+  machine: OwnedMachine,
+  provider: AgentProviderId
+): BrowserSignInHost {
+  return {
+    start: async () =>
+      (
+        await rpc.managedAgents.startMachineBrowserSignIn({
+          serverId,
+          machineId: machine.id,
+          provider,
+        })
+      ).operationId,
+    read: (operationId) =>
+      rpc.managedAgents.machineBrowserSignIn({ serverId, machineId: machine.id, operationId }),
+    sendCode: (operationId, code) =>
+      rpc.managedAgents.sendMachineSignInCode({ serverId, operationId, code }),
+    openPage: (url) => void openExternalUrl(url, 'Could not open the sign-in page'),
+  };
+}
+
+/**
  * Gives a machine a provider login, on demand: sealed in Console to the
  * machine's own key (read from it, or the one Console pinned the first time),
- * so the server only relays it, and taken up by the machine at once. Says
+ * so the server only relays it, and taken up by the machine at once; or
+ * signed in through a browser on the machine itself, where it can. Says
  * whether the provider signs in with it there.
  */
 export function GiveMachineLogin({
@@ -168,16 +222,21 @@ export function GiveMachineLogin({
   const key = sealingKey.data;
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
+  const { kinds, browserNote } = machineLoginKinds(machine, provider);
 
   return (
     <GiveLogin
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true, machine.cloud)}
+      kinds={kinds}
       thisComputer
-      browser={null}
-      browserNote={null}
+      browser={
+        kinds.some((kind) => kind.value === 'browser')
+          ? browserSignInHost(serverId, machine, provider)
+          : null
+      }
+      browserNote={browserNote}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);

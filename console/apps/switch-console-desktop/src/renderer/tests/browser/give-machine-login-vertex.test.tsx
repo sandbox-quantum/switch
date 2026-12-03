@@ -45,6 +45,7 @@ const MACHINE: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: true,
   cloud: true,
   workspacesDir: null,
   os: null,

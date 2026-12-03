@@ -35,7 +35,8 @@ const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
  * the machine took it up (`outcome`); the app keeps its machines under
  * `[...queryKey, 'machines']`, read again once the provider signs in.
  * An app that checks which key the login is sealed to says so in `sealing`,
- * and holds the login back until it has a key it trusts.
+ * and holds the login back until it has a key it trusts. A browser sign-in
+ * is sealed by the machine itself, so `sealing` has no say over it.
  */
 export function GiveMachineLogin({
   machineName,
@@ -325,6 +326,7 @@ export function GiveMachineLogin({
           providerName={name}
           state={signInState}
           sendCode={(code) => browser!.sendCode(signInId!, code)}
+          openPage={browser!.openPage}
           failureText={failureText}
           centered={false}
         />
@@ -348,7 +350,7 @@ export function GiveMachineLogin({
             disabled={waiting}
           />
         )}
-      {sealing?.note}
+      {kind !== 'browser' && sealing?.note}
       {waiting && operationId !== null && (
         <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
           <Spinner className="size-3.5" />

@@ -28,6 +28,7 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
   bridgeConfigFields,
@@ -5296,6 +5297,11 @@ export type ManagementController = {
   platform: { os: string; arch: string; osVersion: string } | null;
   /** The controller version it last reported; null before it has. */
   version: string | null;
+  /**
+   * Its controller signs a provider in through a browser on the machine (the
+   * server's `browser_sign_in`); false from a server that does not say.
+   */
+  browserSignIn: boolean;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -5411,6 +5417,7 @@ type ManagementControllerJson = {
   platform?: { os: string; arch?: string; os_version?: string } | null;
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
+  browser_sign_in?: boolean;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;
@@ -5550,6 +5557,7 @@ export async function fetchManagementControllers(
         }
       : null,
     version: json.version ?? null,
+    browserSignIn: json.browser_sign_in === true,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -5643,6 +5651,89 @@ export async function fetchMachineOperation(
   ).find((operation) => operation.id === operationId);
   if (!found) return null;
   return { state: found.state, error: found.result?.error ?? null };
+}
+
+/**
+ * Has a machine sign `provider` in through a browser
+ * (`POST /controllers/{id}/provider-logins/{provider}/browser`). Answers the
+ * `provider.login` operation it runs as, whose progress names the page to
+ * open; a sign-in already running for the provider there is replaced.
+ */
+export async function startMachineBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  provider: string
+): Promise<{ operationId: string }> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
+    { method: 'POST', authenticated: true }
+  );
+  const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
+  return { operationId: body.operation.id };
+}
+
+const signInOperationSchema = z.object({
+  state: z.enum(['pending', 'claimed', 'succeeded', 'failed', 'cancelled', 'expired']),
+  progress: z
+    .object({
+      sign_in: z
+        .object({
+          url: z.string(),
+          user_code: z
+            .string()
+            .nullish()
+            .transform((code) => code ?? undefined),
+          needs_code: z.boolean(),
+        })
+        .optional(),
+    })
+    .nullish(),
+  result: z.record(z.string(), z.unknown()).nullish(),
+});
+
+/**
+ * A machine's browser sign-in as its owner sees it, by the operation id
+ * `startMachineBrowserSignIn` answered; null when the server lists none by it.
+ */
+export async function fetchMachineBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<SignInOperation | null> {
+  const res = await managementFetch(
+    server,
+    `/operations?controller_id=${encodeURIComponent(controllerId)}`,
+    { authenticated: true }
+  );
+  const listed = (await res.json()) as unknown;
+  if (!Array.isArray(listed))
+    throw new Error("The server's list of the machine's operations is not a list.");
+  const found = (listed as { id?: unknown }[]).find((operation) => operation.id === operationId);
+  if (!found) return null;
+  const operation = signInOperationSchema.parse(found);
+  return {
+    state: operation.state,
+    progress: operation.progress ?? null,
+    result: operation.result ?? null,
+  };
+}
+
+/**
+ * Sends a machine's browser sign-in the code its page showed
+ * (`POST /operations/{id}/sign-in-code`). The server takes one code per
+ * sign-in, and only while it waits for one.
+ */
+export async function sendMachineSignInCode(
+  server: SwitchServer,
+  operationId: string,
+  code: string
+): Promise<void> {
+  await managementFetch(server, `/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
+    method: 'POST',
+    authenticated: true,
+    body: { code },
+  });
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> | null {

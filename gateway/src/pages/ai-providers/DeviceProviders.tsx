@@ -146,6 +146,7 @@ export function browserSignInHost(device: Controller, provider: string): Browser
         failed: `${name} could not sign in.`,
       }),
     sendCode: sendSignInCode,
+    openPage: null,
   };
 }
 

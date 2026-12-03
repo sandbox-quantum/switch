@@ -2,7 +2,6 @@ import { MachineProviderPicker as SharedMachineProviderPicker } from '@switch-co
 import {
   type MachineProviderOption,
   machineProviderOptions as optionsOnMachine,
-  providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { useCallback, useMemo } from 'react';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
@@ -14,7 +13,7 @@ import {
   type AgentProviderId,
 } from '@shared/core/providers/agent-provider-registry';
 import { autoSelectedAgentType } from './agent-type-auto-selection';
-import { GiveMachineLogin } from './give-machine-login';
+import { GiveMachineLogin, machineLoginKinds } from './give-machine-login';
 
 /**
  * Each provider the server offers (its `flags`), and whether the machine last
@@ -65,7 +64,7 @@ export function MachineProviderPicker({
       autoSelect={autoSelect}
       icon={(id) => <AgentIcon id={id} size={22} />}
       acceptsLogins={machine.acceptsLogins}
-      loginOffered={(id) => providerLoginKinds(id, true, machine.cloud).length > 0}
+      loginOffered={(id) => machineLoginKinds(machine, id).kinds.length > 0}
       loginInCard={false}
       giveLogin={(provider, onClose) => (
         <GiveMachineLogin
