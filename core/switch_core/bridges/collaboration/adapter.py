@@ -3173,10 +3173,12 @@ class PlatformAdapter(ABC):
         field_label = (
             with_ai_agent_label(label, self.sender_field_limit) if is_agent else label
         )
-        body_label = with_ai_agent_label(label, None) if is_agent else label
+        # Escaped before the label goes on, so the platform's escape and the
+        # defusal act on the name alone and cannot break or hide the label.
+        escaped = self.escape_label_for_body(label)
         return AgentRendering(
             field_label=field_label,
-            body_label=self.escape_label_for_body(body_label),
+            body_label=with_ai_agent_label(escaped, None) if is_agent else escaped,
             icon_url=None if icon_url is None else self.adapt_icon_url(icon_url),
             is_agent=is_agent,
         )
