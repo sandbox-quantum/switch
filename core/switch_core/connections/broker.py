@@ -155,10 +155,7 @@ REVOCATION_BUDGET_SECONDS = 10.0
 REVOCATION_CLAIM = timedelta(seconds=90)
 VENDOR_CALL_SECONDS = 8
 ACCESS_WARNING = "Some access already given out may remain for up to 1 hour."
-UNREVOCABLE_UNKNOWN = (
-    "Some access already given to agents cannot be taken back and may keep "
-    "working until it expires."
-)
+UNREVOCABLE_UNKNOWN = "Agents may keep some access until it expires."
 SWITCHED_OFF = "Switched off here."
 # Why a connection needs reconnecting: the operator replaced the app it
 # signed in through.
@@ -3166,8 +3163,8 @@ class ServiceBroker:
             )
             until = max(withdrawn.values()).astimezone(UTC)
             warnings.append(
-                f"{names} access already given to agents cannot be taken back "
-                f"and may keep working until {until:%Y-%m-%d %H:%M} UTC."
+                f"Agents already given {names} access keep it until "
+                f"{until:%b} {until.day}, {until:%H:%M} UTC."
             )
         return " ".join(warnings) or None
 

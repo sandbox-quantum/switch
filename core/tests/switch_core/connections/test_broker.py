@@ -1516,9 +1516,10 @@ class TestPassThrough:
         async with session_factory() as session:
             [record] = await session.scalars(select(ServiceTokenIssuance))
         assert (record.revoke_requested, record.encrypted_token) == (True, None)
+        until = record.expires_at.astimezone(UTC)
         assert warning == (
-            "Example access already given to agents cannot be taken back and may "
-            f"keep working until {record.expires_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC."
+            "Agents already given Example access keep it until "
+            f"{until:%b} {until.day}, {until:%H:%M} UTC."
         )
 
     async def test_withdrawing_access_marks_only_the_live_pass_through_tokens(
@@ -1562,7 +1563,9 @@ class TestPassThrough:
                 for row in await session.scalars(select(ServiceTokenIssuance))
             }
         assert marked == {live_id: True, expired_id: False}
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "Agents already given Example access"
+        )
 
     async def test_the_sweep_marks_a_pass_through_token_whose_owner_left(
         self, session_factory, tmp_path
@@ -1611,7 +1614,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_a_disconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1639,7 +1642,7 @@ class TestPassThrough:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
         assert "Example could not revoke the sign-in" in warning
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_a_disconnect_that_sent_no_token_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1658,7 +1661,7 @@ class TestPassThrough:
             await session.commit()
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_an_admin_revoking_the_connection_does_not_say_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1690,7 +1693,7 @@ class TestPassThrough:
         assert len(vendors["example"].connections_revoked) == 1
         assert len(vendors["other"].connections_revoked) == 1
         assert warning is not None
-        assert "Other access already given to agents cannot be taken back" in warning
+        assert "Agents already given Other access keep it until" in warning
         assert "Example" not in warning
 
     async def test_a_reconnect_names_the_tokens_its_revocation_did_not_end(
@@ -1701,7 +1704,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert len(pt.vendor.connections_revoked) == 1
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_a_reconnect_that_ends_the_tokens_does_not_say_they_live_on(
         self, session_factory, tmp_path
@@ -1734,7 +1737,7 @@ class TestPassThrough:
             await session.commit()
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_a_reconnect_whose_revocation_fails_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1747,7 +1750,7 @@ class TestPassThrough:
         warning = await _reconnect_example(pt, session_factory)
         assert warning is not None
         assert "Example could not revoke the old sign-in" in warning
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_removing_the_grant_still_says_the_tokens_live_on(
         self, session_factory, tmp_path
@@ -1763,7 +1766,7 @@ class TestPassThrough:
         # Removing a grant revokes no sign-in, so the owner's token lives on.
         assert pt.vendor.connections_revoked == []
         assert warning is not None
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1780,7 +1783,9 @@ class TestPassThrough:
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         async with session_factory() as session:
             warning = await pt.broker.disconnect(session, pt.world.owner.id, "example")
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "Agents already given Example access"
+        )
 
     async def test_a_reconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1795,7 +1800,9 @@ class TestPassThrough:
 
         monkeypatch.setattr(pt.vendor, "revoke_connection", ends_nothing)
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "Agents already given Example access"
+        )
 
     async def test_a_reconnect_revoked_where_that_ends_its_tokens_names_none(
         self, session_factory, tmp_path
@@ -1829,7 +1836,9 @@ class TestPassThrough:
         await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
         warning = await _reconnect(pt, session_factory, account_id="acct-1")
         assert pt.vendor.connections_revoked == []
-        assert warning is not None and warning.startswith("Example access already")
+        assert warning is not None and warning.startswith(
+            "Agents already given Example access"
+        )
 
     async def test_a_reconnect_whose_revocation_failed_says_until_when(
         self, session_factory, tmp_path, monkeypatch
@@ -1846,7 +1855,7 @@ class TestPassThrough:
         warning = await _reconnect(pt, session_factory, account_id="acct-2")
         assert warning is not None
         assert "Example could not revoke the old sign-in." in warning
-        assert "Example access already given to agents cannot be taken back" in warning
+        assert "Agents already given Example access keep it until" in warning
 
 
 async def _reconnect(

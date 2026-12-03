@@ -1349,8 +1349,8 @@ class OAuthAdapter:
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
             raise ConnectionNotRevocable(
-                f"Switch has stopped using the {self._name} sign-in but cannot "
-                f"revoke it, so it still works. {self._oauth.remove_access}"
+                f"Your {self._name} sign-in still works, because Switch cannot "
+                f"end it. {self._oauth.remove_access}"
             )
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
