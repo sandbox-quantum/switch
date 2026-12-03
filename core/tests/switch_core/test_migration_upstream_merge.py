@@ -112,10 +112,12 @@ _AFTER_SIXTEENTH = (
     "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
 )
 # Main's support requests, branched from `c8d9e0f1a2b3` beside the pseudonym
-# key, and the seventeenth merge joining the two; the merge is the head.
+# key, and the seventeenth merge joining the two.
 _MAIN_SEVENTEENTH = "f3a8c1d5e7b9"
 _SEVENTEENTH_MERGE = "a9c4e2f7b1d3"
-_HEAD = _SEVENTEENTH_MERGE
+# Ours after the seventeenth merge, in order; the last is the head.
+_AFTER_SEVENTEENTH = ("d4a8f2c6e1b7",)  # channel_connection_notices
+_HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -360,7 +362,10 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The seventeenth merge last, and main's support requests once, somewhere
+    # Ours after the seventeenth merge last, in order.
+    assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
+    ran = ran[: -len(_AFTER_SEVENTEENTH)]
+    # Then the seventeenth merge, and main's support requests once, somewhere
     # after its parent.
     assert ran[-1] == _SEVENTEENTH_MERGE
     ran = ran[:-1]
@@ -450,6 +455,13 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    below = _SEVENTEENTH_MERGE
+    for revision in _AFTER_SEVENTEENTH:
+        after_seventeenth = script.get_revision(revision)
+        assert (
+            after_seventeenth is not None and after_seventeenth.down_revision == below
+        )
+        below = revision
     seventeenth = script.get_revision(_SEVENTEENTH_MERGE)
     assert seventeenth is not None
     assert set(seventeenth._all_down_revisions) == {

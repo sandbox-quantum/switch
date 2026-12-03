@@ -378,6 +378,12 @@ _HANDLING_MEMBERSHIP: ContextVar[bool] = ContextVar(
 )
 
 
+# How long the start sweep waits between two channels it tells, so a bridge
+# with many channels owed the notice (all of them, the first time it starts
+# with this) posts at a pace every platform's rate limit allows rather than in
+# one burst. The adapters' own throttling still applies to each post.
+CONNECTION_NOTICE_SPACING_SECONDS = 1.0
+
 # Posted once into a channel when it is bound to a Switch room, as the bridge
 # itself, so nobody in it is read by AI agents without being told.
 CONNECTION_NOTICE = (
@@ -1508,7 +1514,7 @@ class CollaborationCore:
                     "%s channel type refresh stopped unexpectedly", self._bridge_type
                 )
 
-    async def announce_connection(self, channel_id: str) -> None:
+    async def announce_connection(self, channel_id: str) -> bool:
         """Tell `channel_id` it is connected to Switch, unless it was told.
 
         Called once a room bound to the channel has committed. Posted as the
@@ -1516,13 +1522,14 @@ class CollaborationCore:
         did not post is not recorded and is tried again: at the next bind of
         the channel, or when the bridge next starts here. Never raises, since
         the binding it follows has already happened and stands either way.
+        True when the notice was posted by this call.
         """
         # A session of its own, never one lent to the caller: this one is
         # committed or rolled back on what the platform answers.
         try:
             with tenant_scope(self._bridge_tenant_id):
                 async with self._session_factory() as session:
-                    await self._post_connection_notice(session, channel_id)
+                    return await self._post_connection_notice(session, channel_id)
         except Exception:
             logger.warning(
                 "Could not tell %s channel %s that it is connected to Switch. "
@@ -1532,14 +1539,15 @@ class CollaborationCore:
                 channel_id,
                 exc_info=True,
             )
+            return False
 
     async def _post_connection_notice(
         self, session: AsyncSession, channel_id: str
-    ) -> None:
+    ) -> bool:
         if not await self._channel_connection_notice_store.claim(
             session, self._bridge_id, channel_id
         ):
-            return
+            return False
         posted = await self._adapter.admin_message(channel_id, CONNECTION_NOTICE)
         if posted is None:
             await session.rollback()
@@ -1550,8 +1558,9 @@ class CollaborationCore:
                 self._bridge_type,
                 channel_id,
             )
-            return
+            return False
         await session.commit()
+        return True
 
     async def _run_connection_notices(self) -> None:
         """Tell every channel of this bridge still owed the connection
@@ -1564,8 +1573,29 @@ class CollaborationCore:
                     owed = await self._channel_connection_notice_store.unannounced_channels(
                         session, self._bridge_id
                     )
-                for channel_id in owed:
-                    await self.announce_connection(channel_id)
+                if not owed:
+                    return
+                logger.info(
+                    "%s bridge %s: telling %d channel(s) they are connected to "
+                    "Switch, one every %ss",
+                    self._bridge_type,
+                    self._bridge_id,
+                    len(owed),
+                    CONNECTION_NOTICE_SPACING_SECONDS,
+                )
+                told = 0
+                for index, channel_id in enumerate(owed):
+                    if index:
+                        await asyncio.sleep(CONNECTION_NOTICE_SPACING_SECONDS)
+                    told += await self.announce_connection(channel_id)
+                logger.info(
+                    "%s bridge %s: told %d of %d channel(s) they are connected "
+                    "to Switch; the rest are tried again at the next start",
+                    self._bridge_type,
+                    self._bridge_id,
+                    told,
+                    len(owed),
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:

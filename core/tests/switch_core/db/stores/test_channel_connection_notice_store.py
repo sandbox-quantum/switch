@@ -9,8 +9,10 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import (
     CONNECTION_NOTICE,
     CollaborationCore,
@@ -82,7 +84,6 @@ class TestClaim:
 
             row = await store.get(session, bridge_id, "C1")
         assert row is not None
-        assert row.predates_notice is False
         assert row.tenant_id == current_tenant_id()
 
     async def test_a_rolled_back_claim_leaves_the_channel_owed(
@@ -164,7 +165,6 @@ class TestUnannounced:
                 ChannelConnectionNotice(
                     bridge_id=bridge_id,
                     external_channel_id="C3",
-                    predates_notice=True,
                 )
             )
             await session.commit()
@@ -176,12 +176,14 @@ class TestUnannounced:
 
 
 class _Adapter:
-    def __init__(self, answers: list[Any]) -> None:
+    def __init__(self, answers: list[Any], *, takes: float = 0.0) -> None:
         self._answers = answers
+        self._takes = takes
         self.posts: list[tuple[str, str]] = []
 
     async def admin_message(self, channel_id: str, content: str) -> str | None:
         self.posts.append((channel_id, content))
+        await asyncio.sleep(self._takes)
         answer = self._answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -276,7 +278,6 @@ class TestAnnounceConnection:
                 ChannelConnectionNotice(
                     bridge_id=bridge_id,
                     external_channel_id="C2",
-                    predates_notice=True,
                 )
             )
             await session.commit()
@@ -286,3 +287,53 @@ class TestAnnounceConnection:
         await bridge.run()
 
         assert adapter.posts == [("C1", CONNECTION_NOTICE)]
+
+    async def test_two_processes_binding_at_once_post_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            bridge_id = await _make_bridge(session)
+            await _bind(session, bridge_id, "C1")
+            await session.commit()
+        # Each copy of the bridge is its own process's: its own adapter, its
+        # own sessions, only the database in common. The first post is slow
+        # enough that the second copy claims while it is under way.
+        holder = _Adapter(["ts-1"], takes=0.3)
+        quiet = _Adapter(["ts-2"])
+
+        told = await asyncio.gather(
+            _bridge(session_factory, bridge_id, holder).announce_connection("C1"),
+            _bridge(session_factory, bridge_id, quiet).announce_connection("C1"),
+        )
+
+        assert sorted(told) == [False, True]
+        assert len(holder.posts) + len(quiet.posts) == 1
+
+    async def test_the_start_sweep_paces_its_posts(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with session_factory() as session:
+            bridge_id = await _make_bridge(session)
+            for channel in ("C1", "C2", "C3"):
+                await _bind(session, bridge_id, channel)
+            await session.commit()
+        monkeypatch.setattr(
+            collaboration_core, "CONNECTION_NOTICE_SPACING_SECONDS", 0.2
+        )
+        adapter = _Adapter(["ts-1", None, "ts-3"])
+        bridge = _bridge(session_factory, bridge_id, adapter)
+        loop = asyncio.get_running_loop()
+
+        started = loop.time()
+        await bridge.run()
+        took = loop.time() - started
+
+        assert [channel for channel, _ in adapter.posts] == ["C1", "C2", "C3"]
+        # Two gaps between three channels, the failed one included.
+        assert took >= 0.4
+        async with session_factory() as session:
+            assert await ChannelConnectionNoticeStore().unannounced_channels(
+                session, bridge_id
+            ) == ["C2"]

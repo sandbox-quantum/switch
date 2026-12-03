@@ -5,10 +5,8 @@ channel that AI agents can read it and Switch stores its messages. One row per
 (bridge, channel) records that it has been said, so binding the channel again
 or restarting does not say it twice.
 
-Channels already bound when this runs are recorded with `predates_notice` set
-rather than told, so deploying this does not post into every existing channel
-at once. Deleting those rows has each bridge tell its channels at its next
-start.
+Nothing is filled in: a channel already bound when this runs is told by its
+bridge when the bridge next starts.
 
 Marked `expand_only`: a new table, which a process from before it never
 reads, so a rolling deploy can run old and new side by side.
@@ -52,12 +50,6 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.Column(
-            "predates_notice",
-            sa.Boolean(),
-            server_default=sa.text("false"),
-            nullable=False,
-        ),
         sa.PrimaryKeyConstraint("bridge_id", "external_channel_id"),
         sa.ForeignKeyConstraint(
             ["tenant_id"], ["tenants.id"], name="fk_channel_connection_notices_tenant"
@@ -76,14 +68,6 @@ def upgrade() -> None:
         f"    FOR ALL\n"
         f"    USING ({_PREDICATE})\n"
         f"    WITH CHECK ({_PREDICATE})"
-    )
-    op.execute(
-        f'INSERT INTO "{TABLE}" '
-        "(tenant_id, bridge_id, external_channel_id, predates_notice) "
-        "SELECT DISTINCT tenant_id, bridge_id, external_channel_id, true "
-        "FROM rooms "
-        "WHERE bridge_id IS NOT NULL AND external_channel_id IS NOT NULL "
-        "ON CONFLICT DO NOTHING"
     )
 
 

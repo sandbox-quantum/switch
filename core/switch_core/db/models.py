@@ -3192,12 +3192,6 @@ class ChannelConnectionNotice(TenantScoped, Base):
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    # True for a channel already bound when the notice was introduced, which
-    # was recorded rather than told. Deleting those rows has the bridge tell
-    # them at its next start.
-    predates_notice: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("false"), nullable=False
-    )
 
 
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────

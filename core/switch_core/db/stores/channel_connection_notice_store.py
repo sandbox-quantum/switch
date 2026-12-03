@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, and_, func, literal, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from switch_core.db.models import ChannelConnectionNotice, Room
@@ -47,7 +47,6 @@ class ChannelConnectionNoticeStore:
                 Room.tenant_id,
                 Room.bridge_id,
                 Room.external_channel_id,
-                literal(False),
             )
             .where(
                 _announceable(bridge_id),
@@ -58,7 +57,7 @@ class ChannelConnectionNoticeStore:
         statement = (
             insert(ChannelConnectionNotice)
             .from_select(
-                ["tenant_id", "bridge_id", "external_channel_id", "predates_notice"],
+                ["tenant_id", "bridge_id", "external_channel_id"],
                 rooms,
             )
             .on_conflict_do_nothing(index_elements=["bridge_id", "external_channel_id"])
