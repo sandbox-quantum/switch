@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
+from switch_core.connections.broker import ServiceBroker
+from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -29,12 +32,17 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     MessagingInstall,
+    ServiceConnection,
     ServiceGrant,
+    Tenant,
     TenantMember,
     User,
 )
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.service_connection_store import ServiceConnectionStore
+from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.feature_flags import KNOWN_FEATURE_FLAGS, SWITCH_CLOUD
 from tests.switch_core.connections.github_seed import (
     INSTALLATION_ID,
@@ -48,11 +56,27 @@ from tests.switch_core.management.harness import (
     bearer,
     build_harness,
 )
+from tests.switch_core.management.test_agent_operations import OwnersDesk, desk
+
+# Re-exported so pytest finds the fixture the owner confirms a grant at.
+__all__ = ["desk"]
 
 
 class _Lifecycle:
     def get_registered_types(self) -> list[str]:
         return ["discord", "slack"]
+
+    def supports_channel_creation(self, _platform: str) -> bool:
+        return True
+
+    def supports_private_channels(self, _platform: str) -> bool:
+        return False
+
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
+    def channel_creation_blocker(self, _platform: str, _config: object) -> None:
+        return None
 
 
 class _Installer:
@@ -268,6 +292,33 @@ async def test_it_says_who_it_works_for_and_where(
     assert context["server"]["kind"] == "self_hosted"
 
 
+async def test_it_shows_no_machines_where_agent_management_isnt_on(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Security (workspace gates v3): `get_my_context` reads machines through `management_port()`, which a workspace
+    off `management_tenant_ids` sees as off, so it shows none, as on a server without agent management."""
+    allowed: list[str] = [TENANT_ZERO_ID]
+    harness = build_harness(session_factory, workspace_allowed=lambda t: t in allowed)
+    protocol = harness.protocol
+    protocol.config = _config()  # type: ignore[assignment]
+    protocol.collab_lifecycle = _Lifecycle()  # type: ignore[assignment]
+    protocol.bridge_store = CollaborationBridgeStore()
+    protocol.external_user_store = ExternalUserStore()
+    protocol.install_service = _Installs()  # type: ignore[assignment]
+    previous = op_context._protocol
+    op_context.init_operations_protocol(protocol)
+    try:
+        buddy_id, key, _ = await _setup(harness)
+        async with harness.client() as client:
+            on = await _context(client, buddy_id, key)
+            allowed.clear()
+            off = await _context(client, buddy_id, key)
+    finally:
+        op_context._protocol = previous
+    assert on["machines"] is not None
+    assert off["machines"] is None
+
+
 async def test_it_says_how_messaging_apps_are_and_would_be_set_up(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
@@ -312,6 +363,69 @@ async def test_it_says_how_messaging_apps_are_and_would_be_set_up(
     ]
 
 
+async def _another_workspace_with_a_bridge(harness: Harness) -> str:
+    """A second workspace with a Slack bridge of its own; returns its id.
+
+    The suite connects as the owner, which row-level security exempts, so
+    only the store's own tenant filter keeps this bridge out of Ada's
+    workspace's answers."""
+    async with harness.session_factory() as session:
+        session.add(Tenant(id="tenant-other", slug="other", name="Other"))
+        await session.commit()
+    async with tenant_session(harness.session_factory, "tenant-other") as session:
+        client = Client(
+            type="bridge",
+            transport_user_id="@other-slack-bridge:test",
+            display_name="other slack",
+        )
+        session.add(client)
+        await session.flush()
+        bridge = CollaborationBridge(
+            type="slack",
+            display_name="Other Workspace Slack",
+            status="active",
+            is_default=True,
+            client_id=client.id,
+        )
+        session.add(bridge)
+        await session.commit()
+        return bridge.id
+
+
+async def test_it_lists_only_its_own_workspaces_messaging_apps(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    buddy_id, key, _ = await _setup(harness)
+    other_bridge_id = await _another_workspace_with_a_bridge(harness)
+
+    apps = (await _context(client, buddy_id, key))["messaging_apps"]
+
+    assert sorted(app["name"] for app in apps["connected"]) == [
+        "Acme Discord",
+        "Acme Slack",
+    ]
+    assert other_bridge_id not in {app["id"] for app in apps["connected"]}
+
+
+async def test_list_bridges_lists_only_its_own_workspaces_bridges(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    buddy_id, key, _ = await _setup(harness)
+    other_bridge_id = await _another_workspace_with_a_bridge(harness)
+
+    response = await client.post(
+        f"/agents/{buddy_id}/ops/list_bridges", json={}, headers=bearer(key)
+    )
+
+    assert response.status_code == 200, response.text
+    bridges = response.json()["result"]
+    assert sorted(b["display_name"] for b in bridges) == [
+        "Acme Discord",
+        "Acme Slack",
+    ]
+    assert other_bridge_id not in {b["id"] for b in bridges}
+
+
 async def test_a_link_from_before_confirmation_reads_as_unverified(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:
@@ -346,6 +460,42 @@ async def test_it_lists_only_the_persons_own_agents(
         "switch-buddy-ada": "owner_only",
         "reviewer": "anyone",
     }
+
+
+async def test_an_agent_that_may_manage_agents_sees_machines(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    buddy_id, key, _ = await _setup(harness)
+
+    context = await _context(client, buddy_id, key)
+
+    assert context["machines"] == []
+    assert {agent["name"]: agent["managed"] for agent in context["agents"]} == {
+        "switch-buddy-ada": None,
+        "reviewer": None,
+    }
+
+
+async def test_an_agent_that_may_not_manage_agents_sees_no_machines(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    buddy_id, key, _ = await _setup(harness)
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(Agent).where(Agent.id == buddy_id).values(can_manage_agents=False)
+        )
+        await session.commit()
+
+    context = await _context(client, buddy_id, key)
+
+    assert context["you"] == {"name": "switch-buddy-ada", "can_manage_agents": False}
+    assert "machines" not in context
+    assert all("managed" not in agent for agent in context["agents"])
+    assert {agent["name"] for agent in context["agents"]} == {
+        "switch-buddy-ada",
+        "reviewer",
+    }
+    assert context["person"]["name"] == "ada"
 
 
 async def test_an_admin_is_told_so(harness: Harness, client: httpx.AsyncClient) -> None:
@@ -400,9 +550,83 @@ async def _grants(harness: Harness, agent_name: str) -> list[tuple[str, str]]:
         return [(grant.service, grant.access) for grant in rows]
 
 
+def _service(context: dict[str, Any], slug: str) -> dict[str, Any]:
+    return next(entry for entry in context["services"] if entry["slug"] == slug)
+
+
+async def test_a_service_off_in_the_workspace_is_not_available(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.service_broker = ServiceBroker(
+        session_factory=harness.session_factory,
+        keyring=TEST_KEYRING,
+        catalog=CATALOG,
+        adapters={"github": harness.vendor},
+        organization_apps=None,
+        disabled={},
+        store=ServiceConnectionStore(),
+        token_retention=timedelta(days=30),
+        workspace_services=WorkspaceServiceStore(),
+        workspace_gate=True,
+        public_url=None,
+        allow_non_expiring_keys=False,
+    )
+    buddy_id, key, ada_id = await _setup(harness)
+
+    async def switch(enabled: bool) -> dict[str, Any]:
+        async with harness.session_factory() as session:
+            await WorkspaceServiceStore().set_enabled(
+                session, "github", enabled, ada_id
+            )
+            await session.commit()
+        return _service(await _context(client, buddy_id, key), "github")
+
+    on = await switch(True)
+    assert (on["available"], on["workspace_enabled"]) == (True, True)
+
+    off = await switch(False)
+    assert (off["available"], off["workspace_enabled"]) == (False, False)
+    # The server itself has GitHub set up: only the workspace's switch is off.
+    assert (off["unavailable_reason"], off["unavailable_code"]) == (None, None)
+
+
+async def test_a_connection_through_a_replaced_app_needs_reconnecting(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """As the person's own Connectors page shows it, though the row is
+    active until something asks for a token: an agent told "active" would
+    offer to give it to an agent, and fail."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(oauth_client_id="old-client")
+        )
+        await session.commit()
+    harness.vendor.client_id = "new-client"
+
+    github = _service(await _context(client, buddy_id, key), "github")
+
+    assert github["connection"] == "needs_reauthorization"
+
+
+async def _confirm(
+    harness: Harness, desk: OwnersDesk, owner_id: str, name: str
+) -> None:
+    """The owner confirms the change waiting for the agent `name`."""
+    async with harness.session_factory() as session:
+        owner = await session.get(User, owner_id)
+    assert owner is not None
+    reply = await desk.send(await desk.in_person(owner), f"{name} confirm")
+    assert reply.startswith(f"Changed `{name}`"), reply
+
+
 class TestGivingAgentsServices:
     async def test_gives_and_takes_away_an_agents_github(
-        self, harness: Harness, client: httpx.AsyncClient
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
         harness.protocol.service_broker = harness.broker
         buddy_id, key, ada_id = await _setup(harness)
@@ -424,7 +648,9 @@ class TestGivingAgentsServices:
         )
 
         assert given.status_code == 200, given.text
-        assert given.json()["result"]["summary"]
+        assert given.json()["result"]["status"] == "awaiting_confirmation"
+        assert await _grants(harness, "reviewer") == []
+        await _confirm(harness, desk, ada_id, "reviewer")
         assert await _grants(harness, "reviewer") == [("github", "write")]
         context = await _context(client, buddy_id, key)
         github = next(
@@ -439,7 +665,7 @@ class TestGivingAgentsServices:
         datadog = next(
             entry for entry in context["services"] if entry["slug"] == "datadog"
         )
-        assert datadog["unavailable_code"] == "key_never_expires"
+        assert datadog["unavailable_code"] == "not_set_up"
         assert datadog["available"] is False
 
         taken = await _op(
@@ -536,3 +762,230 @@ class TestGivingAgentsServices:
 
         assert refused.status_code >= 400
         assert "Connect GitHub" in refused.text
+
+    async def test_services_carry_workspace_scoped_connector_web_urls(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, _ = await _setup(harness)
+
+        without_ui = await _context(client, buddy_id, key)
+        assert without_ui["server"]["dashboard_url"] is None
+        assert without_ui["server"]["connectors_url"] is None
+        assert _service(without_ui, "github")["url"] is None
+
+        harness.protocol.config.dashboard_base_url = "https://app.switch.test/"
+        with_ui = await _context(client, buddy_id, key)
+        tenant_id = with_ui["workspace"]["id"]
+        assert with_ui["server"]["dashboard_url"] == "https://app.switch.test/"
+        assert (
+            with_ui["server"]["connectors_url"]
+            == f"https://app.switch.test/connectors?workspace={tenant_id}"
+        )
+        assert (
+            _service(with_ui, "github")["url"]
+            == f"https://app.switch.test/connectors/github?workspace={tenant_id}"
+        )
+
+    async def test_lists_selectable_service_resources_and_resolves_names_on_grant(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        from switch_core.connections.adapters import (
+            GrantResourceGroup,
+            GrantResourceItem,
+            GrantResources,
+            ServiceAdapterError,
+        )
+
+        class _SelectableVendor:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+            async def list_grant_resources(
+                self, _access_token: str, *, pasted: bool
+            ) -> GrantResources | None:
+                if pasted:
+                    return None
+                return GrantResources(
+                    resource_kind="repositories",
+                    resource_key="repositories",
+                    groups=(
+                        GrantResourceGroup(
+                            id=str(INSTALLATION_ID),
+                            label="acme",
+                            items=(
+                                GrantResourceItem(
+                                    id="acme/app",
+                                    label="acme/app",
+                                    writable=True,
+                                ),
+                                GrantResourceItem(
+                                    id="acme/docs",
+                                    label="acme/docs",
+                                    writable=False,
+                                ),
+                            ),
+                        ),
+                    ),
+                    hint='Pass resources={"repositories": ["owner/name"]}.',
+                )
+
+            async def resolve_grant_resources(
+                self,
+                _access_token: str,
+                resources: dict[str, Any],
+                *,
+                pasted: bool,
+            ) -> dict[str, Any]:
+                if pasted or "repositories" not in resources:
+                    return resources
+                if resources["repositories"] == ["acme/app"]:
+                    return {
+                        "installation_id": INSTALLATION_ID,
+                        "repository_ids": [REPOSITORY_ID],
+                    }
+                raise ServiceAdapterError("Unknown repository.")
+
+        harness.broker._adapters["github"] = _SelectableVendor(
+            harness.broker._adapters["github"]
+        )
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, ada_id = await _setup(harness)
+        async with harness.session_factory() as session:
+            await connect_github(session, ada_id, TEST_KEYRING)
+            await session.commit()
+
+        listed = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["result"] == {
+            "service": "github",
+            "selectable": True,
+            "resource_kind": "repositories",
+            "resource_key": "repositories",
+            "groups": [
+                {
+                    "id": str(INSTALLATION_ID),
+                    "label": "acme",
+                    "items": [
+                        {"id": "acme/app", "label": "acme/app", "writable": True},
+                        {"id": "acme/docs", "label": "acme/docs", "writable": False},
+                    ],
+                }
+            ],
+            "truncated": False,
+            "hint": 'Pass resources={"repositories": ["owner/name"]}.',
+        }
+
+        filtered = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github", "query": "docs"},
+        )
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["result"]["groups"][0]["items"] == [
+            {"id": "acme/docs", "label": "acme/docs", "writable": False}
+        ]
+        assert filtered.json()["result"]["truncated"] is False
+
+        capped = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github", "limit": 1},
+        )
+        assert capped.status_code == 200, capped.text
+        assert len(capped.json()["result"]["groups"][0]["items"]) == 1
+        assert capped.json()["result"]["truncated"] is True
+
+        granted = await _op(
+            client,
+            buddy_id,
+            key,
+            "set_agent_service",
+            {
+                "agent_name": "reviewer",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["acme/app"]},
+            },
+        )
+        assert granted.status_code == 200, granted.text
+        await _confirm(harness, desk, ada_id, "reviewer")
+        assert await _grants(harness, "reviewer") == [("github", "read")]
+
+        unknown = await _op(
+            client,
+            buddy_id,
+            key,
+            "set_agent_service",
+            {
+                "agent_name": "reviewer",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["acme/missing"]},
+            },
+        )
+        assert unknown.status_code >= 400
+        assert "Unknown repository" in unknown.text
+
+    async def test_list_service_resources_returns_non_selectable_when_adapter_is_account_wide(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, ada_id = await _setup(harness)
+        async with harness.session_factory() as session:
+            await connect_github(session, ada_id, TEST_KEYRING)
+            await session.commit()
+
+        listed = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["result"] == {
+            "service": "github",
+            "selectable": False,
+            "resource_kind": None,
+            "resource_key": None,
+            "groups": [],
+            "truncated": False,
+            "hint": None,
+        }
+
+    async def test_list_service_resources_needs_manage_agents_capability(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        buddy_id, key, _ = await _setup(harness)
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == buddy_id)
+                .values(can_manage_agents=False)
+            )
+            await session.commit()
+
+        refused = await _op(
+            client,
+            buddy_id,
+            key,
+            "list_service_resources",
+            {"service": "github"},
+        )
+        assert refused.status_code == 403, refused.text
+        assert "can manage agents" in refused.text

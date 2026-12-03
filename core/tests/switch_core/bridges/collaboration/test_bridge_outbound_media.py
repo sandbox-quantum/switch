@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from switch_core.bridges.collaboration.adapter import (
+    MessagePartlySent,
+    PlatformThrottled,
+)
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.transport import (
     DownloadResult,
@@ -167,6 +174,7 @@ def _fake_bridge(
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
     ns._flush_outbound_group = CollaborationCore._flush_outbound_group.__get__(ns)
+    ns._partly_posted = CollaborationCore._partly_posted
 
     async def _download_media(uri: str) -> DownloadResult:
         if isinstance(download, TransportError):
@@ -498,3 +506,92 @@ async def test_a_post_cancelled_by_a_stop_lets_its_claim_go() -> None:
 
     assert posting.cancelled()
     assert released == ["$cut-short"]
+
+
+async def test_an_attachment_sent_only_in_part_keeps_its_claim() -> None:
+    """A caption split over several messages that stops part way leaves its
+    first part in the channel. The claim is settled with it rather than let
+    go, so the next delivery does not post those parts a second time."""
+    bridge = _fake_bridge()
+
+    async def partly(*args: Any, **kwargs: Any) -> str:
+        raise MessagePartlySent(
+            platform="Telegram", first_ref="ext-first", delivered=1, total=2
+        )
+
+    bridge._adapter.send_attachment = partly
+    released: list[str] = []
+    release = bridge._release_outbound
+
+    async def recording_release(transport_event_id: str) -> None:
+        released.append(transport_event_id)
+        await release(transport_event_id)
+
+    bridge._release_outbound = recording_release
+
+    await CollaborationCore.handle_outbound_media(
+        bridge, _room(), _media_event(event_id="$partly"), bridge.client
+    )
+
+    assert released == []
+    assert bridge.recorded == [
+        {
+            "external_channel_id": "chan-1",
+            "transport_event_id": "$partly",
+            "external_post_id": "ext-first",
+        }
+    ]
+
+
+async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again() -> (
+    None
+):
+    """The platform went on throttling the one post of a three-file message.
+    Only the last file is handed over again, so the first two are kept, and
+    the room's progress stays before the group until it is posted."""
+    bridge = _fake_bridge()
+    bridge.held_from = CollaborationCore.held_from.__get__(bridge)
+    posted = bridge._adapter.send_attachments
+    throttled = [True]
+
+    async def throttled_once(*args: Any, **kwargs: Any) -> str:
+        if throttled.pop() if throttled else False:
+            raise PlatformThrottled("ratelimited", retry_after=3.0)
+        return await posted(*args, **kwargs)
+
+    bridge._adapter.send_attachments = throttled_once
+
+    def part(index: int) -> InboundMedia:
+        event = _media_event(
+            msgtype="m.file",
+            body=f"file-{index}.txt",
+            mimetype="text/plain",
+            event_id=f"$part-{index}",
+            group={"id": "grp-1", "index": index, "total": 3},
+        )
+        return replace(event, seq=10 + index)
+
+    for index in (0, 1):
+        await CollaborationCore.handle_outbound_media(
+            bridge, _room(), part(index), bridge.client
+        )
+    with pytest.raises(PlatformThrottled):
+        await CollaborationCore.handle_outbound_media(
+            bridge, _room(), part(2), bridge.client
+        )
+
+    assert bridge._adapter.batches == []
+    assert bridge.held_from("!room:s") == 10
+
+    await CollaborationCore.handle_outbound_media(
+        bridge, _room(), part(2), bridge.client
+    )
+
+    assert len(bridge._adapter.batches) == 1
+    assert [f.filename for f in bridge._adapter.batches[0]["files"]] == [
+        "file-0.txt",
+        "file-1.txt",
+        "file-2.txt",
+    ]
+    assert bridge._outbound_groups == {}
+    assert bridge.held_from("!room:s") is None

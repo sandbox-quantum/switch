@@ -1,10 +1,15 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ProviderConversationUnavailableError, type RuntimeMode } from '../adapter';
+import {
+  ProviderConversationUnavailableError,
+  type RuntimeMode,
+  SteerNotSentError,
+} from '../adapter';
 import type { ProviderRuntimeEvent, ProviderRuntimeEventType } from '../events';
 import { FakeAppServer, type FakeJsonRpcMessage } from './fake-app-server';
+import { managedCodexSandbox, prepareCodexSessionHome } from './home';
 
 const servers: FakeAppServer[] = [];
 let account: Record<string, unknown> | null = { type: 'apiKey' };
@@ -387,6 +392,52 @@ describe('CodexAdapter', () => {
     }
   });
 
+  it('runs a managed session in the sandbox its host names, never unsandboxed in auto', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-host-'));
+    try {
+      for (const [host, mode, sent] of [
+        ['read-only', 'full-access', 'read-only'],
+        ['read-only', 'auto', 'read-only'],
+        ['read-only', 'approval-required', 'read-only'],
+        ['danger-full-access', 'auto', 'workspace-write'],
+        ['danger-full-access', 'full-access', 'danger-full-access'],
+        [null, 'full-access', 'danger-full-access'],
+        [null, 'auto', 'workspace-write'],
+        [null, 'approval-required', 'workspace-write'],
+      ] as const) {
+        const sourceHome = join(root, `${host}-${mode}`);
+        await mkdir(sourceHome);
+        if (host) await writeFile(join(sourceHome, 'config.toml'), `sandbox_mode = "${host}"\n`);
+        const { home } = await prepareCodexSessionHome({
+          root: join(root, 'sessions'),
+          sessionId: `${host}-${mode}`,
+          sourceHome,
+          config: 'model = "m"\n',
+          defaultSandbox: managedCodexSandbox(mode),
+        });
+        const adapter = createCodexAdapter();
+        await adapter.startSession({
+          sessionId: `${host}-${mode}`,
+          cwd: '/work',
+          runtimeMode: mode,
+          env: { PATH: '/usr/bin', CODEX_HOME: home },
+          mcpServers: {},
+          connectorMcpServers: [],
+          model: { id: 'm' },
+        });
+        const threadStart = servers
+          .at(-1)!
+          .received.find((message) => message.method === 'thread/start');
+        expect(threadStart?.params, `${host} in ${mode}`).toMatchObject({
+          sandbox: sent,
+        });
+        await adapter.stopAll();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('carries systemContext as developer instructions', async () => {
     const adapter = createCodexAdapter();
     await adapter.startSession({
@@ -584,9 +635,18 @@ describe('CodexAdapter', () => {
     await adapter.sendTurn({ sessionId: 'session-1', turnId: 'caller-1', text: 'count' });
     server.notify('turn/started', turnNotification('native-a', 'inProgress'));
 
+    await expect(
+      adapter.sendTurn({
+        sessionId: 'session-1',
+        turnId: 'stale',
+        expectedTurnId: 'other',
+        text: 'wrong',
+      })
+    ).rejects.toThrow('authorized turn');
     const steered = await adapter.sendTurn({
       sessionId: 'session-1',
       turnId: 'caller-2',
+      expectedTurnId: 'caller-1',
       text: 'stop',
     });
     expect(steered).toEqual({ turnId: 'caller-2', steeredInto: 'caller-1' });
@@ -595,6 +655,44 @@ describe('CodexAdapter', () => {
 
     server.notify('turn/completed', turnNotification('native-a', 'completed'));
     await vi.waitFor(() => expect(eventsOf(events, 'turn.completed')).toHaveLength(1));
+  });
+
+  it('marks a turn Codex failed for the usage limit, and only that one', async () => {
+    const { adapter, server, events } = await start();
+    let native = 0;
+    server.replyAlways('turn/start', () => ({
+      turn: { id: `native-${++native}`, status: 'inProgress' },
+    }));
+    const limit = "You've hit your usage limit. Try again at 8:40 AM.";
+    await adapter.sendTurn({ sessionId: 'session-1', turnId: 'caller-1', text: 'run' });
+    server.notify('turn/completed', {
+      threadId: THREAD,
+      turn: {
+        id: 'native-1',
+        status: 'failed',
+        error: { message: limit, codexErrorInfo: 'usageLimitExceeded' },
+      },
+    });
+    await vi.waitFor(() => expect(eventsOf(events, 'turn.completed')).toHaveLength(1));
+    expect(eventsOf(events, 'turn.completed')[0]).toMatchObject({
+      outcome: 'error',
+      message: limit,
+      usageLimit: { resetsAt: null },
+    });
+
+    await adapter.sendTurn({ sessionId: 'session-1', turnId: 'caller-2', text: 'run' });
+    server.notify('turn/completed', {
+      threadId: THREAD,
+      turn: {
+        id: 'native-2',
+        status: 'failed',
+        error: { message: 'stream disconnected', codexErrorInfo: 'responseStreamDisconnected' },
+      },
+    });
+    await vi.waitFor(() => expect(eventsOf(events, 'turn.completed')).toHaveLength(2));
+    expect(eventsOf(events, 'turn.completed')[1]?.outcome).toBe('error');
+    expect(eventsOf(events, 'turn.completed')[1]).not.toHaveProperty('usageLimit');
+    await adapter.stopAll();
   });
 
   it('settles unfinished items when interruption omits item/completed', async () => {
@@ -665,6 +763,27 @@ describe('CodexAdapter', () => {
         .map((message) => message.params)
     ).toEqual([{ threadId: THREAD, processId: 'stop' }]);
     await adapter.stopAll();
+  });
+
+  it('refuses an authorized steer Codex declines instead of starting a turn of its own', async () => {
+    const { adapter, server } = await start();
+    server.replyAlways('turn/start', () => ({ turn: { id: 'native-a', status: 'inProgress' } }));
+    server.on('message', (message: FakeJsonRpcMessage) => {
+      if (message.method !== 'turn/steer' || message.id === undefined) return;
+      server.send({ id: message.id, error: { code: -32600, message: 'turn is not steerable' } });
+    });
+    await adapter.sendTurn({ sessionId: 'session-1', turnId: 'caller-1', text: 'count' });
+    server.notify('turn/started', turnNotification('native-a', 'inProgress'));
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: 'session-1',
+        turnId: 'caller-2',
+        expectedTurnId: 'caller-1',
+        text: 'stop',
+      })
+    ).rejects.toBeInstanceOf(SteerNotSentError);
+    expect(server.received.filter((message) => message.method === 'turn/start')).toHaveLength(1);
   });
 
   it('interrupts the active turn, not a turn that was queued behind it', async () => {
@@ -1014,4 +1133,98 @@ describe('CodexAdapter connector tools', () => {
       );
     }
   );
+});
+
+it('keeps a child running when its launch activity finishes', async () => {
+  const { adapter, server, events } = await start();
+  server.replyAlways('turn/start', () => ({ turn: { id: 'native', status: 'inProgress' } }));
+  await adapter.sendTurn({ sessionId: 'session-1', turnId: 'turn', text: 'delegate' });
+  server.notify('turn/started', turnNotification('native', 'inProgress'));
+  const activity = {
+    threadId: THREAD,
+    turnId: 'native',
+    item: {
+      type: 'subAgentActivity',
+      id: 'activity',
+      kind: 'started',
+      agentThreadId: 'child',
+      agentPath: '/root/read_readme',
+    },
+  };
+  server.notify('item/started', activity);
+  server.notify('item/completed', activity);
+  await vi.waitFor(() => expect(eventsOf(events, 'item.updated')).toHaveLength(1));
+  expect(eventsOf(events, 'item.updated')[0]).toMatchObject({
+    turnId: 'turn',
+    item: { id: 'child', type: 'subagent', status: 'in_progress', nativeChildId: 'child' },
+  });
+  expect(eventsOf(events, 'item.completed')).toHaveLength(0);
+  server.notify('item/completed', {
+    ...activity,
+    item: { ...activity.item, id: 'completed-activity', kind: 'completed' },
+  });
+  await vi.waitFor(() => expect(eventsOf(events, 'item.completed')).toHaveLength(1));
+  expect(eventsOf(events, 'item.completed')[0]).toMatchObject({
+    turnId: 'turn',
+    item: { id: 'child', type: 'subagent', status: 'completed', nativeChildId: 'child' },
+  });
+  await adapter.stopAll();
+});
+
+it('keeps child completion on its original turn when a later turn waits for it', async () => {
+  const { adapter, server, events } = await start();
+  let native = 'native-first';
+  server.replyAlways('turn/start', () => ({ turn: { id: native, status: 'inProgress' } }));
+  await adapter.sendTurn({ sessionId: 'session-1', turnId: 'first', text: 'delegate' });
+  server.notify('turn/started', turnNotification(native, 'inProgress'));
+  server.notify('item/completed', {
+    threadId: THREAD,
+    turnId: native,
+    item: {
+      type: 'collabAgentToolCall',
+      id: 'spawn',
+      tool: 'spawnAgent',
+      status: 'completed',
+      senderThreadId: THREAD,
+      receiverThreadIds: ['child'],
+      prompt: 'Review changes',
+      agentsStates: { child: { status: 'running' } },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(
+      eventsOf(events, 'item.updated').some((event) => event.item.nativeChildId === 'child')
+    ).toBe(true)
+  );
+  expect(
+    eventsOf(events, 'item.updated').find((event) => event.item.nativeChildId === 'child')
+  ).toMatchObject({ turnId: 'first', item: { status: 'in_progress' } });
+  server.notify('turn/completed', turnNotification(native, 'completed'));
+  await vi.waitFor(() => expect(eventsOf(events, 'turn.completed')).toHaveLength(1));
+  native = 'native-second';
+  await adapter.sendTurn({ sessionId: 'session-1', turnId: 'second', text: 'wait' });
+  server.notify('turn/started', turnNotification(native, 'inProgress'));
+  server.notify('item/completed', {
+    threadId: THREAD,
+    turnId: native,
+    item: {
+      type: 'collabAgentToolCall',
+      id: 'wait',
+      tool: 'wait',
+      status: 'completed',
+      senderThreadId: THREAD,
+      receiverThreadIds: ['child'],
+      prompt: null,
+      agentsStates: { child: { status: 'completed' } },
+    },
+  });
+  await vi.waitFor(() =>
+    expect(
+      eventsOf(events, 'item.completed').some((event) => event.item.nativeChildId === 'child')
+    ).toBe(true)
+  );
+  expect(
+    eventsOf(events, 'item.completed').find((event) => event.item.nativeChildId === 'child')
+  ).toMatchObject({ turnId: 'first', item: { status: 'completed' } });
+  await adapter.stopAll();
 });

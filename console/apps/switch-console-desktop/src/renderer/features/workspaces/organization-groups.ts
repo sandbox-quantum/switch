@@ -56,7 +56,11 @@ export function switcherSections(workspaces: Workspace[]): {
 }
 
 /** What a server answered about creating, for the workspace it was asked about. */
-export type CreationAnswer = { canAddWorkspace: boolean; workspaceId: string };
+export type CreationAnswer = {
+  canAddWorkspace: boolean;
+  oneWorkspacePerOrganization: boolean;
+  workspaceId: string;
+};
 
 /**
  * The workspace to add another to `group`'s organization through, or null when
@@ -69,14 +73,15 @@ export type CreationAnswer = { canAddWorkspace: boolean; workspaceId: string };
  * `org_admin` there, a refusal is about the account — its allowance spent, or
  * a deployment that keeps to one workspace — and holds in every organization;
  * anywhere else it says nothing about this one, and the role decides until the
- * server refuses.
+ * server refuses. A server that gives each organization one workspace
+ * refuses it in all of them.
  */
 export function addWorkspaceThrough(
   group: OrganizationGroup,
   onServer: Workspace[],
   answer: CreationAnswer | null
 ): Workspace | null {
-  if (group.organizationId === null) return null;
+  if (group.organizationId === null || answer?.oneWorkspacePerOrganization) return null;
   const through = group.workspaces.find(
     (workspace) =>
       administersOrganization(workspace) &&

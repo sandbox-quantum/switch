@@ -1,3 +1,11 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DialogContentArea,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@switch-console/chat-ui/primitives/dialog';
+import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useState } from 'react';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
@@ -9,15 +17,7 @@ import { ChosenRoomTile, RoomPickerRow } from '@renderer/lib/components/room-pic
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { type BaseModalProps, useModalContext } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import {
-  DialogContentArea,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import { Field, FieldLabel } from '@renderer/lib/ui/field';
 import { addAgentToRoom, mayAddToRoom } from './add-agent-to-room';
 
 type Props = BaseModalProps<void> & {
@@ -62,15 +62,16 @@ export const AddAgentToRoomsModal = observer(function AddAgentToRoomsModal({
   // Every room the server let us see, not only the ones this user created: an
   // agent's usefulness is mostly in rooms someone else set up, and a picker that
   // omitted them made those rooms unreachable from here entirely.
-  // Only rooms the user may add to: a chat they manage, a room they own or
-  // administer whose members are not fixed by its platform.
+  // Only rooms the user may bring agents into: a chat they manage, or a room
+  // they are in (or administer) whose members are not fixed by its platform.
+  // Whether this agent takes requests from them can depend on the room, so
+  // that is left to the server, which says why when it refuses one.
   const candidates: Candidate[] = useReadableRoomsInWorkspace(workspaceId)
     .filter((room) => !alreadyIn.has(room.id) && !selected.some((s) => s.id === room.id))
     .filter((room) =>
       mayAddToRoom(
         chatsStore.chat(room.id),
-        switchRoomsStore.canDeleteRoom(workspaceId, room) &&
-          switchRoomsStore.roomPermissions(workspaceId, room).canChangeMembers
+        switchRoomsStore.roomPermissions(workspaceId, room).canInviteAgents
       )
     )
     .map((room) => ({ id: room.id, name: room.name, bridgeType: room.bridgeType }));

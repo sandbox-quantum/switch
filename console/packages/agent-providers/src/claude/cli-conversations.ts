@@ -15,6 +15,8 @@ import {
   tagSession as sdkTagSession,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { isProcessAlive } from '../process-alive';
+import { safeId } from '../safe-id';
 
 /** The Claude Code conversations started in a folder outside Switch, newest first. */
 export const cliConversationListSchema = z.object({
@@ -116,7 +118,7 @@ const defaultDeps: CliConversationDeps = {
   forkSession: sdkForkSession,
   tagSession: sdkTagSession,
   deleteSession: sdkDeleteSession,
-  processExists,
+  processExists: (pid) => isProcessAlive(pid, 'any-user'),
   processes,
 };
 
@@ -312,6 +314,7 @@ export async function savedConversationPath(
   configDir: string,
   sessionId: string
 ): Promise<string | null> {
+  const file = `${safeId(sessionId, 'conversation id')}.jsonl`;
   const projects = join(configDir, 'projects');
   let names: string[];
   try {
@@ -321,7 +324,7 @@ export async function savedConversationPath(
     throw error;
   }
   for (const name of names) {
-    const path = join(projects, name, `${sessionId}.jsonl`);
+    const path = join(projects, name, file);
     try {
       await access(path);
       return path;
@@ -449,16 +452,6 @@ function recordedStart(value: unknown): number | null {
   if (typeof value !== 'string') return null;
   const parsed = Date.parse(`${value.trim()} UTC`);
   return Number.isNaN(parsed) ? null : parsed;
-}
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM: it exists, as another user's.
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
 }
 
 /**

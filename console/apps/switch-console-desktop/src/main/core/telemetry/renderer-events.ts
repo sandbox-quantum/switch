@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import { KV } from '@main/db/kv';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { log } from '@main/lib/logger';
 import { ALL_COMMAND_DEFS, type CommandId } from '@shared/commands';
-import { ONBOARDING_STEP_IDS } from '@shared/core/onboarding/checklist';
 import { ADD_SERVER_CHOICES, ADD_SERVER_STEPS } from '@shared/core/switch-servers/add-server-steps';
+import type { RendererTelemetryEvents } from '@shared/core/telemetry/renderer-events';
 import { VIEW_IDS } from '@shared/core/views/view-ids';
-import { noteBuddyStep } from './activation';
 import type { TelemetryEventMap, TelemetryEventName } from './events';
-import { telemetryService, trackEvent } from './telemetry-service';
+import { trackEvent, trackEventAt } from './telemetry-service';
 
 /**
  * The command ids that exist, as a set to check a received value against.
@@ -27,8 +26,8 @@ const commandId = z.custom<CommandId>(
  * Most of what the app reports happens in the main process, where a call site is
  * type-checked against the catalogue and reviewed. These are the exceptions:
  * moments that exist only in the interface — which screen was opened, which
- * command was run, where someone stopped in a checklist — and there is no way to
- * observe them from the other side.
+ * command was run, where someone stopped in the first run — and there is no way
+ * to observe them from the other side.
  *
  * This is a gate, not a second emitter. Nothing here builds or sends a payload:
  * a validated call goes to the same `trackEvent`, the same consent check and the
@@ -48,13 +47,11 @@ const RENDERER_TELEMETRY_SCHEMAS = {
     invoked_by: z.enum(['palette', 'shortcut']),
   }),
   deeplink_opened: z.object({ resolved: z.boolean(), cold_start: z.boolean() }),
-  onboarding_step_started: z.object({ step_id: z.enum(ONBOARDING_STEP_IDS) }),
-  onboarding_checklist_dismissed: z.object({}),
-  onboarding_completed: z.object({}),
   add_server_step: z.object({
     step: z.enum(ADD_SERVER_STEPS),
     choice: z.enum(ADD_SERVER_CHOICES),
     first_run: z.boolean(),
+    rehearsal: z.boolean(),
   }),
   onboarding_page: z.object({
     page: z.enum([
@@ -69,34 +66,124 @@ const RENDERER_TELEMETRY_SCHEMAS = {
       'provider_setup',
     ]),
     path: z.enum(['none', 'cloud', 'local', 'external']),
+    rehearsal: z.boolean(),
+  }),
+  onboarding_action: z.object({
+    action: z.enum([
+      'intro_played',
+      'intro_skipped',
+      'intro_failed',
+      'finished',
+      'finished_with_buddy',
+      'finished_without_buddy',
+      'finished_buddy_not_offered',
+      'finish_later',
+      'back_to_app',
+      'buddy_open_failed',
+      'sign_in_chosen',
+      'sign_up_chosen',
+      'workspaces_load_failed',
+      'workspaces_retry',
+      'workspace_opened',
+      'workspace_opened_automatically',
+      'sent_to_create_workspace',
+      'connections_skipped',
+      'agent_step_closed',
+    ]),
+    outcome: z.enum(['success', 'failure']),
+    rehearsal: z.boolean(),
   }),
   buddy_step: z.object({
     action: z.enum([
       'start',
+      'start_queued',
+      'start_dropped',
       'skip',
+      'back',
       'setup_opened',
       'install',
       'sign_in',
+      'sign_in_succeeded',
+      'sign_in_failed',
+      'sign_in_cancelled',
+      'sign_in_code_sent',
       'check_again',
-      'created',
+      'check_again_found',
+      'check_again_none',
+      'check_again_failed',
       'create_failed',
       'opened_existing',
       'intro_opened',
       'intro_dismissed',
+      'flags_failed',
+      'flags_retry',
+      'not_offered',
+      'computer_consent_shown',
+      'computer_turned_on',
+      'computer_cancelled',
+      'computer_retry',
+      'computer_failed',
+      'providers_gave_up',
+      'no_provider_ready',
     ]),
-    provider: z.enum(['claude', 'codex', 'opencode', 'cursor', 'antigravity', 'none']),
+    provider: z.enum([
+      'claude',
+      'codex',
+      'opencode',
+      'cursor',
+      'antigravity',
+      'deepseek-harness',
+      'pi',
+      'copilot',
+      'kiro',
+      'mistral-vibe',
+      'goose',
+      'qwen',
+      'droid',
+      'cline',
+      'junie',
+      'none',
+    ]),
+    rehearsal: z.boolean(),
   }),
-  buddy_message_sent: z.object({ nth: z.enum(['1', '2', '3', '4', '5', '6+']) }),
+  home_action: z.object({
+    action: z.enum(['chip', 'connect_ai', 'message']),
+    chip: z.enum([
+      'connect_chat_app',
+      'first_agent',
+      'team_room',
+      'new_room',
+      'new_agent',
+      'room_instructions',
+      'none',
+    ]),
+  }),
   renderer_crashed: z.object({}),
 } as const satisfies {
-  [K in RendererTelemetryEvent]: z.ZodType<TelemetryEventMap[K]>;
+  [K in RendererTelemetryEvent]: z.ZodType<RendererTelemetryEvents[K]>;
 };
+
+/**
+ * The events about one server, which carry its kind: read here from the
+ * server the interface named, never supplied by the interface.
+ */
+const SERVER_KIND_EVENTS = new Set<RendererTelemetryEvent>([
+  'onboarding_action',
+  'buddy_step',
+  'home_action',
+]);
+
+/**
+ * What the main process adds to an event the interface reported, so the
+ * catalogue's shape is the interface's plus these. Asserted below.
+ */
+type AddedHere = { server_kind: TelemetryEventMap['buddy_step']['server_kind'] };
 
 /**
  * What this gate lets through is exactly what the catalogue declares.
  *
  * Comparing `RendererTelemetryEvents` to `TelemetryEventMap` would prove
- * nothing — the catalogue *defines* those eight events as the shared shapes
+ * nothing — the catalogue *defines* those events as the shared shapes
  * (see `./events`), so the two sides are the same type by construction and any
  * such assertion is a tautology. The pair that can genuinely disagree is the
  * schema and the shape: a schema is hand-written, and one that forgets a
@@ -119,9 +206,25 @@ const RENDERER_TELEMETRY_SCHEMAS = {
 type SchemaExtra = {
   [K in RendererTelemetryEvent]: Exclude<
     keyof (typeof RENDERER_TELEMETRY_SCHEMAS)[K]['shape'],
-    keyof TelemetryEventMap[K]
+    keyof RendererTelemetryEvents[K]
   >;
 }[RendererTelemetryEvent];
+
+/**
+ * The catalogue declares nothing for an interface event beyond what the
+ * interface supplies and what is added here: a property it declared and
+ * neither side filled would be dropped at the emitter, the event sent minus
+ * a dimension.
+ */
+type CatalogueExtra = {
+  [K in RendererTelemetryEvent]: Exclude<
+    keyof TelemetryEventMap[K],
+    keyof RendererTelemetryEvents[K] | keyof AddedHere
+  >;
+}[RendererTelemetryEvent];
+
+const _catalogueAddsOnlyServerKind: [CatalogueExtra] extends [never] ? true : never = true;
+void _catalogueAddsOnlyServerKind;
 
 const _schemasAddNothing: [SchemaExtra] extends [never] ? true : never = true;
 void _schemasAddNothing;
@@ -145,74 +248,29 @@ export type RendererTelemetryEvent =
   | 'view_opened'
   | 'command_executed'
   | 'deeplink_opened'
-  | 'onboarding_step_started'
-  | 'onboarding_completed'
-  | 'onboarding_checklist_dismissed'
   | 'add_server_step'
   | 'onboarding_page'
+  | 'onboarding_action'
   | 'buddy_step'
-  | 'buddy_message_sent'
+  | 'home_action'
   | 'renderer_crashed';
 
 export type RendererTelemetryRequest = {
   name: RendererTelemetryEvent;
   properties: Record<string, unknown>;
+  /**
+   * The server the moment is about, when it is about one. Used here to read
+   * that server's kind and the person it reports, and never sent: an id the
+   * app does not hold reads as no server.
+   */
+  serverId?: unknown;
 };
 
-/**
- * Events that describe a state rather than a moment, and so are reported once
- * for the life of an install.
- *
- * Finishing onboarding is the case this exists for: it is derived from a server
- * and a room existing, so it is true from the instant it becomes true and true
- * again on every later launch. Without this it would be counted once per
- * start-up forever, and "people who finished setting up" would grow without
- * anyone finishing anything.
- *
- * The record lives here, beside the emitter, rather than in the user's settings:
- * it is our bookkeeping, and writing it as a setting would report a setting the
- * user never changed.
- */
-const ONCE_PER_INSTALL = new Set<RendererTelemetryEvent>(['onboarding_completed']);
-
-const reportedOnce = new KV<Record<string, boolean>>('telemetry:reported');
-
-/**
- * Whether this once-only event has already been sent, claiming it if not.
- *
- * The in-memory guard matters as much as the stored one: the renderer can ask
- * several times in the same tick — a condition becoming true re-renders
- * everything watching it — and the database write does not land in time to stop
- * the second caller.
- *
- * The consent check comes first, and is the reason this is not simply a claim.
- * The record is never given back, so claiming before the gate spends it on a
- * send the gate then discards — and the event is retired for the life of the
- * install. That is not a corner case: the app renders behind the first-run
- * consent prompt, so on the very first launch of a build the interface reports
- * a finished checklist while the answer is still unset, which is `no` until it
- * is `yes`. Every install that already had a server, an agent and a room would
- * have burned the record before anyone could agree to anything.
- *
- * Nothing is claimed while a send would be refused, so the event stays available
- * and is reported the next time the condition holds and consent is in place.
- */
-const claimedThisRun = new Set<RendererTelemetryEvent>();
-
-async function claimOnce(name: RendererTelemetryEvent): Promise<boolean> {
-  if (claimedThisRun.has(name)) return false;
-  if (!(await telemetryService.canSend())) return false;
-  if (claimedThisRun.has(name)) return false;
-  claimedThisRun.add(name);
-  if ((await reportedOnce.get(name)) === true) return false;
-  // `setOrThrow`, because the ordinary `set` logs a failed write and returns:
-  // the caller would then send the event with no durable record of having done
-  // so, and report it again on the next launch. Letting the write throw hands
-  // the decision to the caller below, which keeps this run quiet and leaves the
-  // record unclaimed for the next one — a report that may be missed, rather
-  // than one that is certainly duplicated.
-  await reportedOnce.setOrThrow(name, true);
-  return true;
+/** The server a request named, as an id to look up, or null for none worth looking up. */
+function namedServer(serverId: unknown): string | null {
+  return typeof serverId === 'string' && serverId.length > 0 && serverId.length <= 128
+    ? serverId
+    : null;
 }
 
 /**
@@ -246,20 +304,21 @@ export function trackFromRenderer(request: RendererTelemetryRequest): void {
     return;
   }
 
-  const properties = parsed.data as TelemetryEventMap[RendererTelemetryEvent];
-  if (request.name === 'buddy_step')
-    noteBuddyStep((properties as TelemetryEventMap['buddy_step']).action);
-  if (!ONCE_PER_INSTALL.has(request.name)) {
-    trackEvent(request.name, properties);
+  if (!SERVER_KIND_EVENTS.has(request.name)) {
+    // Not about one server, so sent under no person's id whatever server the
+    // interface named.
+    trackEvent(request.name, parsed.data as TelemetryEventMap[RendererTelemetryEvent]);
     return;
   }
-
-  void claimOnce(request.name)
-    .then((first) => {
-      if (first) trackEvent(request.name, properties);
-    })
-    .catch(() => {
-      // A record we cannot read is not a reason to report a second time: the
-      // duplicate is the failure mode this exists to prevent.
-    });
+  const serverId = namedServer(request.serverId);
+  // Timed now, not once the server is read: the event happened when it was reported.
+  const at = Date.now();
+  void serverKindById(serverId).then((server_kind) =>
+    trackEventAt(
+      request.name,
+      { ...parsed.data, server_kind } as TelemetryEventMap[RendererTelemetryEvent],
+      at,
+      { serverId }
+    )
+  );
 }

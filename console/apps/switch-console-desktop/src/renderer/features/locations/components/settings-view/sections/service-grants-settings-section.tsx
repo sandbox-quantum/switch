@@ -1,3 +1,17 @@
+import { GrantCard, OnOffGrant } from '@switch-console/chat-ui/components/service-grants';
+import {
+  ownerOnlyRequest,
+  ownerOnlyWarningText,
+} from '@switch-console/chat-ui/model/agent-connections';
+import {
+  CLOUD_GITHUB_GRANT_NOTES,
+  GITHUB_GRANT_NOTES,
+  REMOVED_GRANT_NOTE,
+  grantedRepositoryIds,
+} from '@switch-console/chat-ui/model/service-grants';
+import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import {
@@ -7,30 +21,12 @@ import {
   githubGrantResources,
 } from '@renderer/features/connectors/github-grant';
 import { GitHubGrantPicker } from '@renderer/features/connectors/github-grant-picker';
-import {
-  ownerOnlyRequest,
-  ownerOnlyWarningText,
-} from '@renderer/features/managed-agents/agent-connections';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
-import { Alert, AlertAction, AlertDescription } from '@renderer/lib/ui/alert';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
-import { Switch } from '@renderer/lib/ui/switch';
-import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
+import { githubThroughApp } from '@shared/core/switch-servers/connection-catalog';
 import type { GitHubConnection } from '@shared/core/switch-servers/github-connection';
 import type { ServiceGrant } from '@shared/core/switch-servers/service-grants';
-import {
-  CLOUD_GITHUB_GRANT_NOTES,
-  GITHUB_GRANT_NOTES,
-  REMOVED_GRANT_NOTE,
-  grantedRepositoryIds,
-  grantedRepositoryNames,
-  onOffGrantBlock,
-  onOffGrantNote,
-} from './service-grants';
 
 type Access = 'read' | 'write';
 
@@ -148,6 +144,9 @@ export function ServiceGrantsRow({
   const current = grants.data;
 
   const githubGrant = grants.data.grants.find((grant) => grant.service === 'github') ?? null;
+  // GitHub connected with a pasted token is on or off, among the others.
+  const githubService = services.data?.find((service) => service.slug === 'github');
+  const githubApp = githubService === undefined || githubThroughApp(githubService);
   // Services whose agents use the owner's own token: on or off, nothing to choose.
   const onOff = (services.data ?? []).filter((service) => service.enabled && service.pass_through);
   const onOffSlugs = new Set(onOff.map((service) => service.slug));
@@ -223,10 +222,13 @@ export function ServiceGrantsRow({
         />
       ))}
 
-      {(editing || !githubGrant) && (
+      {githubApp && (editing || !githubGrant) && (
         <GitHubGrantForm
           github={github}
           current={githubGrant}
+          readOnlyReason={
+            services.data?.find((service) => service.slug === 'github')?.read_only_reason ?? null
+          }
           agentName={agentName}
           busy={change.isPending}
           onCancel={githubGrant ? () => setEditing(false) : null}
@@ -234,93 +236,12 @@ export function ServiceGrantsRow({
         />
       )}
 
-      <ul className="list-disc space-y-1 pl-5 text-xs text-foreground-muted">
-        {(cloud ? CLOUD_GITHUB_GRANT_NOTES : GITHUB_GRANT_NOTES).map((note) => (
-          <li key={note}>{note}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/**
- * A service whose agents use the owner's own token: the grant is on or off,
- * at the connection's level, and says what that means.
- */
-export function OnOffGrant({
-  service,
-  grant,
-  agentName,
-  busy,
-  onTurnOn,
-  onTurnOff,
-}: {
-  service: ConnectionCatalogEntry;
-  grant: ServiceGrant | null;
-  agentName: string;
-  busy: boolean;
-  onTurnOn: () => void;
-  onTurnOff: () => void;
-}) {
-  const block = onOffGrantBlock(service, grant !== null);
-  return (
-    <div className="rounded-lg border border-border p-3">
-      <div className="flex items-center gap-2">
-        <span className="flex-1 text-sm font-medium">{service.name}</span>
-        <Badge variant="outline">{grant ? 'On' : 'Off'}</Badge>
-        <Switch
-          aria-label={`${service.name} for ${agentName}`}
-          checked={grant !== null}
-          disabled={busy || block?.blocksOn === true}
-          onCheckedChange={(on) => (on ? onTurnOn() : onTurnOff())}
-        />
-      </div>
-      {grant && <p className="mt-1 text-sm text-foreground-muted">{grant.summary}</p>}
-      {block && <p className="mt-1 text-sm text-foreground-muted">{block.reason}</p>}
-      <p className="mt-1 text-xs text-foreground-muted">{onOffGrantNote(agentName, service)}</p>
-    </div>
-  );
-}
-
-export function GrantCard({
-  grant,
-  github,
-  busy,
-  onChange,
-  removeNote,
-  onRemove,
-}: {
-  grant: ServiceGrant;
-  github: GitHubConnection | undefined;
-  busy: boolean;
-  onChange: (() => void) | null;
-  /** What removing it does on the owner's own machine; null in the cloud. */
-  removeNote: string | null;
-  onRemove: () => void;
-}) {
-  return (
-    <div className="rounded-lg border border-border p-3">
-      <div className="flex items-center gap-2">
-        <span className="flex-1 text-sm font-medium">{grant.name}</span>
-        <Badge variant="outline">{grant.access === 'write' ? 'Read and push' : 'Read'}</Badge>
-        {onChange && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onChange}>
-            Change
-          </Button>
-        )}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy}
-          title={removeNote ?? undefined}
-          onClick={onRemove}
-        >
-          Remove
-        </Button>
-      </div>
-      <p className="mt-1 text-sm text-foreground-muted">{grant.summary}</p>
-      {grant.service === 'github' && (
-        <p className="mt-1 text-sm">{grantedRepositoryNames(github, grant.resources).join(', ')}</p>
+      {githubApp && (
+        <ul className="list-disc space-y-1 pl-5 text-xs text-foreground-muted">
+          {(cloud ? CLOUD_GITHUB_GRANT_NOTES : GITHUB_GRANT_NOTES).map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -329,6 +250,7 @@ export function GrantCard({
 export function GitHubGrantForm({
   github,
   current,
+  readOnlyReason,
   agentName,
   busy,
   onCancel,
@@ -336,6 +258,8 @@ export function GitHubGrantForm({
 }: {
   github: { data: GitHubConnection | undefined; isError: boolean; error: unknown };
   current: ServiceGrant | null;
+  /** Why the server's App lets agents read only; null where pushing can be granted. */
+  readOnlyReason: string | null;
   agentName: string;
   busy: boolean;
   onCancel: (() => void) | null;
@@ -378,7 +302,14 @@ export function GitHubGrantForm({
           ? `Change which repositories ${agentName} reaches`
           : `Turn GitHub on for ${agentName}`}
       </span>
-      {reach && <GitHubGrantPicker github={reach} value={choice} onChange={setChoice} />}
+      {reach && (
+        <GitHubGrantPicker
+          github={reach}
+          value={choice}
+          readOnlyReason={readOnlyReason}
+          onChange={setChoice}
+        />
+      )}
       <div className="flex gap-2">
         <Button
           size="sm"

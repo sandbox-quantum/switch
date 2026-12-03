@@ -6,7 +6,18 @@ import pytest
 from pydantic import ValidationError
 
 from switch_core.config import SwitchConfig
-from switch_core.feature_flags import ECOSYSTEM_SHOW_OWNERS, KNOWN_FEATURE_FLAGS
+from switch_core.feature_flags import (
+    AGENT_CHATS,
+    AGENT_MANAGEMENT,
+    ALWAYS_ON_FEATURE_FLAGS,
+    ECOSYSTEM_SHOW_OWNERS,
+    GATEWAY_CHATS,
+    GATEWAY_ONBOARDING,
+    GROUP_CHATS,
+    HOSTED_AGENTS,
+    KNOWN_FEATURE_FLAGS,
+    SWITCH_BUDDY,
+)
 
 _BASE_KWARGS = dict(
     db_host="db",
@@ -23,26 +34,57 @@ _BASE_KWARGS = dict(
 )
 
 
-def test_unset_leaves_every_flag_off(
+def test_unset_leaves_every_flag_off_but_the_always_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("FEATURE_FLAGS_ENABLED", raising=False)
     assert SwitchConfig(**_BASE_KWARGS).feature_flags == {  # type: ignore[arg-type]
-        key: False for key in KNOWN_FEATURE_FLAGS
+        key: key in ALWAYS_ON_FEATURE_FLAGS for key in KNOWN_FEATURE_FLAGS
     }
 
 
 def test_listed_flags_are_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FEATURE_FLAGS_ENABLED", f" {ECOSYSTEM_SHOW_OWNERS} ,")
     assert SwitchConfig(**_BASE_KWARGS).feature_flags == {  # type: ignore[arg-type]
-        key: key == ECOSYSTEM_SHOW_OWNERS for key in KNOWN_FEATURE_FLAGS
+        key: key == ECOSYSTEM_SHOW_OWNERS or key in ALWAYS_ON_FEATURE_FLAGS
+        for key in KNOWN_FEATURE_FLAGS
     }
+
+
+def test_always_on_flags_listed_by_an_old_config_still_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "FEATURE_FLAGS_ENABLED", f"{AGENT_CHATS},{AGENT_MANAGEMENT},{GROUP_CHATS}"
+    )
+    flags = SwitchConfig(**_BASE_KWARGS).feature_flags  # type: ignore[arg-type]
+    assert flags[AGENT_CHATS] is True
+    assert flags[AGENT_MANAGEMENT] is True
+    assert flags[GROUP_CHATS] is True
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "")
+    flags = SwitchConfig(**_BASE_KWARGS).feature_flags  # type: ignore[arg-type]
+    assert flags[AGENT_CHATS] and flags[AGENT_MANAGEMENT] and flags[GROUP_CHATS]
 
 
 def test_an_unknown_flag_is_a_startup_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FEATURE_FLAGS_ENABLED", "ecosystem.show_ownres")
     with pytest.raises(ValidationError, match="ecosystem.show_ownres"):
         SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+
+
+def test_getting_started_needs_chats_buddy_and_cloud_machines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEATURE_FLAGS_ENABLED", f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS}")
+    with pytest.raises(
+        ValidationError, match=rf"{GATEWAY_ONBOARDING}.*{HOSTED_AGENTS}.*{SWITCH_BUDDY}"
+    ):
+        SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
+    monkeypatch.setenv(
+        "FEATURE_FLAGS_ENABLED",
+        f"{GATEWAY_ONBOARDING},{GATEWAY_CHATS},{SWITCH_BUDDY},{HOSTED_AGENTS}",
+    )
+    assert SwitchConfig(**_BASE_KWARGS).feature_flags[GATEWAY_ONBOARDING]  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

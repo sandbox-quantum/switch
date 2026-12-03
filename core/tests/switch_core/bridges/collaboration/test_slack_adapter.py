@@ -3,12 +3,21 @@ from __future__ import annotations
 import asyncio
 import re
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from slack_sdk.errors import SlackApiError
+from slack_sdk.socket_mode.request import SocketModeRequest
 
 from switch_core.bridges.collaboration.collaboration_core import _no_agents_notice
-from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
+    InboundChannelRemoved,
+    InboundCommand,
+    InboundMessage,
+    InboundMessageDeleted,
+    InboundMessageEdited,
+)
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -343,21 +352,282 @@ def test_file_share_subtype_is_processed() -> None:
     assert [a.filename for a in captured[0].attachments] == ["p.png"]
 
 
-def test_message_changed_subtype_is_skipped() -> None:
+class _Takebacks:
+    def __init__(self, adapter: SlackAdapter) -> None:
+        self.deleted: list[InboundMessageDeleted] = []
+        self.edited: list[InboundMessageEdited] = []
+        self.removed: list[InboundChannelRemoved] = []
+        adapter.set_takeback_handlers(
+            on_message_deleted=self._on_deleted,
+            on_message_edited=self._on_edited,
+            on_channel_removed=self._on_removed,
+        )
+
+    async def _on_deleted(self, event: InboundMessageDeleted) -> None:
+        self.deleted.append(event)
+
+    async def _on_edited(self, event: InboundMessageEdited) -> None:
+        self.edited.append(event)
+
+    async def _on_removed(self, event: InboundChannelRemoved) -> None:
+        self.removed.append(event)
+
+
+def _dispatch(adapter: SlackAdapter, event: dict[str, Any]) -> None:
+    _run(adapter.dispatch_event(envelope_type="events_api", payload={"event": event}))
+
+
+def test_a_deleted_post_is_reported_by_the_ref_it_came_in_with() -> None:
     adapter = _adapter()
+    takebacks = _Takebacks(adapter)
     captured = _capture_messages(adapter)
 
-    event = {
-        "channel": "C123",
-        "ts": "400.4",
-        "user": "U1",
-        "text": "edited",
-        "channel_type": "channel",
-        "subtype": "message_changed",
-    }
-    _run(adapter._handle_message_event(event))
+    _dispatch(
+        adapter,
+        {
+            "type": "message",
+            "subtype": "message_deleted",
+            "channel": "C123",
+            "ts": "401.1",
+            "deleted_ts": "400.4",
+            "hidden": True,
+            "previous_message": {"type": "message", "ts": "400.4", "text": "hi"},
+        },
+    )
 
+    assert takebacks.deleted == [
+        InboundMessageDeleted(channel_id="C123", message_ref="C123:400.4")
+    ]
     assert captured == []
+
+
+def test_an_edited_post_is_reported_with_its_new_words() -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+    captured = _capture_messages(adapter)
+
+    _dispatch(
+        adapter,
+        {
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "C123",
+            "ts": "401.1",
+            "hidden": True,
+            "message": {
+                "type": "message",
+                "user": "U1",
+                "ts": "400.4",
+                "text": "after",
+            },
+            "previous_message": {
+                "type": "message",
+                "user": "U1",
+                "ts": "400.4",
+                "text": "before",
+            },
+        },
+    )
+
+    assert takebacks.edited == [
+        InboundMessageEdited(
+            channel_id="C123", message_ref="C123:400.4", content="after"
+        )
+    ]
+    assert takebacks.deleted == []
+    assert captured == []
+
+
+def test_an_edited_app_post_is_read_from_its_blocks_like_a_new_one() -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "resolved"}}]
+
+    _dispatch(
+        adapter,
+        {
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "C123",
+            "ts": "401.1",
+            "message": {
+                "type": "message",
+                "bot_id": "BAPP",
+                "ts": "400.4",
+                "text": "",
+                "blocks": blocks,
+            },
+            "previous_message": {
+                "type": "message",
+                "bot_id": "BAPP",
+                "ts": "400.4",
+                "text": "firing",
+            },
+        },
+    )
+
+    assert [e.content for e in takebacks.edited] == [
+        adapter._extract_rich_text({"blocks": blocks})
+    ]
+
+
+def test_the_bridges_own_edits_are_not_reported() -> None:
+    """Every streamed or plan-block `chat.update` of the bridge's own post comes
+    back as `message_changed`; none of it is a person's edit."""
+    adapter = _adapter()
+    adapter._bot_user_id = "UBOT"
+    adapter._bot_id = "BSELF"
+    takebacks = _Takebacks(adapter)
+
+    for ts, author in (("400.4", {"user": "UBOT"}), ("400.5", {"bot_id": "BSELF"})):
+        _dispatch(
+            adapter,
+            {
+                "type": "message",
+                "subtype": "message_changed",
+                "channel": "C123",
+                "ts": "401.1",
+                "message": {"type": "message", **author, "ts": ts, "text": "more"},
+                "previous_message": {
+                    "type": "message",
+                    **author,
+                    "ts": ts,
+                    "text": "some",
+                },
+            },
+        )
+
+    assert takebacks.edited == []
+    assert takebacks.deleted == []
+
+
+def test_a_link_unfurling_is_not_an_edit() -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+    text = "see <https://example.com>"
+
+    _dispatch(
+        adapter,
+        {
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "C123",
+            "ts": "401.1",
+            "message": {
+                "type": "message",
+                "user": "U1",
+                "ts": "400.4",
+                "text": text,
+                "attachments": [
+                    {"title": "Example", "from_url": "https://example.com"}
+                ],
+            },
+            "previous_message": {
+                "type": "message",
+                "user": "U1",
+                "ts": "400.4",
+                "text": text,
+            },
+        },
+    )
+
+    assert takebacks.edited == []
+    assert takebacks.deleted == []
+
+
+def test_a_thread_root_deleted_under_its_replies_is_reported_deleted() -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+
+    _dispatch(
+        adapter,
+        {
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "C123",
+            "ts": "401.1",
+            "message": {
+                "type": "message",
+                "subtype": "tombstone",
+                "ts": "400.4",
+                "thread_ts": "400.4",
+                "text": "This message was deleted.",
+            },
+            "previous_message": {
+                "type": "message",
+                "user": "U1",
+                "ts": "400.4",
+                "text": "root",
+            },
+        },
+    )
+
+    assert takebacks.deleted == [
+        InboundMessageDeleted(channel_id="C123", message_ref="C123:400.4")
+    ]
+    assert takebacks.edited == []
+
+
+@pytest.mark.parametrize(
+    ("event_type", "deleted"),
+    [
+        ("channel_deleted", True),
+        ("group_deleted", True),
+        ("channel_archive", False),
+        ("group_archive", False),
+    ],
+)
+def test_a_channel_deleted_or_archived_is_reported(
+    event_type: str, deleted: bool
+) -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+
+    _dispatch(adapter, {"type": event_type, "channel": "C123", "user": "U1"})
+
+    assert takebacks.removed == [
+        InboundChannelRemoved(channel_id="C123", deleted=deleted)
+    ]
+
+
+def test_a_takeback_that_fails_is_left_for_slack_to_send_again() -> None:
+    adapter = _adapter()
+    takebacks = _Takebacks(adapter)
+    refusals = [RuntimeError("the database refused the delete")]
+
+    async def on_deleted(event: InboundMessageDeleted) -> None:
+        if refusals:
+            raise refusals.pop()
+        takebacks.deleted.append(event)
+
+    adapter._on_message_deleted = on_deleted
+    acknowledged: list[str] = []
+    socket = AsyncMock()
+    socket.send_socket_mode_response.side_effect = lambda response: acknowledged.append(
+        response.envelope_id
+    )
+
+    def envelope(envelope_id: str) -> SocketModeRequest:
+        return SocketModeRequest(
+            type="events_api",
+            envelope_id=envelope_id,
+            payload={
+                "event": {
+                    "type": "message",
+                    "subtype": "message_deleted",
+                    "channel": "C123",
+                    "ts": "401.1",
+                    "deleted_ts": "400.4",
+                }
+            },
+        )
+
+    with pytest.raises(RuntimeError):
+        _run(adapter._handle_socket_event(socket, envelope("envelope-1")))
+    _run(adapter._handle_socket_event(socket, envelope("envelope-2")))
+
+    assert acknowledged == ["envelope-2"]
+    assert [e.message_ref for e in takebacks.deleted] == ["C123:400.4"]
 
 
 def test_third_party_bot_message_is_bridged() -> None:
@@ -531,6 +801,75 @@ def test_send_message_threads_under_explicit_root() -> None:
     assert fake.calls[0]["thread_ts"] == "1700.5"
     assert fake.calls[0]["channel"] == "C123"
     assert ref == "C123:999.9"
+
+
+class _RefusingWebClient(_FakeWebClient):
+    def __init__(self, error: str) -> None:
+        super().__init__()
+        self.error = error
+
+    async def chat_postMessage(self, **kwargs: Any) -> dict[str, str]:
+        self.calls.append(kwargs)
+        raise SlackApiError(self.error, response={"ok": False, "error": self.error})
+
+
+def test_a_send_slack_refuses_raises_for_the_caller() -> None:
+    """Returned as None, the refusal looked like a post the platform took
+    nothing of, so the bridge let the message go without trying it again."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient("ratelimited")  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+    assert SlackAdapter.classify_refusal(refused.value) == "transient"
+
+
+def test_a_send_with_no_client_raises() -> None:
+    adapter = _adapter()
+    adapter._web_client = None
+
+    with pytest.raises(BridgeOperationError):
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+
+class _Response:
+    """A response with a status and no readable body, as slack_sdk hands
+    over for an empty 502 or a proxy's error page."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    ("refusal", "kind"),
+    [
+        (SlackApiError("is_archived", {"error": "is_archived"}), "permanent"),
+        (
+            SlackApiError("channel_not_found", {"error": "channel_not_found"}),
+            "permanent",
+        ),
+        (SlackApiError("msg_too_long", {"error": "msg_too_long"}), "permanent"),
+        (SlackApiError("token_revoked", {"error": "token_revoked"}), "permanent"),
+        (SlackApiError("not_in_channel", {"error": "not_in_channel"}), "bounded"),
+        (SlackApiError("ratelimited", {"error": "ratelimited"}), "transient"),
+        (SlackApiError("internal_error", {"error": "internal_error"}), "transient"),
+        (SlackApiError("bad gateway", _Response(502)), "transient"),
+        (SlackApiError("no body", {}), "transient"),
+        (TimeoutError("read timed out"), "transient"),
+    ],
+)
+def test_a_refusal_is_judged_by_slacks_error_code(
+    refusal: BaseException, kind: str
+) -> None:
+    assert SlackAdapter.classify_refusal(refusal) == kind
+
+
+def test_a_refusal_is_read_through_its_cause() -> None:
+    wrapped = RuntimeError("the card was not posted")
+    wrapped.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+
+    assert SlackAdapter.classify_refusal(wrapped) == "permanent"
 
 
 def test_send_message_top_level_has_no_thread_ts() -> None:
@@ -718,7 +1057,7 @@ def test_admin_message_renders_markdown_as_mrkdwn() -> None:
     fake = _FakeWebClient()
     adapter._web_client = fake  # type: ignore[assignment]
 
-    _run(adapter.admin_message("C123", _no_agents_notice(None)))
+    _run(adapter.admin_message("C123", _no_agents_notice(None, None)))
 
     text = fake.calls[0]["text"]
     assert "**" not in text
@@ -836,6 +1175,147 @@ def test_create_dm_channel_raises_on_real_invite_failure() -> None:
     except SlackApiError:
         raised = True
     assert raised
+
+
+# ── Channel creation ─────────────────────────────────────────────────────────
+
+
+class _FakeCreateWebClient:
+    """Answers conversations_create with the refusals queued in `errors`, one
+    per call, then with success."""
+
+    def __init__(self, errors: list[dict[str, Any]]) -> None:
+        self.names: list[str] = []
+        self._errors = list(errors)
+
+    async def conversations_create(self, **kwargs: Any) -> dict[str, Any]:
+        self.names.append(kwargs["name"])
+        if self._errors:
+            body = self._errors.pop(0)
+            raise SlackApiError(body["error"], response=body)
+        return {"channel": {"id": "C-NEW", "name": kwargs["name"]}}
+
+    async def conversations_setTopic(self, **kwargs: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+
+def test_create_channel_retries_a_taken_name_with_a_suffix() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient([{"ok": False, "error": "name_taken"}])
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    created = _run(adapter.create_channel("Payments", "topic"))
+
+    assert fake.names[0] == "payments"
+    assert re.fullmatch(r"payments-[0-9a-f]{8}", fake.names[1])
+    assert created.id == "C-NEW"
+    assert created.name == fake.names[1]
+
+
+def test_create_channel_missing_scope_is_not_retried_and_names_the_scope() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient(
+        [{"ok": False, "error": "missing_scope", "needed": "groups:write"}]
+    )
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(BridgeOperationError) as raised:
+        _run(
+            adapter.create_channel("Payments", "topic", channel_type="channel_private")
+        )
+
+    assert fake.names == ["payments"]
+    assert "missing_scope" in str(raised.value)
+    assert "groups:write" in str(raised.value)
+    assert isinstance(raised.value.__cause__, SlackApiError)
+
+
+def test_create_channel_invalid_name_is_the_callers_to_fix() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient([{"ok": False, "error": "invalid_name_required"}])
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="invalid_name_required"):
+        _run(adapter.create_channel("!!!", "topic"))
+
+    assert len(fake.names) == 1
+
+
+def test_create_channel_taken_twice_reports_the_second_refusal() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient(
+        [{"ok": False, "error": "name_taken"}, {"ok": False, "error": "name_taken"}]
+    )
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(BridgeOperationError, match="name_taken"):
+        _run(adapter.create_channel("Payments", "topic"))
+
+    assert len(fake.names) == 2
+
+
+def test_create_dm_channel_missing_scope_is_not_retried() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient(
+        [{"ok": False, "error": "missing_scope", "needed": "groups:write"}]
+    )
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(BridgeOperationError, match="groups:write"):
+        _run(
+            adapter.create_dm_channel(
+                agent_name="a", user_name="u", user_external_id="U1"
+            )
+        )
+
+    assert fake.names == ["a-u"]
+
+
+def test_create_channel_with_a_revoked_token_says_to_reconnect() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient([{"ok": False, "error": "token_revoked"}])
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(BridgeOperationError, match="Reconnect the Slack bridge"):
+        _run(adapter.create_channel("Payments", "topic"))
+
+    assert len(fake.names) == 1
+
+
+def test_create_dm_channel_with_names_that_slug_to_nothing_still_has_a_name() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient([])
+    fake.conversations_invite = _accept_invite  # type: ignore[attr-defined]
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    channel_id = _run(
+        adapter.create_dm_channel(
+            agent_name="助手", user_name="Żółć", user_external_id="U1"
+        )
+    )
+
+    assert channel_id == "C-NEW"
+    assert fake.names == ["dm"]
+
+
+def test_create_dm_channel_invalid_name_is_not_blamed_on_a_room_name() -> None:
+    adapter = _adapter()
+    fake = _FakeCreateWebClient([{"ok": False, "error": "invalid_name_specials"}])
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(BridgeOperationError) as raised:
+        _run(
+            adapter.create_dm_channel(
+                agent_name="a", user_name="u", user_external_id="U1"
+            )
+        )
+
+    assert "invalid_name_specials" in str(raised.value)
+    assert "room name" not in str(raised.value)
+
+
+async def _accept_invite(**kwargs: Any) -> dict[str, Any]:
+    return {"ok": True}
 
 
 # ── Slash commands ───────────────────────────────────────────────────────────
@@ -1012,6 +1492,111 @@ def test_translate_inbound_leaves_a_user_group_to_its_own_rule() -> None:
     assert _adapter().translate_inbound("<!subteam^S123|@ops> hi") == "@ops hi"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "is `if a &lt; b &amp;&amp; b &gt; c` right?",
+            "is `if a < b && b > c` right?",
+        ),
+        ("cat log.txt &gt; out.txt", "cat log.txt > out.txt"),
+        ("List&lt;String&gt; and x -&gt; y", "List<String> and x -> y"),
+        ("R&amp;D and Q&amp;A", "R&D and Q&A"),
+        ("```\nfoo &amp;&amp; bar\n```", "```\nfoo && bar\n```"),
+    ],
+)
+def test_translate_inbound_decodes_slack_entities(raw: str, expected: str) -> None:
+    assert _adapter().translate_inbound(raw) == expected
+
+
+def test_translate_inbound_decodes_once() -> None:
+    # A person who types `&lt;` literally is sent `&amp;lt;`.
+    assert _adapter().translate_inbound("write &amp;lt; for <") == "write &lt; for <"
+
+
+def test_translate_inbound_leaves_other_entities_alone() -> None:
+    # Slack escapes only `&`, `<` and `>`, so anything else is what was typed.
+    assert (
+        _adapter().translate_inbound("&quot;hi&quot; &#39;") == "&quot;hi&quot; &#39;"
+    )
+
+
+def test_translate_inbound_a_typed_angle_bracket_is_not_markup() -> None:
+    adapter = _adapter()
+    adapter._user_cache["U999"] = SlackUser(name="worker", display_name="Worker")
+    assert (
+        adapter.translate_inbound("&lt;@U999&gt; and &lt;https://example.com&gt;")
+        == "<@U999> and <https://example.com>"
+    )
+
+
+def test_translate_inbound_decodes_a_link_url() -> None:
+    assert (
+        _adapter().translate_inbound("<https://example.com/?a=1&amp;b=2|search>")
+        == "[search](https://example.com/?a=1&b=2)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("see <#C0123ABCD|general>", "see #general"),
+        ("see <#C0123ABCD|>", "see #ops-room"),
+        ("see <#C0123ABCD>", "see #ops-room"),
+        ("see <#C9999>", "see #C9999"),
+    ],
+)
+def test_translate_inbound_shows_a_channel_link_as_its_name(
+    raw: str, expected: str
+) -> None:
+    adapter = _adapter()
+    adapter._channel_name_cache["C0123ABCD"] = "ops-room"
+    assert adapter.translate_inbound(raw) == expected
+
+
+def test_typed_command_args_are_decoded_once_end_to_end() -> None:
+    # The adapter hands the core arguments it has not decoded; the core's own
+    # `translate_inbound` then decodes them once.
+    adapter = _adapter()
+    adapter._user_cache["U1"] = SlackUser(name="jane", display_name="Jane")
+    adapter._user_cache["U999"] = SlackUser(name="worker", display_name="Worker")
+    adapter._channel_name_cache["C123"] = "general"
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_message_event(
+            {
+                "channel": "C123",
+                "ts": "100.1",
+                "user": "U1",
+                "text": "!assign <@U999> a &lt; b &amp;lt;",
+                "channel_type": "channel",
+            }
+        )
+    )
+
+    assert adapter.translate_inbound(commands[0].args) == "@worker a < b &lt;"
+
+
+def test_slash_command_args_are_decoded_once_end_to_end() -> None:
+    adapter = _adapter()
+    adapter._web_client = _FakeSlashWebClient()  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/assign",
+                "text": "@worker a &lt; b &amp;lt;",
+                "channel_id": "C123",
+                "user_id": "U123",
+            }
+        )
+    )
+
+    assert adapter.translate_inbound(commands[0].args) == "@worker a < b &lt;"
+
+
 def test_slash_command_without_channel_is_ignored() -> None:
     adapter = _adapter()
     commands = _capture_commands(adapter)
@@ -1052,7 +1637,12 @@ def test_bot_join_fires_on_app_joined() -> None:
 
     _run(
         adapter._handle_member_joined_channel(
-            {"type": "member_joined_channel", "user": "UBOT", "channel": "C123"}
+            {
+                "type": "member_joined_channel",
+                "user": "UBOT",
+                "channel": "C123",
+                "inviter": "UALICE",
+            }
         )
     )
 
@@ -1060,6 +1650,8 @@ def test_bot_join_fires_on_app_joined() -> None:
     assert joins[0].channel_id == "C123"
     assert joins[0].channel_type == "channel_public"
     assert joins[0].channel_name == "general"
+    # Who invited it, so their linked Switch user can own the room.
+    assert joins[0].added_by_external_user_id == "UALICE"
 
 
 def test_user_join_does_not_fire_on_app_joined() -> None:

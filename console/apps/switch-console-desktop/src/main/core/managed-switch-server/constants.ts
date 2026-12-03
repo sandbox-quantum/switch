@@ -55,7 +55,8 @@ export const STACK_STATE_LABEL = 'com.switch-console.stack-state';
 /** For the throwaway containers that reach the state volume. The stack's own
  * Postgres image, so any host that has run the stack already has it;
  * `stack-state.test.ts` holds it to the bundled compose file. */
-export const STACK_HELPER_IMAGE = 'postgres:16-alpine';
+export const STACK_HELPER_IMAGE =
+  'postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e';
 
 /** File names of the compose file and generated `.env` inside the host working
  * dir. Kept relative so `docker compose -f <name>` resolves against the working
@@ -78,10 +79,9 @@ export const LOCAL_SERVER_NAME = 'Local Switch server';
 // stack never collides with a dev's existing services. Resolve them via
 // gatewayUrlFor()/apiUrlFor() from the persisted port set.
 
-/** Compose profiles Switch Console enables: `collab` (Mattermost bridge + seeder) so
- * the stack has a working collaboration bridge, and `gateway` so the operator
- * web dashboard is available. */
-export const LOCAL_SERVER_PROFILES = ['collab', 'gateway'] as const;
+/** Compose profiles Switch Console enables: `gateway` so the operator web
+ * dashboard is available. */
+export const LOCAL_SERVER_PROFILES = ['gateway'] as const;
 
 /** Registry the release images are published to and pulled from. */
 export const GHCR_REGISTRY = 'ghcr.io';
@@ -92,21 +92,11 @@ export const GHCR_REGISTRY = 'ghcr.io';
 export const LOCAL_SERVER_ADMIN_EMAIL = 'admin@switch.local';
 
 /** Host interface the managed stack's published ports bind to, fed to the
- * compose `${SWITCH_BIND_ADDR}` interpolation. Loopback, like the standalone
- * compose's own default, so the single-user local stack is never exposed to the
- * LAN. */
+ * compose `${SWITCH_BIND_ADDR}` and `${POSTGRES_BIND_ADDR}` interpolations.
+ * Loopback, like the standalone
+ * compose's own defaults, so the single-user local stack is never exposed to
+ * the LAN. */
 export const LOCAL_SERVER_BIND_ADDR = '127.0.0.1';
-
-/** Mattermost team the stack's seeder creates (MATTERMOST_TEAM_NAME). Named
- * rather than inlined because it is also what a link into the bundled
- * Mattermost has to path through — the two must not drift. */
-export const LOCAL_SERVER_MATTERMOST_TEAM = 'switch';
-
-/** The human account the stack's seeder creates (MATTERMOST_USER), paired with
- * the generated `mattermostUserPassword`. Three places depend on it being the
- * name the seeder actually used — the generated env, the embed's silent login,
- * and the sign-in Switch Console shows the user — so it is named once here. */
-export const LOCAL_SERVER_MATTERMOST_USER = 'user';
 
 /** Its container stands for "the stack is up", its image tag is the stack's
  * version, and its environment carries the server's settings. */

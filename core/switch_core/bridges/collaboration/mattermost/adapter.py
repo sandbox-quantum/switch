@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import json
 import logging
@@ -9,13 +10,21 @@ import threading
 import uuid
 import weakref
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, quote, urlsplit
 
+import httpx
 import requests as sync_requests
 from mattermostdriver import Driver
 from mattermostdriver.exceptions import (
@@ -30,12 +39,16 @@ from mattermostdriver.exceptions import (
 from pydantic import field_validator
 from websockets.asyncio.client import ClientConnection
 
+from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivitySnapshot,
     AgentIdentity,
     AgentIdentityConflict,
+    CardRejectedError,
+    MessagePartlySent,
     PlatformAdapter,
+    RefusalKind,
     RemovalFailed,
     RequestCard,
     RichContent,
@@ -43,6 +56,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.ingress import (
     CallbackEndpoint,
     CallbackRefused,
@@ -50,10 +64,13 @@ from switch_core.bridges.collaboration.ingress import (
 from switch_core.bridges.collaboration.mattermost.callback import (
     MAX_BUTTON_LABEL,
     ActivityPress,
+    CardPress,
     InterruptPress,
     activity_action,
     answer_actions,
+    card_action,
     interrupt_action,
+    prompt_actions,
     read_press,
 )
 from switch_core.bridges.collaboration.mattermost.http_client import NoRedirectClient
@@ -62,8 +79,15 @@ from switch_core.bridges.collaboration.models import (
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
+    BridgeOperationError,
+    ChannelMembers,
+    ChannelNotUsable,
     ChannelType,
+    CreatedChannel,
+    DirectMessageUnavailable,
     DirectoryUser,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
@@ -71,9 +95,11 @@ from switch_core.bridges.collaboration.models import (
     InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
     OutboundAttachment,
     PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
@@ -91,8 +117,29 @@ from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
     turn_status,
 )
-from switch_core.outbound import guarded_async_client
+from switch_core.outbound import (
+    OutboundPolicy,
+    OutboundURLRefused,
+    guarded_async_client,
+)
 from switch_core.sessions.contract import TURN_ENDED
+from switch_core.ui_spec import (
+    ActionsProps,
+    ButtonProps,
+    CardProps,
+    ChartProps,
+    DividerProps,
+    FieldProps,
+    FieldsProps,
+    ImageProps,
+    LinkButtonProps,
+    PieChart,
+    TableProps,
+    TextProps,
+    UISpec,
+    button_action,
+    to_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +170,14 @@ _CONNECT_WAIT_SECONDS = 15.0
 # becomes a room when someone actually writes in it.
 _JOINABLE_MM_CHANNEL_TYPES = frozenset({"O", "P"})
 
+# The channels Mattermost puts every account it adds to a team in, agents' bots
+# included, by the names it gives them. Being in one is not anyone's choice, so
+# it bridges nothing until a room is connected to the channel, whether or not
+# the bot is still in it. Off-Topic can be left; Town Square cannot, by anyone
+# but a guest, so every bot stays in it.
+_TOWN_SQUARE = "town-square"
+_TEAM_DEFAULT_CHANNELS = frozenset({_TOWN_SQUARE, "off-topic"})
+
 # Emoji marking the message an agent is currently working on.
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
@@ -143,14 +198,79 @@ _PUBLICATION_PROP = "switch_publication"
 # client.
 _ATTACHMENTS_PROP = "attachments"
 
+# Mattermost's `PostPropsMaxUserRunes`: the JSON of a post's props, in runes,
+# less the room the server keeps for its own additions.
+_MAX_PROPS = 760_000
+
+# What Mattermost answers a post it did not create with: each a 4xx, so the
+# post was not made and its text may be sent instead.
+_MATTERMOST_REFUSALS = (
+    InvalidOrMissingParameters,
+    NoAccessTokenProvided,
+    NotEnoughPermissions,
+    ResourceNotFound,
+    MethodNotAllowed,
+    ContentTooLarge,
+)
+
+# How many posts a read-back asks Mattermost for at a time, newest first.
+_READ_BACK_PAGE = 200
+
+# Failed connections in a row after which a bridge's read-back stops waiting
+# for that bot's socket (`listening`): a bot that cannot connect would
+# otherwise hold it up, and every live post with it.
+_GIVE_UP_LISTENING_AFTER = 3
+
+
+def _posts_since(driver: Any, channel_id: str, since_ms: int) -> list[dict[str, Any]]:
+    """The posts made in the channel after `since_ms` and not deleted, read a
+    page at a time from the newest back. Paged rather than asked with
+    `since`, which caps at a thousand and counts edits too."""
+    found: list[dict[str, Any]] = []
+    page = 0
+    while True:
+        answer = dict(
+            driver.posts.get_posts_for_channel(
+                channel_id, params={"page": page, "per_page": _READ_BACK_PAGE}
+            )
+        )
+        posts = answer.get("posts") or {}
+        newest_first = [posts[post_id] for post_id in answer.get("order") or []]
+        for post in newest_first:
+            if int(post.get("create_at") or 0) <= since_ms:
+                return found
+            if not post.get("delete_at"):
+                found.append(post)
+        if len(newest_first) < _READ_BACK_PAGE:
+            return found
+        page += 1
+
+
+# How far an attachment has got, in the order Mattermost draws its parts. A
+# part that would draw above one already there goes in a new attachment.
+_TITLE, _TEXT, _FIELDS, _IMAGE, _ACTIONS, _CLOSED = range(6)
+_TABLE_ALIGN = {"left": ":---", "center": ":---:", "right": "---:"}
+
 # How far before the recorded reservation time to start looking for a post that
 # may or may not exist. Covers ordinary clock skew between Switch and the
 # Mattermost server without widening the search into unrelated history.
 _RECOVERY_SKEW_MS = 60_000
 
 # Mattermost's own default `MaxPostSize`. Servers can raise it to 16383, and a
-# message cut to fit the default is a message that fits everywhere.
+# message cut to fit the default is a message that fits everywhere. It is also
+# what a message is split at when the server will not say its own limit.
 _MAX_POST = 4000
+
+# Ends an edited post whose text did not fit and whose remainder could not be
+# posted after it.
+_EDIT_CUT_SHORT = (
+    "_(Cut short: the rest of this edit is longer than Mattermost accepts in "
+    "one post and could not be posted after it.)_"
+)
+
+# How many reply-to-thread-root resolutions one bridge remembers. Forgetting one
+# costs a refused post and a lookup the next time that reply is threaded under.
+_MAX_THREAD_ROOTS = 1024
 
 # The values of `TeamSettings.TeammateNameDisplay` under which Mattermost puts
 # a bot's display name in the post header. Under any other value — including
@@ -173,6 +293,17 @@ _DEFINITE_REFUSALS = (
     ContentTooLarge,
     FeatureDisabled,
 )
+
+# Refusals that sending the same post again will not change.
+_REFUSED_FOR_GOOD = (MethodNotAllowed, ContentTooLarge)
+
+# Refusals that are usually final but can clear on their own: a 400 for a file
+# id not ready yet, a 403 for a bot not yet added to the channel, a 404 for a
+# post or channel not visible yet. A 401 is neither: a bot's session can be
+# signed in again, so it is left to retry with the server errors.
+_REFUSED_FOR_NOW = (InvalidOrMissingParameters, NotEnoughPermissions, ResourceNotFound)
+_STATUS_REFUSED_FOR_GOOD = frozenset({405, 413})
+_STATUS_TRANSIENT = frozenset({401, 408, 429})
 
 # How long to wait after a rate limit that names no interval of its own.
 # Matches the Slack adapter's fallback, for the same reason: long enough not to
@@ -247,6 +378,27 @@ def _server_url(value: str) -> SplitResult:
 _DRIVER_DEFAULT_PORTS = {"http": 8065, "https": 443}
 
 
+def _api_base_url(value: str) -> str:
+    """The REST API under `url`, on the port the driver would connect to."""
+    url = _server_url(value)
+    scheme = url.scheme.lower()
+    host = url.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = url.port or _DRIVER_DEFAULT_PORTS[scheme]
+    return f"{scheme}://{host}:{port}/api/v4"
+
+
+def _mattermost_error(response: httpx.Response) -> str:
+    """Mattermost's own message for a refused request, or its status."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    message = body.get("message") if isinstance(body, dict) else None
+    return str(message) if message else f"HTTP {response.status_code}"
+
+
 class MattermostConnectionConfig(BridgeConnectionConfig):
     url: str
     admin_user: str
@@ -300,6 +452,22 @@ class MattermostConnectionConfig(BridgeConnectionConfig):
 _PRESS_NOTICE: ContextVar[list[str] | None] = ContextVar(
     "switch_mattermost_press_notice", default=None
 )
+
+
+def _defuse_at(text: str) -> str:
+    """Card text that mentions nobody: Mattermost resolves `@user` and
+    `@channel` in attachment text, fields and pretext as in a message."""
+    return text.replace("@", "@" + ZERO_WIDTH_SPACE)
+
+
+def _md_url(url: str) -> str:
+    return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def _md_table(rows: list[list[str]], align: Sequence[str] | None) -> str:
+    head, *body = rows
+    rule = [_TABLE_ALIGN[a] for a in align] if align else ["---"] * len(head)
+    return "\n".join("| " + " | ".join(row) + " |" for row in [head, rule, *body])
 
 
 def _ephemeral(text: str) -> dict[str, Any]:
@@ -367,51 +535,85 @@ class MattermostAdapter(PlatformAdapter):
     # admin. Mattermost sends every event to every open socket, so a socket
     # in each process would hand each process every post.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    # Posts reach the bridge over its agents' bots' sockets.
+    listens_through_agent_identities: ClassVar[bool] = True
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Sign in as the admin user and find the team, as `start` will.
 
-        `url` has been through the outbound policy before this is called, so
-        the credentials are only sent where Switch may connect.
+        Through the guarded client, so the admin password is sent only to an
+        address the outbound policy allows, checked as the connection is made.
         """
         config = MattermostConnectionConfig.model_validate(connection_config)
-        driver = cls(config=config)._create_driver(
-            login_id=config.admin_user, password=config.admin_password
-        )
-        try:
-            await asyncio.to_thread(driver.login)
-        except NoAccessTokenProvided as exc:
-            raise BridgeCredentialError(
-                f"Mattermost refused the sign-in for {config.admin_user}: {exc}. "
-                "Check admin_user and admin_password."
-            ) from exc
-        except sync_requests.RequestException as exc:
-            raise BridgeCredentialError(
-                f"Could not sign in to Mattermost at {config.url} to check the "
-                f"credentials: {exc}"
-            ) from exc
-        try:
-            await asyncio.to_thread(driver.teams.get_team_by_name, config.team_name)
-        except (ResourceNotFound, NotEnoughPermissions) as exc:
-            raise BridgeCredentialError(
-                f"{config.admin_user} signed in, but Mattermost has no team "
-                f"named {config.team_name!r} it can see: {exc}"
-            ) from exc
-        except sync_requests.RequestException as exc:
-            raise BridgeCredentialError(
-                f"Could not look up the Mattermost team {config.team_name!r}: {exc}"
-            ) from exc
-        finally:
+        async with guarded_async_client(
+            outbound_policy,
+            verify=config.verify_tls,
+            base_url=_api_base_url(config.url),
+            timeout=_MM_REQUEST_TIMEOUT_SECONDS,
+        ) as http:
             try:
-                await asyncio.to_thread(driver.logout)
-            except sync_requests.RequestException:
-                logger.warning(
-                    "Could not sign out the Mattermost session opened to check "
-                    "%s's credentials; it lasts until the server expires it",
-                    config.admin_user,
-                    exc_info=True,
+                login = await http.post(
+                    "/users/login",
+                    json={
+                        "login_id": config.admin_user,
+                        "password": config.admin_password,
+                    },
                 )
+            except OutboundURLRefused as exc:
+                raise BridgeCredentialError(
+                    f"Switch may not connect to Mattermost at {config.url}: {exc}"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise BridgeCredentialError(
+                    f"Could not sign in to Mattermost at {config.url} to check the "
+                    f"credentials: {exc}"
+                ) from exc
+            token = login.headers.get("Token")
+            if not login.is_success or not token:
+                raise BridgeCredentialError(
+                    f"Mattermost refused the sign-in for {config.admin_user}: "
+                    f"{_mattermost_error(login)}. Check admin_user and admin_password."
+                )
+            auth = {"Authorization": f"Bearer {token}"}
+            try:
+                team = await http.get(
+                    f"/teams/name/{quote(config.team_name, safe='')}", headers=auth
+                )
+                if team.status_code in (403, 404):
+                    raise BridgeCredentialError(
+                        f"{config.admin_user} signed in, but Mattermost has no team "
+                        f"named {config.team_name!r} it can see: "
+                        f"{_mattermost_error(team)}"
+                    )
+                if team.status_code != 200:
+                    raise BridgeCredentialError(
+                        f"Could not look up the Mattermost team "
+                        f"{config.team_name!r}: {_mattermost_error(team)}"
+                    )
+            except OutboundURLRefused as exc:
+                raise BridgeCredentialError(
+                    f"Switch may not connect to Mattermost at {config.url}: {exc}"
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise BridgeCredentialError(
+                    f"Could not look up the Mattermost team {config.team_name!r}: {exc}"
+                ) from exc
+            finally:
+                try:
+                    await http.post("/users/logout", headers=auth)
+                except (httpx.HTTPError, OutboundURLRefused):
+                    logger.warning(
+                        "Could not sign out the Mattermost session opened to check "
+                        "%s's credentials; it lasts until the server expires it",
+                        config.admin_user,
+                        exc_info=True,
+                    )
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -438,6 +640,78 @@ class MattermostAdapter(PlatformAdapter):
         ):
             return "platform_error"
         return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """The driver's named exceptions carry no response, so the class says
+        the status; any other status arrives as the `requests` error with the
+        response still on it. Its errors are `OSError`s, so they are read here
+        rather than left to the shared rules."""
+        if isinstance(exc, NoAccessTokenProvided):
+            return "auth"
+        if isinstance(exc, NotEnoughPermissions):
+            return "forbidden"
+        if isinstance(exc, ResourceNotFound):
+            return "not_found"
+        if isinstance(exc, FeatureDisabled):
+            return "platform_error"
+        if isinstance(
+            exc,
+            sync_requests.exceptions.ConnectionError | sync_requests.exceptions.Timeout,
+        ):
+            return "network"
+        if isinstance(exc, sync_requests.exceptions.HTTPError):
+            response = exc.response
+            return (
+                None
+                if response is None
+                else error_kind_for_status(response.status_code)
+            )
+        return None
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """Read the driver's error out of the chain: `RichContentFailed`
+        carries it as its cause.
+
+        "permanent" for a 405 or 413, "bounded" for any other 4xx but 401, 408
+        and 429, "transient" for everything else. `mattermostdriver` raises its
+        named exceptions without the response, so for those the status is read
+        from the class; a status it does not name arrives as the `requests`
+        error with the response still on it.
+
+        A transient failure anywhere in the chain wins: a refused thread root
+        whose post could not be looked up for the network is worth sending
+        again once the lookup can get through.
+        """
+        if isinstance(exc, RichContentThrottled):
+            return "transient"
+        kind: RefusalKind = "transient"
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(
+                seen,
+                sync_requests.exceptions.ConnectionError
+                | sync_requests.exceptions.Timeout,
+            ):
+                return "transient"
+            if isinstance(seen, _REFUSED_FOR_GOOD):
+                kind = "permanent"
+            elif isinstance(seen, _REFUSED_FOR_NOW):
+                if kind != "permanent":
+                    kind = "bounded"
+            elif isinstance(seen, sync_requests.exceptions.HTTPError):
+                status = getattr(seen.response, "status_code", None)
+                if isinstance(status, int):
+                    if status in _STATUS_REFUSED_FOR_GOOD:
+                        kind = "permanent"
+                    elif 400 <= status < 500 and status not in _STATUS_TRANSIENT:
+                        if kind != "permanent":
+                            kind = "bounded"
+                    else:
+                        return "transient"
+            seen = seen.__cause__
+        return kind
 
     draws_session_activity: ClassVar[bool] = True
 
@@ -545,6 +819,12 @@ class MattermostAdapter(PlatformAdapter):
         self._seen_post_ids: OrderedDict[str, None] = OrderedDict()
         self._seen_post_ids_max = 1000
         self._seen_lock = threading.Lock()
+        # The bots whose socket has said hello since the adapter started, and
+        # each bot's failed connections in a row, read by `listening`;
+        # written from each socket's own thread.
+        self._listening_bots: set[str] = set()
+        self._failed_connections: dict[str, int] = {}
+        self._listening_lock = threading.Lock()
 
         # (agent_name, post_id) currently carrying the working reaction. A
         # reaction belongs to the bot that added it, so two agents on the same
@@ -579,6 +859,15 @@ class MattermostAdapter(PlatformAdapter):
         self._name_display_setting: str | None = None
         self._name_display_read = False
         self._name_display_warned = False
+
+        # The server's `MaxPostSize`, read the first time a message is long
+        # enough for it to matter. Mattermost refuses a longer post outright.
+        self._max_post_size: int | None = None
+
+        # A reply's id -> the id of the thread it is in. Mattermost threads a
+        # post only under a thread's root, and Switch is sometimes handed a
+        # reply to thread under. Only lookups that found a root are kept.
+        self._thread_roots: OrderedDict[str, str] = OrderedDict()
 
         # This bridge's place on the shared callback listener, installed by the
         # lifecycle service before start. None when the adapter is running
@@ -762,6 +1051,8 @@ class MattermostAdapter(PlatformAdapter):
 
         if isinstance(press, InterruptPress):
             action_id, value = INTERRUPT_ACTION, press.turn_id
+        elif isinstance(press, CardPress):
+            action_id, value = press.action_id, press.value
         else:
             action_id, value = position_action(press.position), press.token
 
@@ -773,6 +1064,7 @@ class MattermostAdapter(PlatformAdapter):
                     channel_id=press.channel_id,
                     sender_id=press.user_id,
                     sender_name=name,
+                    sender_display_name=name,
                     action_id=action_id,
                     value=value,
                     message_ref=press.post_id,
@@ -948,21 +1240,20 @@ class MattermostAdapter(PlatformAdapter):
     ) -> None:
         """An ephemeral post: shown in the channel, in the message's thread,
         to the person who posted it and to nobody else, and gone on reload."""
-        loop = self._main_loop
         driver = self._admin_driver
-        if loop is None or driver is None:
+        if self._main_loop is None or driver is None:
             raise RuntimeError("Mattermost is not connected")
-        post: dict[str, Any] = {
-            "channel_id": channel_id,
-            "message": self.translate_outbound(content),
-        }
-        if thread_root_id is not None:
-            post["root_id"] = thread_root_id
-        await loop.run_in_executor(
-            None,
-            driver.posts.create_ephemeral_post,
-            {"user_id": user_id, "post": post},
-        )
+        message = self.translate_outbound(content)
+
+        def send(root_id: str | None) -> Any:
+            post: dict[str, Any] = {"channel_id": channel_id, "message": message}
+            if root_id is not None:
+                post["root_id"] = root_id
+            return driver.posts.create_ephemeral_post(
+                {"user_id": user_id, "post": post}
+            )
+
+        await self._in_thread(driver, thread_root_id, send)
 
     # ── Messaging ────────────────────────────────────────────────────────────
 
@@ -981,7 +1272,203 @@ class MattermostAdapter(PlatformAdapter):
             if not self._admin_driver:
                 return None
             bot_driver = self._admin_driver
-        return await self._create_post(bot_driver, channel_id, content, thread_root_id)
+        return await self._create_posts(bot_driver, channel_id, content, thread_root_id)
+
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card as message attachments under `fallback_text`, which stays
+        the post's message: it is what a Mattermost notification shows. A card
+        the post cannot carry, or that Mattermost refuses, raises
+        `CardRejectedError` before anything is posted, so core sends the text."""
+        attachments = self._card_attachments(channel_id, spec)
+        attachments[0]["fallback"] = self._card_text(to_text(spec))
+        props: dict[str, Any] = {_ATTACHMENTS_PROP: attachments}
+        size = len(json.dumps(props, ensure_ascii=False))
+        if size > _MAX_PROPS:
+            raise CardRejectedError(
+                f"The card is {size} characters of post props, over Mattermost's "
+                f"{_MAX_PROPS}."
+            )
+        driver = self._bot_drivers.get(sender_name) or self._admin_driver
+        if driver is None:
+            raise RuntimeError("Mattermost is not connected.")
+        try:
+            return await self._post_or_raise(
+                driver, channel_id, fallback_text, thread_root_id, props
+            )
+        except _MATTERMOST_REFUSALS as error:
+            raise CardRejectedError(str(error)) from error
+
+    def _card_text(self, text: str) -> str:
+        return self.translate_outbound(_defuse_at(text))
+
+    def _card_cell(self, text: str) -> str:
+        return self._card_text(text.replace("\n", " ")).replace("|", "\\|")
+
+    def _card_attachments(self, channel_id: str, spec: UISpec) -> list[dict[str, Any]]:
+        """The attachments a card draws as. Buttons are drawn only where a
+        press can reach this bridge; elsewhere they are listed as text."""
+        address = self._button_address()
+        text, cell = self._card_text, self._card_cell
+        attachments: list[dict[str, Any]] = []
+        buttons_drawn = 0
+        stage = _CLOSED
+
+        def at(part: int) -> dict[str, Any]:
+            nonlocal stage
+            if stage > part:
+                attachments.append({})
+            stage = part
+            return attachments[-1]
+
+        def add_text(line: str) -> None:
+            attachment = at(_TEXT)
+            attachment["text"] = (
+                f"{attachment['text']}\n\n{line}" if "text" in attachment else line
+            )
+
+        def walk(key: str) -> None:
+            nonlocal stage, buttons_drawn
+            element = spec.elements[key]
+            p = element.props
+            children = [spec.elements[c].props for c in element.children]
+            if isinstance(p, CardProps):
+                if p.title:
+                    at(_TITLE)["title"] = text(p.title)
+                if p.subtitle:
+                    add_text(f"_{text(p.subtitle)}_")
+                if p.imageUrl:
+                    at(_IMAGE)["image_url"] = p.imageUrl
+            elif isinstance(p, TextProps):
+                content = text(p.content)
+                if p.style == "bold":
+                    content = f"**{content}**"
+                elif p.style == "muted":
+                    content = f"_{content}_"
+                add_text(content)
+            elif isinstance(p, FieldsProps):
+                at(_FIELDS).setdefault("fields", []).extend(
+                    {"title": text(f.label), "value": text(f.value), "short": True}
+                    for f in children
+                    if isinstance(f, FieldProps)
+                )
+            elif isinstance(p, TableProps):
+                table = _md_table(
+                    [[cell(c) for c in row] for row in [p.headers, *p.rows]], p.align
+                )
+                add_text(table + (f"\n{text(p.caption)}" if p.caption else ""))
+            elif isinstance(p, ChartProps):
+                chart = p.chart
+                if isinstance(chart, PieChart):
+                    rows = [["", "Value"]] + [
+                        [cell(s.label), f"{s.value:g}"] for s in chart.segments
+                    ]
+                else:
+                    rows = [
+                        [
+                            cell(chart.xLabel or ""),
+                            *(cell(s.name) for s in chart.series),
+                        ]
+                    ]
+                    rows += [
+                        [cell(c), *(f"{s.values[i]:g}" for s in chart.series)]
+                        for i, c in enumerate(chart.categories)
+                    ]
+                axis = (
+                    f" ({text(chart.yLabel)})"
+                    if not isinstance(chart, PieChart) and chart.yLabel
+                    else ""
+                )
+                add_text(f"**{text(p.title)}**{axis}\n{_md_table(rows, None)}")
+            elif isinstance(p, DividerProps):
+                stage = _CLOSED
+            elif isinstance(p, ImageProps):
+                add_text(f"![{cell(p.alt).replace(']', '')}]({_md_url(p.url)})")
+            elif isinstance(p, ActionsProps):
+                links = [
+                    f"[{cell(b.label).replace(']', '')}]({_md_url(b.url)})"
+                    for b in children
+                    if isinstance(b, LinkButtonProps)
+                ]
+                if links:
+                    add_text(" · ".join(links))
+                buttons = [b for b in children if isinstance(b, ButtonProps)]
+                if buttons and address is None:
+                    add_text(" · ".join(f"**{cell(b.label)}**" for b in buttons))
+                elif buttons and address is not None:
+                    url, key = address
+                    # A row of its own, as the card groups its buttons.
+                    if stage == _ACTIONS:
+                        stage = _CLOSED
+                    actions = at(_ACTIONS).setdefault("actions", [])
+                    for b in buttons:
+                        actions.append(
+                            card_action(
+                                key,
+                                url,
+                                channel_id,
+                                f"switchui{buttons_drawn}",
+                                b.label,
+                                b.style,
+                                *button_action(b),
+                            )
+                        )
+                        buttons_drawn += 1
+            for child in element.children:
+                walk(child)
+
+        walk(spec.root)
+        return attachments or [{}]
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Take every button off the card and say under it who chose what: a
+        card takes one answer, and its links are text, not buttons."""
+        driver, loop = self._admin_driver, self._main_loop
+        ref = interaction.message_ref
+        if driver is None or loop is None or ref is None:
+            logger.warning(
+                "Cannot mark the card press in Mattermost channel %s as done: "
+                "not connected or no post, so its buttons stay pressable",
+                interaction.channel_id,
+            )
+            return
+        chosen = _defuse_at(f"✅ {interaction.sender_display_name} chose {label}")
+        try:
+            post = await loop.run_in_executor(None, driver.posts.get_post, ref)
+            props = dict(post.get("props") or {})
+            attachments = [
+                {k: v for k, v in attachment.items() if k != "actions"}
+                for attachment in props.get(_ATTACHMENTS_PROP) or []
+            ]
+            attachments = [a for a in attachments if a] or [{}]
+            attachments[-1]["footer"] = chosen
+            props[_ATTACHMENTS_PROP] = attachments
+            await loop.run_in_executor(
+                None, driver.posts.patch_post, ref, {"props": props}
+            )
+        except Exception:
+            # The press was delivered; only its mark on the card is missing.
+            logger.exception(
+                "Could not mark the card press on Mattermost post %s as done, so "
+                "its buttons stay pressable",
+                ref,
+            )
 
     async def admin_message(
         self,
@@ -1018,7 +1505,7 @@ class MattermostAdapter(PlatformAdapter):
             if driver is None:
                 logger.error("No driver to post admin message in DM %s", channel_id)
                 return None
-            return await self._create_post(
+            return await self._create_posts(
                 driver, channel_id, f"_Switch:_ {content}", thread_root_id
             )
 
@@ -1034,7 +1521,133 @@ class MattermostAdapter(PlatformAdapter):
             await self._ensure_admin_bot_in_channel(channel_id)
         if driver is None:
             return None
-        return await self._create_post(driver, channel_id, content, thread_root_id)
+        return await self._create_posts(driver, channel_id, content, thread_root_id)
+
+    def direct_prompt_unavailable(self) -> str | None:
+        if (
+            self._admin_bot_driver is None
+            or self._admin_bot_id is None
+            or self._main_loop is None
+        ):
+            return (
+                "Switch's bot isn't connected to Mattermost right now, so use "
+                "the code instead."
+            )
+        if self._button_address() is None:
+            return (
+                "This Mattermost connection has no callback address, so its "
+                "buttons couldn't be pressed. Use the code instead."
+            )
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """Message one person in the Switch Admin bot's own direct channel with
+        them.
+
+        The bot cannot join a DM between two others, but it can always open
+        one of its own. Each button is signed the way a card's answer buttons
+        are, so `_handle_callback` reads a press as the same `Press` and hands
+        it on with the post it sits on as its `message_ref`, which is the id
+        returned here.
+
+        Only a process holding the bridge has the bot's driver: a quiet one
+        mints no bot token, and says the prompt cannot go out from there.
+        """
+        driver = self._admin_bot_driver
+        bot_id = self._admin_bot_id
+        loop = self._main_loop
+        if driver is None or bot_id is None or loop is None:
+            logger.warning(
+                "Cannot send a direct prompt on %s: this process has no driver "
+                "for the Switch Admin bot.",
+                self._config.url,
+            )
+            raise DirectMessageUnavailable(
+                "Switch's bot isn't connected to Mattermost right now, so use "
+                "the code instead."
+            )
+        address = self._button_address()
+        if address is None:
+            raise DirectMessageUnavailable(
+                "This Mattermost connection has no callback address, so its "
+                "buttons couldn't be pressed. Use the code instead."
+            )
+        url, key = address
+        props = {
+            _ATTACHMENTS_PROP: [
+                {"actions": prompt_actions(key, url, prompt.token, prompt.labels)}
+            ]
+        }
+        try:
+            channel = await loop.run_in_executor(
+                None,
+                driver.channels.create_direct_message_channel,
+                [bot_id, external_user_id],
+            )
+            channel_id = str(channel.get("id") or "")
+            if not channel_id:
+                raise RuntimeError(
+                    "Mattermost opened a direct channel but returned no id."
+                )
+            return await self._post_or_raise(
+                driver, channel_id, self.translate_outbound(prompt.text), None, props
+            )
+        except _DEFINITE_REFUSALS as e:
+            logger.warning(
+                "Mattermost refused a direct prompt to user %s: %s",
+                external_user_id,
+                e,
+            )
+            raise DirectMessageUnavailable(
+                "Mattermost wouldn't let Switch's bot message this account, so "
+                "use the code instead."
+            ) from e
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """The post's permalink, on `public_url` only: `url` is often an address
+        only Switch can reach (the bundled deployment's
+        `http://mattermost:8065`), and a link that opens nothing is worse than
+        no link."""
+        if not self._config.public_url:
+            return None
+        base = self._config.public_url.rstrip("/")
+        return f"{base}/{self._config.team_name}/pl/{message_ref}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Replace an answered prompt's text and take its buttons off.
+
+        Edited as the bot that sent it where this process has it, and as the
+        admin user where it does not: a press reaches whichever process the
+        callback address leads to, and only the one holding the bridge has
+        the bot's token.
+        """
+        driver = self._admin_bot_driver or self._admin_driver
+        loop = self._main_loop
+        if driver is None or loop is None:
+            logger.warning(
+                "Cannot replace Mattermost prompt %s: not connected. It was "
+                "answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        try:
+            props = await self._props_with_actions(driver, loop, message_ref, [])
+            await loop.run_in_executor(
+                None,
+                driver.posts.patch_post,
+                message_ref,
+                {"message": self.translate_outbound(text), "props": props},
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not replace Mattermost prompt %s: %s. It was answered: %s",
+                message_ref,
+                e,
+                text,
+            )
 
     async def send_attachment(
         self,
@@ -1087,15 +1700,13 @@ class MattermostAdapter(PlatformAdapter):
                 thread_root_id,
             )
 
-        post: dict[str, object] = {
+        post: dict[str, Any] = {
             "channel_id": channel_id,
             "message": self.translate_outbound(caption) if caption else "",
             "file_ids": file_ids,
         }
-        if thread_root_id is not None:
-            post["root_id"] = thread_root_id
         try:
-            result = await loop.run_in_executor(None, driver.posts.create_post, post)
+            result = await self._create_threaded_post(driver, post, thread_root_id)
             post_id: str = result.get("id", "")
             return post_id or None
         except Exception as e:
@@ -1168,15 +1779,13 @@ class MattermostAdapter(PlatformAdapter):
                 channel_id, sender_name, files, caption, thread_root_id
             )
 
-        post: dict[str, object] = {
+        post: dict[str, Any] = {
             "channel_id": channel_id,
             "message": self.translate_outbound(caption) if caption else "",
             "file_ids": file_ids,
         }
-        if thread_root_id is not None:
-            post["root_id"] = thread_root_id
         try:
-            result = await loop.run_in_executor(None, driver.posts.create_post, post)
+            result = await self._create_threaded_post(driver, post, thread_root_id)
             post_id: str = result.get("id", "")
             return post_id or None
         except Exception as e:
@@ -1187,6 +1796,111 @@ class MattermostAdapter(PlatformAdapter):
                 e,
             )
             return None
+
+    async def _create_posts(
+        self,
+        driver: Driver,
+        channel_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post `content` as however many posts the server's limit needs.
+
+        The parts go out in order, each in `thread_root_id`'s thread when there
+        is one. Returns the FIRST post's id: that is the one the bridge maps
+        the room event to, so a reply threads under the start of what was said
+        rather than its tail. `None` when not even the first part was taken.
+
+        Raises `MessagePartlySent` when a later part is refused, after saying
+        in the channel that the rest is missing.
+        """
+        parts = split_markdown(content, await self._post_limit(content))
+        first_id = await self._create_post(driver, channel_id, parts[0], thread_root_id)
+        if first_id is None:
+            return None
+        await self._post_rest(driver, channel_id, parts, thread_root_id, first_id)
+        return first_id
+
+    async def _post_rest(
+        self,
+        driver: Driver,
+        channel_id: str,
+        parts: list[str],
+        thread_root_id: str | None,
+        first_id: str,
+    ) -> None:
+        """Post every part after the first, which is already `first_id`.
+
+        A refused part ends the run: the channel is told how much of the
+        message it has, and `MessagePartlySent` is raised."""
+        for index, part in enumerate(parts[1:], start=1):
+            if await self._create_post(driver, channel_id, part, thread_root_id):
+                continue
+            logger.error(
+                "Only %d of %d parts of a message reached Mattermost channel %s",
+                index,
+                len(parts),
+                channel_id,
+            )
+            notice = (
+                f"_Only {index} of {len(parts)} parts of this message could be "
+                "delivered; Mattermost rejected the rest._"
+            )
+            if (
+                await self._create_post(driver, channel_id, notice, thread_root_id)
+                is None
+            ):
+                logger.error(
+                    "Could not tell Mattermost channel %s that the message %s is "
+                    "missing its last %d parts; nothing there says it is cut short",
+                    channel_id,
+                    first_id,
+                    len(parts) - index,
+                )
+            raise MessagePartlySent(
+                platform="Mattermost",
+                first_ref=first_id,
+                delivered=index,
+                total=len(parts),
+            )
+
+    async def _post_limit(self, content: str) -> int:
+        """The longest post this server accepts, asked for only when `content`
+        is longer than every server accepts.
+
+        Only an answer is kept. A read that fails splits this message at
+        `_MAX_POST` and is tried again for the next one, so a passing fault
+        does not hold every later message to the smallest limit."""
+        if len(content) <= _MAX_POST:
+            return _MAX_POST
+        if self._max_post_size is None:
+            self._max_post_size = await self._read_max_post_size()
+        return _MAX_POST if self._max_post_size is None else self._max_post_size
+
+    async def _read_max_post_size(self) -> int | None:
+        """`MaxPostSize` from the client config, which any signed-in user can
+        read; `None`, with a warning, when the server does not answer with one."""
+        try:
+            config = await self._mm_api("get", "/config/client?format=old")
+            size = int(config["MaxPostSize"])
+        except Exception as e:
+            logger.warning(
+                "Could not read MaxPostSize from the Mattermost client config "
+                "(%s); splitting this message at %d characters and asking again "
+                "for the next",
+                e,
+                _MAX_POST,
+            )
+            return None
+        if size <= 0:
+            logger.warning(
+                "Mattermost reported a MaxPostSize of %d; splitting this message "
+                "at %d characters and asking again for the next",
+                size,
+                _MAX_POST,
+            )
+            return None
+        return size
 
     async def _create_post(
         self,
@@ -1219,36 +1933,231 @@ class MattermostAdapter(PlatformAdapter):
         actually said, which is the difference between a caller that can retry
         sensibly and one that only knows it got `None`.
         """
-        loop = self._main_loop
-        if loop is None:
-            raise RuntimeError("Mattermost is not connected.")
         post: dict[str, Any] = {"channel_id": channel_id, "message": content}
-        if thread_root_id is not None:
-            post["root_id"] = thread_root_id
         if props:
             post["props"] = props
-        result = await loop.run_in_executor(None, driver.posts.create_post, post)
+        result = await self._create_threaded_post(driver, post, thread_root_id)
         post_id: str = result.get("id", "")
         if not post_id:
             raise RuntimeError("Mattermost accepted the post but returned no id.")
         return post_id
 
+    async def _create_threaded_post(
+        self, driver: Driver, post: dict[str, Any], thread_root_id: str | None
+    ) -> dict[str, Any]:
+        def send(root_id: str | None) -> dict[str, Any]:
+            body = dict(post)
+            if root_id is not None:
+                body["root_id"] = root_id
+            result: dict[str, Any] = driver.posts.create_post(body)
+            return result
+
+        return await self._in_thread(driver, thread_root_id, send)
+
+    async def _in_thread[T](
+        self,
+        driver: Driver,
+        thread_root_id: str | None,
+        send: Callable[[str | None], T],
+    ) -> T:
+        """Run `send` with the root id to thread under, on the driver's thread.
+
+        Mattermost takes only a thread's root as `root_id` and refuses a reply's
+        id with a 400. Switch is handed a reply to thread under whenever what it
+        answers was itself posted in a thread, so on any 400 the reference is
+        looked up, and if it is a reply `send` is tried once more under the
+        root of its thread. The refusal's text is not consulted: Mattermost
+        translates it, and the driver keeps nothing else of the response.
+
+        A root found this way is remembered for the reference. A send under a
+        remembered root that is refused forgets it and looks the reference up
+        again, once, since the thread may have changed since.
+        """
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError("Mattermost is not connected.")
+        if thread_root_id is None:
+            return await loop.run_in_executor(None, send, None)
+        known_root = self._thread_root_for(thread_root_id)
+        if known_root is not None and known_root != thread_root_id:
+            try:
+                return await loop.run_in_executor(None, send, known_root)
+            except (InvalidOrMissingParameters, ResourceNotFound) as error:
+                logger.warning(
+                    "Mattermost refused %s, the remembered thread root of %s "
+                    "(%s); looking %s up again",
+                    known_root,
+                    thread_root_id,
+                    error,
+                    thread_root_id,
+                )
+                self._thread_roots.pop(thread_root_id, None)
+                refusal: InvalidOrMissingParameters | ResourceNotFound = error
+        else:
+            try:
+                return await loop.run_in_executor(None, send, thread_root_id)
+            except InvalidOrMissingParameters as error:
+                refusal = error
+        root = await self._root_of_reply(driver, thread_root_id, refusal)
+        return await loop.run_in_executor(None, send, root)
+
+    def _thread_root_for(self, thread_root_id: str | None) -> str | None:
+        """The root `thread_root_id` is known to resolve to, or itself."""
+        if thread_root_id is None:
+            return None
+        known_root = self._thread_roots.get(thread_root_id)
+        if known_root is None:
+            return thread_root_id
+        self._thread_roots.move_to_end(thread_root_id)
+        return known_root
+
+    async def _root_of_reply(
+        self,
+        driver: Driver,
+        post_id: str,
+        refusal: InvalidOrMissingParameters | ResourceNotFound,
+    ) -> str:
+        """The root of the thread `post_id` is a reply in, or `refusal` raised
+        when Mattermost cannot say it is a reply in one."""
+        loop = self._main_loop
+        assert loop is not None
+        try:
+            referenced = await loop.run_in_executor(
+                None, driver.posts.get_post, post_id
+            )
+        except Exception as lookup_error:
+            logger.warning(
+                "Mattermost refused a post threaded under %s (%s), and looking "
+                "%s up to find its thread failed: %s",
+                post_id,
+                refusal,
+                post_id,
+                lookup_error,
+            )
+            raise refusal from lookup_error
+        root = referenced.get("root_id") if isinstance(referenced, dict) else None
+        if not isinstance(root, str) or not root or root == post_id:
+            logger.warning(
+                "Mattermost refused a post threaded under %s (%s), and %s is a "
+                "thread root, so threading was not the problem",
+                post_id,
+                refusal,
+                post_id,
+            )
+            raise refusal
+        self._thread_roots[post_id] = root
+        if len(self._thread_roots) > _MAX_THREAD_ROOTS:
+            self._thread_roots.popitem(last=False)
+        return root
+
     async def update_message(
         self, channel_id: str, message_ref: str, new_content: str
     ) -> None:
+        """Rewrite a post, continuing in its thread when the new text is
+        longer than one post.
+
+        The post keeps the first part, and the rest follows it in its thread
+        (the post's own, when it is a thread's root) from the bot that wrote
+        it, so the edit reads as the post went on. Where that cannot be done,
+        the post is written to as much as fits and says it was cut short.
+        Each call that runs over posts its own follow-ups.
+        """
         if not self._admin_driver or not self._main_loop:
             logger.error("Cannot update message: Mattermost client not connected")
             return
-
         try:
-            await self._main_loop.run_in_executor(
-                None,
-                self._admin_driver.posts.patch_post,
+            await self._update_post(
+                self._admin_driver,
+                self._main_loop,
+                channel_id,
                 message_ref,
-                {"message": new_content},
+                new_content,
             )
         except Exception as e:
             logger.error("Failed to update Mattermost post %s: %s", message_ref, e)
+
+    async def _update_post(
+        self,
+        admin: Driver,
+        loop: asyncio.AbstractEventLoop,
+        channel_id: str,
+        message_ref: str,
+        new_content: str,
+    ) -> None:
+        limit = await self._post_limit(new_content)
+        parts = split_markdown(new_content, limit)
+        if len(parts) == 1:
+            await self._patch_message(admin, loop, message_ref, new_content)
+            return
+
+        try:
+            post = await loop.run_in_executor(None, admin.posts.get_post, message_ref)
+        except Exception as e:
+            logger.error(
+                "Could not read Mattermost post %s to continue its %d-character "
+                "edit in its thread (%s); writing what fits and marking it cut short",
+                message_ref,
+                len(new_content),
+                e,
+            )
+            await self._patch_truncated(admin, loop, message_ref, new_content, limit)
+            return
+        driver = self._author_driver(str(post.get("user_id", "")))
+        if driver is None:
+            logger.error(
+                "Mattermost post %s was not written by a bot this bridge drives, "
+                "so the rest of its %d-character edit cannot follow it as the "
+                "same author; writing what fits and marking it cut short",
+                message_ref,
+                len(new_content),
+            )
+            await self._patch_truncated(admin, loop, message_ref, new_content, limit)
+            return
+
+        await self._patch_message(admin, loop, message_ref, parts[0])
+        thread_root_id = str(post.get("root_id") or "") or message_ref
+        try:
+            await self._post_rest(
+                driver, channel_id, parts, thread_root_id, message_ref
+            )
+        except MessagePartlySent as e:
+            logger.error(
+                "The edit of Mattermost post %s was cut short: %s", message_ref, e
+            )
+
+    def _author_driver(self, user_id: str) -> Driver | None:
+        """The driver that posts as `user_id`, when it is one of this bridge's
+        own identities."""
+        agent_name = self._bot_id_to_username.get(user_id)
+        if agent_name is not None:
+            return self._bot_drivers.get(agent_name)
+        if user_id and user_id == self._admin_bot_id:
+            return self._admin_bot_driver
+        if user_id and user_id == self._admin_user_id:
+            return self._admin_driver
+        return None
+
+    async def _patch_truncated(
+        self,
+        admin: Driver,
+        loop: asyncio.AbstractEventLoop,
+        message_ref: str,
+        content: str,
+        limit: int,
+    ) -> None:
+        """Write as much of `content` as fits, ending in a line that says the
+        rest is missing, for an edit whose remainder has nowhere to go."""
+        marker = f"\n\n{_EDIT_CUT_SHORT}"
+        head = split_markdown(content, limit - len(marker))[0]
+        await self._patch_message(admin, loop, message_ref, head + marker)
+
+    @staticmethod
+    async def _patch_message(
+        admin: Driver, loop: asyncio.AbstractEventLoop, message_ref: str, message: str
+    ) -> None:
+        await loop.run_in_executor(
+            None, admin.posts.patch_post, message_ref, {"message": message}
+        )
 
     # ── SDK session publication ──────────────────────────────────────────────
 
@@ -1628,6 +2537,119 @@ class MattermostAdapter(PlatformAdapter):
         else:
             props.pop(_ATTACHMENTS_PROP, None)
         return props
+
+    def listening(self) -> bool:
+        """Whether every agent's bot has opened its socket, the sockets being
+        where Mattermost delivers posts (`SupportsReadBack`). Opened once is
+        enough: a socket that drops later reconnects on its own. A bot that
+        failed to connect `_GIVE_UP_LISTENING_AFTER` times in a row is not
+        waited for."""
+        bots = {str(bot.get("user_id") or "") for bot in self._agent_bots.values()}
+        with self._listening_lock:
+            return bool(bots) and all(
+                bot in self._listening_bots
+                or self._failed_connections.get(bot, 0) >= _GIVE_UP_LISTENING_AFTER
+                for bot in bots
+            )
+
+    def _connection_failed(self, bot_id: str, agent_name: str) -> None:
+        with self._listening_lock:
+            failed = self._failed_connections.get(bot_id, 0) + 1
+            self._failed_connections[bot_id] = failed
+        if failed == _GIVE_UP_LISTENING_AFTER:
+            logger.warning(
+                "Mattermost bot %s failed to connect %d times in a row; a "
+                "read-back no longer waits for it, and posts only it would "
+                "hear are missed until it connects",
+                agent_name,
+                failed,
+            )
+
+    async def read_back(self, since: datetime, channel_ids: Collection[str]) -> int:
+        """Hand on, in order, what people posted in these channels after
+        `since`, as the bots' sockets would have (`SupportsReadBack`):
+        Mattermost sends nothing again to a socket that was not connected. A
+        channel with no post since is not read for posts.
+
+        What was handed on already is handed on again rather than skipped:
+        it may be a live post waiting for this read-back, and a reply read
+        back before it would lose its thread. A post or a command handed on
+        twice is written once."""
+        driver = self._admin_driver
+        if driver is None:
+            raise RuntimeError("Cannot read back Mattermost: adapter not started")
+        loop = asyncio.get_running_loop()
+        since_ms = int(since.timestamp() * 1000)
+
+        def _read(channel_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            channel = dict(driver.channels.get_channel(channel_id))
+            if int(channel.get("last_post_at") or 0) <= since_ms:
+                return channel, []
+            return channel, _posts_since(driver, channel_id, since_ms)
+
+        people: dict[str, bool] = {}
+        handed = 0
+        for channel_id in channel_ids:
+            try:
+                channel, said = await loop.run_in_executor(None, _read, channel_id)
+            except Exception as e:
+                logger.warning(
+                    "Could not read back Mattermost channel %s: %s", channel_id, e
+                )
+                continue
+            posts = sorted(
+                (post for post in said if not post.get("type")),
+                key=lambda post: int(post.get("create_at") or 0),
+            )
+            for post in posts:
+                try:
+                    if not await self._said_by_a_person(post, people, loop):
+                        continue
+                    self._first_sighting(post.get("id", ""))
+                    handing_on = await self._hand_on(
+                        post,
+                        mm_channel_type=str(channel.get("type") or ""),
+                        channel_handle=str(channel.get("name") or ""),
+                        channel_name=str(channel.get("display_name") or "") or None,
+                        agent_name=None,
+                    )
+                    if handing_on is not None:
+                        await handing_on
+                        handed += 1
+                except Exception:
+                    logger.exception(
+                        "Could not hand on Mattermost post %s read back from "
+                        "channel %s",
+                        post.get("id"),
+                        channel_id,
+                    )
+        return handed
+
+    async def _said_by_a_person(
+        self,
+        post: dict[str, Any],
+        people: dict[str, bool],
+        loop: asyncio.AbstractEventLoop,
+    ) -> bool:
+        """Whether a post read back was a person's, and not a bot's or an
+        integration's: the bridge's own bots may not all be known here yet,
+        and one of their posts handed on would come back as a person's.
+        `people` keeps the answer for each sender."""
+        props = post.get("props") or {}
+        if str(props.get("from_webhook", "")).lower() == "true" or (
+            str(props.get("from_bot", "")).lower() == "true"
+        ):
+            return False
+        user_id = str(post.get("user_id") or "")
+        if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
+            return False
+        if user_id not in people:
+            assert self._admin_driver is not None
+            user = await loop.run_in_executor(
+                None, self._admin_driver.users.get_user, user_id
+            )
+            people[user_id] = not user.get("is_bot", False)
+        return people[user_id]
 
     async def find_request_card(
         self,
@@ -2016,7 +3038,8 @@ class MattermostAdapter(PlatformAdapter):
         topic: str,
         *,
         channel_type: ChannelType = "channel_public",
-    ) -> str:
+        owner_external_id: str | None = None,
+    ) -> CreatedChannel:
         if not self._admin_driver or not self._main_loop:
             raise RuntimeError("Cannot create channel: Mattermost client not connected")
 
@@ -2065,7 +3088,7 @@ class MattermostAdapter(PlatformAdapter):
             channel_id = channel["id"]
 
         await self._add_default_member(channel_id)
-        return channel_id
+        return CreatedChannel(id=channel_id, name=channel.get("display_name") or name)
 
     async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
         """Archive the channel: Mattermost's channel DELETE archives unless
@@ -2104,6 +3127,62 @@ class MattermostAdapter(PlatformAdapter):
                 channel_id,
             )
 
+    async def check_channel_usable(self, channel_id: str) -> None:
+        """The channel exists, is in this connection's team, and — when it is
+        private — Switch's account is in it, since that account is the one that
+        adds the agents."""
+        driver = self._admin_driver
+        loop = self._main_loop
+        if driver is None or loop is None:
+            raise RuntimeError("Mattermost client not connected")
+        try:
+            channel = await loop.run_in_executor(
+                None, driver.channels.get_channel, channel_id
+            )
+        except ResourceNotFound as error:
+            raise ChannelNotUsable(
+                f"Mattermost cannot find channel {channel_id}: {error}"
+            ) from error
+        except NotEnoughPermissions as error:
+            raise ChannelNotUsable(
+                f"Mattermost will not let Switch's account see channel "
+                f"{channel_id}: {error}"
+            ) from error
+        except sync_requests.RequestException as error:
+            # Any other refusal from Mattermost (the driver's errors are
+            # requests' HTTPError) or a failed request: the platform's, not
+            # the caller's. Anything else is a bug and propagates.
+            raise BridgeOperationError(
+                f"Mattermost would not describe channel {channel_id}: {error}"
+            ) from error
+        team_id = str(channel.get("team_id") or "")
+        if team_id and self._team_id and team_id != self._team_id:
+            raise ChannelNotUsable(
+                f"Mattermost channel {channel_id} is in another team, not this "
+                f"connection's team ({self._config.team_name})."
+            )
+        if self._to_channel_type(channel.get("type", "")) != "channel_private":
+            return
+        try:
+            await loop.run_in_executor(
+                None,
+                driver.channels.get_channel_member,
+                channel_id,
+                self._admin_user_id,
+            )
+        except (ResourceNotFound, NotEnoughPermissions) as error:
+            # Mattermost answers "not a member" with a 404, and may refuse to
+            # say with a 403. Either way the fix is the same: add the account.
+            raise ChannelNotUsable(
+                f"Switch's Mattermost account is not in private channel "
+                f"{channel_id}. Add it to the channel, then try again."
+            ) from error
+        except sync_requests.RequestException as error:
+            raise BridgeOperationError(
+                f"Mattermost would not say whether Switch's account is in "
+                f"channel {channel_id}: {error}"
+            ) from error
+
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         if not self._admin_driver or not self._main_loop:
             raise RuntimeError("Mattermost client not connected")
@@ -2112,10 +3191,7 @@ class MattermostAdapter(PlatformAdapter):
         )
         return self._to_channel_type(channel.get("type", ""))
 
-    async def channel_deeplink(self, external_channel_id: str) -> str | None:
-        """`mattermost://<host>/<team>/channels/<name>` — opens the channel in
-        the Mattermost desktop app. Mattermost channel URLs key off the channel
-        *name* (slug), not its id, so resolve the name (cached) from the id."""
+    async def _resolve_channel_name(self, external_channel_id: str) -> str | None:
         if not external_channel_id or not self._admin_driver or not self._main_loop:
             return None
         name = self._channel_name_cache.get(external_channel_id)
@@ -2134,11 +3210,31 @@ class MattermostAdapter(PlatformAdapter):
             if not name:
                 return None
             self._channel_name_cache[external_channel_id] = name
+        return name
+
+    async def channel_deeplink(self, external_channel_id: str) -> str | None:
+        """`mattermost://<host>/<team>/channels/<name>` — opens the channel in
+        the Mattermost desktop app. Mattermost channel URLs key off the channel
+        *name* (slug), not its id, so resolve the name (cached) from the id."""
+        name = await self._resolve_channel_name(external_channel_id)
+        if not name:
+            return None
         # Prefer the public URL so the link resolves in the user's client; the
         # internal `url` may be a private/tailnet address they can't reach.
         base_url = self._config.public_url or self._config.url
         host = re.sub(r"^https?://", "", base_url).rstrip("/")
         return f"mattermost://{host}/{self._config.team_name}/channels/{name}"
+
+    async def channel_web_url(self, external_channel_id: str) -> str | None:
+        """`https://<host>/<team>/channels/<name>` — web-safe link to the
+        channel when the configured URL uses HTTPS."""
+        name = await self._resolve_channel_name(external_channel_id)
+        if not name:
+            return None
+        base_url = (self._config.public_url or self._config.url).rstrip("/")
+        if not base_url.startswith("https://"):
+            return None
+        return f"{base_url}/{self._config.team_name}/channels/{name}"
 
     async def home_deeplink(self) -> str | None:
         """`mattermost://<host>/<team>` — the team's home in the desktop app.
@@ -2226,6 +3322,114 @@ class MattermostAdapter(PlatformAdapter):
                 )
                 failed.append(external_id)
         return failed
+
+    async def remove_users_from_channel(
+        self, channel_id: str, user_external_ids: list[str]
+    ) -> list[str]:
+        """Take people out of a channel as the admin account. Someone already
+        gone is success; anyone else Mattermost refuses comes back failed."""
+        if not self._admin_driver or not self._main_loop:
+            raise RuntimeError(
+                "Cannot remove users from channel: Mattermost client not connected"
+            )
+        loop = self._main_loop
+        failed: list[str] = []
+        for user_id in user_external_ids:
+            try:
+                await loop.run_in_executor(
+                    None,
+                    self._admin_driver.channels.remove_channel_member,
+                    channel_id,
+                    user_id,
+                )
+            except ResourceNotFound:
+                continue
+            except Exception:
+                logger.exception(
+                    "Failed to remove user %s from Mattermost channel %s",
+                    user_id,
+                    channel_id,
+                )
+                failed.append(user_id)
+        return failed
+
+    #: Members read per page when listing a channel; Mattermost's ceiling.
+    _MEMBERS_PAGE = 200
+
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        """Mattermost lists the members of every channel, as the admin account."""
+        return True
+
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """The people in a channel, read page by page as the admin account.
+
+        Bots (every agent's, the bridge's, anyone else's), the admin account
+        and deactivated accounts are left out. A page or a lookup that fails
+        marks the listing incomplete rather than ending it, so whoever was read
+        can still be added.
+        """
+        if not self._admin_driver or not self._main_loop:
+            raise RuntimeError("Cannot list channel members: adapter not started")
+        loop = self._main_loop
+        driver = self._admin_driver
+        ids: list[str] = []
+        complete = True
+        page = 0
+        try:
+            while True:
+                params = {"page": page, "per_page": self._MEMBERS_PAGE}
+                batch = await loop.run_in_executor(
+                    None,
+                    functools.partial(
+                        driver.channels.get_channel_members, channel_id, params=params
+                    ),
+                )
+                ids.extend(str(m.get("user_id", "")) for m in batch if m.get("user_id"))
+                if len(batch) < self._MEMBERS_PAGE:
+                    break
+                page += 1
+        except Exception:
+            logger.warning(
+                "Could not list every member of Mattermost channel %s",
+                channel_id,
+                exc_info=True,
+            )
+            complete = False
+
+        candidates = [
+            user_id
+            for user_id in ids
+            if user_id != self._admin_user_id
+            and user_id != self._admin_bot_id
+            and user_id not in self._bridge_bot_ids
+            and user_id not in self._bot_id_to_username
+        ]
+        members: dict[str, str] = {}
+        for start in range(0, len(candidates), self._MEMBERS_PAGE):
+            chunk = candidates[start : start + self._MEMBERS_PAGE]
+            try:
+                users = await loop.run_in_executor(
+                    None, driver.users.get_users_by_ids, chunk
+                )
+            except Exception:
+                logger.warning(
+                    "Could not describe members of Mattermost channel %s",
+                    channel_id,
+                    exc_info=True,
+                )
+                complete = False
+                continue
+            for user in users:
+                if user.get("is_bot") or user.get("delete_at"):
+                    continue
+                user_id = str(user.get("id", ""))
+                if user_id:
+                    members[user_id] = str(user.get("username") or user_id)
+        return ChannelMembers(members=members, complete=complete)
 
     async def get_external_user_id(self, username: str) -> str | None:
         """Resolve a platform username to its current user id, or None if the
@@ -2459,6 +3663,7 @@ class MattermostAdapter(PlatformAdapter):
                 except Exception as e:
                     reason = str(e)
                     backoff_next = min(backoff * 2, 30)
+                    self._connection_failed(bot_id, name)
                 else:
                     # It returns only once an established connection closed.
                     reason = "connection closed"
@@ -2500,7 +3705,8 @@ class MattermostAdapter(PlatformAdapter):
 
         Also runs for every known agent on startup, so a channel joined while the
         bridge was down is picked up rather than waiting for the next message in
-        it.
+        it, and a bot that could not be taken out of Off-Topic last time is
+        taken out now.
         """
         loop = self._main_loop
         if self._on_agent_joined is None or self._admin_driver is None or loop is None:
@@ -2523,6 +3729,9 @@ class MattermostAdapter(PlatformAdapter):
             mm_type = str(channel.get("type", ""))
             if not channel_id or mm_type not in _JOINABLE_MM_CHANNEL_TYPES:
                 continue
+            if self._unconnected_team_default(channel_id, str(channel.get("name", ""))):
+                await self._leave_team_default(channel, agent_name, bot_id)
+                continue
             try:
                 await self._on_agent_joined(
                     InboundAgentJoin(
@@ -2540,6 +3749,66 @@ class MattermostAdapter(PlatformAdapter):
                     channel_id,
                     agent_name,
                 )
+
+    def _unconnected_team_default(self, channel_id: str, channel_name: str) -> bool:
+        """Whether this is one of the team's default channels with no room
+        connected to it, which a bot's membership must not bridge."""
+        return (
+            channel_name in _TEAM_DEFAULT_CHANNELS
+            and channel_id not in self._bridged_channel_ids()
+        )
+
+    async def _leave_team_default(
+        self, channel: dict[str, Any], agent_name: str, bot_id: str
+    ) -> None:
+        """Take an agent's bot out of a default channel nobody connected.
+
+        Mattermost put it there when it was added to the team. Leaving keeps
+        the channel's chatter off the bot's socket; whether the channel is
+        bridged does not depend on it, since a default channel with no room
+        bridges nothing whoever is in it (`_unconnected_team_default`). So a
+        leave that fails is tried again the next time the bridge starts, and
+        meanwhile nothing is bridged. Town Square cannot be left, so the bot
+        stays in it. Either is connected by a room made for it in Switch, or a
+        `!` command such as `!invite-agent` run in it.
+        """
+        channel_id = str(channel.get("id", ""))
+        label = str(channel.get("display_name", "")) or channel_id
+        if channel.get("name") == _TOWN_SQUARE:
+            logger.debug(
+                "Not bridging %s for agent %s: Mattermost keeps every team member "
+                "in it, and no room is connected to it",
+                label,
+                agent_name,
+            )
+            return
+        loop = self._main_loop
+        if loop is None or self._admin_driver is None:
+            raise RuntimeError("Cannot leave a channel: adapter not started")
+        try:
+            await loop.run_in_executor(
+                None,
+                self._admin_driver.channels.remove_channel_member,
+                channel_id,
+                bot_id,
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not take agent %s's bot out of %s, which Mattermost put it "
+                "in when it joined the team (%s). The channel is not bridged, and "
+                "leaving it is tried again when the bridge next starts.",
+                agent_name,
+                label,
+                e,
+            )
+            return
+        logger.info(
+            "Took agent %s's bot out of %s, which Mattermost put it in when it "
+            "joined the team and no room is connected to. Run a ! command such "
+            "as !invite-agent in the channel to bridge it.",
+            agent_name,
+            label,
+        )
 
     async def _ensure_admin_bot(self) -> None:
         """Provision the dedicated Switch Admin bot used to post admin/system
@@ -2732,7 +4001,20 @@ class MattermostAdapter(PlatformAdapter):
             # connection is made (validation at write time cannot see what a
             # name resolves to later), no redirects, and a size ceiling
             # enforced while reading rather than after.
-            image_bytes = await self._fetch_icon(url)
+            try:
+                image_bytes = await self._fetch_icon(url)
+            except httpx.HTTPError as e:
+                # The icon host is usually a third-party avatar service; the bot
+                # works without its image, so an unreachable host is degraded, not broken.
+                logger.warning(
+                    "[BOT-ICON] could not fetch the icon for %s from %s (%s: %s); "
+                    "leaving the bot's current image",
+                    agent_name,
+                    urlsplit(url).hostname,
+                    type(e).__name__,
+                    e,
+                )
+                return
             if image_bytes is None:
                 logger.error(
                     "[BOT-ICON] icon for %s is over the %d byte limit — "
@@ -2782,6 +4064,47 @@ class MattermostAdapter(PlatformAdapter):
 
     # ── WebSocket handling ───────────────────────────────────────────────────
 
+    def _first_sighting(self, post_id: str) -> bool:
+        """Whether this post is new to the bridge. Every agent's bot holds a
+        socket of its own, so a post in a channel several of them are in
+        arrives once per bot."""
+        with self._seen_lock:
+            if post_id in self._seen_post_ids:
+                return False
+            self._seen_post_ids[post_id] = None
+            if len(self._seen_post_ids) > self._seen_post_ids_max:
+                self._seen_post_ids.popitem(last=False)
+            return True
+
+    async def _handle_display_name_change(self, post: dict[str, Any]) -> None:
+        """Mattermost posts a system line into a channel whose display name
+        changed, carrying the old and the new one. The display name is what
+        a room adopted from the channel is named after, so it is what the room
+        follows. Runs on a bot's socket loop, so the bridge is handed the
+        rename on the main loop, as a message is."""
+        if not self._first_sighting(post.get("id", "")):
+            return
+        props = post.get("props") or {}
+        channel_id = str(post.get("channel_id") or "")
+        new_name = str(props.get("new_displayname") or "")
+        if not channel_id or not new_name:
+            logger.warning(
+                "Mattermost display-name change without a channel or a new "
+                "name, skipping post %s",
+                post.get("id"),
+            )
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError("Cannot handle a channel rename: adapter not started")
+        if self._on_channel_named is not None:
+            self._dispatch(
+                self._on_channel_named(
+                    channel_id, str(props.get("old_displayname") or ""), new_name
+                ),
+                loop,
+            )
+
     async def _ws_handler(self, event_data: str, agent_name: str) -> None:
         try:
             event = json.loads(event_data)
@@ -2790,8 +4113,32 @@ class MattermostAdapter(PlatformAdapter):
 
         event_type = event.get("event")
 
+        if event_type == "hello":
+            # The socket is open: Mattermost greets each one as it does.
+            bot_id = str((event.get("broadcast") or {}).get("user_id") or "")
+            with self._listening_lock:
+                self._listening_bots.add(bot_id)
+                self._failed_connections.pop(bot_id, None)
+            return
+
         if event_type == "user_added":
             await self._handle_user_added(event)
+            return
+
+        if event_type == "user_removed":
+            await self._handle_user_removed(event)
+            return
+
+        if event_type in ("post_deleted", "post_edited"):
+            self._handle_post_takeback(event_type, event)
+            return
+
+        if event_type == "channel_deleted":
+            self._handle_channel_deleted(event)
+            return
+
+        if event_type in ("reaction_added", "reaction_removed"):
+            self._handle_reaction(event, added=event_type == "reaction_added")
             return
 
         if event_type != "posted":
@@ -2809,30 +4156,61 @@ class MattermostAdapter(PlatformAdapter):
 
         user_id = post.get("user_id", "")
         post_type = post.get("type", "")
+        if post_type == "system_displayname_change":
+            await self._handle_display_name_change(post)
+            return
         if post_type:
             return
 
         if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
             return
 
-        post_id = post.get("id", "")
-        with self._seen_lock:
-            if post_id in self._seen_post_ids:
-                return
-            self._seen_post_ids[post_id] = None
-            if len(self._seen_post_ids) > self._seen_post_ids_max:
-                self._seen_post_ids.popitem(last=False)
-
-        channel_id = post.get("channel_id", "")
-        message = post.get("message", "")
-        # Mattermost sets root_id to the thread root for replies, "" otherwise.
-        root_id = post.get("root_id", "") or None
-        mm_channel_type = data.get("channel_type", "")
-        channel_name = str(data.get("channel_display_name", "")) or None
+        if not self._first_sighting(post.get("id", "")):
+            return
 
         loop = self._main_loop
-        if loop is None or self._admin_driver is None:
+        if loop is None:
             raise RuntimeError("Cannot handle posted event: adapter not started")
+        handing_on = await self._hand_on(
+            post,
+            mm_channel_type=data.get("channel_type", ""),
+            channel_handle=str(data.get("channel_name", "")),
+            channel_name=str(data.get("channel_display_name", "")) or None,
+            agent_name=agent_name,
+        )
+        if handing_on is not None:
+            self._dispatch(handing_on, loop)
+
+    async def _hand_on(
+        self,
+        post: dict[str, Any],
+        *,
+        mm_channel_type: str,
+        channel_handle: str,
+        channel_name: str | None,
+        agent_name: str | None,
+    ) -> Coroutine[Any, Any, None] | None:
+        """What handing a person's post on to the bridge is, for the caller
+        to run where it runs the bridge's work: a command, or a message with
+        its files. Its sender is looked up on the loop this runs on. None
+        when there is no handler for it."""
+        if self._admin_driver is None:
+            raise RuntimeError("Cannot handle posted event: adapter not started")
+        user_id = post.get("user_id", "")
+        post_id = post.get("id", "")
+        channel_id = post.get("channel_id", "")
+        message = post.get("message", "")
+        if not message.strip().startswith("!") and self._unconnected_team_default(
+            channel_id, channel_handle
+        ):
+            # A bot is in the team's default channels whether or not anyone
+            # wanted it there: always Town Square, and Off-Topic until it is
+            # taken out, which can fail. Chatter there makes no room. A `!`
+            # command is someone talking to Switch, and connects it the way it
+            # would any channel.
+            return None
+        # Mattermost sets root_id to the thread root for replies, "" otherwise.
+        root_id = post.get("root_id", "") or None
 
         ws_loop = asyncio.get_event_loop()
         user_is_bot = False
@@ -2881,7 +4259,7 @@ class MattermostAdapter(PlatformAdapter):
             parts = stripped.split(None, 1)
             command = parts[0].lstrip("!")
             args = parts[1].strip() if len(parts) > 1 else ""
-            coro = self._on_command(
+            return self._on_command(  # type: ignore[return-value]
                 InboundCommand(
                     channel_id=channel_id,
                     channel_type=channel_type,
@@ -2895,29 +4273,159 @@ class MattermostAdapter(PlatformAdapter):
                     channel_name=channel_name,
                 )
             )
-            self._dispatch(coro, loop)  # type: ignore[arg-type]
-            return
 
-        if self._on_message:
-            attachments, attachment_failures = await self._fetch_attachments(
-                post.get("file_ids", []), ws_loop
+        if self._on_message is None:
+            return None
+        attachments, attachment_failures = await self._fetch_attachments(
+            post.get("file_ids", []), ws_loop
+        )
+        inbound = InboundMessage(
+            channel_id=channel_id,
+            channel_type=channel_type,
+            sender_id=user_id,
+            sender_name=username,
+            content=message,
+            message_ref=post_id,
+            root_id=root_id,
+            agent_name=agent_name,
+            channel_name=channel_name,
+            attachments=attachments,
+            attachment_failures=attachment_failures,
+            sender_is_app=sender_is_app,
+        )
+        return self._on_message(inbound)  # type: ignore[return-value]
+
+    def _handle_post_takeback(self, event_type: str, event: dict[str, Any]) -> None:
+        """A post deleted or edited on Mattermost. Every bot in the channel
+        receives the event, so each deletion, and each edit (told apart by its
+        `edit_at`), is reported once. Mattermost moves `edit_at` only when the
+        words or the files change, so a post never edited is a pin or a link
+        preview, not an edit."""
+        post_str = event.get("data", {}).get("post")
+        try:
+            post = json.loads(post_str)
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Mattermost %s event without a readable post", event_type)
+            return
+        if post.get("type", ""):
+            return
+        user_id = post.get("user_id", "")
+        if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
+            return
+        post_id = str(post.get("id") or "")
+        channel_id = str(post.get("channel_id") or "")
+        if not post_id or not channel_id:
+            logger.warning(
+                "Mattermost %s event without a post or channel id (post=%s)",
+                event_type,
+                post_id,
             )
-            inbound = InboundMessage(
-                channel_id=channel_id,
-                channel_type=channel_type,
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(f"Cannot handle {event_type} event: adapter not started")
+        if event_type == "post_deleted":
+            if not self._first_sighting(f"deleted:{post_id}"):
+                return
+            self._dispatch(self.report_message_deleted(channel_id, post_id), loop)
+            return
+        edit_at = post.get("edit_at") or 0
+        if not edit_at or not self._first_sighting(f"edited:{post_id}:{edit_at}"):
+            return
+        self._dispatch(
+            self.report_message_edited(channel_id, post_id, post.get("message", "")),
+            loop,
+        )
+
+    def _handle_reaction(self, event: dict[str, Any], *, added: bool) -> None:
+        """A reaction added to a post, or taken off one. Every bot in the
+        channel receives it, so each is reported once. Mattermost names it by
+        its short name (`+1`, `white_check_mark`) and does not say whether it
+        is one of the server's own emoji, so a name the telemetry table does
+        not know is counted as `other`. The bridge's own bots are left out."""
+        data: dict[str, Any] = event.get("data", {})
+        try:
+            reaction = json.loads(data.get("reaction") or "")
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Mattermost reaction event without a readable reaction")
+            return
+        if not isinstance(reaction, dict):
+            return
+        user_id = str(reaction.get("user_id") or "")
+        post_id = str(reaction.get("post_id") or "")
+        emoji = str(reaction.get("emoji_name") or "")
+        channel_id = str(
+            reaction.get("channel_id")
+            or (event.get("broadcast") or {}).get("channel_id")
+            or ""
+        )
+        if not user_id or not post_id or not emoji or not channel_id:
+            return
+        if user_id in self._bridge_bot_ids or user_id == self._admin_user_id:
+            return
+        change = "added" if added else "removed"
+        if not self._first_sighting(
+            f"reaction:{change}:{post_id}:{user_id}:{emoji}:"
+            f"{reaction.get('create_at')}:{reaction.get('delete_at')}"
+        ):
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(
+                f"Cannot handle reaction_{change} event: adapter not started"
+            )
+        self._dispatch(
+            self.report_reaction(
+                channel_id,
+                post_id,
                 sender_id=user_id,
-                sender_name=username,
-                content=message,
-                message_ref=post_id,
-                root_id=root_id,
-                agent_name=agent_name,
-                channel_name=channel_name,
-                attachments=attachments,
-                attachment_failures=attachment_failures,
-                sender_is_app=sender_is_app,
+                reaction=emoji,
+                custom=False,
+                added=added,
+            ),
+            loop,
+        )
+
+    def _handle_channel_deleted(self, event: dict[str, Any]) -> None:
+        """Mattermost sends the same `channel_deleted` event when a channel is
+        archived, which can be undone, and when it is deleted for good (the
+        API's `permanent=true` or the CLI). Which one is told by asking for the
+        channel: an archived one is still there."""
+        data: dict[str, Any] = event.get("data", {})
+        channel_id = str(data.get("channel_id") or "")
+        if not channel_id:
+            logger.warning("Mattermost channel_deleted event without a channel id")
+            return
+        if not self._first_sighting(
+            f"channel_deleted:{channel_id}:{data.get('delete_at')}"
+        ):
+            return
+        loop = self._main_loop
+        if loop is None:
+            raise RuntimeError(
+                "Cannot handle channel_deleted event: adapter not started"
             )
-            coro = self._on_message(inbound)
-            self._dispatch(coro, loop)  # type: ignore[arg-type]
+        self._dispatch(self._report_channel_deleted(channel_id), loop)
+
+    async def _report_channel_deleted(self, channel_id: str) -> None:
+        driver = self._admin_driver
+        if driver is None:
+            raise RuntimeError(
+                f"Cannot tell whether Mattermost channel {channel_id} was archived "
+                "or deleted: adapter not started"
+            )
+        try:
+            channel = await asyncio.to_thread(driver.channels.get_channel, channel_id)
+        except ResourceNotFound:
+            await self.report_channel_removed(channel_id, deleted=True)
+            return
+        if not channel.get("delete_at"):
+            logger.info(
+                "Mattermost channel %s was archived and has been restored since",
+                channel_id,
+            )
+            return
+        await self.report_channel_removed(channel_id, deleted=False)
 
     async def _fetch_attachments(
         self, file_ids: list[str], loop: asyncio.AbstractEventLoop
@@ -2952,36 +4460,92 @@ class MattermostAdapter(PlatformAdapter):
                         self._max_attachment_bytes,
                     )
                     failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
+                        AttachmentFailure.too_large(
+                            filename, self._max_attachment_bytes
                         )
                     )
                     continue
                 resp = await loop.run_in_executor(None, driver.files.get_file, file_id)
                 data: bytes = resp.content
-            except Exception as exc:
+            except Exception:
                 logger.exception(
                     "[MM-INBOUND] failed to download attachment %s", file_id
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
+                    AttachmentFailure.not_downloaded(filename, "Mattermost")
                 )
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Mattermost attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(
                 Attachment(filename=filename, mimetype=mimetype, data=data)
             )
         return attachments, failures
+
+    async def _handle_user_removed(self, event: dict[str, Any]) -> None:
+        """Someone left a channel, or was taken out of it.
+
+        Mattermost sends `user_removed` twice: to the channel, naming who went
+        (`data.user_id`), and to the person removed, with no `data.user_id`.
+        Only the first is a member leaving the room; the second is how one of
+        Switch's own bots hears it was removed, which is not a person leaving.
+        It reaches every bot socket in the channel, so the same departure can
+        arrive more than once, and the second is nothing to do.
+
+        `remover_id` is whoever did it; the person themselves when they left.
+        """
+        data: dict[str, Any] = event.get("data", {})
+        user_id = str(data.get("user_id", ""))
+        broadcast: dict[str, Any] = event.get("broadcast", {})
+        channel_id = str(broadcast.get("channel_id", "") or data.get("channel_id", ""))
+        if not user_id or not channel_id:
+            return
+        if (
+            user_id in self._bridge_bot_ids
+            or user_id in self._bot_id_to_username
+            or user_id == self._admin_user_id
+            or user_id == self._admin_bot_id
+        ):
+            return
+        loop = self._main_loop
+        if loop is None or self._admin_driver is None:
+            raise RuntimeError("Cannot handle user_removed: adapter not started")
+
+        remover_id = str(data.get("remover_id", ""))
+        removed_by: str | None = None
+        if remover_id and remover_id != user_id:
+            removed_by = await self._username_of(remover_id)
+        coro = self._user_left(
+            InboundUserLeave(
+                channel_id=channel_id,
+                external_user_id=user_id,
+                removed_by_name=removed_by,
+            )
+        )
+        self._dispatch(coro, loop)  # type: ignore[arg-type]
+
+    async def _username_of(self, user_id: str) -> str | None:
+        """A Mattermost account's username, or None if it cannot be read."""
+        if self._admin_driver is None:
+            return None
+        try:
+            user = await asyncio.get_event_loop().run_in_executor(
+                None, self._admin_driver.users.get_user, user_id
+            )
+        except Exception:
+            logger.warning("Could not resolve Mattermost user %s", user_id)
+            return None
+        name = user.get("username")
+        return str(name) if name else None
 
     async def _handle_user_added(self, event: dict[str, Any]) -> None:
         data: dict[str, Any] = event.get("data", {})
@@ -3011,6 +4575,12 @@ class MattermostAdapter(PlatformAdapter):
             if not self._on_agent_joined:
                 logger.error("No on agent joined available for bridge")
                 return
+            if self._unconnected_team_default(channel_id, str(channel.get("name", ""))):
+                # Mattermost adds every account added to the team to these, and
+                # another bot overheard it; which add this is cannot be told
+                # from the event. The channel is connected by a room made for
+                # it, or a `!` command run in it.
+                return
             coro = self._on_agent_joined(
                 InboundAgentJoin(
                     channel_id=channel_id,
@@ -3022,7 +4592,14 @@ class MattermostAdapter(PlatformAdapter):
             self._dispatch(coro, loop)  # type: ignore[arg-type]
             return
 
-        if user_id == self._admin_user_id:
+        if (
+            user_id == self._admin_user_id
+            or user_id == self._admin_bot_id
+            or user_id in self._bridge_bot_ids
+        ):
+            # Switch's own accounts: the admin, and the bot it posts its
+            # notices as, which it adds to a channel the first time it
+            # answers there. Neither is a person joining.
             return
 
         if not self._on_user_joined:
@@ -3059,6 +4636,15 @@ class MattermostAdapter(PlatformAdapter):
             f"Post `!link-account {code}` from that account in a Mattermost "
             "channel that has a Switch agent in it. No agent yet? Add one first, "
             "then get a new code here."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        return (
+            f"post `!unlink-account {name}` in a Mattermost channel that has a "
+            "Switch agent in it"
         )
 
     @classmethod

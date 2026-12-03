@@ -40,7 +40,19 @@ const resolvePortsMock = vi.hoisted(() => vi.fn());
 const readPersistedPortsMock = vi.hoisted(() => vi.fn());
 const rememberPortsMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const ensureManagedServerMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ id: 'srv-1' })));
-const passwordLoginMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
+const getRemoteManagedServerMock = vi.hoisted(() =>
+  vi.fn((): Promise<{ url: string } | null> => Promise.resolve(null))
+);
+const followManagedServerAddressMock = vi.hoisted(() => vi.fn(async () => {}));
+const passwordLoginMock = vi.hoisted(() =>
+  vi.fn(() =>
+    Promise.resolve({
+      success: true,
+      data: { id: 'u-1', name: 'Ada Lovelace', email: 'admin@switch.local', role: 'admin' },
+    })
+  )
+);
+const updateMyNameMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const logError = vi.hoisted(() => vi.fn());
 const logWarn = vi.hoisted(() => vi.fn());
 
@@ -93,12 +105,20 @@ const assertManagedServerUrlFreeMock = vi.hoisted(() => vi.fn(() => Promise.reso
 vi.mock('@main/core/telemetry/internal-account', () => ({
   currentInternalFlag: async () => 'unknown',
 }));
+vi.mock('./follow-server-address', () => ({
+  followManagedServerAddress: followManagedServerAddressMock,
+}));
 vi.mock('@main/core/switch-servers/servers-store', () => ({
   assertManagedServerUrlFree: assertManagedServerUrlFreeMock,
   ensureManagedServer: ensureManagedServerMock,
+  getManagedServer: () => Promise.resolve(null),
+  getRemoteManagedServer: getRemoteManagedServerMock,
   setActiveServerId: vi.fn(() => Promise.resolve()),
 }));
 vi.mock('@main/core/switch-servers/auth', () => ({ passwordLogin: passwordLoginMock }));
+// Reaches the reachability store, and through it the database client.
+vi.mock('@main/core/switch-servers/gateway-client', () => ({ updateMyName: updateMyNameMock }));
+vi.mock('./os-user-name', () => ({ osUserFullName: () => Promise.resolve('Ada Lovelace') }));
 vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces: vi.fn(async () => {}),
 }));
@@ -118,12 +138,10 @@ const hostSecrets: LocalServerSecrets = {
   secretKeys: 'console:host-secret-keys',
   controllerTokenSecret: 'controller-token-secret-value',
   gatewayAdminPassword: 'host-admin-pw',
-  mattermostAdminPassword: 'host-mm-admin',
-  mattermostUserPassword: 'host-mm-user',
 };
-const hostPorts = { gateway: 41000, api: 41001, mattermost: 41002, postgres: 41003 };
+const hostPorts = { gateway: 41000, api: 41001, postgres: 41003 };
 const cachedSecrets: LocalServerSecrets = { ...hostSecrets, gatewayAdminPassword: 'cached-pw' };
-const cachedPorts = { gateway: 3300, api: 8000, mattermost: 8065, postgres: 5432 };
+const cachedPorts = { gateway: 3300, api: 8000, postgres: 5432 };
 
 function present(
   overrides: Partial<Extract<StackOnHost, { kind: 'present' }>> = {},
@@ -292,8 +310,8 @@ describe('starting a shared stack', () => {
     expect(ensureManagedServerMock).toHaveBeenCalledWith(
       {
         name: 'Team server',
-        url: 'http://localhost:41001',
-        dashboardUrl: 'http://localhost:41000',
+        url: 'http://127.0.0.1:41001',
+        dashboardUrl: 'http://127.0.0.1:41000',
       },
       { kind: 'remote', sshHost: 'vm-1' }
     );
@@ -304,6 +322,18 @@ describe('starting a shared stack', () => {
     );
   });
 
+  it('moves the agents of a server whose record still names localhost to 127.0.0.1', async () => {
+    inspectStackMock.mockResolvedValue(present());
+    getRemoteManagedServerMock.mockResolvedValueOnce({ url: 'http://localhost:41001' });
+    const { host } = sharedHost();
+
+    expect(await startStack(startOptions(host))).toMatchObject({ kind: 'started' });
+
+    expect(followManagedServerAddressMock).toHaveBeenCalledWith('http://localhost:41001', {
+      id: 'srv-1',
+    });
+  });
+
   it('waits for switch-core on its own address, then for the dashboard container', async () => {
     inspectStackMock.mockResolvedValue(present());
     const { host } = sharedHost();
@@ -311,15 +341,15 @@ describe('starting a shared stack', () => {
     await startStack(startOptions(host));
 
     expect(waitForHealthMock.mock.calls.map(([url]) => url)).toEqual([
-      'http://localhost:41001',
-      'http://localhost:41000',
+      'http://127.0.0.1:41001',
+      'http://127.0.0.1:41000',
     ]);
   });
 
   it('fails the start when the dashboard container never answers, registering nothing', async () => {
     inspectStackMock.mockResolvedValue(present());
     const { host } = sharedHost();
-    waitForHealthMock.mockImplementation(async (url: string) => url !== 'http://localhost:41000');
+    waitForHealthMock.mockImplementation(async (url: string) => url !== 'http://127.0.0.1:41000');
 
     expect(await startStack(startOptions(host))).toEqual({
       kind: 'error',
@@ -721,20 +751,20 @@ describe('connecting to a shared stack', () => {
     expect(await connectStack(connectOptions(host))).toEqual({
       kind: 'error',
       message:
-        'The Switch server on vm-1 is running, but did not answer at http://localhost:41001.',
+        'The Switch server on vm-1 is running, but did not answer at http://127.0.0.1:41001.',
     });
     expect(ensureManagedServerMock).not.toHaveBeenCalled();
   });
 
   it('names the dashboard container’s address when that is the part not answering', async () => {
     inspectStackMock.mockResolvedValue(present());
-    waitForHealthMock.mockImplementation(async (url: string) => url !== 'http://localhost:41000');
+    waitForHealthMock.mockImplementation(async (url: string) => url !== 'http://127.0.0.1:41000');
     const { host } = sharedHost();
 
     expect(await connectStack(connectOptions(host))).toEqual({
       kind: 'error',
       message:
-        'The Switch server on vm-1 is running, but did not answer at http://localhost:41000.',
+        'The Switch server on vm-1 is running, but did not answer at http://127.0.0.1:41000.',
     });
     expect(ensureManagedServerMock).not.toHaveBeenCalled();
   });
@@ -940,6 +970,39 @@ describe('the paths a shared start or join refuses or degrades on', () => {
     );
   });
 
+  it('renames the seeded Admin user to the OS account name after sign-in', async () => {
+    inspectStackMock.mockResolvedValue(present());
+    passwordLoginMock.mockResolvedValueOnce({
+      success: true,
+      data: { id: 'u-1', name: 'Admin', email: 'admin@switch.local', role: 'admin' },
+    });
+
+    expect(await startStack(startOptions(sharedHost().host))).toMatchObject({ kind: 'started' });
+    expect(updateMyNameMock).toHaveBeenCalledWith(expect.anything(), 'Ada Lovelace');
+  });
+
+  it('keeps a name the user already chose', async () => {
+    inspectStackMock.mockResolvedValue(present());
+
+    expect(await startStack(startOptions(sharedHost().host))).toMatchObject({ kind: 'started' });
+    expect(updateMyNameMock).not.toHaveBeenCalled();
+  });
+
+  it('warns and carries on when renaming the Admin user fails', async () => {
+    inspectStackMock.mockResolvedValue(present());
+    passwordLoginMock.mockResolvedValueOnce({
+      success: true,
+      data: { id: 'u-1', name: 'Admin', email: 'admin@switch.local', role: 'admin' },
+    });
+    updateMyNameMock.mockRejectedValueOnce(new Error('gateway down'));
+
+    expect(await startStack(startOptions(sharedHost().host))).toMatchObject({ kind: 'started' });
+    expect(logWarn).toHaveBeenCalledWith(
+      expect.stringMatching(/could not rename default admin user/),
+      expect.objectContaining({ error: 'Error: gateway down' })
+    );
+  });
+
   it('has nothing to adopt on a host whose stack nobody shares', async () => {
     const { host } = sharedHost();
     const local = { ...host, sharedState: null } as unknown as ServerHost;
@@ -1073,7 +1136,7 @@ describe('what a start makes sure of before it changes anything', () => {
     await startStack(startOptions(host));
 
     expect(checkNetworking).toHaveBeenCalledWith(hostPorts);
-    expect(assertManagedServerUrlFreeMock).toHaveBeenCalledWith('http://localhost:41001', {
+    expect(assertManagedServerUrlFreeMock).toHaveBeenCalledWith('http://127.0.0.1:41001', {
       kind: 'remote',
       sshHost: 'vm-1',
     });
@@ -1097,7 +1160,7 @@ describe('what a start makes sure of before it changes anything', () => {
   it('changes nothing on the host when its address is already another server’s here', async () => {
     inspectStackMock.mockResolvedValue(present());
     assertManagedServerUrlFreeMock.mockRejectedValueOnce(
-      new Error('http://localhost:41000 is already the address of “My local server”')
+      new Error('http://127.0.0.1:41000 is already the address of “My local server”')
     );
 
     await expect(startStack(startOptions(sharedHost().host))).rejects.toThrow(
@@ -1167,7 +1230,7 @@ describe('choosing ports for a new stack', () => {
   it('chooses new ports when one it kept from a stack since gone is taken here', async () => {
     inspectStackMock.mockResolvedValue({ kind: 'absent' });
     const { host, checkNetworking } = sharedHost();
-    const fresh = { gateway: 42000, api: 42001, mattermost: 42002, postgres: 42003 };
+    const fresh = { gateway: 42000, api: 42001, postgres: 42003 };
     (host as unknown as { pickFreePorts: () => Promise<typeof fresh> }).pickFreePorts = vi.fn(
       async () => fresh
     );

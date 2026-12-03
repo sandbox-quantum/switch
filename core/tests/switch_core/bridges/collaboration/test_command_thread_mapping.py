@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from types import MethodType, SimpleNamespace
 
-from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundCommand
+from switch_core.delivery.send_limits import SendRateLimited
 from switch_core.transport import SendResult, TransportError
 
 
@@ -277,50 +277,72 @@ class TestCommandResultThreadingRace:
         assert await bridge._external_post_for_event("$cmd-event") is None
 
 
-async def test_link_account_in_an_unbridged_channel_does_not_make_it_a_room(
-    monkeypatch,
-) -> None:
-    """Linking is about the person, so the channel is answered, not adopted."""
+async def test_link_account_in_an_unbridged_channel_does_not_make_it_a_room() -> None:
+    """Linking is about the person, so the bridge answers it without a room
+    (`test_bridge_account_commands` covers what the answer does)."""
     created: list[object] = []
-    replies: list[tuple[str, str, str | None]] = []
-    redeemed: list[tuple[object, str]] = []
-    account = SimpleNamespace(id="ext-1")
+    handled: list[InboundCommand] = []
 
     async def _create_room_for_channel(**kwargs: object) -> None:
         created.append(kwargs)
 
-    async def ensure_external_user(**_kw: str) -> SimpleNamespace:
-        return account
+    async def _handle_account_command(cmd: InboundCommand) -> None:
+        handled.append(cmd)
 
-    async def admin_message(
-        channel_id: str, content: str, thread_root_id: str | None
-    ) -> None:
-        replies.append((channel_id, content, thread_root_id))
-
-    async def link_account_reply(
-        _sessions: object, _ext: object, _users: object, who: object, args: str
-    ) -> str:
-        redeemed.append((who, args))
-        return "✅ Linked"
-
-    monkeypatch.setattr(collaboration_core, "link_account_reply", link_account_reply)
     bridge = SimpleNamespace(
         _channel_to_room={},
-        _session_factory=None,
-        _external_user_store=None,
-        _adapter=SimpleNamespace(admin_message=admin_message),
         _create_room_for_channel=_create_room_for_channel,
-        ensure_external_user=ensure_external_user,
+        _handle_account_command=_handle_account_command,
     )
-    bridge._link_account_outside_room = MethodType(
-        CollaborationCore._link_account_outside_room, bridge
-    )
+    command = _cmd(message_ref="chan-1:5.0", command="link-account", args="7KQ2-M9XD")
 
-    await CollaborationCore._handle_inbound_command(
-        bridge,
-        _cmd(message_ref="chan-1:5.0", command="link-account", args="7KQ2-M9XD"),
-    )
+    await CollaborationCore._handle_inbound_command(bridge, command)
 
     assert created == []
-    assert redeemed == [(account, "7KQ2-M9XD")]
-    assert replies == [("chan-1", "✅ Linked", "chan-1:5.0")]
+    assert handled == [command]
+
+
+async def test_a_command_sent_too_fast_is_refused_and_its_sender_told_once() -> None:
+    """A command draws on its sender's allowance as a message does
+    (`SendLimits.admit_command`). Refused, it is not run, nothing is mapped,
+    and the sender hears why once for a run of refusals, as for messages."""
+
+    def limited(first: bool) -> SendRateLimited:
+        return SendRateLimited(retry_after=2.0, burst=30, per_second=2.0, first=first)
+
+    refusals = [limited(True), limited(False)]
+    answers: list[tuple[str, str]] = []
+
+    async def answer_command(command: InboundCommand, text: str) -> None:
+        answers.append((command.command, text))
+
+    bridge = _fake_bridge(
+        SendResult(event_id="$never", event_type="com.switch.command", content={})
+    )
+    bridge._adapter.answer_command = answer_command
+    bridge._tell_command_refused = MethodType(
+        CollaborationCore._tell_command_refused, bridge
+    )
+
+    async def _ensure_human_in_room(**_kw: object) -> SimpleNamespace:
+        async def _send_event(_room_id: str, _type: str, _content: dict) -> str:
+            raise refusals.pop(0)
+
+        return SimpleNamespace(
+            transport_user_id="@human actor:switch.local",
+            client_id="human-actor-1",
+            send_event=_send_event,
+        )
+
+    bridge._ensure_human_in_room = _ensure_human_in_room
+
+    for ref in ("mm-post-1", "mm-post-2"):
+        await CollaborationCore._handle_inbound_command(
+            bridge, _cmd(message_ref=ref, command="invite-agent", args="@helper")
+        )
+
+    assert bridge.recorded == []
+    [(command, text)] = answers
+    assert command == "invite-agent"
+    assert "was not run" in text
+    assert "Wait 2 seconds" in text

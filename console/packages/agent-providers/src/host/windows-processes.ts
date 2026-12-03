@@ -41,15 +41,27 @@ function powershell(): string {
 }
 
 /**
- * The processes Windows reports, through PowerShell's CIM cmdlets: every
+ * Every process Windows reports, through PowerShell's CIM cmdlets: every
  * Windows 10 and 11 has them, where `wmic` is gone from current builds and
- * `tasklist` reports neither parents nor command lines. `filter` is a WQL
- * condition; omitted, every process is listed.
+ * `tasklist` reports neither parents nor command lines.
  */
-export async function listWindowsProcesses(filter?: string): Promise<WindowsProcess[]> {
-  const query = filter
-    ? `Get-CimInstance Win32_Process -Filter '${filter}'`
-    : 'Get-CimInstance Win32_Process';
+export async function listWindowsProcesses(): Promise<WindowsProcess[]> {
+  return queryWindowsProcesses('Get-CimInstance Win32_Process');
+}
+
+/** One process by id, or null when none has it. */
+export async function windowsProcess(pid: number): Promise<WindowsProcess | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`Invalid process id ${pid}.`);
+  return (
+    (
+      await queryWindowsProcesses(`Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'`)
+    )[0] ?? null
+  );
+}
+
+// `query` is pasted into a PowerShell command, so it is built here from
+// constants and a checked integer only, never from a caller's text.
+async function queryWindowsProcesses(query: string): Promise<WindowsProcess[]> {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
@@ -60,7 +72,21 @@ export async function listWindowsProcesses(filter?: string): Promise<WindowsProc
     powershell(),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
     { timeout: PROCESS_QUERY_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true }
-  );
+  ).catch((error: unknown) => {
+    const failure = error as {
+      killed?: boolean;
+      code?: unknown;
+      signal?: unknown;
+      stderr?: unknown;
+    };
+    const how = failure.killed
+      ? `stopped after ${PROCESS_QUERY_TIMEOUT_MS / 1000} s without an answer`
+      : `exit code ${String(failure.code)}${failure.signal ? `, signal ${String(failure.signal)}` : ''}`;
+    const stderr = typeof failure.stderr === 'string' ? failure.stderr.trim() : '';
+    throw new Error(`The Windows process query failed (${how})${stderr ? `: ${stderr}` : '.'}`, {
+      cause: error,
+    });
+  });
   const text = stdout.trim();
   if (!text) return [];
   return z
@@ -72,12 +98,6 @@ export async function listWindowsProcesses(filter?: string): Promise<WindowsProc
       createdAt: row.c === null ? 0 : Date.parse(row.c),
       commandLine: row.l,
     }));
-}
-
-/** One process by id, or null when none has it. */
-export async function windowsProcess(pid: number): Promise<WindowsProcess | null> {
-  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`Invalid process id ${pid}.`);
-  return (await listWindowsProcesses(`ProcessId = ${pid}`))[0] ?? null;
 }
 
 /**

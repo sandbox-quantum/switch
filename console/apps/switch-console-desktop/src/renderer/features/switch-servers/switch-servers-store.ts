@@ -1,8 +1,12 @@
 import { makeAutoObservable, runInAction } from 'mobx';
 import { hostReachabilityStore } from '@renderer/features/remote-hosts/host-reachability-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { describeFailure, type FailureDescription } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
+import {
+  describeFailure,
+  type FailureDescription,
+  failureText,
+} from '@renderer/lib/errors/describe-failure';
+import { events, rpc } from '@renderer/lib/ipc';
 import { appState } from '@renderer/lib/stores/app-state';
 import type { InviteServer } from '@shared/core/switch-servers/switch-cloud';
 import type {
@@ -12,7 +16,10 @@ import type {
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
+  TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
+import { gatewaySessionEndedChannel } from '@shared/events/switchServerEvents';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 /**
  * How long the first read of the server list may take before the window says so
@@ -20,6 +27,22 @@ import type {
  * already a handler that is not coming back.
  */
 const LIST_READ_DEADLINE_MS = 10_000;
+
+/**
+ * Why a server reads as unreachable: nothing answered its address, or
+ * something other than switch-core did (a redirect or a web page). Either way
+ * the address is what to fix, so neither reads as signed out.
+ */
+export type UnreachableKind = 'no-answer' | 'not-switch';
+
+type ReadFailure = { text: string; kind: UnreachableKind };
+
+const NOT_SWITCH_CODES = new Set(['RedirectedAddressError', 'NoManagementApiError']);
+
+function readFailure(cause: unknown, fallback: string): ReadFailure {
+  const notSwitch = cause instanceof RpcError && NOT_SWITCH_CODES.has(cause.code);
+  return { text: failureText(cause, fallback), kind: notSwitch ? 'not-switch' : 'no-answer' };
+}
 
 /**
  * Renderer store for the Switch-server integration. Holds the registered
@@ -43,6 +66,9 @@ export class SwitchServersStore {
   /** Server ids with an auth-config fetch in flight, so several recovery
    * signals arriving at once collapse into a single request. */
   private readonly authConfigInFlight = new Set<string>();
+  /** The last failed sign-in per server id, for that server's sign-in form
+   * only: the page-level `error` is shown on every server's page. */
+  private readonly signInErrors = new Map<string, string>();
   /** Server ids whose last connection-status read failed. Authoritative for
    * page-level reachability whenever a status read has ever run for that
    * server: {@link isUnreachable} defers to this over
@@ -60,6 +86,12 @@ export class SwitchServersStore {
    * cached answer forever.
    */
   readonly authConfigUnreachable = new Set<string>();
+  /** Why the last failed status read failed, by server id, for as long as
+   * {@link statusUnreachable} holds that server. */
+  private readonly statusFailures = new Map<string, ReadFailure>();
+  /** Why the last failed auth-config read failed, by server id, for as long as
+   * {@link authConfigUnreachable} holds that server. */
+  private readonly authConfigFailures = new Map<string, ReadFailure>();
 
   loadingServers = false;
   /** Whether the list has been read at least once. Until it has, an empty
@@ -69,6 +101,13 @@ export class SwitchServersStore {
   loaded = false;
   /** Server ids with an in-flight status refresh. */
   readonly refreshing = new Set<string>();
+  /**
+   * The latest status check started for each server. Checks overlap (a
+   * session-ended hint, the account page after a password change, a manual
+   * refresh), and only the latest may write: one that set out with a cookie
+   * since replaced must not land after it and undo its answer. Nothing renders it.
+   */
+  private readonly statusGeneration = new Map<string, number>();
   /** The sentence the page leads with. Never raw exception text. */
   error: string | null = null;
   /** Diagnostics for the same failure, rendered under `error` rather than in it. */
@@ -152,6 +191,10 @@ export class SwitchServersStore {
     return this.authConfigs.get(serverId) ?? null;
   }
 
+  signInError(serverId: string): string | null {
+    return this.signInErrors.get(serverId) ?? null;
+  }
+
   isConnected(serverId: string): boolean {
     return this.statuses.get(serverId)?.connected ?? false;
   }
@@ -179,6 +222,31 @@ export class SwitchServersStore {
    */
   authConfigCheckFailed(serverId: string): boolean {
     return this.authConfigUnreachable.has(serverId);
+  }
+
+  /** Why the last sign-in-options read failed, while {@link authConfigCheckFailed} holds. */
+  authConfigFailure(serverId: string): string | null {
+    if (!this.authConfigUnreachable.has(serverId)) return null;
+    return this.authConfigFailures.get(serverId)?.text ?? null;
+  }
+
+  /**
+   * Why the server cannot be reached, from whichever read
+   * {@link isUnreachable} went by. Null when it is not unreachable.
+   */
+  unreachableReason(serverId: string): string | null {
+    return this.unreachableFailure(serverId)?.text ?? null;
+  }
+
+  /** What kind of failure {@link unreachableReason} describes. */
+  unreachableKind(serverId: string): UnreachableKind | null {
+    return this.unreachableFailure(serverId)?.kind ?? null;
+  }
+
+  private unreachableFailure(serverId: string): ReadFailure | null {
+    if (!this.isUnreachable(serverId)) return null;
+    if (this.statuses.has(serverId)) return this.statusFailures.get(serverId) ?? null;
+    return this.authConfigFailures.get(serverId) ?? null;
   }
 
   /** Whether a sign-in-options read is in flight right now. The sign-in panel
@@ -345,15 +413,37 @@ export class SwitchServersStore {
     await Promise.all([this.refreshStatus(serverId), this.ensureAuthConfig(serverId)]);
   }
 
+  /**
+   * A signed-in call to this server was refused with 401. Re-read its status
+   * rather than signing out on the spot: `/auth/me` is what decides, so a
+   * session that has really gone reads as signed out — the sidebar asks for a
+   * sign-in instead of calling its rooms out of date and its chats offline —
+   * and a stray 401 costs one request and changes nothing.
+   *
+   * Only a server that reads as signed in is re-checked, and not while a check
+   * is already running. The re-check of a dead session is itself refused with
+   * 401 and says so again; once it has landed, the server no longer reads as
+   * signed in, so that echo ends here.
+   */
+  async noteSessionEnded(serverId: string): Promise<void> {
+    if (!this.isConnected(serverId) || this.refreshing.has(serverId)) return;
+    await this.refreshStatus(serverId);
+  }
+
   async refreshStatus(serverId: string): Promise<void> {
+    const generation = (this.statusGeneration.get(serverId) ?? 0) + 1;
+    this.statusGeneration.set(serverId, generation);
+    const latest = () => this.statusGeneration.get(serverId) === generation;
     runInAction(() => {
       this.refreshing.add(serverId);
     });
     try {
       const status = await rpc.switchServers.getConnectionStatus(serverId);
+      if (!latest()) return;
       runInAction(() => {
         this.statuses.set(serverId, status);
         this.statusUnreachable.delete(serverId);
+        this.statusFailures.delete(serverId);
       });
     } catch (cause) {
       // An unreachable server is a real, displayable state — record it as
@@ -362,14 +452,19 @@ export class SwitchServersStore {
       // raise the page-level `error` banner: that field is global, so one
       // unreachable server would paint an error over every server's view.
       console.warn(`[switch-servers] could not read status for ${serverId}`, cause);
+      if (!latest()) return;
       runInAction(() => {
         this.statuses.set(serverId, { serverId, connected: false, user: null });
         this.statusUnreachable.add(serverId);
+        this.statusFailures.set(serverId, readFailure(cause, 'Could not read the server status.'));
       });
     } finally {
-      runInAction(() => {
-        this.refreshing.delete(serverId);
-      });
+      // An overtaken check leaves the flag to the one still running.
+      if (latest()) {
+        runInAction(() => {
+          this.refreshing.delete(serverId);
+        });
+      }
     }
   }
 
@@ -428,15 +523,18 @@ export class SwitchServersStore {
       runInAction(() => {
         this.authConfigs.set(serverId, config);
         this.authConfigUnreachable.delete(serverId);
+        this.authConfigFailures.delete(serverId);
       });
     } catch (cause) {
-      // Not the error banner: the raw text is our own IPC method name wrapped
-      // around a fetch failure, which tells the user nothing they can act on.
-      // The page states the one thing that matters, that the server cannot be
-      // reached, and the detail stays in the console for us.
+      // Not the error banner, which every server's page shows: the sign-in
+      // panel of this server is where the reason belongs.
       console.warn(`[switch-servers] could not read auth config for ${serverId}`, cause);
       runInAction(() => {
         this.authConfigUnreachable.add(serverId);
+        this.authConfigFailures.set(
+          serverId,
+          readFailure(cause, 'Could not check sign-in options.')
+        );
       });
     } finally {
       runInAction(() => {
@@ -445,10 +543,15 @@ export class SwitchServersStore {
     }
   }
 
-  async addServer(name: string, url: string): Promise<SwitchServer | null> {
+  /** `allowUnencrypted`: the user confirmed a plain http address on another machine. */
+  async addServer(
+    name: string,
+    url: string,
+    allowUnencrypted: boolean
+  ): Promise<SwitchServer | null> {
     this.clearError();
     try {
-      const created = await rpc.switchServers.addServer({ name, url });
+      const created = await rpc.switchServers.addServer({ name, url, allowUnencrypted });
       const [servers, installIsEmpty] = await Promise.all([
         rpc.switchServers.listServers(),
         rpc.onboarding.installIsEmpty(),
@@ -513,10 +616,16 @@ export class SwitchServersStore {
     return found;
   }
 
-  async updateServer(id: string, name: string, url: string): Promise<UpdateServerResult | null> {
+  /** `allowUnencrypted`: the user confirmed a plain http address on another machine. */
+  async updateServer(
+    id: string,
+    name: string,
+    url: string,
+    allowUnencrypted: boolean
+  ): Promise<UpdateServerResult | null> {
     this.clearError();
     try {
-      const result = await rpc.switchServers.updateServer({ id, name, url });
+      const result = await rpc.switchServers.updateServer({ id, name, url, allowUnencrypted });
       const servers = await rpc.switchServers.listServers();
       runInAction(() => {
         this.servers = servers;
@@ -597,7 +706,10 @@ export class SwitchServersStore {
       this.authConfigs.delete(serverId);
       this.authConfigWanted.delete(serverId);
       this.statusUnreachable.delete(serverId);
+      this.statusFailures.delete(serverId);
       this.authConfigUnreachable.delete(serverId);
+      this.authConfigFailures.delete(serverId);
+      this.signInErrors.delete(serverId);
     });
     // The removed id also sits in the server view's saved params, where it
     // outlives the record and would be read back — as a page for a server
@@ -626,13 +738,10 @@ export class SwitchServersStore {
   }
 
   async passwordLogin(serverId: string, email: string, password: string): Promise<boolean> {
-    this.clearError();
+    runInAction(() => this.signInErrors.delete(serverId));
     const result = await rpc.switchServers.passwordLogin({ serverId, email, password });
     if (!result.success) {
-      runInAction(() => {
-        this.error = result.error.message;
-        this.errorDetail = null;
-      });
+      runInAction(() => this.signInErrors.set(serverId, result.error.message));
       return false;
     }
     // Signing in is when the server first says which workspaces the account
@@ -642,21 +751,21 @@ export class SwitchServersStore {
   }
 
   /** Resolves the new account's machine status once signed in, or null when
-   * the account was not created (the reason is in `error`). */
+   * the account was not created (the reason is in `signInError`). */
   async signup(params: SignupParams): Promise<SignupMachine | null> {
-    this.clearError();
+    runInAction(() => this.signInErrors.delete(params.serverId));
     let result: Awaited<ReturnType<typeof rpc.switchServers.signup>>;
     try {
       result = await rpc.switchServers.signup(params);
     } catch (cause) {
-      this.setError(cause, 'Could not create the account.');
+      const { headline, detail } = describeFailure(cause, 'Could not create the account.');
+      runInAction(() =>
+        this.signInErrors.set(params.serverId, detail ? `${headline} (${detail})` : headline)
+      );
       return null;
     }
     if (!result.success) {
-      runInAction(() => {
-        this.error = result.error.message;
-        this.errorDetail = null;
-      });
+      runInAction(() => this.signInErrors.set(params.serverId, result.error.message));
       return null;
     }
     // Signed in now, and as with a sign-in the account's workspaces are known.
@@ -666,15 +775,12 @@ export class SwitchServersStore {
 
   /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
   async oidcLogin(serverId: string, provider: string | null): Promise<boolean> {
-    this.clearError();
+    runInAction(() => this.signInErrors.delete(serverId));
     const result = await rpc.switchServers.oidcLogin(serverId, provider);
     if (!result.success) {
       // A user-cancelled window is not an error worth shouting about.
       if (result.error.kind !== 'cancelled') {
-        runInAction(() => {
-          this.error = result.error.message;
-          this.errorDetail = null;
-        });
+        runInAction(() => this.signInErrors.set(serverId, result.error.message));
       }
       return false;
     }
@@ -715,6 +821,16 @@ export class SwitchServersStore {
     await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
   }
 
+  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does;
+   * while it waits on a cloud machine, says what on and changes nothing here. */
+  async resetTestAccount(serverId: string, email: string): Promise<TestAccountResetProgress> {
+    const progress = await rpc.switchServers.resetTestAccount({ serverId, email });
+    if (progress.finished) {
+      await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    }
+    return progress;
+  }
+
   private clearError(): void {
     runInAction(() => {
       this.error = null;
@@ -742,3 +858,7 @@ export class SwitchServersStore {
 }
 
 export const switchServersStore = new SwitchServersStore();
+
+events.on(gatewaySessionEndedChannel, ({ serverId }) => {
+  void switchServersStore.noteSessionEnded(serverId);
+});

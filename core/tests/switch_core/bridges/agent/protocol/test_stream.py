@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import version as version_module
@@ -25,6 +26,7 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     POSITIONS_PROTOCOL_REVISION,
     PROTOCOL_ACCEPTS,
     PROTOCOL_VERSION,
+    AgentConnection,
     AgentConnectionRegistry,
     ClientDeclaration,
     Closure,
@@ -38,10 +40,7 @@ from switch_core.bridges.agent.protocol.positions import OWN_EVENTS, room_source
 from switch_core.bridges.agent.protocol.stream import (
     KEEPALIVE,
     Frame,
-    encode_sse,
-    encode_ws,
     event_frames,
-    sse_stream,
 )
 from switch_core.bridges.agent.protocol.types import (
     AgentEvent,
@@ -62,6 +61,7 @@ from tests.db_buffer import (
     sender_of,
 )
 from tests.session_counting import CountingSessionFactory
+from tests.switch_core.statement_counts import StatementCounts
 
 AGENT = "agent-1"
 ROOM_A = "room-a"
@@ -1599,48 +1599,6 @@ async def test_each_delivered_event_counts_as_an_agent_bridge_event_out(
         uninstall()
 
 
-class TestBothTransportsEncodeTheSameFrames:
-    """The socket and the event stream an old client still reads carry the
-    same frames from the same loop; only the encoding differs."""
-
-    def test_an_event_carries_its_sequence_as_the_sse_id(self) -> None:
-        frame = Frame("message", {"payload": {"body": "hi"}}, seq=7)
-
-        assert encode_sse(frame) == (
-            b'id: 7\nevent: message\ndata: {"payload":{"body":"hi"}}\n\n'
-        )
-        assert encode_ws(frame) == {
-            "event": "message",
-            "data": {"payload": {"body": "hi"}},
-            "id": 7,
-        }
-
-    def test_a_frame_without_a_sequence_has_no_id(self) -> None:
-        assert encode_sse(Frame("gap", {"reason": "x"})) == (
-            b'event: gap\ndata: {"reason":"x"}\n\n'
-        )
-
-    def test_the_keepalive_is_a_comment_on_the_event_stream(self) -> None:
-        assert encode_sse(KEEPALIVE) == b": keepalive\n\n"
-
-    async def test_closing_the_event_stream_detaches_its_connection(
-        self, db_buffer: EventBuffer
-    ) -> None:
-        registry = AgentConnectionRegistry()
-        buffer = db_buffer
-        conn = _open(registry)
-
-        body = sse_stream(
-            event_frames(conn=conn, registry=registry, buffer=buffer, approvals=None)
-        )
-        first = await anext(body)
-        await body.aclose()
-
-        assert first.startswith(b"event: connection_state\n")
-        assert not conn.stream_attached
-        assert registry.get(conn.id) is conn
-
-
 async def test_a_pass_reads_in_one_session(
     session_factory: async_sessionmaker[AsyncSession], room_bells: MessageListener
 ) -> None:
@@ -1666,3 +1624,179 @@ async def test_a_pass_reads_in_one_session(
     assert name == "message"
     assert data["payload"]["body"] == "second"
     assert counting.opened == 1
+
+
+class TestAPassThatFailsOnTheDatabase:
+    """A pass whose database work fails because the pool or the connection
+    did is tried again, as a controller's stream's is, rather than ending the
+    stream: ending it closes the agent's socket, and in a failover every idle
+    agent's socket closes together and opens again together."""
+
+    @pytest.fixture(autouse=True)
+    def _quick_retries(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(stream_module, "PASS_RETRY_FIRST_SECONDS", 0.01)
+
+    @staticmethod
+    def _failing_reads(
+        monkeypatch: pytest.MonkeyPatch, buffer: EventBuffer, *, times: int
+    ) -> list[int]:
+        """Make the stream's next `times` reads fail for want of a
+        connection. Returns the list each failure is counted in."""
+        read = buffer.read
+        failed: list[int] = []
+
+        async def no_connection(*args: Any, **kwargs: Any) -> Any:
+            if len(failed) < times:
+                failed.append(1)
+                raise PoolTimeoutError("QueuePool limit reached, connection timed out")
+            return await read(*args, **kwargs)
+
+        monkeypatch.setattr(buffer, "read", no_connection)
+        return failed
+
+    async def test_a_pass_that_cannot_get_a_connection_is_tried_again(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        conn = _open(registry, delivery_filter="addressed")
+        registry.claim_room(conn, ROOM_A)
+        failed = self._failing_reads(monkeypatch, db_buffer, times=1)
+        await _keep(db_buffer, _message("for-you"))
+
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=db_buffer, approvals=None
+        )
+        frames = await _take(stream, 2)
+        await stream.aclose()
+
+        assert failed == [1]
+        assert [name for name, _ in frames] == ["connection_state", "message"]
+        assert frames[1][1]["payload"]["body"] == "for-you"
+
+    async def test_every_event_still_arrives_once_and_in_order(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        conn = _open(registry, delivery_filter="addressed")
+        registry.claim_room(conn, ROOM_A)
+        failed = self._failing_reads(monkeypatch, db_buffer, times=3)
+        numbers = [await _keep(db_buffer, _message(f"#{n}")) for n in range(3)]
+
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=db_buffer, approvals=None
+        )
+        frames = await _take(stream, 4)
+        later = await _keep(db_buffer, _message("#3"))
+        frames += await _take(stream, 1)
+        await stream.aclose()
+
+        assert failed == [1, 1, 1]
+        assert [data["payload"]["body"] for _, data in frames[1:]] == [
+            "#0",
+            "#1",
+            "#2",
+            "#3",
+        ]
+        assert [data["sequence"] for _, data in frames[1:]] == [*numbers, later]
+
+    async def test_a_pass_that_fails_for_another_reason_ends_the_stream(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        registry = AgentConnectionRegistry()
+        conn = _open(registry, delivery_filter="addressed")
+        registry.claim_room(conn, ROOM_A)
+
+        async def broken(*args: Any, **kwargs: Any) -> Any:
+            raise ValueError("a bug, not the database")
+
+        monkeypatch.setattr(db_buffer, "read", broken)
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=db_buffer, approvals=None
+        )
+        await _take(stream, 1)
+        with pytest.raises(ValueError, match="a bug"):
+            await _take(stream, 1)
+
+    async def test_a_pass_still_failing_after_the_last_wait_ends_the_stream(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        monkeypatch.setattr(stream_module, "PASS_RETRY_GIVE_UP_SECONDS", 0.2)
+        registry = AgentConnectionRegistry()
+        conn = _open(registry, delivery_filter="addressed")
+        registry.claim_room(conn, ROOM_A)
+        self._failing_reads(monkeypatch, db_buffer, times=1_000_000)
+
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=db_buffer, approvals=None
+        )
+        await _take(stream, 1)
+        with pytest.raises(PoolTimeoutError):
+            await _take(stream, 1, timeout=5)
+
+
+class TestAnIdleWakeUp:
+    """A stream of the agent's own events that waited its whole interval with
+    nothing to wake it looks at the agent's head, and reads only when it moved:
+    one statement every interval for every idle agent, rather than a pass."""
+
+    @pytest.fixture(autouse=True)
+    def _short_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(stream_module, "KEEPALIVE_INTERVAL_SECONDS", 0.05)
+
+    async def _idle(
+        self, db_buffer: EventBuffer
+    ) -> tuple[AgentConnection, Any, AgentConnectionRegistry]:
+        """An addressed stream past its first pass and its first idle wait."""
+        registry = AgentConnectionRegistry()
+        conn = _open(registry, delivery_filter="addressed")
+        registry.claim_room(conn, ROOM_A)
+        stream = event_frames(
+            conn=conn, registry=registry, buffer=db_buffer, approvals=None
+        )
+        assert (await anext(stream)).event == "connection_state"
+        assert await asyncio.wait_for(anext(stream), timeout=2.0) is KEEPALIVE
+        return conn, stream, registry
+
+    async def test_it_costs_one_read(
+        self, db_buffer: EventBuffer, statement_counts: StatementCounts
+    ) -> None:
+        """One transaction: the tenant it is bound to, and the agent's head."""
+        conn, stream, _ = await self._idle(db_buffer)
+
+        with statement_counts.scope("an idle wake-up") as idle:
+            assert await asyncio.wait_for(anext(stream), timeout=2.0) is KEEPALIVE
+        await stream.aclose()
+
+        binding = [sql for sql in idle.statements if "set_config" in sql]
+        reads = [sql for sql in idle.statements if "set_config" not in sql]
+        assert len(binding) == 1, idle.statements
+        assert len(reads) == 1, idle.statements
+        assert "agent_event_heads" in reads[0]
+
+    async def test_an_event_whose_notification_was_lost_is_found_by_it(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        """As when the process that wrote it died before announcing it: the
+        head the idle wake-up reads is the database's, not the one told."""
+        conn, stream, _ = await self._idle(db_buffer)
+        monkeypatch.setattr(db_buffer, "ring", lambda *_args, **_kwargs: None)
+        await _keep(db_buffer, _message("unannounced"))
+
+        frames = await _take(stream, 1)
+        await stream.aclose()
+
+        assert frames[0][0] == "message"
+        assert frames[0][1]["payload"]["body"] == "unannounced"
+
+    async def test_an_event_rung_while_it_waits_arrives_at_once(
+        self, monkeypatch: pytest.MonkeyPatch, db_buffer: EventBuffer
+    ) -> None:
+        conn, stream, _ = await self._idle(db_buffer)
+        # Waiting now for longer than the test runs: only the doorbell ends it.
+        monkeypatch.setattr(stream_module, "KEEPALIVE_INTERVAL_SECONDS", 30.0)
+        await _keep(db_buffer, _message("rung"))
+
+        frames = await _take(stream, 1, timeout=2.0)
+        await stream.aclose()
+
+        assert frames[0][1]["payload"]["body"] == "rung"

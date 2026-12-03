@@ -1,21 +1,26 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Link2, Loader2, Plus, Search, X } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { rpc } from '@renderer/lib/ipc';
-import { useNavigate } from '@renderer/lib/layout/navigation-provider';
-import { Alert, AlertDescription } from '@renderer/lib/ui/alert';
-import { Button } from '@renderer/lib/ui/button';
+import {
+  LOCKED_ROW_HINT,
+  LockedMark,
+  OpensMark,
+} from '@switch-console/chat-ui/components/row-access';
+import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
   DialogContent,
   DialogContentArea,
   DialogHeader,
   DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import { Input } from '@renderer/lib/ui/input';
+} from '@switch-console/chat-ui/primitives/dialog';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { FileText, Link2, Loader2, Plus, Search, X } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
+import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
+import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import type { LibraryItem, PackageMemberKind } from '@shared/core/switch-servers/library';
-import { KIND_TEXT, removalText } from './library-model';
+import { KIND_TEXT, libraryItemOpens, removalText, type Viewer } from './library-model';
 import { invalidateLibrary, libraryItemsKey } from './library-queries';
 
 export const packageMembersKey = (
@@ -26,7 +31,7 @@ export const packageMembersKey = (
 
 /**
  * What a package holds: its references and documents, each opening its own
- * page. Whoever may change the package adds and removes them; taking one out
+ * page for whoever may open it. Whoever may change the package adds and removes them; taking one out
  * says which rooms lost it.
  */
 export function PackageMembers({
@@ -34,11 +39,13 @@ export function PackageMembers({
   workspaceId,
   pkg,
   canEdit,
+  viewer,
 }: {
   serverId: string;
   workspaceId: string;
   pkg: LibraryItem;
   canEdit: boolean;
+  viewer: Viewer;
 }) {
   const [notice, setNotice] = useState<string | null>(null);
   return (
@@ -66,6 +73,7 @@ export function PackageMembers({
           pkg={pkg}
           kind={kind}
           canEdit={canEdit}
+          viewer={viewer}
           onRemoved={setNotice}
         />
       ))}
@@ -79,6 +87,7 @@ function MemberSection({
   pkg,
   kind,
   canEdit,
+  viewer,
   onRemoved,
 }: {
   serverId: string;
@@ -86,6 +95,7 @@ function MemberSection({
   pkg: LibraryItem;
   kind: PackageMemberKind;
   canEdit: boolean;
+  viewer: Viewer;
   onRemoved: (notice: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -148,25 +158,15 @@ function MemberSection({
         <List>
           {members.data.map((member) => (
             <div key={member.id} className="flex items-center gap-2 px-3.5 py-2.5">
-              <button
-                type="button"
-                className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                onClick={() => navigate('libraryItem', { serverId, kind, itemId: member.id })}
-              >
-                {kind === 'references' ? (
-                  <Link2 className="size-4 shrink-0 text-foreground-muted" />
-                ) : (
-                  <FileText className="size-4 shrink-0 text-foreground-muted" />
-                )}
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate text-sm text-foreground">{member.name}</span>
-                  {(member.typeLabel || member.description) && (
-                    <span className="truncate text-xs text-foreground-muted">
-                      {[member.typeLabel, member.description].filter(Boolean).join(' · ')}
-                    </span>
-                  )}
-                </span>
-              </button>
+              <MemberRow
+                member={member}
+                kind={kind}
+                onOpen={
+                  libraryItemOpens(member, viewer)
+                    ? () => navigate('libraryItem', { serverId, kind, itemId: member.id })
+                    : null
+                }
+              />
               {canEdit && armed === member.id ? (
                 <span className="flex shrink-0 items-center gap-1">
                   <span className="text-xs text-foreground-muted">
@@ -367,5 +367,61 @@ function List({ children }: { children: ReactNode }) {
     <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border">
       {children}
     </div>
+  );
+}
+
+/**
+ * One thing a package holds. It opens its page for whoever may open it; for
+ * anyone else, an item its owner keeps private, it is named without a link,
+ * dimmed and locked, since its page would refuse them.
+ */
+function MemberRow({
+  member,
+  kind,
+  onOpen,
+}: {
+  member: LibraryItem;
+  kind: PackageMemberKind;
+  onOpen: (() => void) | null;
+}) {
+  const locked = onOpen === null;
+  const content = (
+    <>
+      {kind === 'references' ? (
+        <Link2 className="size-4 shrink-0 text-foreground-muted" />
+      ) : (
+        <FileText className="size-4 shrink-0 text-foreground-muted" />
+      )}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span
+          className={`flex items-center gap-1.5 text-sm ${locked ? 'text-foreground-muted' : 'text-foreground'}`}
+        >
+          <span className="truncate">{member.name}</span>
+          {locked && <LockedMark />}
+        </span>
+        {(member.typeLabel || member.description) && (
+          <span className="truncate text-xs text-foreground-muted">
+            {[member.typeLabel, member.description].filter(Boolean).join(' · ')}
+          </span>
+        )}
+      </span>
+    </>
+  );
+  if (onOpen === null) {
+    return (
+      <span className="flex min-w-0 flex-1 items-center gap-3" title={LOCKED_ROW_HINT}>
+        {content}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+      onClick={onOpen}
+    >
+      {content}
+      <OpensMark />
+    </button>
   );
 }

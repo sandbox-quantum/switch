@@ -1,7 +1,91 @@
 slug: salesforce
 name: Salesforce
 category: CRM
-description: Read and update Salesforce records.
-enabled: false
+description: Read, query, create and update Salesforce records, as you. It cannot delete records.
+enabled: true
+publisher: Salesforce
+links:
+  documentation: https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/sobject-mutations.html
+  support: https://help.salesforce.com/
+  privacy: https://www.salesforce.com/company/privacy/
+adapter: oauth
 auth:
   type: oauth
+  # Every refresh returns a new refresh token (measured). A new External
+  # Client App rotates its refresh token, and the setting cannot be turned
+  # off there.
+  refresh: rotating
+  oauth:
+    # Hosted MCP servers take no dynamic registration and no Connected App:
+    # a Salesforce admin creates an External Client App (OAuth on, PKCE,
+    # Require Secret for Web Server Flow, JWT-based access tokens for named
+    # users, a 2-hour token timeout) and activates the SObject Mutations
+    # server. Each server's operator saves the app under Connector apps, or
+    # names it in SALESFORCE_CLIENT_CONFIG_PATH.
+    registration: static
+    client_settings: SALESFORCE
+    # Back to Core's own callback, as Google's and Airtable's are, so the
+    # server needs GATEWAY_PUBLIC_URL. Salesforce matches the callback URL
+    # exactly.
+    redirect: [core]
+    # The MCP server's 401 names no metadata, and login.salesforce.com serves
+    # only OpenID configuration, so the endpoints are named, from it.
+    authorization_url: https://login.salesforce.com/services/oauth2/authorize
+    token_url: https://login.salesforce.com/services/oauth2/token
+    # Checking the app asks here. The token endpoint answers a made-up code
+    # with 400 unknown_error whatever the client, secret or callback URL
+    # (measured); introspecting a made-up token answers unsupported_token_type
+    # to the right consumer key and secret, and invalid_client otherwise
+    # (measured on a Developer Edition org).
+    introspection_url: https://login.salesforce.com/services/oauth2/introspect
+    unchecked: >-
+      Switch can't check the callback URL, the JWT-based access tokens
+      setting, the 2-hour token timeout, that SObject Mutations is active,
+      or that the app has finished activating, which Salesforce says can take
+      30 minutes. Connect once and use a Salesforce tool from a session to
+      confirm.
+    # Revoked at the org's own My Domain host, kept from the token response's
+    # instance_url (measured on a Developer Edition org): it answers 200 and
+    # the refresh token then answers invalid_grant. login.salesforce.com
+    # answers a revocation with a 302 to the org's pod and revokes nothing. A
+    # JWT access token already issued keeps working until it expires either
+    # way, so revocation_ends_tokens stays off. Revoking one sign-in leaves the
+    # same person's other sign-ins through the app, so revocation_ends_grant
+    # stays off too. From #1747.
+    revocation_url: https://login.salesforce.com/services/oauth2/revoke
+    revocation_domain: salesforce.com
+  # Verified with a token issued for the MCP server: userinfo answers 200
+  # with user_id (18 characters) and email, given openid beyond the two scopes
+  # Salesforce documents for MCP clients. Recorded, scrubbed, in
+  # tests/switch_core/connections/fixtures/salesforce/userinfo.json.
+  identity:
+    url: https://login.salesforce.com/services/oauth2/userinfo
+    account_id: user_id
+    label: email
+# A named user's JWT-based token lives for the org's session timeout (two
+# hours in a new org, measured: expires_in 7200; an admin can raise it to 24)
+# unless the External Client App sets its own under its OAuth policies' Named
+# User JWT-Based Access Token Settings (measured: expires_in 1800 with 30
+# minutes set). The setup asks for 2 hours, so the token's lifetime does not
+# hang on the org's default. A token handed to an agent outlives its grant by
+# no more than its lifetime; one issued for longer is held back, not handed
+# out.
+token: { kind: pass_through, max_lifetime: 7200 }
+mcp:
+  servers:
+    # SObject Mutations only, as approved on the issue. Its nine tools (from
+    # a recorded tools/list): find, soqlQuery, getObjectSchema,
+    # getRelatedRecords, listRecentSobjectRecords, getUserInfo,
+    # createSobjectRecord, updateSobjectRecord and updateRelatedRecord; none
+    # deletes. Never SObject All or SObject Deletes, which delete. Salesforce
+    # applies the person's object permissions, field-level security and
+    # sharing to every call.
+    - { name: salesforce, url: "https://api.salesforce.com/platform/mcp/v1/platform/sobject-mutations" }
+access:
+  # One write level and no read level. mcp_api reaches whatever the activated
+  # servers do, and SObject Mutations creates and updates records, so no
+  # scope makes a sign-in read-only: every connection is write, and Console
+  # labels it "Read and write". openid is for the identity read.
+  write:
+    scopes: [mcp_api, refresh_token, openid]
+tools: { mode: pass_through }

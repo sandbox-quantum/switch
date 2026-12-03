@@ -1,8 +1,13 @@
 slug: supabase
 name: Supabase
-category: Database
+category: Data
 description: Inspect and change the databases and edge functions of your Supabase projects, as you.
 enabled: true
+publisher: Supabase
+links:
+  documentation: https://supabase.com/docs/guides/ai-tools/mcp
+  support: https://supabase.com/support
+  privacy: https://supabase.com/privacy
 adapter: oauth
 auth:
   type: oauth

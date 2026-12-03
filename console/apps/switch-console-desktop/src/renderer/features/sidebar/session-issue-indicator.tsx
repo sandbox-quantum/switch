@@ -1,8 +1,12 @@
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TriangleAlert } from 'lucide-react';
 import { useEffect } from 'react';
 import { events, rpc } from '@renderer/lib/ipc';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { sessionIssueChangedChannel } from '@shared/core/sessions/sessionEvents';
 
 const ISSUE_TEXT = 'This session couldn’t start or stopped on an error — open it to see why.';
@@ -35,12 +39,16 @@ export function SessionIssueIndicator({ sessionId }: { sessionId: string }) {
   if (!issue) return null;
   return (
     <Tooltip>
-      <TooltipTrigger>
-        <TriangleAlert
-          aria-label={ISSUE_TEXT}
-          className="h-3.5 w-3.5 shrink-0 text-foreground-destructive"
-        />
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <span role="img" aria-label={ISSUE_TEXT} className="flex shrink-0 items-center">
+            <TriangleAlert
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-foreground-destructive"
+            />
+          </span>
+        }
+      />
       <TooltipContent>{ISSUE_TEXT}</TooltipContent>
     </Tooltip>
   );

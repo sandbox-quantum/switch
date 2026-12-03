@@ -14,6 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import organization_mirror
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+)
 from switch_core.connections.broker import ServiceBroker, ServiceError
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -41,6 +44,8 @@ from switch_core.keys import Keyring
 from switch_core.organization_access import AccessRevocation
 from switch_core.organization_mirror import MirrorDependencies, apply_from_directory
 from tests.conftest import RLSHarness
+from tests.switch_core.test_workspace_creation import _add_is_blocked_by_lock
+from tests.telemetry_records import recording_telemetry
 
 pytestmark = pytest.mark.no_ambient_tenant
 
@@ -79,6 +84,7 @@ def _revocation(session_factory: async_sessionmaker[AsyncSession]) -> AccessRevo
             workspace_services=WorkspaceServiceStore(),
             workspace_gate=False,
             public_url=None,
+            allow_non_expiring_keys=False,
         ),
         protocol=SimpleNamespace(  # type: ignore[arg-type]
             api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
@@ -292,6 +298,24 @@ class TestTakingAway:
             "role": None,
         }
 
+    async def test_a_removal_is_reported_as_the_person_leaving(
+        self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once for the workspace whose row went, as Ada, and as the
+        directory's doing: nobody in Switch took her out."""
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(organization_mirror, "current_telemetry", lambda: telemetry)
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+
+        await _apply(rls_harness, world, None)
+
+        assert sink.events("workspace_member_removed") == [{"removed_by": "directory"}]
+        (record,) = [
+            r for r in sink.sent if r.name == "switch_core.workspace_member_removed"
+        ]
+        assert record.identity["user_id"] == telemetry.person_ids(world.ada).user_id  # type: ignore[union-attr]
+
     async def test_a_demotion_ends_what_only_org_admin_reached(
         self, rls_harness: RLSHarness
     ) -> None:
@@ -372,6 +396,35 @@ class TestTakingAway:
 
         assert await _organization_events(owner, world.organization_id) == []
         assert await _keys(owner, world.reached, world.ada) == ["personal"]
+
+    async def test_a_removal_blocks_adding_workspace_rows_until_it_ends(
+        self, rls_harness: RLSHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """While Ada is taken out of the workspaces, nothing can add a
+        workspace row for her: her organization row stays locked."""
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+        real = organization_mirror.end_organization_admin_access
+        blocked: list[bool] = []
+
+        async def check_then_end(*args, **kwargs):
+            blocked.append(
+                await _add_is_blocked_by_lock(
+                    rls_harness.restricted,
+                    world.reached,
+                    world.organization_id,
+                    world.ada,
+                )
+            )
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(
+            organization_mirror, "end_organization_admin_access", check_then_end
+        )
+        await _apply(rls_harness, world, None)
+
+        assert blocked == [True]
+        assert await _role(owner, world.organization_id, world.ada) is None
 
 
 class TestConflicts:
@@ -463,9 +516,73 @@ class TestGranting:
         )
 
         assert await _role(owner, world.organization_id, cy) == "member"
-        [(action, details)] = await _organization_events(owner, world.organization_id)
-        assert action == OrganizationAuditAction.MEMBER_ADDED_FROM_DIRECTORY
-        assert details == {"source": "daily_check", "role": "member"}
+        events = await _organization_events(owner, world.organization_id)
+        assert (
+            OrganizationAuditAction.MEMBER_ADDED_FROM_DIRECTORY,
+            {"source": "daily_check", "role": "member"},
+        ) in events
+        added_to_workspaces = sorted(
+            details["workspace"]
+            for action, details in events
+            if action == OrganizationAuditAction.MEMBER_ADDED_TO_WORKSPACE
+        )
+        assert added_to_workspaces == sorted([world.joined, world.reached])
+        async with owner() as session:
+            for tenant_id in (world.joined, world.reached):
+                member = await session.get(TenantMember, (tenant_id, cy))
+                assert member is not None and member.role == "member"
+
+    @pytest.mark.parametrize("already_member", [True, False])
+    async def test_the_service_account_is_never_made_org_admin(
+        self, rls_harness: RLSHarness, already_member: bool
+    ) -> None:
+        """Agents added with the shared registration token act with its role,
+        so the directory listing it as an admin is refused and recorded: a
+        member stays one, and one joining joins as a member."""
+        owner = rls_harness.owner
+        world = await _World.make(owner)
+        robot = _id("robot")
+        async with owner() as session:
+            session.add(
+                User(
+                    id=robot,
+                    name=robot,
+                    email=f"{robot}@example.invalid",
+                    role="user",
+                    metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True},
+                )
+            )
+            await session.flush()
+            if already_member:
+                session.add(
+                    OrganizationMember(
+                        organization_id=world.organization_id,
+                        user_id=robot,
+                        role="member",
+                    )
+                )
+            await session.commit()
+
+        await apply_from_directory(
+            rls_harness.restricted,
+            _dependencies(rls_harness.restricted),
+            organization_id=world.organization_id,
+            workos_organization_id=world.workos_organization_id,
+            user_id=robot,
+            wanted="org_admin",
+            source="daily_check",
+        )
+
+        assert await _role(owner, world.organization_id, robot) == "member"
+        events = await _organization_events(owner, world.organization_id)
+        assert (
+            OrganizationAuditAction.DIRECTORY_CONFLICT,
+            {"source": "daily_check", "kind": "service_account_not_admin"},
+        ) in events
+        assert all(
+            action != OrganizationAuditAction.MEMBER_PROMOTED_FROM_DIRECTORY
+            for action, _ in events
+        )
 
 
 class TestARetryAfterAFailure:

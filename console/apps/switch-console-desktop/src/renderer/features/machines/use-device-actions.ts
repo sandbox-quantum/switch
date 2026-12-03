@@ -1,11 +1,14 @@
+import type {
+  DeviceActions,
+  DeviceDetail,
+  PlacedAgents,
+} from '@switch-console/chat-ui/contracts/devices';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import type { MachineDetail } from '@shared/core/managed-agents/managed-agents';
-import type { PlacedAgents } from './machine-state';
 
 /**
  * Renaming and removing one of the person's devices, as its card and its page
@@ -13,7 +16,11 @@ import type { PlacedAgents } from './machine-state';
  * computer and SSH hosts belong to the Console that set them up, which takes
  * them away itself, so only a standalone machine is removed from here.
  */
-export function useDeviceActions(serverId: string, machine: MachineDetail, placed: PlacedAgents) {
+export function useDeviceActions(
+  serverId: string,
+  machine: DeviceDetail,
+  placed: PlacedAgents
+): DeviceActions {
   const showRenameModal = useShowModal('renameMachineModal');
   const showConfirm = useShowModal('confirmActionModal');
   const queryClient = useQueryClient();
@@ -52,9 +59,9 @@ export function useDeviceActions(serverId: string, machine: MachineDetail, place
       title: `Remove ${machine.name}?`,
       description:
         placed.kind === 'unreadable'
-          ? `${machine.name} stops running agents for you and cannot reconnect. Your agents could not be listed, so this cannot say which are on it: any placed on it stay there and do not run until you move them.`
+          ? `${machine.name} stops running agents for you and cannot reconnect. Your agents could not be listed, so this cannot say which are on it: any on it stop, and run again once you put them on another device.`
           : placed.kind === 'known' && placed.count > 0
-            ? `${machine.name} stops running agents for you and cannot reconnect. ${placed.count === 1 ? 'The agent on it stays placed on it and does not run until you move it.' : `The ${placed.count} agents on it stay placed on it and do not run until you move them.`}`
+            ? `${machine.name} stops running agents for you and cannot reconnect. ${placed.count === 1 ? 'The agent on it stops, and runs again once you put it on another device.' : `The ${placed.count} agents on it stop, and run again once you put them on another device.`}`
             : `${machine.name} stops running agents for you and cannot reconnect. To use it again, enroll it again.`,
       confirmLabel: 'Remove',
       onSuccess: () => {
@@ -71,6 +78,7 @@ export function useDeviceActions(serverId: string, machine: MachineDetail, place
     removable: live && !machine.cloud && machine.local === null && placed.kind !== 'loading',
     restartable: live && local !== null,
     restarting,
+    restartRefusal: null,
     rename,
     remove,
     restart,

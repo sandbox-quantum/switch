@@ -86,6 +86,7 @@ vi.mock('@renderer/features/switch-servers/switch-rooms-store', () => ({
   },
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { libraryItemView } from '@renderer/features/library/library-item-view';
 import {
   DeleteLibraryItemModal,
@@ -93,7 +94,6 @@ import {
 } from '@renderer/features/library/library-modals';
 import { libraryView } from '@renderer/features/library/library-view';
 import { ReferenceTypeModal } from '@renderer/features/library/reference-types';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 function item(over: Partial<LibraryItem>): LibraryItem {
   return {
@@ -614,6 +614,24 @@ describe('a package', () => {
       memberId: 'ref-1',
     });
     expect(container.textContent).toContain('design, 1 private room you can’t open');
+  });
+
+  it('names an item you may not open without a link to its page', async () => {
+    rpcMock.listPackageMembers.mockImplementation(async ({ kind }: { kind: string }) =>
+      kind === 'references'
+        ? [{ ...(state.items.references[0] as object), name: 'Secret repo', canRead: false }]
+        : []
+    );
+    await render(libraryItemView.MainPanel);
+    const section = container.querySelector('[aria-label="References"]')!;
+    expect(section.textContent).toContain('Secret repo');
+    expect(
+      [...section.querySelectorAll('button')].some((b) => b.textContent?.includes('Secret repo'))
+    ).toBe(false);
+    // It says why, with a lock.
+    const lock = section.querySelector('[aria-label="Private"]');
+    expect(lock?.getAttribute('role')).toBe('img');
+    expect(lock?.getAttribute('aria-hidden')).toBeNull();
   });
 
   it('offers no adding or removing to someone who may not change it', async () => {

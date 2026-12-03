@@ -2,6 +2,7 @@ import {
   gatewaySocketTarget,
   type GatewaySocketTarget,
 } from '@main/core/switch-servers/gateway-client';
+import { noteSessionEnded } from '@main/core/switch-servers/session-ended';
 import {
   withReachableServerWorkspaceSession,
   withReachableWorkspaceSession,
@@ -38,6 +39,8 @@ const RESTART_WINDOW_MS = 2 * 60_000;
 const RESTART_RETRY_MS = 5_000;
 /** Pings missed before the socket is taken for dead and opened again. */
 const MISSED_PINGS = 3;
+/** The gateway's close code for a session that expired or was ended (`gateway/changes.py`). */
+const SESSION_ENDED_CLOSE = 4401;
 
 type Hello = { kinds: string[]; ping_interval_s: number };
 
@@ -73,6 +76,8 @@ const defaultDeps: UserChangesDeps = {
 class ServerSocket {
   watchers = 0;
   live = false;
+  /** What the server sends notices for, as its hello said; empty while not live. */
+  kinds: string[] = [];
   /** This server has said hello at least once, so it has the socket. */
   private supported = false;
   /** When the socket last went away, while it has not come back. */
@@ -129,6 +134,9 @@ class ServerSocket {
       // A socket the watchdog already gave up on has been replaced or is
       // waiting for its retry: its late close changes nothing.
       if (this.socket !== socket) return;
+      // The gateway closes a socket whose session has expired or been ended
+      // with 4401: let the window check whether it is still signed in.
+      if (event.code === SESSION_ENDED_CLOSE) noteSessionEnded(this.serverId);
       // A handshake that never opened, on a server that has never said hello,
       // is most likely a server without the socket. One that has said hello
       // is restarting or unreachable for now: keep trying at the usual pace.
@@ -163,6 +171,7 @@ class ServerSocket {
         this.supported = true;
         this.downSince = null;
         this.live = true;
+        this.kinds = hello.kinds;
         this.arm(socket, hello.ping_interval_s);
         this.deps.emit(userChangesChannel, {
           serverId: this.serverId,
@@ -212,6 +221,7 @@ class ServerSocket {
   private setDown(): void {
     if (!this.live) return;
     this.live = false;
+    this.kinds = [];
     this.deps.emit(userChangesChannel, {
       serverId: this.serverId,
       workspaceId: this.workspaceId,
@@ -265,6 +275,11 @@ export function createUserChangesService(deps: UserChangesDeps = defaultDeps) {
     /** Whether the server is pushing changes for this workspace right now. */
     isLive(serverId: string, workspaceId: string | null = null): boolean {
       return sockets.get(keyOf(serverId, workspaceId))?.live ?? false;
+    },
+    /** The kinds the server pushes for this workspace right now, or null while it does not. */
+    liveKinds(serverId: string, workspaceId: string | null = null): string[] | null {
+      const socket = sockets.get(keyOf(serverId, workspaceId));
+      return socket?.live ? socket.kinds : null;
     },
   };
 }

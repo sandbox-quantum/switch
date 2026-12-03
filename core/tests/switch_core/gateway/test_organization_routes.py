@@ -6,6 +6,7 @@ platform operator's access, which every workspace it enters records."""
 from __future__ import annotations
 
 import asyncio
+import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -17,8 +18,12 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.middleware.sessions import SessionMiddleware
 
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    SERVICE_ACCOUNT_ADMIN_REFUSAL,
+)
+from switch_core.config import SwitchConfig
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.sign_in_flows import SignInFlows
@@ -31,6 +36,7 @@ from switch_core.db.models import (
     Organization,
     OrganizationAuditEvent,
     OrganizationMember,
+    Room,
     Tenant,
     TenantMember,
     User,
@@ -39,21 +45,36 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.organization_store import OrganizationStore
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import organizations, workspace_creation
-from switch_core.gateway.auth import create_jwt, decode_jwt
-from switch_core.gateway.organizations import router as organizations_router
-from switch_core.gateway.tenants import router as tenants_router
-from switch_core.gateway.workos_sign_in_routes import (
-    router as workos_sign_in_router,
+from switch_core.gateway.auth import (
+    SECOND_ORGANIZATION_REFUSAL,
+    SECOND_WORKSPACE_REFUSAL,
+    create_jwt,
+    decode_jwt,
+    describe_session_state,
 )
+from switch_core.gateway.identity_sessions import IdentitySessions
+from switch_core.gateway.invite_mail import InviteMailer
+from switch_core.gateway.organization_workspaces import (
+    router as organization_workspaces_router,
+)
+from switch_core.gateway.organizations import LAST_ORGANIZATION_ADMIN_REFUSAL
+from switch_core.gateway.organizations import router as organizations_router
+from switch_core.gateway.schemas import TenantMembershipResponse
+from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring
+from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import LocalDirectory
 from tests.telemetry_records import recording_telemetry
+
+# Where the organization admins' e-mails link to.
+DASHBOARD = "https://dashboard.example.invalid"
 
 _KEYRING = Keyring.parse(
     "test:" + "organization-routes-test-secret-" + "0" * 32, legacy_secret=None
@@ -69,7 +90,10 @@ class _FakeClientLifecycle:
 
     async def create_tenant(self, name: str, slug: str, organization_id: str) -> Tenant:
         tenant = Tenant(
-            id=str(uuid.uuid4()), name=name, slug=slug, organization_id=organization_id
+            id=str(uuid.uuid4()),
+            name=name,
+            slug=slug,
+            organization_id=organization_id,
         )
         async with tenant_session(self._session_factory, tenant.id) as session:
             await TenantStore().create(session, tenant)
@@ -82,6 +106,8 @@ def _app(
     *,
     signup_mode: str = "open",
     max_workspaces_per_user: int = 3,
+    one_organization_one_workspace: bool = True,
+    mailer: InviteMailer | None = None,
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -89,6 +115,7 @@ def _app(
 
     app = FastAPI()
     app.include_router(organizations_router)
+    app.include_router(organization_workspaces_router)
     app.include_router(tenants_router)
     app.dependency_overrides[gw_deps.get_session] = _session_dep
     app.dependency_overrides[gw_deps.get_system_session] = _session_dep
@@ -104,16 +131,16 @@ def _app(
         _FakeClientLifecycle(session_factory)
     )
     app.dependency_overrides[gw_deps.get_agent_store] = lambda: AgentStore()
+    app.dependency_overrides[gw_deps.get_room_store] = lambda: RoomStore()
     app.dependency_overrides[gw_deps.get_api_key_store] = lambda: ApiKeyStore()
+    app.dependency_overrides[gw_deps.get_organization_admin_notices] = lambda: (
+        OrganizationAdminNotices(session_factory, mailer, DASHBOARD)
+    )
     app.dependency_overrides[gw_deps.get_protocol] = lambda: SimpleNamespace(
         api_key_cache=SimpleNamespace(invalidate=lambda key_hash: None)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
-    app.state.workos_sign_in = None
-    app.include_router(workos_sign_in_router)
-    # As the gateway has it: the sign-in cookie holds a WorkOS organization
-    # token (`workos_sign_in_routes.py`).
-    app.add_middleware(SessionMiddleware, secret_key="test-sign-in-cookie")
+    app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
     app.state.service_broker = ServiceBroker(
         session_factory=session_factory,
         keyring=_KEYRING,
@@ -126,6 +153,7 @@ def _app(
         workspace_services=WorkspaceServiceStore(),
         workspace_gate=False,
         public_url=None,
+        allow_non_expiring_keys=False,
     )
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
         keyring=_KEYRING,
@@ -133,7 +161,12 @@ def _app(
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
+        one_organization_one_workspace=one_organization_one_workspace,
+        gateway_onboarding_enabled=False,
     )
+    app.state.hosted_controller_settings = None
     return app
 
 
@@ -146,6 +179,8 @@ def _client(app: FastAPI, user_id: str, tenant_id: str | None) -> httpx.AsyncCli
         tenant_id,
         session_version=0,
         auth_time=datetime.now(UTC),
+        session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -253,6 +288,46 @@ class TestChangingRoles:
             "to": "org_admin",
             "workspace_id": tenant_id,
         }
+
+    async def test_the_service_account_cannot_be_made_org_admin(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """An org admin administers every workspace of the organization, and
+        agents added with the shared registration token act with their
+        owner's role: the row says it can't be granted, and the route refuses
+        when asked anyway."""
+        ada, bob, robot = _name("ada"), _name("bob"), _name("robot")
+        tenant_id = await _workspace(
+            session_factory,
+            {
+                ada: ("admin", "org_admin"),
+                bob: ("member", "member"),
+                robot: ("member", "member"),
+            },
+        )
+        async with session_factory() as session:
+            account = await session.get(User, robot)
+            assert account is not None
+            account.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            listed = await client.get("/organizations/current/members")
+            promoted = await client.patch(
+                f"/organizations/current/members/{robot}", json={"role": "org_admin"}
+            )
+
+        grants = {row["user_id"]: row["can_grant_org_admin"] for row in listed.json()}
+        assert grants[robot] is False and grants[bob] is True
+        services = {row["user_id"]: row["service_account"] for row in listed.json()}
+        assert services[robot] is True and services[bob] is False
+        assert promoted.status_code == 409, promoted.text
+        assert promoted.json()["detail"] == SERVICE_ACCOUNT_ADMIN_REFUSAL
+        async with session_factory() as session:
+            member = await session.scalar(
+                select(OrganizationMember).where(OrganizationMember.user_id == robot)
+            )
+            assert member is not None and member.role == "member"
 
     async def test_a_member_cannot_grant_themselves_org_admin(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -567,23 +642,6 @@ class TestThePlatformOperator:
             await _events(session_factory, tenant_id, AuditAction.PLATFORM_ACCESS) == []
         )
 
-    async def test_only_the_operator_lists_every_workspace(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        ada = _name("ada")
-        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        operator_id = await _operator(session_factory)
-
-        async with _client(_app(session_factory), operator_id, None) as client:
-            listed = await client.get("/operator/workspaces")
-        async with _client(_app(session_factory), ada, tenant_id) as client:
-            refused = await client.get("/operator/workspaces")
-
-        assert listed.status_code == 200, listed.text
-        [row] = [row for row in listed.json() if row["id"] == tenant_id]
-        assert row["organization_name"] == "Acme"
-        assert refused.status_code == 403
-
     async def test_restores_an_org_admin_only_where_there_is_none(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -635,11 +693,15 @@ class TestThePlatformOperator:
         assert (row["can_change_role"], row["can_remove"]) == (True, False)
         assert restored.status_code == 200, restored.text
         assert restored.json()["role"] == "org_admin"
-        # Now an `org_admin`, they may change and remove their own row.
+        # Now its only `org_admin`, their own row says why they may neither
+        # step down nor leave yet.
         assert (
             restored.json()["can_change_role"],
             restored.json()["can_remove"],
-        ) == (True, True)
+        ) == (False, False)
+        assert restored.json()["change_role_blocked_reason"] == (
+            LAST_ORGANIZATION_ADMIN_REFUSAL
+        )
 
     async def test_once_the_operator_restores_someone_else_their_way_in_closes(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -705,13 +767,17 @@ class TestCreatingAnOrganization:
         monkeypatch.setattr(workspace_creation, "current_telemetry", lambda: service)
         ada = await _user(session_factory, "user")
 
-        async with _client(_app(session_factory), ada, None) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), ada, None
+        ) as client:
             created = await client.post(
                 "/organizations", json={"name": "Acme", "workspace_name": "Research"}
             )
         assert created.status_code == 201, created.text
         async with _client(
-            _app(session_factory), ada, created.json()["workspace"]["id"]
+            _app(session_factory, one_organization_one_workspace=False),
+            ada,
+            created.json()["workspace"]["id"],
         ) as client:
             another = await client.post(
                 "/organizations/current/workspaces", json={"name": "Design"}
@@ -719,9 +785,15 @@ class TestCreatingAnOrganization:
         assert another.status_code == 201, another.text
 
         assert sink.events("workspace_created") == [
-            {"new_organization": True},
-            {"new_organization": False},
+            {"new_organization": True, "is_first_workspace": True},
+            {"new_organization": False, "is_first_workspace": False},
         ]
+        assert sink.events("workspace_member_joined") == [
+            {"via": "created", "role": "admin"},
+            {"via": "created", "role": "admin"},
+        ]
+        # As Ada, whose request it was.
+        assert len({record.identity["user_id"] for record in sink.sent}) == 1
 
     async def test_anyone_signed_in_creates_one_with_its_first_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -818,6 +890,37 @@ class TestCreatingAnOrganization:
         assert response.status_code == 403
         assert await _workspaces_created(session_factory, ada) == 0
 
+    async def test_starts_the_cloud_machine_in_it_once_the_license_is_accepted(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Signing up accepts the license before there is a workspace to start
+        the machine in, so creating the organization starts it."""
+        warmed: list[tuple[str, str | None]] = []
+
+        async def _warm(factory, user_id, tenant_id, config, settings) -> None:
+            warmed.append((user_id, tenant_id))
+
+        monkeypatch.setattr(organizations, "warm_after_sign_in", _warm)
+        unaccepted = await _user(session_factory, "user")
+        accepted = await _user(session_factory, "user")
+        async with session_factory() as session:
+            user = await session.get(User, accepted)
+            assert user is not None
+            await UserStore().record_license_acceptance(session, user, "v1")
+            await session.commit()
+
+        async with _client(_app(session_factory), unaccepted, None) as client:
+            first = await client.post("/organizations", json={"name": _name("Acme")})
+        assert first.status_code == 201, first.text
+        assert warmed == []
+
+        async with _client(_app(session_factory), accepted, None) as client:
+            second = await client.post("/organizations", json={"name": _name("Acme")})
+        assert second.status_code == 201, second.text
+        assert warmed == [(accepted, second.json()["workspace"]["id"])]
+
 
 class TestCreatingAWorkspace:
     async def test_an_org_admin_adds_one_to_the_organization(
@@ -826,7 +929,9 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("member", "org_admin")})
 
-        async with _client(_app(session_factory), ada, tenant_id) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), ada, tenant_id
+        ) as client:
             response = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
             )
@@ -882,7 +987,11 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
 
-        app = _app(session_factory, signup_mode="invite_only")
+        app = _app(
+            session_factory,
+            signup_mode="invite_only",
+            one_organization_one_workspace=False,
+        )
         async with _client(app, ada, tenant_id) as client:
             response = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -896,7 +1005,11 @@ class TestCreatingAWorkspace:
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
 
-        app = _app(session_factory, max_workspaces_per_user=1)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=1,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, ada, tenant_id) as client:
             first = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -909,6 +1022,260 @@ class TestCreatingAWorkspace:
         assert second.status_code == 403
 
 
+async def _organizations_created(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str
+) -> int:
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+    assert user is not None
+    return user.organizations_created
+
+
+async def _organizations_named(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> int:
+    async with session_factory() as session:
+        return len(
+            (
+                await session.scalars(
+                    select(Organization).where(Organization.name == name)
+                )
+            ).all()
+        )
+
+
+class TestOneOrganizationOneWorkspace:
+    async def test_someone_who_created_one_is_refused_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        again = _name("Again")
+        app = _app(session_factory)
+
+        async with _client(app, ada, None) as client:
+            first = await client.post("/organizations", json={"name": "Acme"})
+        assert first.status_code == 201, first.text
+        async with _client(app, ada, first.json()["workspace"]["id"]) as client:
+            second = await client.post("/organizations", json={"name": again})
+            legacy = await client.post("/tenants", json={"name": again})
+
+        assert (second.status_code, second.json()["detail"]) == (
+            409,
+            SECOND_ORGANIZATION_REFUSAL,
+        )
+        assert (legacy.status_code, legacy.json()["detail"]) == (
+            409,
+            SECOND_ORGANIZATION_REFUSAL,
+        )
+        assert await _organizations_named(session_factory, again) == 0
+        assert await _organizations_created(session_factory, ada) == 1
+        assert await _workspaces_created(session_factory, ada) == 1
+
+    async def test_belonging_to_another_organization_does_not_count(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Invited in, and even made its `org_admin`, someone has still
+        created none, so they may create their own."""
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("member", "org_admin")})
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.post("/organizations", json={"name": "Globex"})
+
+        assert response.status_code == 201, response.text
+        assert await _organizations_created(session_factory, ada) == 1
+
+    async def test_an_org_admin_is_refused_a_second_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+        name = _name("Second")
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": name}
+            )
+
+        assert (response.status_code, response.json()["detail"]) == (
+            409,
+            SECOND_WORKSPACE_REFUSAL,
+        )
+        async with session_factory() as session:
+            assert (
+                await session.scalar(select(Tenant).where(Tenant.name == name))
+            ) is None
+        assert await _workspaces_created(session_factory, ada) == 0
+
+    async def test_the_operator_may_still_create_both(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        operator = await _operator(session_factory)
+        app = _app(session_factory)
+
+        async with _client(app, operator, None) as client:
+            first = await client.post("/organizations", json={"name": "Initech"})
+            second = await client.post("/organizations", json={"name": "Umbrella"})
+        assert first.status_code == 201, first.text
+        assert second.status_code == 201, second.text
+        async with _client(app, operator, first.json()["workspace"]["id"]) as client:
+            added = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+
+        assert added.status_code == 201, added.text
+        assert added.json()["organization_id"] == first.json()["organization"]["id"]
+
+    async def test_turned_off_an_org_admin_adds_workspaces_and_organizations(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        app = _app(session_factory, one_organization_one_workspace=False)
+
+        async with _client(app, ada, None) as client:
+            acme = await client.post("/organizations", json={"name": "Acme"})
+        assert acme.status_code == 201, acme.text
+        async with _client(app, ada, acme.json()["workspace"]["id"]) as client:
+            added = await client.post(
+                "/organizations/current/workspaces", json={"name": "Second"}
+            )
+            globex = await client.post("/organizations", json={"name": "Globex"})
+
+        assert added.status_code == 201, added.text
+        assert globex.status_code == 201, globex.text
+        assert await _organizations_created(session_factory, ada) == 2
+
+
+def _deployment_config(flags: str, setting: bool | None) -> SwitchConfig:
+    """A real server config, so the rule is resolved as the server resolves
+    it: unset follows the deployment, an explicit value wins."""
+    return SwitchConfig(  # type: ignore[arg-type]
+        db_host="db",
+        db_port="5432",
+        db_user="postgres",
+        db_password="placeholder",  # gitleaks:allow
+        db_name="switch",
+        id_server_name="switch.local",
+        agent_registration_token="token",
+        secret_keys="test:" + "organization-routes-test-secret-" + "0" * 32,
+        gateway_admin_email="admin@example.com",
+        gateway_admin_password="placeholder",  # gitleaks:allow
+        gateway_signup_mode="open",
+        feature_flags_enabled=flags,
+        managed_by_console=False,
+        gateway_one_organization_one_workspace=setting,
+    )
+
+
+_DEPLOYMENTS = pytest.mark.parametrize(
+    ("flags", "setting", "refused"),
+    [
+        pytest.param("switch_cloud", None, True, id="unset-on-switch-cloud"),
+        pytest.param("", None, False, id="unset-self-hosted"),
+        pytest.param("", True, True, id="true-self-hosted"),
+        pytest.param("switch_cloud", False, False, id="false-on-switch-cloud"),
+    ],
+)
+
+
+class TestTheRuleFollowsTheDeployment:
+    @_DEPLOYMENTS
+    async def test_a_second_organization(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        flags: str,
+        setting: bool | None,
+        refused: bool,
+    ) -> None:
+        ada = await _user(session_factory, "user")
+        app = _app(session_factory)
+        config = _deployment_config(flags, setting)
+        app.dependency_overrides[gw_deps.get_config] = lambda: config
+
+        async with _client(app, ada, None) as client:
+            first = await client.post("/organizations", json={"name": "Acme"})
+        assert first.status_code == 201, first.text
+        async with _client(app, ada, first.json()["workspace"]["id"]) as client:
+            second = await client.post("/organizations", json={"name": _name("Again")})
+
+        if refused:
+            assert (second.status_code, second.json()["detail"]) == (
+                409,
+                SECOND_ORGANIZATION_REFUSAL,
+            )
+        else:
+            assert second.status_code == 201, second.text
+        assert await _organizations_created(session_factory, ada) == (
+            1 if refused else 2
+        )
+
+    @_DEPLOYMENTS
+    async def test_a_second_workspace(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        flags: str,
+        setting: bool | None,
+        refused: bool,
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+        app = _app(session_factory)
+        config = _deployment_config(flags, setting)
+        app.dependency_overrides[gw_deps.get_config] = lambda: config
+
+        async with _client(app, ada, tenant_id) as client:
+            response = await client.post(
+                "/organizations/current/workspaces", json={"name": _name("Second")}
+            )
+
+        if refused:
+            assert (response.status_code, response.json()["detail"]) == (
+                409,
+                SECOND_WORKSPACE_REFUSAL,
+            )
+        else:
+            assert response.status_code == 201, response.text
+        assert await _workspaces_created(session_factory, ada) == (0 if refused else 1)
+
+    @_DEPLOYMENTS
+    def test_the_session_flags(
+        self, flags: str, setting: bool | None, refused: bool
+    ) -> None:
+        tenant = TenantMembershipResponse(
+            id="tenant-a",
+            slug="tenant-a",
+            name="Acme",
+            role="admin",
+            organization_role="org_admin",
+            organization_id="org-a",
+            archived_at=None,
+        )
+        user = User(
+            id="ada",
+            name="Ada",
+            email="ada@example.invalid",
+            role="user",
+            workspaces_created=1,
+            organizations_created=1,
+        )
+
+        state = describe_session_state(
+            _deployment_config(flags, setting),
+            user,
+            tenant,
+            [tenant],
+            True,
+            False,
+            False,
+            linked_organization=False,
+            directory_organizations="not_asked",
+        )
+
+        assert state.can_create_workspace is not refused
+        assert state.can_add_workspace is not refused
+        assert state.one_workspace_per_organization is refused
+
+
 class TestListingOrganizationsAndWorkspaces:
     async def test_an_org_admin_sees_every_workspace_and_a_member_their_own(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -917,7 +1284,7 @@ class TestListingOrganizationsAndWorkspaces:
         tenant_id = await _workspace(
             session_factory, {ada: ("admin", "org_admin"), bob: ("member", "member")}
         )
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         async with _client(app, ada, tenant_id) as client:
             created = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -935,6 +1302,84 @@ class TestListingOrganizationsAndWorkspaces:
         assert as_member.status_code == 200, as_member.text
         assert [row["id"] for row in as_member.json()] == [tenant_id]
 
+    async def test_each_workspace_comes_with_its_counts_and_admins(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Counted as each list counts them; admins by membership only, since
+        an org admin administers every workspace without being named."""
+        ada, carol, bob = _name("ada"), _name("carol"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory,
+            {
+                ada: ("admin", "org_admin"),
+                carol: ("admin", "member"),
+                bob: ("member", "member"),
+            },
+        )
+        async with tenant_session(session_factory, tenant_id) as session:
+            session.add(Room(transport_room_id="!open", name="Open", description=""))
+            session.add(
+                Room(
+                    transport_room_id="!gone",
+                    name="Gone",
+                    description="",
+                    archived_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+        app = _app(session_factory)
+
+        async with _client(app, ada, tenant_id) as client:
+            response = await client.get("/organizations/current/workspaces")
+
+        assert response.status_code == 200, response.text
+        [row] = response.json()
+        assert row["id"] == tenant_id
+        assert (row["users"], row["agents"], row["rooms"]) == (3, 0, 1)
+        assert row["admins"] == [carol]
+        assert row["created_at"]
+
+    async def test_a_member_is_told_only_of_their_own_agents_and_the_rooms_they_may_read(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A private room they are not in is not counted to them, nor another
+        person's agent: as their own Rooms and Agents lists hold them."""
+        ada, carol, bob = _name("ada"), _name("carol"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory,
+            {
+                ada: ("admin", "org_admin"),
+                carol: ("admin", "member"),
+                bob: ("member", "member"),
+            },
+        )
+        async with tenant_session(session_factory, tenant_id) as session:
+            session.add(Room(transport_room_id="!open", name="Open", description=""))
+            session.add(
+                Room(
+                    transport_room_id="!private",
+                    name="Leadership",
+                    description="",
+                    owner_id=carol,
+                    read_visibility="private",
+                    write_visibility="private",
+                )
+            )
+            await session.commit()
+        await _agent(session_factory, tenant_id, carol)
+        await _agent(session_factory, tenant_id, bob)
+        app = _app(session_factory)
+
+        counts: dict[str, tuple[int, int, int]] = {}
+        for who in (ada, bob):
+            async with _client(app, who, tenant_id) as client:
+                response = await client.get("/organizations/current/workspaces")
+            assert response.status_code == 200, response.text
+            [row] = response.json()
+            counts[who] = (row["users"], row["agents"], row["rooms"])
+
+        assert counts == {ada: (3, 2, 2), bob: (3, 1, 1)}
+
     async def test_the_platform_operator_sees_every_workspace_of_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -942,7 +1387,7 @@ class TestListingOrganizationsAndWorkspaces:
         workspace of the organization, and is shown each as its admin."""
         ada = _name("ada")
         tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
-        app = _app(session_factory)
+        app = _app(session_factory, one_organization_one_workspace=False)
         async with _client(app, ada, tenant_id) as client:
             created = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
@@ -962,20 +1407,35 @@ class TestListingOrganizationsAndWorkspaces:
     async def test_the_caller_sees_each_of_their_organizations_once(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """Made before one organization with one workspace was the rule, and
+        listed, and entered, as before once it is."""
         ada = await _user(session_factory, "user")
-        app = _app(session_factory)
-        async with _client(app, ada, None) as client:
+        before = _app(session_factory, one_organization_one_workspace=False)
+        async with _client(before, ada, None) as client:
             acme = await client.post("/organizations", json={"name": "Acme"})
             assert acme.status_code == 201, acme.text
         acme_workspace = acme.json()["workspace"]["id"]
-        async with _client(app, ada, acme_workspace) as client:
+        async with _client(before, ada, acme_workspace) as client:
             second = await client.post(
                 "/organizations/current/workspaces", json={"name": "Second"}
             )
             assert second.status_code == 201, second.text
             globex = await client.post("/organizations", json={"name": "Globex"})
             assert globex.status_code == 201, globex.text
+        ruled = _app(session_factory)
+        async with _client(ruled, ada, acme_workspace) as client:
             listed = await client.get("/organizations")
+            workspaces = await client.get("/organizations/current/workspaces")
+        async with _client(ruled, ada, globex.json()["workspace"]["id"]) as client:
+            entered = await client.get("/organizations/current")
+
+        assert workspaces.status_code == 200, workspaces.text
+        assert {row["id"] for row in workspaces.json()} == {
+            acme_workspace,
+            second.json()["id"],
+        }
+        assert entered.status_code == 200, entered.text
+        assert entered.json()["name"] == "Globex"
 
         assert listed.status_code == 200, listed.text
         assert [(row["name"], row["role"]) for row in listed.json()] == [
@@ -1751,6 +2211,43 @@ class TestWhatTheCallerMayDo:
             bob: (True, True, True),
             cy: (True, True, True),
         }
+
+    async def test_the_only_org_admins_row_says_why_it_cannot_change(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """As the workspace roster does for its last admin: the flags answer
+        what the routes would, and the reason says what to do first."""
+        ada, bob = _name("ada"), _name("bob")
+        tenant_id = await _workspace(
+            session_factory,
+            {ada: ("admin", "org_admin"), bob: ("member", "member")},
+        )
+
+        async with _client(_app(session_factory), ada, tenant_id) as client:
+            listed = await client.get("/organizations/current/members")
+            demoted = await client.patch(
+                f"/organizations/current/members/{ada}", json={"role": "member"}
+            )
+
+        assert listed.status_code == 200, listed.text
+        rows = {row["user_id"]: row for row in listed.json()}
+        assert (
+            rows[ada]["can_change_role"],
+            rows[ada]["change_role_blocked_reason"],
+            rows[ada]["can_remove"],
+            rows[ada]["remove_blocked_reason"],
+        ) == (
+            False,
+            LAST_ORGANIZATION_ADMIN_REFUSAL,
+            False,
+            LAST_ORGANIZATION_ADMIN_REFUSAL,
+        )
+        assert (
+            rows[bob]["can_change_role"],
+            rows[bob]["change_role_blocked_reason"],
+            rows[bob]["can_remove"],
+        ) == (True, None, True)
+        assert demoted.status_code == 409, demoted.text
 
     async def test_the_operator_restoring_an_admin_may_change_roles_and_nothing_more(
         self, session_factory: async_sessionmaker[AsyncSession]

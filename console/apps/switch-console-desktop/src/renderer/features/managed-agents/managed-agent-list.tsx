@@ -1,13 +1,17 @@
+import { byLatestDirectChat } from '@switch-console/chat-ui/model/agent-conversations';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { Cloud, CloudOff, Server, ServerOff } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { byLatestDirectChat } from '@renderer/features/chats/agent-conversations';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { isFrozenServer } from '@renderer/features/switch-servers/managed-server-state';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useWorkspaceSlots } from '@renderer/lib/layout/workspace-slots';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { getProvider, isValidProviderId } from '@shared/core/providers/agent-provider-registry';
 import { type AgentPresence, SidebarAgentRow } from '../sidebar/agent-row';
@@ -70,9 +74,15 @@ const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: Ma
   const state = managedAgentState(agent);
   const thisComputer = useRunsOnThisComputer(agent);
   const machineDown = agent.machine !== null && agent.machine.state !== 'online';
+  const machineLabel = agent.machine
+    ? machineDown
+      ? `${agent.machine.name} is ${agent.machine.state}. The agent resumes when it reconnects.`
+      : `Runs on ${agent.machine.name}${agent.definition.directory ? ` · ${agent.definition.directory}` : ''}`
+    : 'It has no machine to run on.';
   const providerName = isValidProviderId(provider) ? getProvider(provider)?.name : null;
   return (
     <SidebarAgentRow
+      agentId={agent.agentId}
       label={label}
       iconUrl={agent.iconUrl}
       serverId={agent.serverId}
@@ -92,26 +102,36 @@ const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: Ma
       marks={
         !thisComputer && (
           <Tooltip>
-            <TooltipTrigger>
-              {agent.machine && isCloudMachine(agent.machine) ? (
-                machineDown ? (
-                  <CloudOff className="h-3.5 w-3.5 shrink-0 text-foreground-destructive" />
-                ) : (
-                  <Cloud className="h-3.5 w-3.5 shrink-0 text-foreground-muted" />
-                )
-              ) : machineDown || !agent.machine ? (
-                <ServerOff className="h-3.5 w-3.5 shrink-0 text-foreground-destructive" />
-              ) : (
-                <Server className="h-3.5 w-3.5 shrink-0 text-foreground-muted" />
-              )}
-            </TooltipTrigger>
-            <TooltipContent>
-              {agent.machine
-                ? machineDown
-                  ? `${agent.machine.name} is ${agent.machine.state}. The agent resumes when it reconnects.`
-                  : `Runs on ${agent.machine.name}${agent.definition.directory ? ` · ${agent.definition.directory}` : ''}`
-                : 'It has no machine to run on.'}
-            </TooltipContent>
+            <TooltipTrigger
+              render={
+                <span role="img" aria-label={machineLabel} className="flex shrink-0 items-center">
+                  {agent.machine && isCloudMachine(agent.machine) ? (
+                    machineDown ? (
+                      <CloudOff
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 text-foreground-destructive"
+                      />
+                    ) : (
+                      <Cloud
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 text-foreground-muted"
+                      />
+                    )
+                  ) : machineDown || !agent.machine ? (
+                    <ServerOff
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-foreground-destructive"
+                    />
+                  ) : (
+                    <Server
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-foreground-muted"
+                    />
+                  )}
+                </span>
+              }
+            />
+            <TooltipContent>{machineLabel}</TooltipContent>
           </Tooltip>
         )
       }

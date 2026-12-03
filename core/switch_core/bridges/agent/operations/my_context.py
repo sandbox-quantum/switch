@@ -10,12 +10,15 @@ from the server's own data at the moment of asking.
 
 It shows what the agent's owner may see and nothing more: the workspace's
 messaging apps, which every member sees, and otherwise the owner's own
-connections, agents and machines.
+connections, agents and machines. Machines, and how Switch runs the owner's
+agents on them, are the agent-management surface, so only an agent its owner
+lets manage agents (`can_manage_agents`) is shown them.
 """
 
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlencode
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +28,7 @@ from switch_core.addressing import policy_kind
 from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.loader import CATALOG
 from switch_core.db.models import (
     Agent,
@@ -53,8 +57,8 @@ async def get_my_context() -> dict[str, Any]:
     connections, agents and machines.
 
     Returns:
-        {you, person, workspace, server, messaging_apps, services, agents,
-        machines}.
+        {you, person, workspace, server, messaging_apps, services, agents},
+        and `machines` when you may manage agents (`you.can_manage_agents`).
 
         `you`: {name, can_manage_agents}, the agent making the call.
         `person`: your owner, {name, email, workspace_role, workspace_admin,
@@ -63,10 +67,12 @@ async def get_my_context() -> dict[str, Any]:
         people: an admin of the workspace, or the server's own
         administrator, which `runs_server` marks.
         `workspace`: {id, name, members}.
-        `server`: {kind, version, features}. `kind` is "switch_cloud",
-        "managed_by_console" (Switch Console runs it, on this computer or a
-        host it set up) or "self_hosted". `features` lists the feature flags
-        this server turned on.
+        `server`: {kind, version, features, dashboard_url, connectors_url}.
+        `kind` is "switch_cloud", "managed_by_console" (Switch Console runs it,
+        on this computer or a host it set up) or "self_hosted". `features` lists
+        the feature flags this server turned on. `dashboard_url` is the web
+        dashboard origin when this server has one (else null), and
+        `connectors_url` is its workspace-scoped Connectors page.
 
         `messaging_apps`: {connected, how_to_add}.
         `connected` lists the workspace's messaging apps, each {id, platform,
@@ -94,22 +100,32 @@ async def get_my_context() -> dict[str, Any]:
         platform and paste its tokens. `who` is "admins" or "anyone".
 
         `services`: what agents can be given access to (GitHub and the like),
-        each {slug, name, available, unavailable_reason, unavailable_code,
-        connection, agents_using}. `available` is whether this server has it
-        set up; `unavailable_code` says why not, one of "switched_off" (its
-        operator turned it off), "needs_https" (it can't work on this
-        server), "app_not_set_up" (its operator can set it up under Admin →
-        Connector apps in Switch Console), "organization_app_unusable" (the
-        app your organization saved for it can't be used), "not_set_up",
-        "not_fully_set_up" or "key_never_expires" (it connects with a key
-        that never expires, which Switch does not hand to agents);
+        each {slug, name, url, available, unavailable_reason, unavailable_code,
+        workspace_enabled, connection, agents_using}. `url` is the direct
+        workspace-scoped web dashboard link to that connector (`/connectors/<slug>`)
+        when this server has a web dashboard, else null. `available` is whether
+        your owner can use it here: this server has it set up and the
+        workspace has it on. `unavailable_code` says why this server can't,
+        one of "switched_off" (its operator turned it off), "needs_https" (it
+        can't work on this server), "app_not_set_up" (its operator can set it
+        up under Settings → Connector apps in Switch Console),
+        "organization_app_unusable" (the app your organization saved for it
+        can't be used), "not_set_up", "not_fully_set_up" or
+        "key_never_expires" (it connects with a key that never expires,
+        which Switch does not hand to agents).
+        `workspace_enabled` is false where the workspace has it switched off,
+        which a workspace admin changes under Settings → Connectors in Switch
+        Console; until then nobody in it can connect it or give it to agents.
         `connection` is your owner's: "not_connected", "active",
-        "needs_reauthorization" or "error". `agents_using` names your owner's
-        agents granted it. Empty when this server has service connections off.
+        "needs_reauthorization" (including one made through an app this server
+        no longer uses) or "error"; only an "active" one can be given to an
+        agent. `agents_using` names your owner's agents granted it. Empty
+        when this server has service connections off.
 
         `agents`: your owner's agents, each {id, name, display_name,
-        who_can_talk, can_manage_agents, services, managed}. `who_can_talk`
-        is "owner_only", "owner_and_owner_agents", "anyone" or "custom".
+        who_can_talk, can_manage_agents, services}, and `managed` when you may
+        manage agents. `who_can_talk` is "owner_only",
+        "owner_and_owner_agents", "anyone" or "custom".
         `managed` is null for an agent Switch does not run on a machine, else
         {machine, desired_state, auto_mode, auto_approve, process}.
         `auto_mode` is whether the provider's automatic review decides which
@@ -117,7 +133,8 @@ async def get_my_context() -> dict[str, Any]:
         without asking anyone whatever `auto_mode` says.
 
         `machines`: your owner's machines as `list_machines` reports them, or
-        null when this server does not run agent management.
+        null when this server does not run agent management. Left out, like
+        each agent's `managed`, unless you may manage agents.
     """
     protocol = get_protocol()
     tenant_id = require_tenant_id()
@@ -125,12 +142,13 @@ async def get_my_context() -> dict[str, Any]:
         caller = await protocol.agent_store.get(session, get_agent_id())
         if caller is None:
             raise ValueError(f"Unknown agent: {get_agent_id()}")
-        if caller.owner_id is None:
+        owner_id = await acting_owner_id(session, caller)
+        if owner_id is None:
             raise PermissionError(
                 f"Agent {caller.name} has no owner, so there is nobody whose "
                 "context it could describe."
             )
-        owner = await session.get(User, caller.owner_id)
+        owner = await session.get(User, owner_id)
         if owner is None:
             raise PermissionError(f"Agent {caller.name}'s owner no longer exists.")
         tenant = await session.get(Tenant, tenant_id)
@@ -177,24 +195,37 @@ async def get_my_context() -> dict[str, Any]:
             ]
             for agent in agents
         }
-        bridges = await protocol.bridge_store.get_all(session)
-        services = await _services(session, protocol, connections, agents, grants)
+        switched_off = (
+            set()
+            if protocol.service_broker is None
+            else await protocol.service_broker.workspace_disabled(session)
+        )
+        bridges = await protocol.bridge_store.get_listed(session)
+        dashboard_base = getattr(protocol.config, "dashboard_base_url", None)
+        services = await _services(
+            session,
+            protocol,
+            connections,
+            agents,
+            grants,
+            switched_off,
+            dashboard_base=dashboard_base,
+            tenant_id=tenant_id,
+        )
 
     admin = role == "admin" or owner.role == "admin"
-    port = management_port()
-    managed = (
+    agent_entries: list[dict[str, Any]] = [
         {
-            entry["agent_id"]: entry
-            for entry in await port.list_managed_agents(tenant_id, owner.id)
+            "id": agent.id,
+            "name": agent.name,
+            "display_name": agent.display_name,
+            "who_can_talk": policy_kind(agent.addressing_policy),
+            "can_manage_agents": agent.can_manage_agents,
+            "services": grants[agent.id],
         }
-        if port is not None
-        else {}
-    )
-    machines = (
-        await port.list_machines(tenant_id, owner.id) if port is not None else None
-    )
-
-    return {
+        for agent in agents
+    ]
+    context: dict[str, Any] = {
         "you": {"name": caller.name, "can_manage_agents": caller.can_manage_agents},
         "person": {
             "name": owner.name,
@@ -214,6 +245,8 @@ async def get_my_context() -> dict[str, Any]:
             "features": sorted(
                 key for key, enabled in protocol.config.feature_flags.items() if enabled
             ),
+            "dashboard_url": dashboard_base,
+            "connectors_url": _dashboard_url(dashboard_base, tenant_id, "/connectors"),
         },
         "messaging_apps": {
             "connected": [
@@ -235,32 +268,37 @@ async def get_my_context() -> dict[str, Any]:
             "how_to_add": _how_to_add(protocol),
         },
         "services": services,
-        "agents": [
-            {
-                "id": agent.id,
-                "name": agent.name,
-                "display_name": agent.display_name,
-                "who_can_talk": policy_kind(agent.addressing_policy),
-                "can_manage_agents": agent.can_manage_agents,
-                "services": grants[agent.id],
-                "managed": (
-                    {
-                        "machine": managed[agent.id].get("machine"),
-                        "desired_state": managed[agent.id].get("desired_state"),
-                        "auto_mode": managed[agent.id].get("auto_mode"),
-                        "auto_approve": managed[agent.id].get("auto_approve"),
-                        "process": (managed[agent.id].get("actual") or {}).get(
-                            "process"
-                        ),
-                    }
-                    if agent.id in managed
-                    else None
-                ),
-            }
-            for agent in agents
-        ],
-        "machines": machines,
+        "agents": agent_entries,
     }
+    if not caller.can_manage_agents:
+        return context
+
+    port = management_port()
+    managed = (
+        {
+            entry["agent_id"]: entry
+            for entry in await port.list_managed_agents(tenant_id, owner.id)
+        }
+        if port is not None
+        else {}
+    )
+    for entry in agent_entries:
+        run = managed.get(entry["id"])
+        entry["managed"] = (
+            {
+                "machine": run.get("machine"),
+                "desired_state": run.get("desired_state"),
+                "auto_mode": run.get("auto_mode"),
+                "auto_approve": run.get("auto_approve"),
+                "process": (run.get("actual") or {}).get("process"),
+            }
+            if run is not None
+            else None
+        )
+    context["machines"] = (
+        await port.list_machines(tenant_id, owner.id) if port is not None else None
+    )
+    return context
 
 
 def _how_to_add(protocol: Any) -> list[dict[str, Any]]:
@@ -282,12 +320,22 @@ def _how_to_add(protocol: Any) -> list[dict[str, Any]]:
     return entries
 
 
+def _dashboard_url(base_url: str | None, tenant_id: str, path: str) -> str | None:
+    if not base_url:
+        return None
+    return f"{base_url.rstrip('/')}{path}?{urlencode({'workspace': tenant_id})}"
+
+
 async def _services(
     session: AsyncSession,
     protocol: Any,
     connections: dict[str, ServiceConnection],
     agents: list[Agent],
     grants: dict[str, list[str]],
+    switched_off: set[str],
+    *,
+    dashboard_base: str | None = None,
+    tenant_id: str = "",
 ) -> list[dict[str, Any]]:
     broker = protocol.service_broker
     if broker is None:
@@ -300,15 +348,22 @@ async def _services(
             continue
         standing = await broker.standing(session, definition.slug)
         unavailable = standing.unavailable
+        workspace_enabled = definition.slug not in switched_off
         entries.append(
             {
                 "slug": definition.slug,
                 "name": definition.name,
-                "available": unavailable is None and standing.connectable,
+                "url": _dashboard_url(
+                    dashboard_base, tenant_id, f"/connectors/{definition.slug}"
+                ),
+                "available": unavailable is None
+                and standing.connectable
+                and workspace_enabled,
                 "unavailable_reason": None
                 if unavailable is None
                 else unavailable.reason,
                 "unavailable_code": None if unavailable is None else unavailable.code,
+                "workspace_enabled": workspace_enabled,
                 "connection": broker.connection_status(
                     standing, connections.get(definition.slug)
                 ),

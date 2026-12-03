@@ -7,6 +7,7 @@ import {
   isMissingGitExecutableError,
   missingGitExecutableError,
 } from '@main/core/utils/exec';
+import { refreshInstalledCliPath } from '@main/utils/userEnv';
 import { NON_INTERACTIVE_GIT_ENV } from './non-interactive-git-env';
 import type { ExecOptions, ExecResult, IExecutionContext } from './types';
 
@@ -53,7 +54,12 @@ export class LocalExecutionContext implements IExecutionContext {
     });
   }
 
-  exec(command: string, args: string[] = [], opts: ExecOptions = {}): Promise<ExecResult> {
+  /** Picks up the PATH an installer has just changed, so its CLI is found without a restart. */
+  refreshShellEnv(): Promise<void> {
+    return refreshInstalledCliPath();
+  }
+
+  async exec(command: string, args: string[] = [], opts: ExecOptions = {}): Promise<ExecResult> {
     const { timeout, maxBuffer } = opts;
     const spawnSpec = this.resolveSpawn(command, args);
     return execFileAsync(spawnSpec.command, spawnSpec.args, {

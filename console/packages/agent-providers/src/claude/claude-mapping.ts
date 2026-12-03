@@ -1,10 +1,21 @@
+import { USAGE_LIMIT_ERROR_PREFIXES } from '@anthropic-ai/claude-agent-sdk';
 import type {
   McpServerConfig,
   PermissionMode,
+  SDKAssistantMessage,
+  SDKAssistantMessageError,
+  SDKRateLimitInfo,
   SDKResultMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { McpServerSpec, RuntimeMode } from '../adapter';
-import type { ItemType, RequestType, TurnOutcome, UserInputQuestion } from '../events';
+import type {
+  ItemType,
+  RequestType,
+  TurnErrorKind,
+  TurnOutcome,
+  UsageLimit,
+  UserInputQuestion,
+} from '../events';
 import { mcpApprovalContent } from '../mcp-approval';
 
 const COMMAND_TOOLS = new Set(['Bash', 'BashOutput', 'KillShell', 'KillBash']);
@@ -172,6 +183,103 @@ function resultErrors(result: SDKResultMessage): string[] {
   return Array.isArray(errors) ? errors.filter((error) => typeof error === 'string') : [];
 }
 
+/** The CLI's own wording for a usage limit it hit, such as "You've hit your 5-hour limit · resets 8:40am". */
+export function isUsageLimitText(text: string): boolean {
+  const trimmed = text.trim();
+  return USAGE_LIMIT_ERROR_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
+/**
+ * The text of an assistant message the CLI wrote in place of a reply because
+ * the account's usage limit was reached, or undefined when it is not one. The
+ * CLI marks such a message with `error`; its text is the notice.
+ */
+export function usageLimitNotice(message: SDKAssistantMessage): string | undefined {
+  if (message.error === undefined) return undefined;
+  const text = assistantText(message);
+  return isUsageLimitText(text) ? text : undefined;
+}
+
+/**
+ * The text of an assistant message the CLI flagged `rate_limit`. On its own
+ * that is also what a short per-minute throttle looks like; it means the
+ * usage limit only beside a rejected `rate_limit_event`.
+ */
+export function rateLimitErrorText(message: SDKAssistantMessage): string | undefined {
+  return message.error === 'rate_limit' ? assistantText(message) : undefined;
+}
+
+/**
+ * Why a failed turn failed, from the error type the CLI flagged on its last
+ * assistant message and the HTTP status of the API error behind the result,
+ * or null when neither says (the host then reads the message).
+ */
+export function claudeErrorKind(
+  flagged: SDKAssistantMessageError | null,
+  apiStatus: number | null
+): TurnErrorKind | null {
+  switch (flagged) {
+    case 'authentication_failed':
+    case 'oauth_org_not_allowed':
+    case 'account_on_hold':
+    case 'billing_error':
+      return 'auth';
+    case 'rate_limit':
+      return 'rate_limited';
+    case 'overloaded':
+    case 'server_error':
+      return 'overloaded';
+    default:
+      break;
+  }
+  if (apiStatus === null) return null;
+  if (apiStatus === 429) return 'rate_limited';
+  if (apiStatus === 401 || apiStatus === 403) return 'auth';
+  if (apiStatus === 413) return 'too_large';
+  if (apiStatus >= 500) return 'overloaded';
+  return null;
+}
+
+/**
+ * Whether a result reports a turn the provider refused for the account's
+ * usage limit. A 429 counts only when the CLI reported the limit rejected
+ * (`limitRejected`): a bare 429 is as likely a throttle that clears in seconds.
+ */
+export function resultHitUsageLimit(result: SDKResultMessage, limitRejected: boolean): boolean {
+  if (result.subtype === 'success')
+    return (
+      result.is_error &&
+      (isUsageLimitText(result.result) || (limitRejected && result.api_error_status === 429))
+    );
+  return resultErrors(result).some(isUsageLimitText);
+}
+
+/**
+ * The limit a `rate_limit_event` reports as rejected, with when it lifts in
+ * epoch ms if the CLI says; null for a request that is still allowed or draws
+ * on overage. The CLI gives `resetsAt` in epoch seconds.
+ */
+export function rejectedLimit(info: SDKRateLimitInfo): UsageLimit | null {
+  if (info.status !== 'rejected' || info.isUsingOverage === true) return null;
+  return {
+    resetsAt:
+      typeof info.resetsAt === 'number' && Number.isFinite(info.resetsAt)
+        ? info.resetsAt * 1000
+        : null,
+  };
+}
+
+function assistantText(message: SDKAssistantMessage): string {
+  const content: unknown = message.message.content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap((block: unknown) =>
+      isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []
+    )
+    .join('\n')
+    .trim();
+}
+
 export interface ParsedAskUserQuestion {
   questions: UserInputQuestion[];
   /** Question id to the SDK's own question text, which keys the answers map. */
@@ -216,33 +324,67 @@ export function parseAskUserQuestionInput(input: Record<string, unknown>): Parse
 }
 
 /**
- * Claude expands `${NAME}` references in MCP configuration against the CLI's
- * environment before starting a stdio server. Keep forwarded values in that
- * environment: the Agent SDK serializes this configuration into `--mcp-config`,
- * where resolving them here would expose credentials in the process argv.
+ * The session's MCP servers as Claude Code takes them, and the environment to
+ * start it with.
+ *
+ * The Agent SDK serializes this configuration into `--mcp-config`, on the
+ * CLI's command line, which other users on the machine can read (`ps`,
+ * `/proc/<pid>/cmdline`). So no header or environment value of a server is
+ * written there: each goes into the CLI's environment under a variable of its
+ * own, and the configuration names it as `${NAME}`, which Claude Code expands
+ * from that environment when it starts a stdio server and when it sends an
+ * HTTP request. A stdio server's `envVars` are in the environment already and
+ * are named as they are.
  */
-export function toMcpServerConfig(
-  spec: McpServerSpec,
+export function claudeMcpLaunch(
+  specs: Record<string, McpServerSpec>,
   env: Record<string, string>
-): McpServerConfig {
-  if (spec.transport === 'stdio') {
-    const forwarded: Record<string, string> = {};
-    for (const name of spec.envVars ?? []) {
-      if (env[name] !== undefined) forwarded[name] = `\${${name}}`;
+): { mcpServers: Record<string, McpServerConfig>; env: Record<string, string> } {
+  const launchEnv = { ...env };
+  const reference = (server: string, key: string, value: string): string => {
+    const base = `SWITCH_MCP_${envSegment(server)}_${envSegment(key)}`;
+    let name = base;
+    for (let n = 2; name in launchEnv; n++) name = `${base}_${n}`;
+    launchEnv[name] = value;
+    return `\${${name}}`;
+  };
+  const mcpServers: Record<string, McpServerConfig> = {};
+  for (const [server, spec] of Object.entries(specs)) {
+    if (spec.transport === 'stdio') {
+      const named: Record<string, string> = {};
+      for (const name of spec.envVars ?? []) {
+        if (env[name] !== undefined) named[name] = `\${${name}}`;
+      }
+      for (const [name, value] of Object.entries(spec.env ?? {}))
+        named[name] = reference(server, name, value);
+      mcpServers[server] = {
+        type: 'stdio',
+        command: spec.command,
+        args: spec.args,
+        ...(Object.keys(named).length > 0 ? { env: named } : {}),
+      };
+      continue;
     }
-    const resolved = { ...forwarded, ...spec.env };
-    return {
-      type: 'stdio',
-      command: spec.command,
-      args: spec.args,
-      ...(Object.keys(resolved).length > 0 ? { env: resolved } : {}),
+    mcpServers[server] = {
+      type: 'http',
+      url: spec.url,
+      ...(spec.headers
+        ? {
+            headers: Object.fromEntries(
+              Object.entries(spec.headers).map(([name, value]) => [
+                name,
+                reference(server, name, value),
+              ])
+            ),
+          }
+        : {}),
     };
   }
-  return {
-    type: 'http',
-    url: spec.url,
-    ...(spec.headers ? { headers: spec.headers } : {}),
-  };
+  return { mcpServers, env: launchEnv };
+}
+
+function envSegment(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
 }
 
 export function textFromToolResultContent(content: unknown): string | undefined {

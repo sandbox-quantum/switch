@@ -53,6 +53,15 @@ describe('describeFailure', () => {
     expect(result.detail).toBe('fetch failed');
   });
 
+  it('leads with the reason an unreachable gateway gave, when it names one', () => {
+    const message = "Can't reach switch.example.test: the address doesn't resolve (ENOTFOUND).";
+    const result = describeFailure(
+      rpcError('GatewayError', message, { kind: 'network' }),
+      'Could not load the rooms.'
+    );
+    expect(result).toEqual({ headline: message, detail: null });
+  });
+
   it("prefers the gateway's own explanation when it reads as a sentence", () => {
     const result = describeFailure(
       rpcError('GatewayError', 'POST /rooms failed: 409', {
@@ -130,12 +139,35 @@ describe('describeFailure', () => {
     'DuplicateServerUrlError',
     'NoDashboardError',
     'NoManagementApiError',
+    'RedirectedAddressError',
   ])('passes a refusal about a server’s address straight through (%s)', (code) => {
     const message = 'https://switch.example.com answered with a web page, not the Switch server.';
     expect(describeFailure(rpcError(code, message), 'Could not add the server.')).toEqual({
       headline: message,
       detail: null,
     });
+  });
+
+  it('says a password changed whose new session could not be kept, not that it failed', () => {
+    const message =
+      'Your password was changed, but Console couldn’t save its new session. Sign in again with your new password.';
+    expect(
+      describeFailure(
+        rpcError('PasswordChangedSessionNotSavedError', message),
+        'Could not change your password.'
+      )
+    ).toEqual({ headline: message, detail: null });
+  });
+
+  it("leads with a /chats refusal's own message, which says what to change", () => {
+    const message =
+      "Discord would not create channel #switch-buddy-ada (403, code 50013: Missing Permissions). The Switch bot's role on this Discord server is missing the Manage Channels permission. In Discord, open Server Settings, then Roles, select the bot's role and turn on Manage Channels, or re-invite the bot with the permissions in the Connect Discord docs.";
+    expect(
+      describeFailure(
+        rpcError('ChatApiError', message, { apiCode: 'CHAT_NOT_CREATED' }),
+        'Switch did not answer.'
+      )
+    ).toEqual({ headline: message, detail: null });
   });
 
   it('passes a refusal to remove a machine running moved agents straight through', () => {

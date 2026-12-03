@@ -19,12 +19,16 @@ from typing import Literal
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent
+from switch_core.db.session_scope import tenant_session
+from switch_core.telemetry.agents import describe_agent
+from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.deployment import (
     SESSION_START_CLAIM_PREFIX,
     claim_milestone,
     prune_claims,
 )
-from switch_core.telemetry.service import TelemetryService, emit_safely
+from switch_core.telemetry.origins import agent_origins
+from switch_core.telemetry.service import TelemetryService, emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 
 logger = logging.getLogger(__name__)
@@ -101,6 +105,19 @@ def default_session_start_limiter() -> SessionStartLimiter:
     )
 
 
+async def _origin(
+    session_factory: async_sessionmaker[AsyncSession], agent: Agent
+) -> str:
+    """The agent's origin (`telemetry/origins.py`), or `unknown` when it cannot
+    be read: a start is reported either way."""
+    try:
+        async with tenant_session(session_factory, agent.tenant_id) as session:
+            return (await agent_origins(session, [agent.id]))[agent.id]
+    except Exception:
+        logger.warning("Could not read agent %s's origin", agent.id, exc_info=True)
+        return "unknown"
+
+
 async def report_session_started(
     telemetry: TelemetryService | None,
     session_factory: async_sessionmaker[AsyncSession],
@@ -114,31 +131,43 @@ async def report_session_started(
     The claim is what makes a retried or repeated report count once, across
     restarts too: the host retries until the server answers, and an answer
     lost on the way back is a second report of the same start. Keyed by agent
-    as well as session, so one agent's host cannot spend another's.
+    as well as session, so one agent's host cannot spend another's. Taken
+    only while telemetry is on, since it exists only to stop a report going
+    twice.
 
-    Nothing is claimed while telemetry is off, for the reason
-    `TelemetryService.emit_milestone` gives. Returns whether it was sent.
+    `first_agent_session` is claimed whether telemetry is on or not, as every
+    milestone is (`TelemetryService.emit_milestone`). Returns whether
+    `session_started` was sent.
     """
-    if telemetry is None or not telemetry.enabled:
-        return False
-    if not limiter.admit(agent.id):
-        return False
-    if not await claim_milestone(
-        session_factory, f"{CLAIM_PREFIX}{agent.id}:{session_id}"
-    ):
+    if telemetry is None:
         return False
     known_agent_type = normalise_known_agent_type(agent.metadata_)
-    emit_safely(
-        telemetry,
-        "session_started",
-        {"start_source": start_source, "known_agent_type": known_agent_type},
-    )
+    if telemetry.enabled:
+        if not limiter.admit(agent.id):
+            return False
+        if not await claim_milestone(
+            session_factory, f"{CLAIM_PREFIX}{agent.id}:{session_id}"
+        ):
+            return False
+        # The agent's owner's: a session is their agent doing work for them,
+        # whoever or whatever started it.
+        emit_safely_as(
+            telemetry,
+            "session_started",
+            Attribution(source=current_attribution().source, person=agent.owner_id),
+            {
+                "start_source": start_source,
+                "known_agent_type": known_agent_type,
+                "agent_origin": await _origin(session_factory, agent),
+                "placement": await describe_agent(session_factory, agent),
+            },
+        )
     await telemetry.emit_milestone(
         "first_agent_session",
         known_agent_type=known_agent_type,
         start_source=start_source,
     )
-    return True
+    return telemetry.enabled
 
 
 async def prune_session_start_claims(

@@ -2,8 +2,10 @@
  * Settings' "Workspace settings" link opens the web gateway, including the one
  * a Switch this Console runs without Docker serves. A server an older Console
  * started without the gateway's pages is offered the restart that turns them
- * on; one that cannot serve them shows no link.
+ * on; one that cannot serve them shows no link. Both links open the
+ * gateway's settings for the workspace Console is in.
  */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -19,9 +21,12 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({
   adminPages: null as 'served' | 'restart' | 'unavailable' | null,
   native: true,
+  orgAdmin: false,
   openPage: vi.fn(),
   start: vi.fn(),
   confirms: [] as { title: string; confirmLabel?: string; onSuccess: () => void }[],
+  workspaceAdmin: false,
+  decisionRouting: false,
 }));
 
 const LOCAL = vi.hoisted(() => ({
@@ -62,7 +67,39 @@ vi.mock('@renderer/features/switch-servers/open-server-page', () => ({
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: () => (args: (typeof state.confirms)[number]) => state.confirms.push(args),
 }));
-vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({ useAnyServerFeatureFlag: () => false }));
+vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
+  workspacesStore: {
+    onServerInScope: () => ({
+      id: 'w',
+      serverId: 'local',
+      tenantId: 't',
+      role: 'member',
+      organizationRole: state.orgAdmin ? 'org_admin' : null,
+    }),
+  },
+}));
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
+  useAnyServerFeatureFlag: () => false,
+  useFeatureFlags: () => ({ service_connections: false, decision_routing: state.decisionRouting }),
+}));
+vi.mock('@renderer/features/switch-servers/workspace-admin', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/features/switch-servers/workspace-admin')>()),
+  administersWorkspaceInScope: () => state.workspaceAdmin,
+}));
+// Preferences, where a page the server does not offer falls back to, needs the
+// app's providers; only that it is the page shown matters here.
+vi.mock('@renderer/features/settings/components/ThemeCard', () => ({
+  default: () => 'Theme card',
+}));
+vi.mock('@renderer/features/settings/pages/admin-pages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/features/settings/pages/admin-pages')>()),
+  // Stands in for the page, which asks the server for its decision routing.
+  DecisionRoutingSettingsPage: () => 'Decision routing page',
+}));
+vi.mock('@renderer/lib/ipc', () => ({
+  rpc: {},
+  events: { on: () => () => {}, emit: () => {} },
+}));
 vi.mock('@renderer/features/settings/pages/account-page', () => ({
   AccountSettingsPage: () => null,
 }));
@@ -88,7 +125,10 @@ vi.mock('@renderer/features/settings/pages/system-status-page', () => ({
   SystemStatusSettingsPage: () => null,
 }));
 
-import { SettingsPage } from '@renderer/features/settings/components/SettingsPage';
+import {
+  SettingsPage,
+  type SettingsPageTab,
+} from '@renderer/features/settings/components/SettingsPage';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -97,9 +137,12 @@ let root: Root | null = null;
 beforeEach(() => {
   state.adminPages = null;
   state.native = true;
+  state.orgAdmin = false;
   state.openPage.mockReset();
   state.start.mockReset();
   state.confirms.length = 0;
+  state.workspaceAdmin = false;
+  state.decisionRouting = false;
 });
 
 afterEach(async () => {
@@ -109,16 +152,23 @@ afterEach(async () => {
   root = null;
 });
 
-async function render() {
+async function render(tab: SettingsPageTab = 'account') {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => root!.render(<SettingsPage tab="account" onTabChange={() => {}} />));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client}>
+        <SettingsPage tab={tab} onTabChange={() => {}} />
+      </QueryClientProvider>
+    )
+  );
 }
 
-function link(): HTMLElement | undefined {
+function link(label = 'Workspace settings'): HTMLElement | undefined {
   return [...document.querySelectorAll('button, a')].find((el) =>
-    /Workspace settings/.test(el.textContent ?? '')
+    (el.textContent ?? '').includes(label)
   ) as HTMLElement | undefined;
 }
 
@@ -127,7 +177,10 @@ it('opens the gateway a native local server serves', async () => {
   await render();
 
   await act(async () => link()?.click());
-  expect(state.openPage).toHaveBeenCalledWith('local', 'http://localhost:41001/workspace');
+  expect(state.openPage).toHaveBeenCalledWith(
+    'local',
+    'http://localhost:41001/settings?workspace=t'
+  );
   expect(state.confirms).toHaveLength(0);
 });
 
@@ -155,5 +208,39 @@ it('opens the gateway of a server run with Docker', async () => {
   await render();
 
   await act(async () => link()?.click());
-  expect(state.openPage).toHaveBeenCalledWith('local', 'http://localhost:41001/workspace');
+  expect(state.openPage).toHaveBeenCalledWith(
+    'local',
+    'http://localhost:41001/settings?workspace=t'
+  );
+});
+
+it("opens the organization's settings", async () => {
+  state.adminPages = 'served';
+  state.orgAdmin = true;
+  await render();
+
+  await act(async () => link('Organization settings')?.click());
+  expect(state.openPage).toHaveBeenLastCalledWith(
+    'local',
+    'http://localhost:41001/settings/org?workspace=t'
+  );
+});
+
+it('offers no Message routing on a server without auto-route, even asked for it', async () => {
+  state.workspaceAdmin = true;
+  state.decisionRouting = false;
+  await render('decision-routing');
+
+  expect(link('Message routing')).toBeUndefined();
+  expect(document.body.textContent).not.toContain('Decision routing page');
+  expect(document.body.textContent).toContain('Theme card');
+});
+
+it('offers Message routing to a workspace admin where the server has auto-route', async () => {
+  state.workspaceAdmin = true;
+  state.decisionRouting = true;
+  await render('decision-routing');
+
+  expect(link('Message routing')).toBeDefined();
+  expect(document.body.textContent).toContain('Decision routing page');
 });

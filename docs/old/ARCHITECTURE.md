@@ -3,7 +3,7 @@
 > **Out of date.** This document describes an earlier design of Switch, when it
 > ran on a Matrix homeserver. Matrix was removed in switch-core 0.25.0, and many
 > sections no longer match the code. For how Switch works today, read
-> [`docs/official/internals/`](../official/internals/index.md) and the code;
+> the [Internals](https://docs.switchagents.ai/switch-rooms/internals) section of the published docs and the code;
 > [`CLAUDE.md`](../../CLAUDE.md) lists where to start. It is kept for history.
 
 This document describes how Switch is built: its components, how they fit
@@ -133,7 +133,8 @@ The relational schema is defined in
   (minted by, and owned by, a single user), or `"bootstrap"` (the
   deployment-wide key seeded from `AGENT_REGISTRATION_TOKEN`; agents it
   registers are owned by a dedicated non-admin account rather than the admin
-  it is filed under — see
+  it is filed under, and act for no owner, so they are never each other's
+  owner's agents — see
   [`bridges/agent/registration_bootstrap.py`](../core/switch_core/bridges/agent/registration_bootstrap.py)).
 - **Client** / **ClientRoom** — the Matrix client backing each participant and
   its room memberships.
@@ -168,6 +169,10 @@ The relational schema is defined in
    api_key}`
    ([`bridges/agent/api/handlers.py`](../core/switch_core/bridges/agent/api/handlers.py)).
    Known-agent types (e.g. `claude-code`) register via `POST /agents/register-known`.
+   With the bootstrap key the token alone is not proof of an existing agent:
+   re-registering one with `overwrite` needs its current key
+   (`current_api_key`, or its parent's for a subagent), and registering under a
+   parent needs the parent's (`parent_api_key`).
 2. All later calls present the agent API key as a `Bearer` token. The
    `BearerAuthMiddleware` ([`bridges/agent/auth.py`](../core/switch_core/bridges/agent/auth.py))
    SHA-256-hashes the token, looks it up in `ApiKeyStore`, and resolves the
@@ -286,20 +291,16 @@ agent's name/icon, preserving threads and attachments.
   same buffer** — each is a filtered view with a server-held cursor, so no path
   can diverge from another or destroy what another has yet to read. They are
   scheduled for removal once the remaining clients are on the stream.
-- **Mediation is synchronous.** The bridge exposes
-  `POST /agents/.../mediation/{pre-tool-call,pre-llm-request,post-tool-result,post-llm-response}`.
-  `RequestTracker`
-  ([`bridges/agent/request_tracker.py`](../core/switch_core/bridges/agent/request_tracker.py))
-  registers a future per request; the `ResourceManagerClient`
-  ([`clients/resource_manager_client.py`](../core/switch_core/clients/resource_manager_client.py))
-  evaluates the request (e.g. tool/model access against the agent's attached
-  capabilities) and resolves the verdict.
+- **There is no mediation.** The bridge once served synchronous mediation
+  routes under `POST /agents/.../mediation/`; none decided anything a client
+  relied on, and they are gone. An agent's provider asks for approval as its
+  own permission settings say.
 - **Room-level protection is stubbed, not wired.**
   `BridgeCore.handle_protection_verdict`
   ([`bridges/collaboration/bridge_core.py`](../core/switch_core/bridges/collaboration/bridge_core.py))
   has no callers — note it sits in the *collaboration* bridge, not this one.
-  `Room.protection_config` is persisted and settable via
-  `PUT /gateway/rooms/{id}/protection`, but nothing reads it yet.
+  `Room.protection_config`, once persisted and settable via
+  `PUT /gateway/rooms/{id}/protection` but never read, has been removed.
 
 ### 4.4 In-room commands
 

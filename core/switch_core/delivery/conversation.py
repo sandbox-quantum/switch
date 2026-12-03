@@ -3,7 +3,7 @@
 Addressing (`delivery/addressing.py`) answers "did this message ask this agent
 for something?" from the message alone: a name, an alias, a role, a direct
 chat. A person in a conversation does not repeat a name on every message, so
-three rules extend it, each decided from the room's history:
+these rules extend it, each decided from the room's history:
 
 - **Thread follow-up.** A reply in a thread reaches the agent that owns it:
   of the agents in the thread, the one that spoke most recently, or that a
@@ -12,13 +12,26 @@ three rules extend it, each decided from the room's history:
 - **Channel follow-up.** A top-level message reaches the agent the sender is
   in an unbroken exchange with: the sender addressed the agent, the agent has
   answered since, nobody else has posted in between, the agent's last answer
-  is within the window, and no gap between messages is longer than it.
-- **Main agent.** In a room whose main agent is set (`!assign-agent`), every
-  message reaches it.
+  is within the window, and no gap between messages is longer than it. A
+  message the decision service gave an agent doesn't count as addressing it,
+  so the next untagged message in a room routing by decision is decided again.
+- **One-to-one.** A message from the only person present in a room with one
+  agent reaches that agent.
+- **One agent.** In a room set to One agent (`!assign-agent`), every message
+  reaches that agent.
 
-A room can turn the two follow-up rules off with `!follow-ups off`; the main
-agent rule is separate and unaffected. Both settings live in the room's
-`metadata` (`db/stores/room_store.py`).
+Which rules apply is the room's routing mode (`!routing`,
+`decision/routing.py`), resolved by the router before it asks:
+
+- **Follow-ups:** the thread and channel follow-ups, then one-to-one.
+- **Auto-route** (where auto-route can act; elsewhere it is Follow-ups): the
+  channel follow-up and one-to-one, but not the thread follow-up, since the
+  decision service, which sees the whole thread, decides thread replies. A
+  message these deliver to nobody is then sent to the decision service
+  (`delivery/decision.py`).
+- **One agent:** every message reaches the room's one agent, and no other
+  rule applies.
+- **Mentions only:** no rule applies.
 
 The rules only ever consider a person's message that has no `@` in it at
 all: a mention always wins, and a message from an agent, an app or Switch
@@ -52,7 +65,8 @@ from switch_core.clients.admin_messages import (
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
-from switch_core.clients.mentions import NAME_CHAR
+from switch_core.clients.mentions import mention_tokens
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.addressing import IncomingMessage
 
 if TYPE_CHECKING:
@@ -99,10 +113,6 @@ _SMALL_TALK = frozenset(
 
 _TRAILING_PUNCTUATION = re.compile(r"[\s.!?,;:]+$")
 
-# A mention-shaped token: an `@` that starts a word, followed by name
-# characters. An email address (`ops@example.com`) is not one.
-_MENTION = re.compile(rf"(?<!{NAME_CHAR})@({NAME_CHAR}+)")
-
 
 def is_small_talk(body: str) -> bool:
     """True for thanks or praise ("thanks!", "great"), which ends an exchange
@@ -112,13 +122,13 @@ def is_small_talk(body: str) -> bool:
 
 def mentioned_names(body: str) -> set[str]:
     """The names @-mentioned in the text, lowercased."""
-    return {name.lower() for name in _MENTION.findall(body)}
+    return {name.lower() for name in mention_tokens(body)}
 
 
 def mentions_anyone(body: str) -> bool:
     """Whether the text @-mentions anyone, by the same token rule mentions use.
     A mention always wins, so the rules stand aside."""
-    return _MENTION.search(body) is not None
+    return bool(mention_tokens(body))
 
 
 NOT_TAKING_PART = "the agent is not taking part in this thread"
@@ -130,7 +140,11 @@ ANOTHER_AGENT_TAGGED = "another agent was tagged more recently in this thread"
 class ConversationRoute(StrEnum):
     THREAD_FOLLOW_UP = "thread_follow_up"
     CHANNEL_FOLLOW_UP = "channel_follow_up"
+    # The room's one agent, in a One agent room.
     MAIN_AGENT = "main_agent"
+    # The room's only agent, in an Auto-route or Follow-ups room whose only
+    # person sent the message: no model is needed to know whom it is for.
+    ONE_TO_ONE = "one_to_one"
 
 
 @dataclass(frozen=True)
@@ -143,16 +157,20 @@ class ConversationDecision:
 
 @dataclass(frozen=True)
 class ConversationSettings:
-    """The deployment's settings for the rules, parsed once at startup."""
+    """The deployment's settings for the rules, parsed once at startup.
+    `default_routing` is the server's default routing mode, for a room whose
+    workspace has none (`SwitchConfig.default_routing`)."""
 
     enabled: bool
     window_seconds: int
+    default_routing: RoutingMode
 
     @classmethod
     def from_config(cls, config: SwitchConfig) -> ConversationSettings:
         return cls(
             enabled=config.follow_the_conversation_enabled,
             window_seconds=config.follow_the_conversation_window_seconds,
+            default_routing=config.default_routing,
         )
 
 
@@ -211,7 +229,7 @@ def _as_incoming(row: Message) -> IncomingMessage:
     )
 
 
-def _is_automatic(row: Message) -> bool:
+def is_automatic(row: Message) -> bool:
     """Switch's own notices and the automatic replies an agent's client posts
     ("Starting a session…"): neither is anyone taking part."""
     content = row.content or {}
@@ -247,20 +265,21 @@ class ConversationRules:
         addressing: AddressingResolver,
         room_id: str,
         channel_type: str | None,
-        follow_ups_enabled: bool,
-        main_agent_id: str | None,
+        mode: RoutingMode,
+        agent_id: str | None,
         message: ConversationMessage,
     ) -> RoomConversation:
         """`message`'s room as the rules see it, for a message that has passed
-        `may_follow`. `follow_ups_enabled` and `main_agent_id` are the room's
-        settings, read with the room."""
+        `may_follow`. `mode` is the room's routing mode as it acts now:
+        `auto_route` only where auto-route can act, `follow_ups` in its place
+        elsewhere. `agent_id` is the room's one agent, for `one_agent`."""
         return RoomConversation(
             rules=self,
             addressing=addressing,
             room_id=room_id,
             channel_type=channel_type,
-            follow_ups_enabled=follow_ups_enabled,
-            main_agent_id=main_agent_id,
+            mode=mode,
+            agent_id=agent_id,
             message=message,
         )
 
@@ -280,8 +299,8 @@ class RoomConversation:
         addressing: AddressingResolver,
         room_id: str,
         channel_type: str | None,
-        follow_ups_enabled: bool,
-        main_agent_id: str | None,
+        mode: RoutingMode,
+        agent_id: str | None,
         message: ConversationMessage,
     ) -> None:
         self._rules = rules
@@ -289,36 +308,55 @@ class RoomConversation:
         self._addressing = addressing
         self._room_id = room_id
         self._channel_type = channel_type
-        self._follow_ups_enabled = follow_ups_enabled
-        self._main_agent_id = main_agent_id
+        self._mode = mode
+        self._one_agent_id = agent_id if mode is RoutingMode.ONE_AGENT else None
         self._message = message
         self._sent_by_person: bool | None = None
         self._sender_kinds: dict[str, str | None] = {}
         self._thread_rows: list[Message] | None = None
         self._channel_rows: list[Message] | None = None
         self._agent_names: set[str] | None = None
+        self._one_to_one_read = False
+        self._one_to_one_agent: str | None = None
+
+    @property
+    def mode(self) -> RoutingMode:
+        """The room's routing mode as it acts now (`for_message`)."""
+        return self._mode
+
+    @property
+    def auto_route_on(self) -> bool:
+        """Whether the room routes by decision: the decision service is asked
+        about a message these rules deliver to nobody."""
+        return self._mode is RoutingMode.AUTO_ROUTE
 
     async def decide(
         self, session: AsyncSession, *, agent: Agent, agent_user_id: str
     ) -> ConversationDecision:
         """Which rule delivers the message to `agent`, if any."""
         message = self._message
-        is_main_agent = self._main_agent_id == agent.id
-        if not self._follow_ups_enabled and not is_main_agent:
+        mode = self._mode
+        if mode is RoutingMode.MENTIONS_ONLY:
             # Settled from the room's settings alone: nothing to read.
+            return ConversationDecision(None, "the room is set to Mentions only")
+        if mode is RoutingMode.ONE_AGENT and self._one_agent_id != agent.id:
             return ConversationDecision(
-                None, "follow-ups are switched off in this room"
+                None, "the room sends every message to its one agent"
             )
-        if not await self._from_a_person(session):
+        if not await self.from_a_person(session):
             return ConversationDecision(None, "not sent by a person")
+        if mode is RoutingMode.ONE_AGENT:
+            return ConversationDecision(
+                ConversationRoute.MAIN_AGENT, "the room's one agent"
+            )
 
         follow_up: ConversationDecision
-        if not self._follow_ups_enabled:
-            follow_up = ConversationDecision(
-                None, "follow-ups are switched off in this room"
-            )
-        elif is_small_talk(message.body):
+        if is_small_talk(message.body):
             follow_up = ConversationDecision(None, "small talk")
+        elif message.thread_root_id is not None and mode is RoutingMode.AUTO_ROUTE:
+            follow_up = ConversationDecision(
+                None, "thread follow-ups are off while automatic routing is on"
+            )
         elif message.thread_root_id is not None:
             follow_up = await self._thread_follow_up(
                 session,
@@ -332,13 +370,38 @@ class RoomConversation:
             )
         if follow_up.route is not None:
             return follow_up
-        if is_main_agent:
+        if await self._one_to_one_agent_id(session) == agent.id:
             return ConversationDecision(
-                ConversationRoute.MAIN_AGENT, "the room's main agent"
+                ConversationRoute.ONE_TO_ONE,
+                "the only agent in a room with one person",
             )
         return follow_up
 
-    async def _from_a_person(self, session: AsyncSession) -> bool:
+    async def _one_to_one_agent_id(self, session: AsyncSession) -> str | None:
+        """The room's only agent, when the sender is the only person present;
+        None otherwise. Read once per message, and only in an Auto-route or
+        Follow-ups room."""
+        if self._one_to_one_read:
+            return self._one_to_one_agent
+        found: str | None = None
+        if self._channel_type != "direct":
+            store = self._rules.room_store
+            agent_ids = await store.get_agent_ids(session, self._room_id)
+            if len(agent_ids) == 1 and await store.people_present(
+                session, self._room_id
+            ) == {self._message.sender}:
+                found = agent_ids[0]
+        self._one_to_one_read = True
+        self._one_to_one_agent = found
+        return found
+
+    @property
+    def message(self) -> ConversationMessage:
+        return self._message
+
+    async def from_a_person(self, session: AsyncSession) -> bool:
+        """Whether the message was sent by a person, rather than an agent, an
+        app or Switch itself."""
         if self._sent_by_person is None:
             message = self._message
             principal = await self._addressing.resolve_sender(
@@ -347,13 +410,27 @@ class RoomConversation:
             self._sent_by_person = principal is not None and principal.kind == "user"
         return self._sent_by_person
 
-    async def _sender_kind(self, session: AsyncSession, row: Message) -> str | None:
+    async def sender_kind(self, session: AsyncSession, row: Message) -> str | None:
+        """The kind of principal that sent `row` (`SenderPrincipal.kind`)."""
         if row.sender_id not in self._sender_kinds:
             principal = await self._addressing.resolve_sender(
                 session, row.sender_id, row.content or {}
             )
             self._sender_kinds[row.sender_id] = principal.kind if principal else None
         return self._sender_kinds[row.sender_id]
+
+    async def thread(self, session: AsyncSession) -> list[Message]:
+        """The messages of the thread the message replies in, newest first and
+        up to `THREAD_LOOKBACK`; none for a top-level message."""
+        thread_root_id = self._message.thread_root_id
+        if thread_root_id is None:
+            return []
+        return await self._thread(session, thread_root_id)
+
+    async def channel(self, session: AsyncSession) -> list[Message]:
+        """The room's latest top-level messages, newest first and up to
+        `CHANNEL_LOOKBACK`."""
+        return await self._channel(session)
 
     def _before_message(self, rows: list[Message], limit: int) -> list[Message]:
         event_id = self._message.event_id
@@ -418,14 +495,14 @@ class RoomConversation:
         tagging another person doesn't move it.
         """
         for row in await self._thread(session, thread_root_id):
-            if _is_automatic(row):
+            if is_automatic(row):
                 continue
             if row.sender_id == agent_user_id:
                 return ConversationDecision(
                     ConversationRoute.THREAD_FOLLOW_UP,
                     "the agent spoke most recently in this thread",
                 )
-            if await self._sender_kind(session, row) == "agent":
+            if await self.sender_kind(session, row) == "agent":
                 return ConversationDecision(None, ANOTHER_AGENT_SPOKE)
             if await self._addressed_agent(
                 session, agent=agent, agent_user_id=agent_user_id, row=row
@@ -481,7 +558,7 @@ class RoomConversation:
         later_sent_at = message.sent_at
         agent_answered = False
         for index, row in enumerate(rows):
-            if _is_automatic(row):
+            if is_automatic(row):
                 continue
             gap = (later_sent_at - row.sent_at).total_seconds()  # type: ignore[operator]
             if gap > window:
@@ -498,7 +575,7 @@ class RoomConversation:
                 continue
             if row.sender_id != message.sender:
                 if agent_answered or any(
-                    earlier.sender_id == agent_user_id and not _is_automatic(earlier)
+                    earlier.sender_id == agent_user_id and not is_automatic(earlier)
                     for earlier in rows[index + 1 :]
                 ):
                     return ConversationDecision(

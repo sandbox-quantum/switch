@@ -1,3 +1,22 @@
+import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DialogContentArea,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@switch-console/chat-ui/primitives/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { Field, FieldGroup, FieldLabel } from '@switch-console/chat-ui/primitives/field';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
+import { Textarea } from '@switch-console/chat-ui/primitives/textarea';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MoreVertical, Pencil, Shapes, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -6,26 +25,7 @@ import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Alert, AlertDescription } from '@renderer/lib/ui/alert';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import {
-  DialogContentArea,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Field, FieldGroup, FieldLabel } from '@renderer/lib/ui/field';
-import { Input } from '@renderer/lib/ui/input';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
-import { Textarea } from '@renderer/lib/ui/textarea';
 import type {
   ManagedReferenceType,
   ReferenceTypeChanges,
@@ -220,22 +220,29 @@ export function ReferenceTypesPanel({
         aria-label="Reference types"
         className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-[14px]"
       >
-        {shown.map((card) => (
-          <div role="listitem" key={card.key}>
-            <TypeCard
-              card={card}
-              viewerId={viewerId}
-              showYours={!filter.mineOnly}
-              onOpen={() => showType({ workspaceId, editing: card.managed, viewing: card })}
-              onEdit={
-                card.managed
-                  ? () => showType({ workspaceId, editing: card.managed, viewing: card })
-                  : null
-              }
-              onDelete={card.managed ? () => remove(card) : null}
-            />
-          </div>
-        ))}
+        {shown.map((card) => {
+          // The server says what the viewer may do with a type they manage; an
+          // older one lists only those they may change and delete.
+          const editable =
+            card.managed !== null && (card.managed.canEdit ?? true) ? card.managed : null;
+          const deletable = card.managed !== null && (card.managed.canManage ?? true);
+          return (
+            <div role="listitem" key={card.key}>
+              <TypeCard
+                card={card}
+                viewerId={viewerId}
+                showYours={!filter.mineOnly}
+                onOpen={() => showType({ workspaceId, editing: editable, viewing: card })}
+                onEdit={
+                  editable
+                    ? () => showType({ workspaceId, editing: editable, viewing: card })
+                    : null
+                }
+                onDelete={deletable ? () => remove(card) : null}
+              />
+            </div>
+          );
+        })}
       </div>
     </>
   );

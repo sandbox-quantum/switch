@@ -1,3 +1,9 @@
+import { PageHeader } from '@switch-console/chat-ui/primitives/page-header';
+import {
+  PageContent,
+  PageLayout,
+  PageSidebarSections,
+} from '@switch-console/chat-ui/primitives/page-layout';
 import { observer } from 'mobx-react-lite';
 import React from 'react';
 import { MigrationSettingsPage } from '@renderer/features/agent-migration/migration-settings-page';
@@ -9,15 +15,26 @@ import {
   servesWebGateway,
   webGatewayNeedsRestart,
 } from '@renderer/features/switch-servers/server-gateway';
-import { PageHeader } from '@renderer/lib/components/page-header';
-import { PageContent, PageLayout, PageSidebarSections } from '@renderer/lib/components/page-layout';
-import { useAnyServerFeatureFlag } from '@renderer/lib/hooks/useFeatureFlags';
+import {
+  administersWorkspaceInScope,
+  operatesServer,
+} from '@renderer/features/switch-servers/workspace-admin';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import { useAnyServerFeatureFlag, useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
-import { dashboardOrigin } from '@shared/core/switch-servers/switch-servers';
+import { settingsPagePath } from '@shared/core/switch-servers/dashboard-pages';
+import { dashboardPageUrl, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { administersOrganization } from '@shared/core/workspaces/workspaces';
 import { SWITCH_CONSOLE_DOCS_URL } from '@shared/urls';
 import { AgentsSettingsPage } from '../agents-page/AgentsSettingsPage';
 import { AccountSettingsPage } from '../pages/account-page';
+import {
+  ConnectorAppsSettingsPage,
+  ConnectorsSettingsPage,
+  DecisionRoutingSettingsPage,
+  GuardrailsSettingsPage,
+} from '../pages/admin-pages';
 import { ApiKeysSettingsPage } from '../pages/api-keys-page';
 import { MessagingAppsSettingsPage } from '../pages/messaging-apps-page';
 import { settingsServer } from '../pages/settings-server';
@@ -29,7 +46,6 @@ import {
   shownSettingsTab,
 } from '../settings-tabs';
 import NotificationSettingsCard from './NotificationSettingsCard';
-import { OnboardingChecklistRow } from './OnboardingSettingsRow';
 import { ReplayOnboardingRow } from './ReplayOnboardingRow';
 import {
   AutoGenerateSessionNamesRow,
@@ -47,24 +63,39 @@ function PreferencesSettingsPage() {
       <PageHeader
         sticky
         title="Preferences"
-        description="How Switch Console looks and behaves on this computer."
+        description="Customize how Switch Console looks and behaves on this computer."
       />
       <ThemeCard />
       <AutoGenerateSessionNamesRow />
       <AutoTrustWorktreesRow />
       <PreserveSessionNameCapitalizationRow />
       <NotificationSettingsCard />
-      <OnboardingChecklistRow />
       <ReplayOnboardingRow />
       <TelemetrySettingsCard />
     </div>
   );
 }
 
+/**
+ * Open a workspace's or an organization's settings in the gateway, for the
+ * workspace `tenantId` names.
+ */
+async function openGatewaySettings(
+  server: SwitchServer,
+  link: 'workspace-settings' | 'organization-settings',
+  tenantId: string | null
+): Promise<void> {
+  await openServerPage(server.id, dashboardPageUrl(server, settingsPagePath(link), tenantId));
+}
+
 const TAB_CONTENT: Record<SettingsPageTab, () => React.ReactNode> = {
   preferences: () => <PreferencesSettingsPage />,
   'messaging-apps': () => <MessagingAppsSettingsPage />,
   'clis-models': () => <AgentsSettingsPage />,
+  connectors: () => <ConnectorsSettingsPage />,
+  'decision-routing': () => <DecisionRoutingSettingsPage />,
+  guardrails: () => <GuardrailsSettingsPage />,
+  'connector-apps': () => <ConnectorAppsSettingsPage />,
   'api-keys': () => <ApiKeysSettingsPage />,
   'remote-hosts': () => <RemoteHostsSettingsPage />,
   devices: () => <DevicesSettingsPage />,
@@ -91,28 +122,42 @@ export const SettingsPage = observer(function SettingsPage({
   const restartForGateway = server !== null && webGatewayNeedsRestart(server);
   const workspaceSettings =
     server !== null && user !== null && (servesWebGateway(server) || restartForGateway);
+  // The organization's settings are the gateway's too, offered to its admins.
+  const workspace = server !== null ? workspacesStore.onServerInScope(server.id) : null;
+  const organizationSettings =
+    workspaceSettings && workspace !== null && administersOrganization(workspace);
+  const serverFlags = useFeatureFlags(server?.id ?? null);
+  const serviceConnections = serverFlags.service_connections;
+  // What you administer is what the server says of you once signed in.
+  const operator = server !== null && user !== null && operatesServer(server.id);
   const sections = settingsSections({
     hasServer: server !== null,
     agentManagement,
     workspaceSettings,
+    organizationSettings,
+    workspaceAdmin: server !== null && user !== null && administersWorkspaceInScope(server.id),
+    operatesGatewaylessServer: operator && server !== null && !servesWebGateway(server),
+    serviceConnections,
+    // Auto-route does not exist on a server with it off, so neither does its page.
+    decisionRouting: serverFlags.decision_routing,
   });
   const shownTab = shownSettingsTab(activeTab, sections);
 
   const select = (id: SettingsItemId) => {
     if (id === 'docs') {
       void openExternalUrl(SWITCH_CONSOLE_DOCS_URL, 'Could not open the documentation');
-    } else if (id === 'workspace-settings') {
+    } else if (id === 'workspace-settings' || id === 'organization-settings') {
       if (!server) return;
+      const workspacePage = id === 'workspace-settings';
       if (restartForGateway) {
         showConfirm({
           title: 'Restart the local server?',
-          description:
-            'Workspace settings are in the web gateway, which this server turns on when it restarts. Running agents reconnect once it is back.',
+          description: `${workspacePage ? 'Workspace' : 'Organization'} settings are in the web gateway, which this server turns on when it restarts. Running agents reconnect once it is back.`,
           confirmLabel: 'Restart',
           onSuccess: () => startManagedServer(server),
         });
       } else {
-        void openServerPage(server.id, `${dashboardOrigin(server)}/workspace`);
+        void openGatewaySettings(server, id, workspace?.tenantId ?? null);
       }
     } else {
       onTabChange(id);

@@ -24,9 +24,10 @@ from sqlalchemy import func, select
 
 from switch_core.addressing import can_address, parse_policy
 from switch_core.agent_refusals import AgentRefused
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
-from switch_core.clients.mentions import mention_regex, strip_emphasis
+from switch_core.clients.mentions import mention_regex, mentionable_text
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -101,7 +102,8 @@ class AgentOrigin:
 
 
 # How the run so far starts when it is appended to a kickoff (see `_trace`).
-TRACE_OPENING = "This room is part of a run that started in "
+# People read the kickoff too, so it says who the history is for.
+TRACE_OPENING = "Note for the agents: this room is part of a run that started in "
 
 
 def kickoff_fingerprint(text: str) -> str:
@@ -113,7 +115,7 @@ def kickoff_fingerprint(text: str) -> str:
 
 
 def mentioned(text: str, name: str, alias: str | None) -> bool:
-    body = strip_emphasis(text)
+    body = mentionable_text(text)
     if mention_regex(name).search(body):
         return True
     return alias is not None and mention_regex(alias).search(body) is not None
@@ -332,7 +334,7 @@ class RunService:
                         sender_kind="agent",
                         sender_id=agent.id,
                         sender_user_ids=[],
-                        sender_owner_user_id=agent.owner_id,
+                        sender_owner_user_id=await acting_owner_id(session, agent),
                         owner_user_id=target_owner_id,
                     ):
                         continue

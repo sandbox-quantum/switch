@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import functools
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import bcrypt
 import jwt
@@ -14,23 +16,35 @@ from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 
+from switch_core import room_admins, room_policy
+from switch_core.accounts.suspension import (
+    ACCOUNT_SUSPENDED_CODE,
+    ACCOUNT_SUSPENDED_MESSAGE,
+)
+from switch_core.archived_workspace import WORKSPACE_ARCHIVED, archived_since
 from switch_core.authz import (
     ORGANIZATION_ADMIN_ROLE,
     ORGANIZATION_ADMIN_TENANT_ROLE,
-    Action,
     Principal,
-    can_unlink_from_room,
-    require,
     require_group_filing,
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import Organization, Room, Tenant, User, require_tenant_id
-from switch_core.db.session_scope import tenant_session
+from switch_core.db.models import (
+    Organization,
+    OrganizationMember,
+    Room,
+    Tenant,
+    User,
+    require_tenant_id,
+)
+from switch_core.db.session_scope import organization_session, tenant_session
+from switch_core.db.stores.browser_handoff_store import BrowserHandoffStore
+from switch_core.db.stores.revoked_session_store import RevokedSessionStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import (
-    all_tenant_ids,
+    only_organization_id,
     tenant_of_invitation,
     tenants_bindable_by_user,
     tenants_inviting_email,
@@ -44,6 +58,7 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
     get_user_store,
 )
+from switch_core.gateway.identity_sessions import identity_sessions_of
 from switch_core.gateway.schemas import (
     OrganizationSummary,
     SessionStateResponse,
@@ -52,6 +67,9 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.keys import Keyring, KeyringError, Purpose
 from switch_core.logging_context import log_context
+from switch_core.organization_directory import OrganizationDirectory
+from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
+from switch_core.telemetry.attribution import attributed_to_person, bind_person
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -72,6 +90,24 @@ SESSION_VERSION_CLAIM = "sv"
 # vouch for, so the deploy that added it signed nobody out early.
 AUTH_TIME_CLAIM = "auth_time"
 SESSION_MAX_AGE = datetime.timedelta(days=14)
+# Which sign-in a cookie belongs to: a random id minted at sign-in and carried
+# by every re-mint of that session, so signing out (`/auth/logout`) refuses
+# every copy of the session's cookie, wherever it was copied, and leaves the
+# person's other sessions alone (`revoked_sessions`). A cookie minted before
+# the claim existed carries none: it cannot be signed out of on its own, and
+# is given an id the next time it is minted again.
+SESSION_ID_CLAIM = "sid"
+# The identity-provider session a sign-in through WorkOS AuthKit stands on: an
+# `identity_sessions` row id, never the provider's own session id. Absent for
+# a password or generic OIDC sign-in. Carried by every re-mint, like the
+# session's id.
+IDENTITY_SESSION_CLAIM = "isid"
+
+REVOKED_SESSIONS = RevokedSessionStore()
+# The one-time sign-ins Switch Console hands a browser
+# (`gateway/browser_handoff.py`). Signing out of a session signs out the
+# browser sessions it opened, so this module reads them too.
+BROWSER_HANDOFFS = BrowserHandoffStore(session_max_age=SESSION_MAX_AGE)
 
 # The `error` discriminator on the three tenant-resolution failures a client
 # has to tell apart. A bare `{"detail": [...]}` is indistinguishable from
@@ -81,6 +117,27 @@ SESSION_MAX_AGE = datetime.timedelta(days=14)
 TENANT_SELECTION_REQUIRED = "tenant_selection_required"
 TENANT_SELECTION_INVALID = "tenant_selection_invalid"
 TENANT_MEMBERSHIP_UNRESOLVED = "tenant_membership_unresolved"
+# The workspace a member's session names, or their only one, was archived.
+TENANT_ARCHIVED = "tenant_archived"
+# A write from a dashboard tab showing another workspace than the session's.
+WORKSPACE_MISMATCH = "workspace_mismatch"
+
+# The workspace the dashboard page sending a request shows. The session's
+# workspace is a claim in a cookie every tab shares, so a tab left open after
+# another tab switched workspace would otherwise write into the new one while
+# still showing the old. Only the dashboard sends it; a request without it is
+# bound as it always was.
+WORKSPACE_HEADER = "X-Switch-Workspace"
+
+
+SIGNUP_REFUSED_DETAIL = "New Switch accounts are not available in your country."
+
+
+def signup_refused_by_edge(request: Request, config: SwitchConfig) -> bool:
+    """Whether the edge in front of the server marked this request as one
+    that may not create an account (`gateway_signup_refused_header`)."""
+    header = config.gateway_signup_refused_header
+    return header is not None and header in request.headers
 
 
 def hash_password(password: str) -> str:
@@ -114,6 +171,32 @@ async def verify_password_off_loop(password: str, password_hash: str | None) -> 
     return await asyncio.to_thread(verify_password, password, password_hash)
 
 
+@functools.cache
+def _stand_in_hash() -> str:
+    """A hash of a password nobody has, made once a process at the cost
+    `hash_password` uses, to compare against where there is no account's."""
+    return hash_password(secrets.token_urlsafe(32))
+
+
+def password_matches(user: User | None, password: str) -> bool:
+    """Whether `password` is `user`'s, at the cost of exactly one bcrypt
+    comparison whether or not there is an account, or one with a password.
+
+    A sign-in that answered sooner for an email with no account would say by
+    its timing alone which emails have one, whatever its answer said.
+    """
+    if user is None or user.password_hash is None:
+        bcrypt.checkpw(password.encode(), _stand_in_hash().encode())
+        return False
+    return verify_password(password, user.password_hash)
+
+
+async def password_matches_off_loop(user: User | None, password: str) -> bool:
+    """`password_matches` on a worker thread, for the same reason as
+    `hash_password_off_loop`."""
+    return await asyncio.to_thread(password_matches, user, password)
+
+
 def create_jwt(
     user_id: str,
     email: str,
@@ -123,6 +206,8 @@ def create_jwt(
     *,
     session_version: int,
     auth_time: datetime.datetime,
+    session_id: str,
+    identity_session: str | None,
 ) -> str:
     """Sign a session JWT. `tenant_id` is the caller's selected tenant, or
     `None` for a session that has not selected one yet (a fresh login, or a
@@ -135,19 +220,25 @@ def create_jwt(
     `auth_time` is when the person signed in: now, for a sign-in, and the
     presented session's own (`session_auth_time`) for a re-mint. A session
     signed in `SESSION_MAX_AGE` ago or longer is refused with 401 rather than
-    minted again.
+    minted again. `session_id` is the session's (`SESSION_ID_CLAIM`): new for
+    a sign-in, the presented session's own for a re-mint. So is
+    `identity_session` (`IDENTITY_SESSION_CLAIM`), so a session stays on the
+    identity-provider session it signed in with.
     """
     now = datetime.datetime.now(datetime.UTC)
-    payload = {
+    payload: dict[str, object] = {
         "sub": user_id,
         "email": email,
         "role": role,
         "tenant_id": tenant_id,
         SESSION_VERSION_CLAIM: session_version,
         AUTH_TIME_CLAIM: int(auth_time.timestamp()),
+        SESSION_ID_CLAIM: session_id,
         "exp": session_expires_at(now, auth_time),
         "iat": now,
     }
+    if identity_session is not None:
+        payload[IDENTITY_SESSION_CLAIM] = identity_session
     return jwt.encode(
         payload,
         keyring.derive(Purpose.SESSION),
@@ -168,13 +259,69 @@ def session_expires_at(
     return min(now + datetime.timedelta(hours=JWT_EXPIRY_HOURS), signed_in_until)
 
 
+@dataclass(frozen=True)
+class SignedIn:
+    """Which sign-in a session cookie is minted for: its id
+    (`SESSION_ID_CLAIM`), when the person proved who they are
+    (`AUTH_TIME_CLAIM`), and the identity-provider session it stands on
+    (`IDENTITY_SESSION_CLAIM`), if any. New for a sign-in (`signed_in_now`);
+    the presented session's own for every re-mint (`session_signed_in`)."""
+
+    session_id: str
+    at: datetime.datetime
+    identity_session: str | None
+
+
+def signed_in_now(identity_session: str | None) -> SignedIn:
+    """A new session, for someone who has just signed in, standing on
+    `identity_session` for a sign-in through WorkOS AuthKit."""
+    return SignedIn(
+        session_id=secrets.token_urlsafe(16),
+        at=datetime.datetime.now(datetime.UTC),
+        identity_session=identity_session,
+    )
+
+
+def session_signed_in(request: Request) -> SignedIn:
+    """The request's session, for minting it again: its id, when it signed
+    in (`session_auth_time`) and the identity-provider session it stands on
+    (`session_identity`). A cookie minted before sessions had ids is given
+    one here, and can be signed out of on its own from then on."""
+    return SignedIn(
+        session_id=session_id_of(request) or secrets.token_urlsafe(16),
+        at=session_auth_time(request),
+        identity_session=session_identity(request),
+    )
+
+
+def new_session_id() -> str:
+    """An id for a session no one has signed in to yet (`SESSION_ID_CLAIM`),
+    for a sign-in proved somewhere else: a browser redeeming the code Switch
+    Console handed it (`gateway/browser_handoff.py`) opens a session of its
+    own, with Console's sign-in time."""
+    return secrets.token_urlsafe(16)
+
+
+def session_id_of(request: Request) -> str | None:
+    """The id of the request's session (`SESSION_ID_CLAIM`), or None for a
+    cookie minted before sessions had ids. Set wherever the session cookie
+    is authenticated, like `session_auth_time`, and raises where it was not.
+    """
+    if not hasattr(request.state, "session_id"):
+        raise RuntimeError(
+            "session_id_of read on a request whose session was not authenticated"
+        )
+    session_id: str | None = request.state.session_id
+    return session_id
+
+
 def set_session_cookie(
     response: Response,
     user: User,
     keyring: Keyring,
     secure: bool,
     tenant_id: str | None,
-    auth_time: datetime.datetime,
+    signed_in: SignedIn,
 ) -> None:
     """Mint the switch_auth session cookie for an authenticated user.
 
@@ -188,12 +335,17 @@ def set_session_cookie(
     `secure` gates the Secure flag: True on HTTPS deployments so the JWT is
     never sent over plain HTTP, False for local dev served over http://.
 
-    `auth_time` is the same as `create_jwt`'s: now for a sign-in, and
-    `session_auth_time(request)` for every re-mint, so refreshing or switching
-    workspace never extends a session past `SESSION_MAX_AGE`.
+    `signed_in` is `signed_in_now()` for a sign-in, and
+    `session_signed_in(request)` for every re-mint, so refreshing or switching
+    workspace keeps the session's id and never extends it past
+    `SESSION_MAX_AGE`.
+
+    A suspended account is refused here, which is every way a session
+    starts (`accounts/suspension.py`).
     """
+    refuse_suspended_account(user)
     now = datetime.datetime.now(datetime.UTC)
-    expires_at = session_expires_at(now, auth_time)
+    expires_at = session_expires_at(now, signed_in.at)
     token = create_jwt(
         user.id,
         user.email,
@@ -201,7 +353,9 @@ def set_session_cookie(
         keyring,
         tenant_id,
         session_version=user.session_version,
-        auth_time=auth_time,
+        auth_time=signed_in.at,
+        session_id=signed_in.session_id,
+        identity_session=signed_in.identity_session,
     )
     response.set_cookie(
         key="switch_auth",
@@ -212,6 +366,20 @@ def set_session_cookie(
         max_age=int((expires_at - now).total_seconds()),
         path="/",
     )
+
+
+def refuse_suspended_account(user: User) -> None:
+    """403 for a suspended account (`accounts/suspension.py`). Suspending one
+    also ends its sessions, so this is what keeps it from starting another,
+    and the check on every request is what stands if that were missed."""
+    if user.suspended_at is not None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": ACCOUNT_SUSPENDED_CODE,
+                "message": ACCOUNT_SUSPENDED_MESSAGE,
+            },
+        )
 
 
 def _session_key(token: str, keyring: Keyring) -> bytes | str:
@@ -231,6 +399,33 @@ def _session_key(token: str, keyring: Keyring) -> bytes | str:
         return keyring.derive(Purpose.SESSION, key_id)
     except KeyringError as exc:
         raise jwt.InvalidTokenError(str(exc)) from exc
+
+
+def session_claims(
+    token: str, keyring: Keyring, *, check_expiry: bool
+) -> dict[str, Any] | None:
+    """A session token's claims, if its signature checks out and, with
+    `check_expiry`, it has not expired; None otherwise. Signing out reads
+    them without the expiry, since it ends what an expired cookie stood on
+    too. Reads nothing: whether the session was ended since, or the user is
+    still there, is for authentication to ask."""
+    try:
+        payload = jwt.decode(
+            token,
+            _session_key(token, keyring),
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_exp": check_expiry},
+        )
+    except jwt.InvalidTokenError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def session_subject(token: str, keyring: Keyring) -> str | None:
+    """The user a session token names, as `session_claims` reads it."""
+    payload = session_claims(token, keyring, check_expiry=True)
+    subject = payload.get("sub") if payload is not None else None
+    return subject if isinstance(subject, str) else None
 
 
 def decode_jwt(token: str, keyring: Keyring) -> dict:
@@ -258,7 +453,7 @@ async def _authenticate(
     one) and `get_authenticated_user_id` (which deliberately does not).
     """
     payload = _session_claims(request, config)
-    await _require_current_session(session_factory, user_store, payload)
+    await _require_current_session(request, session_factory, user_store, payload)
     return payload
 
 
@@ -270,10 +465,27 @@ def _session_claims(request: HTTPConnection, config: SwitchConfig) -> dict:
     if token is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     payload = decode_jwt(token, config.keyring)
-    request.state.session_auth_time = datetime.datetime.fromtimestamp(
+    request.state.session_auth_time = _auth_time(payload)
+    request.state.session_id = _session_id(payload)
+    request.state.identity_session = identity_session_claim(payload)
+    return payload
+
+
+def _auth_time(payload: dict) -> datetime.datetime:
+    return datetime.datetime.fromtimestamp(
         payload.get(AUTH_TIME_CLAIM, payload["iat"]), datetime.UTC
     )
-    return payload
+
+
+def _session_id(payload: dict) -> str | None:
+    session_id = payload.get(SESSION_ID_CLAIM)
+    return session_id if isinstance(session_id, str) else None
+
+
+def identity_session_claim(payload: dict) -> str | None:
+    """The identity-provider session a session's claims stand on, if any."""
+    value = payload.get(IDENTITY_SESSION_CLAIM)
+    return value if isinstance(value, str) and value else None
 
 
 def session_auth_time(request: Request) -> datetime.datetime:
@@ -293,6 +505,18 @@ def session_auth_time(request: Request) -> datetime.datetime:
     return auth_time
 
 
+def session_identity(request: Request) -> str | None:
+    """The identity-provider session the request's session stands on, for
+    minting it again: a re-mint keeps it, as it keeps `session_auth_time`.
+    Raises, as that does, on a request whose session was not authenticated."""
+    if not hasattr(request.state, "identity_session"):
+        raise RuntimeError(
+            "session_identity read on a request whose session was not authenticated"
+        )
+    identity_session: str | None = request.state.identity_session
+    return identity_session
+
+
 def _session_version(payload: dict) -> int:
     return int(payload.get(SESSION_VERSION_CLAIM, 0))
 
@@ -305,32 +529,167 @@ def _refuse_ended_session(current_version: int, payload: dict) -> None:
         raise HTTPException(status_code=401, detail="Session ended")
 
 
+async def _signed_out(session: AsyncSession, session_id: str | None) -> bool:
+    return session_id is not None and await REVOKED_SESSIONS.is_revoked(
+        session, session_id
+    )
+
+
+async def _refuse_signed_out_session(session: AsyncSession, payload: dict) -> None:
+    """401 for a copy of a cookie whose session was signed out of
+    (`/auth/logout`), wherever it was copied to."""
+    if await _signed_out(session, _session_id(payload)):
+        raise HTTPException(status_code=401, detail="Session ended")
+
+
+async def _check_session(
+    connection: HTTPConnection, db: AsyncSession, current_version: int, payload: dict
+) -> None:
+    """401 for a session that no longer stands: its account's sessions were
+    ended since it was minted (`_refuse_ended_session`), it was signed out of
+    (`_refuse_signed_out_session`), or the identity-provider session it signed
+    in with has ended (`gateway/identity_sessions.py`). `db` is a session the
+    caller already holds; both are read on it."""
+    _refuse_ended_session(current_version, payload)
+    await _refuse_signed_out_session(db, payload)
+    identity_session = identity_session_claim(payload)
+    if identity_session is not None:
+        await identity_sessions_of(connection).require_live(
+            db, payload["sub"], identity_session
+        )
+
+
 async def _require_current_session(
+    connection: HTTPConnection,
     session_factory: async_sessionmaker[AsyncSession],
     user_store: UserStore,
     payload: dict,
 ) -> None:
-    """The cookie's subject still exists and its sessions were not ended
-    since this one was minted."""
+    """The cookie's subject still exists and its session still stands
+    (`_check_session`)."""
     async with session_factory() as system_session:
         version = await user_store.session_version(system_session, payload["sub"])
-    if version is None:
-        raise HTTPException(status_code=401, detail="User not found")
-    _refuse_ended_session(version, payload)
+        if version is None:
+            raise HTTPException(status_code=401, detail="User not found")
+        await _check_session(connection, system_session, version, payload)
+
+
+async def sign_out_session(
+    session: AsyncSession, request: Request, config: SwitchConfig
+) -> None:
+    """Revoke the session the request's cookie belongs to, so that no copy
+    of it is accepted again, and every browser session it handed a sign-in
+    to (`_sign_out_sessions_opened_by`). Commits.
+
+    A missing, expired or forged cookie is no session to revoke, and a cookie
+    minted before sessions had ids cannot be told apart from the person's
+    other sessions: both leave nothing to do, and the second says so.
+    """
+    token = request.cookies.get("switch_auth")
+    if token is None:
+        return
+    try:
+        payload = decode_jwt(token, config.keyring)
+    except HTTPException:
+        return
+    session_id = _session_id(payload)
+    if session_id is None:
+        logger.warning(
+            "Signed out of a session minted before sessions had ids: user=%s. "
+            "Copies of its cookie stay valid until they expire.",
+            payload["sub"],
+        )
+        return
+    now = datetime.datetime.now(datetime.UTC)
+    await REVOKED_SESSIONS.prune(session, now)
+    # No copy of the session outlives this, however often it was refreshed.
+    await REVOKED_SESSIONS.revoke(
+        session, session_id, expires_at=_auth_time(payload) + SESSION_MAX_AGE
+    )
+    await _sign_out_sessions_opened_by(session, session_id)
+    await session.commit()
+
+
+async def _sign_out_sessions_opened_by(session: AsyncSession, session_id: str) -> None:
+    """Revoke every browser session `session_id` handed a sign-in to
+    (`gateway/browser_handoff.py`), and any those handed one to in turn, so
+    signing out of Switch Console signs out the browsers it opened. Each is
+    kept revoked as long as a copy of it could be live."""
+    seen = {session_id}
+    opened_by = [session_id]
+    while opened_by:
+        opened = [
+            each
+            for each in await BROWSER_HANDOFFS.lock_sessions_opened_by(
+                session, opened_by
+            )
+            if each.session_id not in seen
+        ]
+        for each in opened:
+            seen.add(each.session_id)
+            await REVOKED_SESSIONS.revoke(
+                session,
+                each.session_id,
+                expires_at=each.signed_in_at + SESSION_MAX_AGE,
+            )
+        opened_by = [each.session_id for each in opened]
+
+
+async def session_signed_out(session: AsyncSession, session_id: str | None) -> bool:
+    """Whether `session_id` was signed out of (`/auth/logout`). False for a
+    session from before sessions had ids, which cannot be signed out of on
+    its own."""
+    return await _signed_out(session, session_id)
 
 
 async def session_is_current(
+    connection: HTTPConnection,
     session_factory: async_sessionmaker[AsyncSession],
     user_store: UserStore,
     user_id: str,
     session_version: int,
+    session_id: str | None,
+    identity_session: str | None,
 ) -> bool:
     """Whether a session minted with `session_version` still stands: the
-    account exists and its sessions have not been ended since. Asked again
-    by a socket or stream that stays open long after it was authenticated."""
+    account exists, its sessions have not been ended since, this one,
+    `session_id`, was not signed out of, and the identity-provider session it
+    stands on, `identity_session`, has not ended. Asked again by a socket or
+    stream that stays open long after it was authenticated."""
     async with session_factory() as system_session:
         current = await user_store.session_version(system_session, user_id)
-    return current == session_version
+        signed_out = await _signed_out(system_session, session_id)
+        if current != session_version or signed_out:
+            return False
+        if identity_session is None:
+            return True
+        return await identity_sessions_of(connection).live_on(
+            system_session, user_id, identity_session
+        )
+
+
+async def session_still_enters(
+    connection: HTTPConnection,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user_id: str,
+    session_version: int,
+    session_id: str | None,
+    identity_session: str | None,
+    tenant_id: str,
+) -> bool:
+    """`session_is_current`, and the session's workspace still one the person
+    may enter: not left, removed from or archived since the socket or stream
+    asking was opened (`may_bind_tenant`)."""
+    return await session_is_current(
+        connection,
+        session_factory,
+        user_store,
+        user_id,
+        session_version,
+        session_id,
+        identity_session,
+    ) and await may_bind_tenant(session_factory, user_store, user_id, tenant_id)
 
 
 async def _require_user_exists(
@@ -360,6 +719,7 @@ async def get_authenticated_user_id(
     so listing and switching have to authenticate independently of it.
     """
     payload = await _authenticate(request, session_factory, user_store, config)
+    bind_person(payload["sub"])
     return payload["sub"]  # type: ignore[no-any-return]
 
 
@@ -388,9 +748,72 @@ async def get_authenticated_session(
     it can raise.
     """
     payload = await _authenticate(request, session_factory, user_store, config)
+    bind_person(payload["sub"])
     return AuthenticatedSession(
         user_id=payload["sub"], tenant_claim=payload.get("tenant_id")
     )
+
+
+async def signed_in_user(
+    request: Request,
+    session: AsyncSession,
+    user_store: UserStore,
+    config: SwitchConfig,
+) -> User | None:
+    """The person the request's session cookie signs in, or None for no
+    cookie, or one that is invalid, expired, ended or signed out of.
+
+    For a route that answers with or without a session and only says who is
+    signed in: the browser sign-in page asking whose browser it is before it
+    replaces the session (`gateway/browser_handoff.py`). Binds no tenant, as
+    it reads only `users` and `revoked_sessions`.
+    """
+    try:
+        payload = _session_claims(request, config)
+    except HTTPException:
+        return None
+    user = await user_store.get(session, payload["sub"])
+    if user is None or user.session_version != _session_version(payload):
+        return None
+    if await _signed_out(session, _session_id(payload)):
+        return None
+    identity_session = identity_session_claim(payload)
+    if identity_session is not None and not await identity_sessions_of(request).live_on(
+        session, user.id, identity_session
+    ):
+        return None
+    return user
+
+
+async def session_belongs_to(
+    request: Request,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    config: SwitchConfig,
+    *,
+    user_id: str,
+    tenant_id: str,
+) -> bool:
+    """Whether the request carries `user_id`'s current session, and they may
+    still bind `tenant_id`, as `get_current_user` would let them: a member, an
+    organization admin over it, or the platform operator.
+
+    For a route a browser reaches with or without a session, which acts for a
+    person and workspace it already knows rather than for whoever is signed
+    in: a sign-in's return from a vendor (`gateway/service_flows.py`). A
+    missing, expired or ended session is False, not an error.
+    """
+    try:
+        caller = await get_authenticated_session(
+            request, session_factory, user_store, config
+        )
+    except HTTPException:
+        return False
+    if caller.user_id != user_id:
+        return False
+    if tenant_id in await tenants_bindable_by(session_factory, user_id):
+        return True
+    return await _operator_may_enter(session_factory, user_store, user_id, tenant_id)
 
 
 @dataclass(frozen=True)
@@ -433,9 +856,11 @@ async def get_authenticated_caller(
     payload = _session_claims(request, config)
     async with session_factory() as system_session:
         user = await user_store.get(system_session, payload["sub"])
-    if user is None:
-        raise HTTPException(status_code=401, detail="User not found")
-    _refuse_ended_session(user.session_version, payload)
+        if user is None:
+            raise HTTPException(status_code=401, detail="User not found")
+        await _check_session(request, system_session, user.session_version, payload)
+        refuse_suspended_account(user)
+    bind_person(user.id)
     return AuthenticatedCaller(
         id=user.id, email=user.email, is_operator=user.role == "admin"
     )
@@ -485,10 +910,54 @@ async def tenants_open_to(
 async def tenants_bindable_by(
     session_factory: async_sessionmaker[AsyncSession], user_id: str
 ) -> list[str]:
-    """Every tenant `user_id` may bind: those they are a member of, and those
-    they administer as their organization's `org_admin`. Sorted, each once.
-    One lookup, read on every authenticated request."""
+    """Every tenant `user_id` may bind: those they are a member of, unless
+    archived, and those they administer as their organization's `org_admin`,
+    archived or not. Sorted, each once. One lookup, read on every
+    authenticated request."""
     return await tenants_bindable_by_user(session_factory, user_id)
+
+
+async def tenants_held_by(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str
+) -> list[str]:
+    """`tenants_bindable_by`, and the archived workspaces `user_id` holds a
+    membership in, which they may not enter: for what acts on everything a
+    person holds rather than where they may go, such as deleting their
+    account."""
+    return sorted(
+        set(await tenants_bindable_by(session_factory, user_id))
+        | set(await tenants_of_user(session_factory, user_id))
+    )
+
+
+async def _archived_memberships(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: str,
+    bindable: list[str],
+) -> list[str]:
+    """The workspaces `user_id` holds a membership in and may not enter
+    because they are archived."""
+    return [
+        tenant_id
+        for tenant_id in await tenants_of_user(session_factory, user_id)
+        if tenant_id not in bindable
+    ]
+
+
+async def holds_membership_in(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str, tenant_id: str
+) -> bool:
+    """Whether `user_id` holds a membership row in `tenant_id`, whether or not
+    they may enter it: asked once `may_bind_tenant` has said they may not, to
+    tell a workspace archived under them from one they never belonged to."""
+    return tenant_id in await tenants_of_user(session_factory, user_id)
+
+
+def _archived_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={"error": TENANT_ARCHIVED, "message": WORKSPACE_ARCHIVED},
+    )
 
 
 async def _in_organization(
@@ -524,6 +993,30 @@ async def organization_candidates(
     if is_operator:
         return await tenants_of_organization(session_factory, organization_id)
     return await tenants_bindable_by(session_factory, user_id)
+
+
+async def every_workspace_of(
+    session_factory: async_sessionmaker[AsyncSession], organization_id: str
+) -> list[Tenant]:
+    """Every workspace of `organization_id`, whoever asks, each read on its
+    own short session: for a check across all of them, such as whether a
+    name is taken (`workspace_creation.refuse_a_workspace_name_taken`)."""
+    return await _in_organization(
+        session_factory,
+        await tenants_of_organization(session_factory, organization_id),
+        organization_id,
+    )
+
+
+async def open_workspaces_of(
+    session_factory: async_sessionmaker[AsyncSession], organization_id: str
+) -> list[str]:
+    """The ids of the open (not archived) workspaces of `organization_id`."""
+    return [
+        tenant.id
+        for tenant in await every_workspace_of(session_factory, organization_id)
+        if tenant.archived_at is None
+    ]
 
 
 async def workspaces_in_organization(
@@ -646,40 +1139,62 @@ async def organization_workspaces_bindable_by(
     The platform operator may bind any workspace, and is shown every one of
     the organization's, as `admin` where they hold no role, the standing
     `platform_access` gives them. Each candidate is read on its own short
-    session, and only those in the organization are described further.
+    session, one after another.
     """
-    candidates = await organization_candidates(
-        session_factory, user_id, organization_id, is_operator=is_operator
-    )
     found: list[TenantMembershipResponse] = []
-    for tenant in await _in_organization(session_factory, candidates, organization_id):
-        tenant_id = tenant.id
+    for tenant_id in await organization_candidates(
+        session_factory, user_id, organization_id, is_operator=is_operator
+    ):
         async with tenant_session(session_factory, tenant_id) as session:
-            role = await user_store.effective_tenant_role(session, tenant_id, user_id)
-            organization_role = await user_store.organization_role(
-                session, tenant_id, user_id
-            )
-        if role is None and is_operator:
-            role = ORGANIZATION_ADMIN_TENANT_ROLE
-        if role is None:
-            logger.warning(
-                "tenants_bindable_by named tenant %s for user %s, but their "
-                "role there was gone by the time it was read",
+            membership = await membership_in_organization(
+                session,
+                user_store,
                 tenant_id,
                 user_id,
+                organization_id,
+                is_operator=is_operator,
             )
-            continue
-        found.append(
-            TenantMembershipResponse(
-                id=tenant.id,
-                slug=tenant.slug,
-                name=tenant.name,
-                role=role,
-                organization_role=organization_role,
-                organization_id=tenant.organization_id,
-            )
-        )
+        if membership is not None:
+            found.append(membership)
     return found
+
+
+async def membership_in_organization(
+    session: AsyncSession,
+    user_store: UserStore,
+    tenant_id: str,
+    user_id: str,
+    organization_id: str,
+    *,
+    is_operator: bool,
+) -> TenantMembershipResponse | None:
+    """`user_id`'s standing in `tenant_id`, on a session bound to it, as
+    `organization_workspaces_bindable_by` lists it; None when the workspace
+    is not in `organization_id` or they hold no role there any more."""
+    tenant = await session.get(Tenant, tenant_id)
+    if tenant is None or tenant.organization_id != organization_id:
+        return None
+    role = await user_store.effective_tenant_role(session, tenant_id, user_id)
+    organization_role = await user_store.organization_role(session, tenant_id, user_id)
+    if role is None and is_operator:
+        role = ORGANIZATION_ADMIN_TENANT_ROLE
+    if role is None:
+        logger.warning(
+            "tenants_bindable_by named tenant %s for user %s, but their "
+            "role there was gone by the time it was read",
+            tenant_id,
+            user_id,
+        )
+        return None
+    return TenantMembershipResponse(
+        id=tenant.id,
+        slug=tenant.slug,
+        name=tenant.name,
+        role=role,
+        organization_role=organization_role,
+        organization_id=tenant.organization_id,
+        archived_at=archived_since(tenant),
+    )
 
 
 async def _operator_may_enter(
@@ -724,6 +1239,7 @@ async def operator_entered_workspace(
         role="admin",
         organization_role=None,
         organization_id=tenant.organization_id,
+        archived_at=archived_since(tenant),
     )
 
 
@@ -749,26 +1265,6 @@ async def record_operator_entry(
             details={"event": "entered"},
         )
         await session.commit()
-
-
-async def all_workspaces(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> list[tuple[Tenant, Organization | None]]:
-    """Every workspace on the server, oldest first, with its organization,
-    each read on its own short session. For the platform operator's list
-    only."""
-    found: list[tuple[Tenant, Organization | None]] = []
-    for tenant_id in await all_tenant_ids(session_factory):
-        async with tenant_session(session_factory, tenant_id) as session:
-            tenant = await session.get(Tenant, tenant_id)
-            organization = (
-                await session.get(Organization, tenant.organization_id)
-                if tenant is not None and tenant.organization_id is not None
-                else None
-            )
-        if tenant is not None:
-            found.append((tenant, organization))
-    return found
 
 
 async def may_bind_tenant(
@@ -839,9 +1335,25 @@ async def _describe_memberships(
                 role=role,
                 organization_role=organization_role,
                 organization_id=tenant.organization_id,
+                archived_at=archived_since(tenant),
             )
         )
     return memberships
+
+
+async def list_held_memberships(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user_id: str,
+) -> list[TenantMembershipResponse]:
+    """`list_tenant_memberships`, with the archived workspaces `user_id` holds
+    a membership in (`tenants_held_by`)."""
+    return await _describe_memberships(
+        session_factory,
+        user_store,
+        user_id,
+        await tenants_held_by(session_factory, user_id),
+    )
 
 
 async def list_tenant_memberships(
@@ -909,7 +1421,7 @@ async def rebind_if_left(
         config.keyring,
         config.gateway_cookie_secure,
         await initial_tenant_claim(session_factory, user_store, user),
-        session_auth_time(request),
+        session_signed_in(request),
     )
 
 
@@ -935,7 +1447,7 @@ def workspace_creation_refusal(
         return None
     if new_organization and config.gateway_signup_mode == "invite_only":
         return (
-            "Creating organizations is turned off on this server. Ask a "
+            "Creating organizations is turned off here. Ask a "
             "workspace admin for an invitation."
         )
     limit = config.gateway_max_workspaces_per_user
@@ -949,32 +1461,165 @@ def workspace_creation_refusal(
     return None
 
 
-def describe_session_state(
-    config: SwitchConfig,
-    user: User,
+SECOND_ORGANIZATION_REFUSAL = (
+    "You already have an organization, and each person can create one. "
+    "Invite people to yours, or ask another organization's admin to invite you."
+)
+SECOND_WORKSPACE_REFUSAL = (
+    "This organization already has its workspace, and each organization has "
+    "one. Invite people to it instead."
+)
+
+
+def second_organization_refusal(
+    config: SwitchConfig, *, is_operator: bool, organizations_created: int
+) -> str | None:
+    """Why this caller may not create an organization under
+    `one_organization_one_workspace`, or None if they may: they have
+    created one already. The operator is exempt, as from every self-service
+    bound."""
+    if is_operator or not config.one_organization_one_workspace:
+        return None
+    return SECOND_ORGANIZATION_REFUSAL if organizations_created > 0 else None
+
+
+def creation_refusal(
+    config: SwitchConfig, user: User, *, is_operator: bool, new_organization: bool
+) -> HTTPException | None:
+    """Why `user` may not create a workspace, or with `new_organization` an
+    organization and its first workspace, as the answer to raise, or None if
+    they may: 403 for `workspace_creation_refusal`, then 409 for
+    `second_organization_refusal`. One answer for `POST /organizations`, the
+    allowance it locks (`lock_workspace_allowance`) and `GET /auth/session`."""
+    refusal = workspace_creation_refusal(
+        config,
+        is_operator=is_operator,
+        workspaces_created=user.workspaces_created,
+        new_organization=new_organization,
+    )
+    if refusal is not None:
+        return HTTPException(status_code=403, detail=refusal)
+    if new_organization:
+        second = second_organization_refusal(
+            config,
+            is_operator=is_operator,
+            organizations_created=user.organizations_created,
+        )
+        if second is not None:
+            return HTTPException(status_code=409, detail=second)
+    return None
+
+
+def second_workspace_refusal(config: SwitchConfig, *, is_operator: bool) -> str | None:
+    """Why this caller may not add a workspace to the organization their
+    session is in, or None if they may. Their session is bound to one of its
+    workspaces, so it always has its one."""
+    if is_operator or not config.one_organization_one_workspace:
+        return None
+    return SECOND_WORKSPACE_REFUSAL
+
+
+LINKED_ORGANIZATION_REFUSAL = (
+    "This organization's workspace and members follow its directory, so this "
+    "can't be changed in Switch."
+)
+
+
+async def _organization(session: AsyncSession, organization_id: str) -> Organization:
+    organization = await session.get(Organization, organization_id)
+    if organization is None:
+        raise RuntimeError(
+            f"Organization {organization_id} is not visible to this session"
+        )
+    return organization
+
+
+async def in_linked_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    organization_id: str | None,
+) -> bool:
+    """Whether the organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Switch does not change the
+    workspaces or members of such an organization."""
+    if organization_id is None:
+        return False
+    return organization_directory.keeps_members_of(
+        await _organization(session, organization_id)
+    )
+
+
+def refuse_if_linked(
+    organization_directory: OrganizationDirectory, organization: Organization
+) -> None:
+    """Raise 409 for a change to a linked organization's workspaces or their
+    members. The operator is refused too."""
+    if organization_directory.keeps_members_of(organization):
+        raise HTTPException(status_code=409, detail=LINKED_ORGANIZATION_REFUSAL)
+
+
+async def refuse_in_linked_organization(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    organization_id: str | None,
+) -> None:
+    """`refuse_if_linked` for the organization with this id, which may be
+    None."""
+    if organization_id is not None:
+        refuse_if_linked(
+            organization_directory, await _organization(session, organization_id)
+        )
+
+
+def session_tenant(
     tenant_claim: str | None,
     tenants: list[TenantMembershipResponse],
     operator_entered: TenantMembershipResponse | None,
-    tenants_isolated: bool,
-) -> SessionStateResponse:
-    """What `_resolve_tenant_id` would make of this session, as data.
-
-    Follows its order exactly — a claim is honoured only if it names one of
-    `tenants`, or is the workspace the platform operator entered
-    (`operator_entered`, which `_resolve_tenant_id` binds on
-    `_operator_may_enter`), and a bad claim is *not* rescued by a sole
-    membership — so a client told "ready" is never refused by the next
-    request, and one told otherwise knows which of `/tenants/{id}/switch`,
-    `POST /organizations` or `/invitations/accept` gets it unstuck.
-    """
-    tenant: TenantMembershipResponse | None = None
+) -> TenantMembershipResponse | None:
+    """The workspace `_resolve_tenant_id` would bind, in its order. A claim
+    counts only if it names one of `tenants` or the workspace the platform
+    operator entered (`operator_entered`). A bad claim is not rescued by a
+    sole membership."""
     if tenant_claim is not None:
         tenant = next((t for t in tenants if t.id == tenant_claim), None)
         if tenant is None and operator_entered is not None:
             tenant = operator_entered if operator_entered.id == tenant_claim else None
-    elif len(tenants) == 1:
-        tenant = tenants[0]
+        return tenant
+    if len(tenants) == 1:
+        return tenants[0]
+    return None
 
+
+#: What the session found of the caller in the shared account's
+#: organizations, which decides whether it offers creating one there: in one
+#: already (`member`), in none, couldn't be read (`unreadable`), or not asked,
+#: because organizations aren't created there or the caller has a workspace.
+DirectoryOrganizations = Literal["member", "none", "unreadable", "not_asked"]
+
+
+def describe_session_state(
+    config: SwitchConfig,
+    user: User,
+    tenant: TenantMembershipResponse | None,
+    tenants: list[TenantMembershipResponse],
+    tenants_isolated: bool,
+    can_manage_connector_apps: bool,
+    connector_apps_in_dashboard: bool,
+    *,
+    linked_organization: bool,
+    directory_organizations: DirectoryOrganizations,
+    hosted_operator: bool | None = None,
+) -> SessionStateResponse:
+    """What `_resolve_tenant_id` would make of this session, as data, given
+    the workspace it binds (`tenant`, from `session_tenant`). A client told
+    "ready" is never refused by the next request. One told otherwise knows
+    which of `/tenants/{id}/switch`, `POST /organizations` or
+    `/invitations/accept` gets it unstuck. `linked_organization` says whether
+    `tenant`'s organization takes its members from a directory. If so,
+    `can_add_workspace` is false. Where organizations are created in the
+    shared account, `directory_organizations` says what was found of the
+    caller there (`DirectoryOrganizations`): only someone in none may create
+    one, and the platform operator never may (`OPERATOR_CANNOT_CREATE`)."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -984,29 +1629,49 @@ def describe_session_state(
 
     is_operator = user.role == "admin"
 
-    def refusal(new_organization: bool) -> str | None:
-        return workspace_creation_refusal(
-            config,
-            is_operator=is_operator,
-            workspaces_created=user.workspaces_created,
-            new_organization=new_organization,
-        )
-
     return SessionStateResponse(
         user=SessionStateUser(
-            id=user.id, name=user.name, email=user.email, is_operator=is_operator
+            id=user.id,
+            name=user.name,
+            email=user.email,
+            is_operator=is_operator,
+            hosted_operator=hosted_operator,
         ),
         tenant=tenant,
         tenants=tenants,
         state=state,
         # A deployment that is not isolating tenants keeps to the one it has,
         # for operators too: creating would refuse any name.
-        can_create_workspace=tenants_isolated and refusal(True) is None,
+        can_create_workspace=tenants_isolated
+        and creation_refusal(
+            config, user, is_operator=is_operator, new_organization=True
+        )
+        is None
+        and not (
+            config.organizations_created_in_directory
+            and (is_operator or directory_organizations != "none")
+        ),
+        organizations_unreadable=directory_organizations == "unreadable",
+        in_unfollowed_organization=directory_organizations == "member",
         can_add_workspace=tenants_isolated
         and tenant is not None
+        and not linked_organization
         and tenant.organization_role == ORGANIZATION_ADMIN_ROLE
-        and refusal(False) is None,
+        and creation_refusal(
+            config, user, is_operator=is_operator, new_organization=False
+        )
+        is None
+        and second_workspace_refusal(config, is_operator=is_operator) is None,
+        one_workspace_per_organization=linked_organization
+        or second_workspace_refusal(config, is_operator=is_operator) is not None,
         invite_email_enabled=config.invite_email_enabled,
+        can_manage_connector_apps=can_manage_connector_apps,
+        connector_apps_in_dashboard=connector_apps_in_dashboard,
+        organizations_in_directory=config.organizations_created_in_directory,
+        trust_url=config.trust_app_url,
+        support_email=config.gateway_support_email
+        if config.deployment_kind == "switch_cloud"
+        else None,
     )
 
 
@@ -1069,6 +1734,12 @@ async def _resolve_tenant_id(
             session_factory, user_store, user_id, tenant_claim
         ):
             return tenant_claim
+        # Said apart from a claim to nothing, so the member of a workspace
+        # archived under them is told why it is gone.
+        if tenant_claim in await _archived_memberships(
+            session_factory, user_id, memberships
+        ):
+            raise _archived_refusal()
         logger.warning(
             "Tenant claim %s for user %s names no membership", tenant_claim, user_id
         )
@@ -1098,6 +1769,10 @@ async def _resolve_tenant_id(
             },
         )
 
+    if not memberships and await _archived_memberships(
+        session_factory, user_id, memberships
+    ):
+        raise _archived_refusal()
     logger.error(
         "Cannot resolve a tenant for user %s: %d memberships and no selection",
         user_id,
@@ -1111,6 +1786,32 @@ async def _resolve_tenant_id(
                 "This account is not a member of exactly one workspace; "
                 "ask an administrator to check its membership."
             ),
+        },
+    )
+
+
+def _refuse_a_write_from_another_workspace(
+    request: Request, user_id: str, tenant_id: str
+) -> None:
+    """409 for a write whose `WORKSPACE_HEADER` names another workspace than
+    the one this request binds. Reads go ahead: they change nothing, and the
+    tab showing them is told when it next writes."""
+    if request.method in _SAFE_METHODS:
+        return
+    shown = request.headers.get(WORKSPACE_HEADER)
+    if shown is None or shown == tenant_id:
+        return
+    logger.info(
+        "Refused a write from a tab showing workspace %s; user %s's session is in %s",
+        shown,
+        user_id,
+        tenant_id,
+    )
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "error": WORKSPACE_MISMATCH,
+            "message": "This tab is showing another workspace. Reload to continue.",
         },
     )
 
@@ -1134,14 +1835,20 @@ async def _bound_user(
         tenant_claim,
         config.gateway_tenant_choice_enabled,
     )
+    _refuse_a_write_from_another_workspace(request, user_id, tenant_id)
     request.state.tenant_id = tenant_id
 
-    with tenant_scope(tenant_id), log_context(user_id=user_id, tenant_id=tenant_id):
+    with (
+        tenant_scope(tenant_id),
+        log_context(user_id=user_id, tenant_id=tenant_id),
+        attributed_to_person(user_id),
+    ):
         user = await user_store.get(session, user_id)
         if user is None:
             # Deleted between the two reads; rare, and still not a 500.
             raise HTTPException(status_code=401, detail="User not found")
-        _refuse_ended_session(user.session_version, payload)
+        await _check_session(request, session, user.session_version, payload)
+        refuse_suspended_account(user)
         request.state.platform_access = (
             user.role == "admin"
             and not await user_store.administers_by_role(session, tenant_id, user_id)
@@ -1177,9 +1884,13 @@ class SocketCaller:
     # time: the socket is closed then, and the client opens it again with the
     # cookie it has renewed meanwhile.
     expires_at: float
-    # The `users.session_version` the cookie was minted with, checked again
-    # while the socket is open (`session_is_current`).
+    # The `users.session_version` the cookie was minted with, and its session
+    # id, checked again while the socket is open (`session_is_current`).
     session_version: int
+    session_id: str | None
+    # The identity-provider session the cookie stands on, if any, checked
+    # again with it.
+    identity_session: str | None
 
 
 async def authenticate_socket(
@@ -1197,7 +1908,7 @@ async def authenticate_socket(
     """
     payload = _session_claims(connection, config)
     user_id: str = payload["sub"]
-    await _require_current_session(session_factory, user_store, payload)
+    await _require_current_session(connection, session_factory, user_store, payload)
     tenant_id = await _resolve_tenant_id(
         session_factory,
         user_store,
@@ -1205,11 +1916,14 @@ async def authenticate_socket(
         payload.get("tenant_id"),
         config.gateway_tenant_choice_enabled,
     )
+    bind_person(user_id)
     return SocketCaller(
         user_id=user_id,
         tenant_id=tenant_id,
         expires_at=float(payload["exp"]),
         session_version=_session_version(payload),
+        session_id=_session_id(payload),
+        identity_session=identity_session_claim(payload),
     )
 
 
@@ -1285,6 +1999,75 @@ async def require_admin(
     return user
 
 
+@dataclass(frozen=True)
+class DeploymentManager:
+    """Someone who may manage what the deployment sets up for every
+    workspace, its connector apps (`gateway/connector_apps.py`): the
+    platform operator, or, while the deployment has exactly one
+    organization, an `org_admin` of it, whose `organization_id` is set."""
+
+    user: User
+    organization_id: str | None
+
+    def audit_details(self) -> dict[str, str]:
+        """What the server audit log records of how they may: nothing for the
+        operator, the organization for its admin."""
+        if self.organization_id is None:
+            return {}
+        return {"as_admin_of_only_organization": self.organization_id}
+
+
+async def deployment_manager(
+    session_factory: async_sessionmaker[AsyncSession], user: User
+) -> DeploymentManager | None:
+    """How `user` may manage the deployment, or None when they may not. Read
+    afresh on every call, so the `org_admin`s of the only organization lose
+    it as soon as a second organization exists, and a demoted one at once."""
+    if user.role == "admin":
+        return DeploymentManager(user, None)
+    organization_id = await only_organization_id(session_factory)
+    if organization_id is None:
+        return None
+    async with organization_session(session_factory, organization_id) as session:
+        member = await session.get(OrganizationMember, (organization_id, user.id))
+    if member is None or member.role != ORGANIZATION_ADMIN_ROLE:
+        return None
+    return DeploymentManager(user, organization_id)
+
+
+async def connector_apps_in_dashboard(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> bool:
+    """Whether the deployment's connector apps are set up in the dashboard,
+    by the `org_admin`s of its organization: while it has exactly one, as
+    `deployment_manager` allows. With several, the platform operator sets
+    them up with `switch-connector-apps`."""
+    return await only_organization_id(session_factory) is not None
+
+
+async def require_deployment_manager(
+    user: Annotated[User, Depends(get_current_user)],
+    session_factory: Annotated[
+        async_sessionmaker[AsyncSession], Depends(get_session_factory)
+    ],
+) -> DeploymentManager:
+    """Raise 403 unless `user` may manage the deployment
+    (`deployment_manager`). For the routes that set up what serves every
+    workspace and that a one-organization deployment's own admins run, the
+    connector apps, and nowhere else: everything else deployment-wide stays
+    `require_admin`."""
+    manager = await deployment_manager(session_factory, user)
+    if manager is None:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Only the platform operator, or an admin of the only "
+                "organization here, may do this"
+            ),
+        )
+    return manager
+
+
 async def get_tenant_is_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
@@ -1319,7 +2102,7 @@ async def require_tenant_admin(
     itself.
     """
     if not is_admin:
-        raise HTTPException(status_code=403, detail="Tenant admin access required")
+        raise HTTPException(status_code=403, detail="Workspace admin access required")
     return user
 
 
@@ -1328,28 +2111,31 @@ async def require_room_access(
     room_store: RoomStore,
     room_id: str,
     user: User,
-    action: Action,
+    action: RoomAction,
     is_admin: bool,
+    *,
+    owns_target: bool = False,
 ) -> Room:
-    """Load a room (404 if missing) and authorize `action` for `user`,
-    raising HTTP 403 if denied.
+    """Load a room (404 if missing) and authorize `action` for `user` by the
+    room policy (`room_policy`), raising HTTP 403 with its reason if denied.
 
-    Shared chokepoint for gateway routers that mutate a room they receive by
+    Shared chokepoint for gateway routers that act on a room they receive by
     id (attaching references, linking rooms, …) so they cannot operate on a
-    room the caller lacks access to. Mirrors the protocol layer's
-    ``_require_room_action``.
+    room the caller lacks access to.
 
     `is_admin` comes from ``get_tenant_is_admin``; it is a parameter rather
     than a read of its own so that a route cannot end up authorizing against
-    a different admin bit than the one its own dependencies resolved.
-
-    This is the widest of the tenant-admin gates: `authz.can` short-circuits
-    on the admin bit, so a workspace admin passes it for every room
-    in their workspace, private ones included. See the phase 2 design note on
-    what that grant covers.
+    a different admin bit than the one its own dependencies resolved. A
+    workspace admin is in the owner tier of every room in their workspace,
+    private ones included.
     """
     return await authorize_room(
-        session, room_store, room_id, Principal(user.id, is_admin), action
+        session,
+        room_store,
+        room_id,
+        Principal(user.id, is_admin),
+        action,
+        owns_target=owns_target,
     )
 
 
@@ -1358,22 +2144,68 @@ async def authorize_room(
     room_store: RoomStore,
     room_id: str,
     principal: Principal,
-    action: Action,
+    action: RoomAction,
+    *,
+    owns_target: bool = False,
 ) -> Room:
     """`require_room_access` for a caller who already holds a `Principal`: the
     one place a room's access rule is applied, for every gateway route."""
     room = await room_store.get(session, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Room not found")
-    try:
-        require(principal, action, room)
-    except PermissionError as e:
-        # Whoever takes part in a room may read it, as its listing shows them.
-        if action != "read" or not await takes_part_in_room(
-            session, room_store, room.id, principal.id
-        ):
-            raise HTTPException(status_code=403, detail=str(e)) from e
+    await ensure_room_action(
+        session, room_store, room, principal, action, owns_target=owns_target
+    )
     return room
+
+
+async def ensure_room_action(
+    session: AsyncSession,
+    room_store: RoomStore,
+    room: Room,
+    principal: Principal,
+    action: RoomAction,
+    *,
+    owns_target: bool = False,
+) -> None:
+    """Raise HTTP 403 with the policy's reason unless `principal` may do
+    `action` to `room`. A room they may not see is not found, so the answer
+    does not confirm that a private room exists."""
+    decision = await decide_room_action(
+        session, room_store, room, principal, action, owns_target=owns_target
+    )
+    if not decision.allowed:
+        if action == "read":
+            raise HTTPException(status_code=404, detail="Room not found")
+        raise HTTPException(status_code=403, detail=decision.reason)
+
+
+async def decide_room_action(
+    session: AsyncSession,
+    room_store: RoomStore,
+    room: Room,
+    principal: Principal,
+    action: RoomAction,
+    *,
+    owns_target: bool = False,
+) -> RoomDecision:
+    """`room_policy.decide` for a gateway caller. Whether they are in the room,
+    and one of its room admins, is asked only when the answer could change the
+    outcome."""
+    outside = room_policy.decide(
+        RoomCaller(principal, in_room=False), room, action, owns_target=owns_target
+    )
+    if outside.allowed:
+        return outside
+    where = await room_admins.standing(session, room_store, room.id, principal.id)
+    if not where.in_room:
+        return outside
+    return room_policy.decide(
+        RoomCaller(principal, in_room=True, room_admin=where.room_admin),
+        room,
+        action,
+        owns_target=owns_target,
+    )
 
 
 async def require_room_unlink(
@@ -1382,31 +2214,16 @@ async def require_room_unlink(
     room_id: str,
     user: User,
     is_admin: bool,
+    *,
+    owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it (`authz.can_unlink_from_room`): raise HTTP 403 unless `user`
-    takes part in it or is a tenant admin. Both may read it, so there is no
-    separate read check."""
-    room = await room_store.get(session, room_id)
-    if room is None:
-        raise HTTPException(status_code=404, detail="Room not found")
-    await ensure_may_unlink(session, room_store, room, Principal(user.id, is_admin))
-    return room
-
-
-async def ensure_may_unlink(
-    session: AsyncSession, room_store: RoomStore, room: Room, principal: Principal
-) -> None:
-    """Raise HTTP 403 unless `principal` may unlink from `room`."""
-    # An admin may whether or not they take part, so is spared the query.
-    takes_part = not principal.is_admin and await takes_part_in_room(
-        session, room_store, room.id, principal.id
+    from it: raise HTTP 403 unless `user` is its owner or a tenant admin, or
+    owns what is unlinked and is in the room. `owns_target` is whether `user`
+    owns it."""
+    return await require_room_access(
+        session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )
-    if not can_unlink_from_room(principal, takes_part=takes_part):
-        raise HTTPException(
-            status_code=403,
-            detail="Only those taking part in the room and admins can unlink from it",
-        )
 
 
 async def takes_part_in_room(

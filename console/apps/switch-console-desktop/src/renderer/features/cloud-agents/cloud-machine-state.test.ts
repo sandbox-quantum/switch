@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { isMachineAsleep, machinePresentation } from './cloud-machine-state';
+import { GETTING_READY_LABEL, isMachineAsleep, machinePresentation } from './cloud-machine-state';
 
 const sleepingMachine: CloudMachine = {
   machine_id: '3f1c2b4a-0000-4000-8000-000000000001',
   state: 'stopped',
   desired_state: 'stopped',
   stop_reason: 'idle',
+  stopped_by_admin: false,
   sleeping: true,
   revision: 5,
   instance_type: 'c7i.2xlarge',
@@ -286,5 +287,84 @@ describe('isMachineAsleep', () => {
     ['running', machine(running), false],
   ])('%s', (_name, input, asleep) => {
     expect(isMachineAsleep(input, NOW)).toBe(asleep);
+  });
+});
+
+describe('a machine an administrator stopped', () => {
+  it.each([
+    ['stopped', machine({ ...ownerStopped, stopped_by_admin: true })],
+    [
+      'isolated, in error',
+      machine({
+        ...ownerStopped,
+        stopped_by_admin: true,
+        state: 'error',
+        error_code: 'machine_needs_attention',
+      }),
+    ],
+    [
+      'retained',
+      machine({
+        state: 'retained',
+        desired_state: 'retained',
+        stop_reason: null,
+        stopped_by_admin: true,
+      }),
+    ],
+  ])('is shown as held and offers nothing while %s', (_name, input) => {
+    const shown = present(input);
+    expect(shown.label).toBe('Stopped by an administrator');
+    expect(shown.problem).toBe(
+      'A server administrator stopped the machine. Contact them to have it released.'
+    );
+    expect(shown.actions).toEqual([]);
+    expect(shown.retainUntil).toBeNull();
+    expect(isMachineAsleep(input, NOW)).toBe(false);
+  });
+});
+
+describe('a Switch Cloud box put away or getting ready (10a)', () => {
+  const retainedBox = machine({
+    backend: 'box',
+    state: 'retained',
+    desired_state: 'retained',
+    sleeping: false,
+    stop_reason: null,
+    agents: [],
+    retain_until: '2026-01-20T00:00:00Z',
+  });
+
+  it('offers Start on a box that was put away, and never says "retained"', () => {
+    const shown = present(retainedBox);
+    expect(shown.actions).toEqual(['start']);
+    expect(shown.label).toBe('Sleeping');
+    expect(shown.retainUntil).toBeNull();
+    expect(shown.gettingReady).toBe(false);
+  });
+
+  it('says it is getting ready while a box comes back, with no error', () => {
+    const shown = present(
+      machine({
+        backend: 'box',
+        state: 'provisioning',
+        desired_state: 'running',
+        sleeping: false,
+        stop_reason: null,
+      })
+    );
+    expect(shown.label).toBe(GETTING_READY_LABEL);
+    expect(shown.gettingReady).toBe(true);
+    expect(shown.problem).toBeNull();
+  });
+
+  it('keeps a v1 machine as it was: retained, no Start', () => {
+    const shown = present({ ...retainedBox, backend: 'vm' });
+    expect(shown.actions).toEqual([]);
+    expect(shown.label).toBe('Retained');
+  });
+
+  it('does not offer Start on a box whose disk is being deleted', () => {
+    const shown = present({ ...retainedBox, retain_until: '2026-01-01T00:00:00Z' });
+    expect(shown.actions).toEqual([]);
   });
 });

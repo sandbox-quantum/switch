@@ -46,6 +46,7 @@ def _client(
     enqueue: list[Any],
     placed: str | None = None,
     relayed: list[Any] | None = None,
+    channel_type: str = "channel_private",
 ) -> SimpleNamespace:
     """Minimal AgentRecipient stand-in for _dispatch_control_command."""
 
@@ -73,7 +74,7 @@ def _client(
             room_id="room-1",
             name="Room",
             bridge_id="b1",
-            channel_type="channel_private",
+            channel_type=channel_type,
         )
 
     @asynccontextmanager
@@ -102,10 +103,11 @@ def _client(
         _connections=SimpleNamespace(
             controllers=SimpleNamespace(is_bound=lambda _agent: False),
             live_connection_ids=lambda: set(),
-            session_in_room=lambda _agent, _room: placed,
+            live_session_in_room=lambda _agent, _room: placed,
             relay_session_command=_relay,
         ),
         _event_buffer=SimpleNamespace(enqueue=_enqueue),
+        telemetry=None,
     )
 
 
@@ -342,7 +344,39 @@ async def test_a_session_in_the_room_is_sent_the_command_through_its_controller(
         "messageId": "$reset-command",
     }
     assert frame["requesterName"] == "louisa"
+    assert "roomTold" not in frame
+    assert frame["direct"] is False
     assert reply.bodies[-1].startswith("Resetting my session")
+
+
+@pytest.mark.asyncio
+async def test_a_control_in_a_direct_chat_is_relayed_as_direct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relayed: list[Any] = []
+    monkeypatch.setattr(commands, "_reply", _Reply())
+
+    async def _surface(*_a: Any) -> str:
+        return "console"
+
+    monkeypatch.setattr(commands, "_room_surface", _surface)
+
+    await _cmd_reset(
+        _client(
+            _Reply(),
+            command_level="session_dependent",
+            enqueue=[],
+            placed="session-1",
+            relayed=relayed,
+            channel_type="direct",
+        ),
+        SimpleNamespace(room_id="!m:server"),
+        _event(),
+        False,
+    )
+
+    [frame] = relayed
+    assert frame["direct"] is True
 
 
 @pytest.mark.asyncio
@@ -369,11 +403,83 @@ async def test_a_session_with_no_controller_connected_is_told_so(
     assert "controller is not connected" in reply.bodies[-1]
 
 
+@pytest.fixture
+def machine(monkeypatch: pytest.MonkeyPatch):
+    """For `!reset`: what the agent's controller runs on, a box or not;
+    records each database read of the machine."""
+    from contextlib import asynccontextmanager
+
+    reads: list[str] = []
+
+    def _set(*, box: bool) -> list[str]:
+
+        @asynccontextmanager
+        async def _session(*_a: Any, **_k: Any):
+            yield object()
+
+        async def _on_box(_session: Any, _tenant: str, controller_id: str) -> bool:
+            reads.append(controller_id)
+            return box
+
+        monkeypatch.setattr(commands, "tenant_session", _session)
+        monkeypatch.setattr(commands, "on_box", _on_box)
+        return reads
+
+    return _set
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.asyncio
+async def test_a_reset_on_a_v1_machine_or_own_computer_keeps_upstreams_ack(
+    monkeypatch: pytest.MonkeyPatch, machine, live: bool
+) -> None:
+    """A controller not on a box: the upstream acknowledgement, no
+    `roomTold`, and upstream's failure line."""
+    reads = machine(box=False)
+    reply = _Reply()
+    monkeypatch.setattr(commands, "_reply", reply)
+
+    async def _surface(*_a: Any) -> str:
+        return "slack"
+
+    monkeypatch.setattr(commands, "_room_surface", _surface)
+    registry = AgentConnectionRegistry()
+    registry.controllers.bind(
+        Binding(
+            agent_id="agent-1",
+            controller_id="controller-1",
+            tenant_id="tenant",
+            controller_name="machine",
+            running=True,
+        )
+    )
+    conn = registry.controllers.open(
+        controller_id="controller-1", tenant_id="tenant", resume_cursors={}
+    )
+    if live:
+        registry.controllers.attach_stream(conn)
+    client = _client(reply, command_level="unsupported", enqueue=[])
+    client._connections = registry
+
+    await _cmd_reset(client, SimpleNamespace(room_id="!m:server"), _event(), False)
+
+    assert reads == ["controller-1"]
+    if live:
+        [(_agent, frame)] = conn.session_commands
+        assert "roomTold" not in frame
+        assert reply.bodies == [commands._RESET.ack]
+    else:
+        assert reply.bodies == [
+            "Could not send reset: the agent's controller is not connected to Switch."
+        ]
+
+
 @pytest.mark.parametrize("live", [True, False])
 @pytest.mark.asyncio
 async def test_a_controller_backed_agent_is_sent_the_command_on_its_controllers_stream(
-    monkeypatch: pytest.MonkeyPatch, live: bool
+    monkeypatch: pytest.MonkeyPatch, machine, live: bool
 ) -> None:
+    machine(box=True)  # a v2 box's agent host says how its reset went
     reply = _Reply()
     monkeypatch.setattr(commands, "_reply", reply)
 
@@ -409,10 +515,14 @@ async def test_a_controller_backed_agent_is_sent_the_command_on_its_controllers_
         assert frame["sessionId"] is None
         assert frame["origin"]["roomId"] == "room-1"
         assert frame["body"] == {"type": "session.reset"}
-        assert reply.bodies[-1].startswith("Resetting my session")
+        # The box says how the reset went once it knows (an awake
+        # session, a resting one cleared, or one it couldn't reset), so Switch
+        # no longer claims one is under way when it has only relayed it.
+        assert frame["roomTold"] is False
+        assert reply.bodies == []
     else:
         assert conn.session_commands == []
-        assert "controller is not connected" in reply.bodies[-1]
+        assert reply.bodies == [commands.RESET_NOT_SENT]
 
 
 def test_an_interrupt_names_the_current_turn() -> None:
@@ -426,6 +536,7 @@ def test_an_interrupt_names_the_current_turn() -> None:
         thread_id=None,
         surface="slack",
         requester_name="louisa",
+        direct=False,
         target_message_id=None,
     )
     assert frame["body"] == {"type": "turn.interrupt", "turnId": "current"}
@@ -445,6 +556,7 @@ def test_a_retry_runs_again_the_message_it_names() -> None:
         thread_id=None,
         surface="switch-web",
         requester_name="louisa",
+        direct=False,
         target_message_id="$m1",
     )
     assert frame["body"] == {"type": "message.retry", "messageId": "$m1"}
@@ -459,6 +571,7 @@ def test_a_retry_runs_again_the_message_it_names() -> None:
             thread_id=None,
             surface="switch-web",
             requester_name="louisa",
+            direct=False,
             target_message_id=None,
         )
 

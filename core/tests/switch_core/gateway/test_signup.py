@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, TenantMember, User
 from switch_core.db.stores.hosted_machine_store import (
@@ -23,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import auth_routes, hosted_machines
+from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt, get_current_user, verify_password
 from switch_core.gateway.auth_routes import MACHINE_OWNER_STOPPED, _prewarm
 from switch_core.gateway.auth_routes import router as auth_router
@@ -36,7 +38,11 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
 from switch_core.keys import Keyring
+from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import tenant_scope
+from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
+from tests.switch_core.gateway.test_organization_routes import _app as organization_app
 from tests.telemetry_records import recording_telemetry
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
@@ -46,26 +52,50 @@ pytestmark = pytest.mark.no_ambient_tenant
 PASSWORD = "correct horse battery"
 
 
+def _hosted_settings(tenants: list[str] | None) -> HostedControllerSettings:
+    """The real settings model, not a stand-in, so a field added to it (the
+    account list, say) is there with its default rather than missing."""
+    return HostedControllerSettings(
+        # None here means every workspace, said explicitly ("*"): with a box
+        # cluster, an unset list is nobody.
+        allowed_tenant_ids=(["*"] if box_cluster_on() else None)
+        if tenants is None
+        else tenants,
+        allowed_user_ids=["*"] if box_cluster_on() else None,
+        token="t" * 32,
+        agent_api_endpoint="https://switch.example.com/api/agent",
+    )
+
+
 @pytest.fixture
 async def signup_app(session_factory):
     app = FastAPI()
     app.include_router(auth_router)
     app.include_router(machine_router)
-    app.state.hosted_controller_settings = SimpleNamespace(
-        allowed_tenant_ids=[TENANT_ZERO_ID]
-    )
+    app.state.hosted_controller_settings = _hosted_settings([TENANT_ZERO_ID])
     config = SimpleNamespace(
         gateway_signup_open=True,
+        gateway_signup_joins_tenant_zero=True,
         gateway_signup_mode="default_tenant",
         gateway_signup_max_per_hour=20,
+        gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
-        gateway_oidc_enabled=False,
+        gateway_sso_enabled=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
+        hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
+        hosted_pool_size=0,
+        hosted_provisions_per_minute=5,
+        hosted_box_ceiling=50,
         hosted_agents_enabled=True,
+        gateway_onboarding_enabled=False,
+        deployment_kind="switch_cloud",
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
+        **LOGIN_LIMIT_DEFAULTS,
+        gateway_allow_test_account_reset=False,
     )
     identity: dict[str, User] = {}
 
@@ -136,15 +166,29 @@ def test_signup_needs_password_login_too():
     ).gateway_signup_open
 
 
-@pytest.mark.parametrize("mode", ["invite_only", "open"])
-def test_signup_is_closed_outside_default_tenant_mode(mode):
-    """Sign-up lands a new account in tenant zero, which is only what
-    `gateway_signup_mode` decides for a first sign-in under `default_tenant`."""
+def test_signup_follows_where_a_first_sign_in_lands():
+    """Open in the modes that let a newcomer in on their own: into tenant
+    zero, or into no workspace with leave to create one. Console's sign-up
+    has no step for creating one, so it is offered only the first."""
+
+    def config(mode: str) -> SwitchConfig:
+        return SwitchConfig.model_construct(
+            gateway_signup_enabled=True,
+            gateway_password_login_enabled=True,
+            gateway_signup_mode=mode,
+        )
+
+    assert config("default_tenant").gateway_signup_open
+    assert config("default_tenant").gateway_signup_joins_tenant_zero
+    assert config("open").gateway_signup_open
+    assert not config("open").gateway_signup_joins_tenant_zero
     assert not SwitchConfig.model_construct(
-        gateway_signup_enabled=True,
+        gateway_signup_enabled=False,
         gateway_password_login_enabled=True,
-        gateway_signup_mode=mode,
+        gateway_signup_mode="open",
     ).gateway_signup_open
+    assert not config("invite_only").gateway_signup_open
+    assert not config("invite_only").gateway_signup_joins_tenant_zero
 
 
 OIDC = {
@@ -175,8 +219,96 @@ async def test_oidc_deployment_refuses_signup(signup_app):
 async def test_auth_config_reports_signup(signup_app):
     app = signup_app
     assert (await app.client.get("/auth/config")).json()["signup_enabled"] is True
-    app.config.gateway_signup_open = False
+    app.config.gateway_signup_joins_tenant_zero = False
     assert (await app.client.get("/auth/config")).json()["signup_enabled"] is False
+
+
+async def test_auth_config_says_whether_and_what_kind_of_server_reports(
+    signup_app, reported
+):
+    """Read before anyone signs in: the dashboard sends nothing to a server
+    that reports nothing, and Switch Console tells Switch Cloud apart."""
+    body = (await signup_app.client.get("/auth/config")).json()
+    assert body["telemetry_enabled"] is True
+    assert body["deployment_kind"] == signup_app.config.deployment_kind
+
+
+async def test_a_session_carries_the_persons_telemetry_id(signup_app, reported):
+    """So Switch Console reports them under the same one."""
+    signed_up = await _signup(signup_app)
+    user = await _user(signup_app, "new.person@example.com")
+    signup_app.identity["user"] = user
+    me = await signup_app.client.get("/auth/me")
+
+    expected = Pseudonyms(bytes(32)).of(user.id).user_id
+    assert signed_up.json()["telemetry_user_id"] == expected
+    assert me.json()["telemetry_user_id"] == expected
+
+
+async def test_auth_config_offers_signup_on_the_web_behind_its_flag(signup_app):
+    app = signup_app
+    assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
+    app.config.gateway_onboarding_enabled = True
+    assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is True
+    app.config.gateway_signup_open = False
+    assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
+
+
+async def test_open_signup_is_offered_on_the_web_alone(signup_app):
+    app = signup_app
+    app.config.gateway_signup_mode = "open"
+    app.config.gateway_signup_joins_tenant_zero = False
+    app.config.gateway_onboarding_enabled = True
+    body = (await app.client.get("/auth/config")).json()
+    assert (body["signup_enabled"], body["web_signup_enabled"]) == (False, True)
+
+
+async def test_open_signup_signs_in_an_account_in_no_workspace_that_then_creates_one(
+    signup_app,
+):
+    app = signup_app
+    app.config.gateway_signup_mode = "open"
+    response = await _signup(app, display_name="Ada Lovelace")
+    assert response.status_code == 201, response.text
+    assert response.json()["machine"] == {
+        "status": "unavailable",
+        "reason": auth_routes.MACHINE_AFTER_WORKSPACE,
+    }
+    user = await _user(app, "new.person@example.com")
+    cookie = response.cookies["switch_auth"]
+    token = decode_jwt(cookie, TEST_KEYRING)
+    assert (token["sub"], token["tenant_id"]) == (user.id, None)
+    async with app.factory() as session:
+        memberships = await session.scalar(
+            select(func.count())
+            .select_from(TenantMember)
+            .where(TenantMember.user_id == user.id)
+        )
+    assert memberships == 0
+    assert await _machines(app) == []
+
+    workspaces = organization_app(app.factory, signup_mode="open")
+    workspaces.dependency_overrides[get_config] = lambda: SimpleNamespace(
+        keyring=TEST_KEYRING,
+        gateway_cookie_secure=False,
+        gateway_tenant_choice_enabled=False,
+        gateway_signup_mode="open",
+        gateway_max_workspaces_per_user=3,
+        one_organization_one_workspace=True,
+        organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=workspaces),
+        base_url="https://switch.example.com",
+        cookies={"switch_auth": cookie},
+    ) as client:
+        created = await client.post("/organizations", json={"name": "Ada's workspace"})
+    assert created.status_code == 201, created.text
+    workspace = created.json()["workspace"]
+    assert (workspace["name"], workspace["role"]) == ("Ada's workspace", "admin")
+    switched = decode_jwt(created.cookies["switch_auth"], TEST_KEYRING)
+    assert switched["tenant_id"] == workspace["id"]
 
 
 async def test_disabled_signup_is_refused(signup_app):
@@ -186,6 +318,42 @@ async def test_disabled_signup_is_refused(signup_app):
     assert response.status_code == 403
     async with app.factory() as session:
         assert await session.scalar(select(func.count()).select_from(User)) == 0
+
+
+async def test_with_a_warm_pool_a_signup_makes_no_box(signup_app) -> None:
+    """With a box cluster and a warm pool, a box is taken from
+    the pool, or made, at the person's first start, never at sign-up: the
+    answer still says nothing is wrong."""
+    app = signup_app
+    app.config.hosted_box_provisioning = True
+    app.config.hosted_pool_size = 1
+    response = await _signup(app, email="new.person@example.com")
+    assert response.status_code == 201, response.text
+    assert response.json()["machine"] == {"status": "starting", "reason": None}
+    assert await _machines(app) == []
+
+
+async def test_with_no_warm_pool_a_v2_signup_still_warms_a_machine(
+    signup_app, monkeypatch
+) -> None:
+    """With a box cluster and no pool, a sign-up asks for the person's machine as it
+    did before the pool."""
+    from switch_core.gateway import auth_routes
+    from switch_core.gateway.schemas import SignupMachine
+
+    asked: list[str] = []
+
+    async def prewarm(session, factory, user_id, config, settings):  # type: ignore[no-untyped-def]
+        asked.append(user_id)
+        return SignupMachine(status="starting", reason=None)
+
+    monkeypatch.setattr(auth_routes, "_prewarm", prewarm)
+    app = signup_app
+    app.config.hosted_box_provisioning = True
+    app.config.hosted_pool_size = 0
+    response = await _signup(app, email="another.person@example.com")
+    assert response.status_code == 201, response.text
+    assert len(asked) == 1
 
 
 async def test_signup_signs_in_a_tenant_zero_member_with_a_warming_machine(
@@ -295,9 +463,7 @@ async def test_signup_succeeds_without_cloud_machines(signup_app, caplog):
 
 async def test_signup_warms_no_machine_outside_the_allowed_workspaces(signup_app):
     app = signup_app
-    app.app.state.hosted_controller_settings = SimpleNamespace(
-        allowed_tenant_ids=["another-tenant"]
-    )
+    app.app.state.hosted_controller_settings = _hosted_settings(["another-tenant"])
     response = await _signup(app)
     assert response.status_code == 201, response.text
     assert response.json()["machine"] == {
@@ -498,7 +664,7 @@ async def test_signup_is_refused_once_the_hourly_cap_is_reached(signup_app, capl
     response = await _signup(app, email="third@example.com")
     assert response.status_code == 429, response.text
     assert response.json()["detail"] == (
-        "Too many sign-ups on this server in the last hour. Try again later."
+        "Too many sign-ups in the last hour. Try again later."
     )
     assert 1 <= int(response.headers["Retry-After"]) <= 3600
     assert "2 users created in the last hour (cap 2)" in caplog.text
@@ -534,20 +700,145 @@ async def test_concurrent_signups_cannot_overrun_the_cap(signup_app):
     assert await _user_count(app) == 1
 
 
+async def _signup_from(app, address: str, email: str) -> httpx.Response:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app.app, client=(address, 4321)),
+        base_url="https://switch.example.com",
+    ) as client:
+        return await client.post(
+            "/auth/signup", json={"email": email, "password": PASSWORD}
+        )
+
+
+async def test_one_address_cannot_spend_everyones_sign_ups(signup_app):
+    """The hourly cap is one budget for the whole deployment, so a limit per
+    client address stands in front of it: one client's burst leaves the rest
+    of the budget to everyone else."""
+    app = signup_app
+    app.config.gateway_signup_max_per_hour_per_address = 3
+    for n in range(3):
+        response = await _signup_from(app, "203.0.113.7", f"burst{n}@example.com")
+        assert response.status_code == 201, response.text
+
+    refused = await _signup_from(app, "203.0.113.7", "burst3@example.com")
+    assert refused.status_code == 429, refused.text
+    assert refused.json()["detail"] == (
+        "Too many sign-ups from your network. Try again in 60 minutes."
+    )
+    assert 3590 <= int(refused.headers["Retry-After"]) <= 3600
+    newcomer = await _signup_from(app, "198.51.100.9", "newcomer@example.com")
+    assert newcomer.status_code == 201, newcomer.text
+    assert await _user_count(app) == 4
+
+
+async def test_the_deployment_wide_cap_still_holds_across_addresses(signup_app):
+    app = signup_app
+    app.config.gateway_signup_max_per_hour = 2
+    app.config.gateway_signup_max_per_hour_per_address = 5
+    assert (await _signup_from(app, "203.0.113.1", "a@example.com")).status_code == 201
+    assert (await _signup_from(app, "203.0.113.2", "b@example.com")).status_code == 201
+    refused = await _signup_from(app, "203.0.113.3", "c@example.com")
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == (
+        "Too many sign-ups in the last hour. Try again later."
+    )
+
+
+async def test_an_address_signs_up_again_once_its_hour_is_over(signup_app):
+    app = signup_app
+    app.config.gateway_signup_max_per_hour_per_address = 1
+    assert (await _signup_from(app, "203.0.113.7", "a@example.com")).status_code == 201
+    assert (await _signup_from(app, "203.0.113.7", "b@example.com")).status_code == 429
+
+    async with app.factory() as session:
+        await session.execute(
+            text(
+                "UPDATE auth_attempts SET"
+                " window_started_at = window_started_at - interval '61 minutes',"
+                " locked_until = locked_until - interval '61 minutes',"
+                " expires_at = expires_at - interval '61 minutes'"
+            )
+        )
+        await session.commit()
+
+    response = await _signup_from(app, "203.0.113.7", "b@example.com")
+    assert response.status_code == 201, response.text
+
+
+async def test_sign_ups_through_a_proxy_are_left_to_the_deployment_wide_cap(
+    signup_app,
+):
+    """From a private address, every client behind the proxy shares it."""
+    app = signup_app
+    app.config.gateway_signup_max_per_hour_per_address = 1
+    assert (await _signup_from(app, "10.0.0.7", "a@example.com")).status_code == 201
+    assert (await _signup_from(app, "10.0.0.7", "b@example.com")).status_code == 201
+
+
 @pytest.fixture
 def reported(monkeypatch):
     """What sign-up and the cloud machine routes report."""
     service, sink = recording_telemetry()
     monkeypatch.setattr(auth_routes, "current_telemetry", lambda: service)
     monkeypatch.setattr(hosted_machines, "current_telemetry", lambda: service)
+    monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
     return sink
 
 
 async def test_a_sign_up_reports_the_account_and_the_new_machine(signup_app, reported):
     assert (await _signup(signup_app)).status_code == 201
 
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
+    ]
     assert reported.events("cloud_machine_requested") == [{"change": "new"}]
+
+
+async def test_signing_up_and_in_are_reported_as_the_person(signup_app, reported):
+    """Under one pseudonym, and never the account id itself."""
+    assert (await _signup(signup_app)).status_code == 201
+    login = await signup_app.client.post(
+        "/auth/login", json={"email": "new.person@example.com", "password": PASSWORD}
+    )
+    assert login.status_code == 200, login.text
+    user = await _user(signup_app, "new.person@example.com")
+
+    assert reported.events("signed_in") == [{"method": "password"}]
+    assert reported.events("workspace_member_joined") == [
+        {"via": "default_workspace", "role": "member"}
+    ]
+    people = {
+        record.identity["user_id"]
+        for record in reported.sent
+        if record.name in ("switch_core.account_created", "switch_core.signed_in")
+    }
+    assert len(people) == 1
+    assert user.id not in people
+
+
+async def test_a_sign_up_says_where_its_link_came_from(signup_app, reported):
+    """A closed category the dashboard read from the link, never the link: a
+    value that is not one is `other`, and never refuses the sign-up."""
+    for email, referral in (
+        ("linked@example.com", "github"),
+        ("odd@example.com", "a-blog.example"),
+    ):
+        response = await signup_app.client.post(
+            "/auth/signup",
+            json={"email": email, "password": PASSWORD},
+            headers={"X-Switch-Referral": referral},
+        )
+        assert response.status_code == 201, response.text
+
+    assert [event["referral"] for event in reported.events("account_created")] == [
+        "github",
+        "other",
+    ]
 
 
 async def test_a_claim_that_changes_nothing_is_not_reported(signup_app, reported):
@@ -588,7 +879,14 @@ async def test_refused_sign_ups_say_why(signup_app, reported):
         {"reason": "email_taken"},
         {"reason": "disabled"},
     ]
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
+    ]
 
 
 async def test_a_sign_up_over_the_hourly_cap_is_reported_as_rate_limited(
@@ -599,6 +897,41 @@ async def test_a_sign_up_over_the_hourly_cap_is_reported_as_rate_limited(
     assert (await _signup(signup_app, email="second@example.com")).status_code == 429
 
     assert reported.events("signup_refused") == [{"reason": "rate_limited"}]
+
+
+REFUSED_HEADER = "x-amzn-waf-signup-refused"
+
+
+async def test_a_sign_up_the_edge_marks_as_refused_creates_no_account(
+    signup_app, reported
+):
+    app = signup_app
+    app.config.gateway_signup_refused_header = REFUSED_HEADER
+    refused = await app.client.post(
+        "/auth/signup",
+        json={"email": "far.away@example.com", "password": PASSWORD},
+        headers={REFUSED_HEADER: "country"},
+    )
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == (
+        "New Switch accounts are not available in your country."
+    )
+    async with app.factory() as session:
+        assert await session.scalar(select(func.count()).select_from(User)) == 0
+    assert reported.events("signup_refused") == [{"reason": "country"}]
+
+    assert (await _signup(app, email="nearby@example.com")).status_code == 201
+
+
+async def test_the_refused_header_is_ignored_while_no_header_is_configured(
+    signup_app,
+):
+    response = await signup_app.client.post(
+        "/auth/signup",
+        json={"email": "far.away@example.com", "password": PASSWORD},
+        headers={REFUSED_HEADER: "country"},
+    )
+    assert response.status_code == 201
 
 
 async def test_the_owner_stopping_and_starting_their_machine_is_reported(
@@ -621,7 +954,74 @@ async def test_the_owner_stopping_and_starting_their_machine_is_reported(
         )
         assert started.status_code == 200, started.text
 
-    assert reported.events("cloud_machine_stopped") == [{"reason": "owner"}]
-    assert reported.events("cloud_machine_woken") == [
-        {"trigger": "owner", "stopped_by": "owner"}
-    ]
+    assert reported.events("cloud_machine_stopped") == [{}]
+    assert reported.events("cloud_machine_started") == [{"stopped_by": "owner"}]
+    assert reported.events("cloud_machine_woken") == []
+
+
+async def _plain_user(app, email: str) -> User:
+    with tenant_scope(TENANT_ZERO_ID):
+        async with app.factory() as session:
+            user = User(name=email.split("@")[0], email=email, role="user")
+            await UserStore().create(session, user)
+            await session.commit()
+            return user
+
+
+async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_on(
+    signup_app,
+):
+    app = signup_app
+    user = await _plain_user(app, "sso@example.com")
+    settings = app.app.state.hosted_controller_settings
+
+    await hosted_machines.warm_after_sign_in(
+        app.factory, user.id, TENANT_ZERO_ID, app.config, settings
+    )
+    assert await _machines(app) == []
+
+    app.config.gateway_onboarding_enabled = True
+    await hosted_machines.warm_after_sign_in(
+        app.factory, user.id, None, app.config, settings
+    )
+    assert await _machines(app) == []
+
+    await hosted_machines.warm_after_sign_in(
+        app.factory, user.id, TENANT_ZERO_ID, app.config, settings
+    )
+    (machine,) = await _machines(app)
+    assert (machine.owner_id, machine.desired_state) == (user.id, "running")
+
+
+async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
+    """With a box cluster and a warm pool, a sign-in where getting
+    started on the web is on starts nothing, as a sign-up doesn't: pool boxes
+    go to people when they first start."""
+    app = signup_app
+    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_box_provisioning = True
+    app.config.hosted_pool_size = 1
+    user = await _plain_user(app, "pool@example.com")
+    await hosted_machines.warm_after_sign_in(
+        app.factory,
+        user.id,
+        TENANT_ZERO_ID,
+        app.config,
+        app.app.state.hosted_controller_settings,
+    )
+    assert await _machines(app) == []
+
+
+async def test_a_sign_in_that_cannot_have_a_machine_still_signs_in(signup_app):
+    app = signup_app
+    app.config.gateway_onboarding_enabled = True
+    app.config.hosted_launch_capacity = 0
+    user = await _plain_user(app, "sso@example.com")
+    await hosted_machines.warm_after_sign_in(
+        app.factory,
+        user.id,
+        TENANT_ZERO_ID,
+        app.config,
+        app.app.state.hosted_controller_settings,
+    )
+    assert await _machines(app) == []

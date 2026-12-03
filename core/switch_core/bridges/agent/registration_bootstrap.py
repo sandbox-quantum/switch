@@ -17,8 +17,8 @@ resource in the deployment, not just their own.
 That guarantee only holds if the account at :data:`BOOTSTRAP_OWNER_EMAIL` is
 the one this module itself provisioned. Nothing in this codebase reserves
 that address, and an admin role is not the only way to end up controlling
-it: a gateway admin can `POST /users` with that email and an admin role, but
-an OIDC identity provider can also claim it outright by asserting it as a
+it: an operator can create that address with `switch-accounts create
+--operator`, but an OIDC identity provider can also claim it outright by asserting it as a
 login email — JIT provisioning always creates a `role="user"` account, so an
 account's mere existence there proves nothing about who put it there. Both
 entry points here refuse to adopt an existing account at that address unless
@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import ApiKey, User
+from switch_core.db.models import Agent, ApiKey, User
 from switch_core.db.stores.user_store import UserStore
 
 BOOTSTRAP_KEY_TYPE = "bootstrap"
@@ -98,6 +98,17 @@ BOOTSTRAP_LAST_SEEDED_HASH_META_KEY = "agent_bootstrap_key_last_hash"
 BOOTSTRAP_REVOKED_HASHES_META_KEY = "agent_bootstrap_revoked_hashes"
 
 
+SERVICE_ACCOUNT_ADMIN_REFUSAL = (
+    "Agents added with the shared registration token act with this account's "
+    "role, so it can't be made an admin."
+)
+"""Why the bootstrap owner is never made a workspace or organization admin.
+The agents it owns act for nobody (`acting_owner_id`), so its role reaches
+none of them through the acting identity; it stays a non-admin so that no
+path reading an agent's owner of record, the gateway's included, finds an
+admin behind every agent added with the shared token."""
+
+
 def is_bootstrap_owner(owner: User) -> bool:
     """Whether `owner` is the account bootstrap-registered agents are owned
     by: a service account, not a person."""
@@ -105,6 +116,19 @@ def is_bootstrap_owner(owner: User) -> bool:
     if meta.get(BOOTSTRAP_OWNER_MARKER_META_KEY):
         return True
     return BOOTSTRAP_LAST_SEEDED_HASH_META_KEY in meta
+
+
+async def acting_owner_id(session: AsyncSession, agent: Agent) -> str | None:
+    """The person `agent` acts for: its owner, or None when that is the
+    bootstrap owner. That account owns agents for people with nothing in
+    common, so it never makes them each other's owner's agents, nor lets one
+    reach the rooms, agents or resources of another."""
+    if agent.owner_id is None:
+        return None
+    owner = await session.get(User, agent.owner_id)
+    if owner is not None and is_bootstrap_owner(owner):
+        return None
+    return agent.owner_id
 
 
 def _raise_unless_genuine(owner: User) -> None:
