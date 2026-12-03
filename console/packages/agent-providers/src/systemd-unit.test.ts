@@ -44,5 +44,6 @@ describe('systemd unit values', () => {
 
   it('refuses free text ending in a backslash, which would join the next line', () => {
     expect(() => systemdText('Switch \\')).toThrow(/backslash/);
+    expect(() => systemdText('Switch \\   ')).toThrow(/backslash/);
   });
 });
