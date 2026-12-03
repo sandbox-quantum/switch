@@ -37,15 +37,20 @@ paper over here.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import secrets
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import Depends, FastAPI, Response
+from fastapi import Depends, FastAPI, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -75,7 +80,10 @@ from switch_core.gateway.schemas import LoginRequest
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.keys import Keyring
 from switch_core.organization_directory import LocalDirectory
+from switch_core.visibility.guards import get_operator_list
+from switch_core.visibility.operators import OperatorList
 from tests.conftest import empty_the_database
+from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -155,6 +163,9 @@ def _session_app(
     signup_mode: str,
     invite_email_enabled: bool = False,
     tenants_isolated: bool = True,
+    operators: OperatorList | None = None,
+    one_organization_one_workspace: bool = True,
+    deployment_kind: str = "self_hosted",
 ) -> FastAPI:
     """A route-scoped app for `GET /auth/session`, stubbed as `_app` is."""
 
@@ -174,11 +185,18 @@ def _session_app(
         keyring=_KEYRING,
         gateway_signup_mode=signup_mode,
         gateway_max_workspaces_per_user=3,
+        organizations_created_in_directory=False,
+        trust_app_url="https://trust.example.test",
+        one_organization_one_workspace=one_organization_one_workspace,
         invite_email_enabled=invite_email_enabled,
+        deployment_kind=deployment_kind,
+        gateway_support_email="support@example.test",
     )
     app.dependency_overrides[gw_deps.get_client_lifecycle] = lambda: SimpleNamespace(
         tenants_isolated=tenants_isolated
     )
+    if operators is not None:
+        app.dependency_overrides[get_operator_list] = lambda: operators
     return app
 
 
@@ -196,11 +214,25 @@ def _client(app: FastAPI, token: str) -> httpx.AsyncClient:
 
 
 def _login_config() -> SimpleNamespace:
-    # The three attributes `login` reads.
+    # The attributes `login` reads.
     return SimpleNamespace(
         gateway_password_login_enabled=True,
         keyring=_KEYRING,
         gateway_cookie_secure=False,
+        **LOGIN_LIMIT_DEFAULTS,
+    )
+
+
+def _login_request() -> Request:
+    """The request `login` counts its attempt against, from this computer."""
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/auth/login",
+            "headers": [],
+            "client": ("127.0.0.1", 50000),
+        }
     )
 
 
@@ -236,6 +268,7 @@ async def _make_user_with_memberships(
     *,
     name: str,
     tenant_ids: list[str],
+    role: str = "user",
 ) -> str:
     """A user with one membership in each of `tenant_ids`, creating whichever
     of them isn't tenant zero."""
@@ -244,7 +277,7 @@ async def _make_user_with_memberships(
             if tenant_id != TENANT_ZERO_ID:
                 session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
                 await session.flush()
-        user = User(name=name, email=f"{name}@example.invalid", role="user")
+        user = User(name=name, email=f"{name}@example.invalid", role=role)
         session.add(user)
         await session.flush()
         for tenant_id in tenant_ids:
@@ -275,6 +308,7 @@ class TestSigningInSelectsFromCurrentMemberships:
         async with session_factory() as session:
             await login(
                 LoginRequest(email=email, password="correct horse battery staple"),
+                _login_request(),
                 response,
                 session,
                 session_factory,
@@ -397,6 +431,9 @@ class TestSessionStateEndpoint:
         signup_mode: str,
         invite_email_enabled: bool = False,
         tenants_isolated: bool = True,
+        operators: OperatorList | None = None,
+        one_organization_one_workspace: bool = True,
+        deployment_kind: str = "self_hosted",
     ) -> httpx.Response:
         async with _client(
             _session_app(
@@ -404,10 +441,71 @@ class TestSessionStateEndpoint:
                 signup_mode=signup_mode,
                 invite_email_enabled=invite_email_enabled,
                 tenants_isolated=tenants_isolated,
+                operators=operators,
+                one_organization_one_workspace=one_organization_one_workspace,
+                deployment_kind=deployment_kind,
             ),
             token,
         ) as client:
             return await client.get("/auth/session")
+
+    async def test_it_names_the_switch_trust_this_server_pairs_with(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="trust", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "trust@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        response = await self._get(session_factory, token, signup_mode="default_tenant")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["trust_url"] == "https://trust.example.test"
+
+    @pytest.mark.parametrize(
+        ("deployment_kind", "support_email"),
+        [("switch_cloud", "support@example.test"), ("self_hosted", None)],
+    )
+    async def test_it_names_where_support_messages_go_on_switch_cloud(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        deployment_kind: str,
+        support_email: str | None,
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="support", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "support@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        response = await self._get(
+            session_factory,
+            token,
+            signup_mode="default_tenant",
+            deployment_kind=deployment_kind,
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["support_email"] == support_email
 
     async def test_a_valid_claim_is_ready(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -415,7 +513,17 @@ class TestSessionStateEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="ready", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "ready@example.invalid", "user", _KEYRING, TENANT_B)
+        token = create_jwt(
+            user_id,
+            "ready@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_B,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         response = await self._get(session_factory, token, signup_mode="default_tenant")
 
@@ -430,13 +538,128 @@ class TestSessionStateEndpoint:
             "name": "ready",
             "email": "ready@example.invalid",
             "is_operator": False,
+            "hosted_operator": False,
         }
+
+    @staticmethod
+    def _operator_list(tmp_path: Path, ids: list[str]) -> OperatorList:
+        path = tmp_path / "operators.json"
+        path.write_text(json.dumps({"operators": ids}))
+        os.chmod(path, 0o600)
+        return OperatorList(path)
+
+    async def test_hosted_operator_comes_from_the_operator_list(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        """Someone on Core's operator list is a hosted operator, without being
+        the server admin."""
+        user_id = await _make_user_with_memberships(
+            session_factory, name="listed", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "listed@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        response = await self._get(
+            session_factory,
+            token,
+            signup_mode="default_tenant",
+            operators=self._operator_list(tmp_path, [user_id]),
+        )
+
+        assert response.status_code == 200, response.text
+        user = response.json()["user"]
+        assert (user["is_operator"], user["hosted_operator"]) == (False, True)
+
+    async def test_the_server_admin_flag_never_makes_a_hosted_operator(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        """`users.role == "admin"` is not the operator list: a server admin who
+        isn't listed is not a hosted operator, and neither is anyone while the
+        list is missing or not wired."""
+        admin_id = await _make_user_with_memberships(
+            session_factory, name="admin", tenant_ids=[TENANT_ZERO_ID], role="admin"
+        )
+        token = create_jwt(
+            admin_id,
+            "admin@example.invalid",
+            "admin",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        listed_other = self._operator_list(tmp_path, ["someone-else"])
+        missing = OperatorList(tmp_path / "missing.json")
+        for operators in (listed_other, missing, None):
+            response = await self._get(
+                session_factory,
+                token,
+                signup_mode="default_tenant",
+                operators=operators,
+            )
+            assert response.status_code == 200, response.text
+            user = response.json()["user"]
+            assert (user["is_operator"], user["hosted_operator"]) == (True, False)
+
+    async def test_a_removal_from_the_list_shows_on_the_next_read(
+        self, session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="removed", tenant_ids=[TENANT_ZERO_ID]
+        )
+        token = create_jwt(
+            user_id,
+            "removed@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+        operators = self._operator_list(tmp_path, [user_id])
+
+        first = await self._get(
+            session_factory, token, signup_mode="default_tenant", operators=operators
+        )
+        path = tmp_path / "operators.json"
+        path.write_text(json.dumps({"operators": []}))
+        os.chmod(path, 0o600)
+        second = await self._get(
+            session_factory, token, signup_mode="default_tenant", operators=operators
+        )
+
+        assert first.json()["user"]["hosted_operator"] is True
+        assert second.json()["user"]["hosted_operator"] is False
 
     async def test_no_claim_and_one_membership_is_ready(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_id = await _make_user(session_factory, name="single", tenant_id=TENANT_B)
-        token = create_jwt(user_id, "single@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "single@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         body = (
             await self._get(session_factory, token, signup_mode="default_tenant")
@@ -451,7 +674,17 @@ class TestSessionStateEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="chooser", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "chooser@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "chooser@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         body = (
             await self._get(session_factory, token, signup_mode="default_tenant")
@@ -469,7 +702,15 @@ class TestSessionStateEndpoint:
         contradicted by the very next request."""
         user_id = await _make_user(session_factory, name="stale", tenant_id=TENANT_B)
         token = create_jwt(
-            user_id, "stale@example.invalid", "user", _KEYRING, NOT_A_MEMBER_TENANT
+            user_id,
+            "stale@example.invalid",
+            "user",
+            _KEYRING,
+            NOT_A_MEMBER_TENANT,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         body = (
@@ -496,7 +737,15 @@ class TestSessionStateEndpoint:
             session.add(Tenant(id=entered, slug=entered, name="Elsewhere"))
             await session.commit()
         token = create_jwt(
-            operator_id, "operator@example.invalid", "admin", _KEYRING, entered
+            operator_id,
+            "operator@example.invalid",
+            "admin",
+            _KEYRING,
+            entered,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         body = (
@@ -520,7 +769,15 @@ class TestSessionStateEndpoint:
             operator.role = "admin"
             await session.commit()
         token = create_jwt(
-            operator_id, "operator-stale@example.invalid", "admin", _KEYRING, "gone"
+            operator_id,
+            "operator-stale@example.invalid",
+            "admin",
+            _KEYRING,
+            "gone",
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         body = (
@@ -535,7 +792,17 @@ class TestSessionStateEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="nowhere", tenant_ids=[]
         )
-        token = create_jwt(user_id, "nowhere@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "nowhere@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         body = (await self._get(session_factory, token, signup_mode="open")).json()
 
@@ -547,7 +814,8 @@ class TestSessionStateEndpoint:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         """`invite_only` refuses new organizations, not a workspace an
-        `org_admin` adds to theirs, and the session state says both."""
+        `org_admin` adds to theirs, and the session state says both, where
+        organizations may have more than one workspace."""
         admin_id = await _make_user(
             session_factory, name="org-admin", tenant_id=TENANT_ZERO_ID
         )
@@ -573,18 +841,36 @@ class TestSessionStateEndpoint:
             await self._get(
                 session_factory,
                 create_jwt(
-                    admin_id, "a@example.invalid", "user", _KEYRING, TENANT_ZERO_ID
+                    admin_id,
+                    "a@example.invalid",
+                    "user",
+                    _KEYRING,
+                    TENANT_ZERO_ID,
+                    session_version=0,
+                    auth_time=datetime.now(UTC),
+                    session_id=secrets.token_urlsafe(16),
+                    identity_session=None,
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
         as_member = (
             await self._get(
                 session_factory,
                 create_jwt(
-                    member_id, "m@example.invalid", "user", _KEYRING, TENANT_ZERO_ID
+                    member_id,
+                    "m@example.invalid",
+                    "user",
+                    _KEYRING,
+                    TENANT_ZERO_ID,
+                    session_version=0,
+                    auth_time=datetime.now(UTC),
+                    session_id=secrets.token_urlsafe(16),
+                    identity_session=None,
                 ),
                 signup_mode="invite_only",
+                one_organization_one_workspace=False,
             )
         ).json()
 
@@ -597,13 +883,171 @@ class TestSessionStateEndpoint:
             as_member["can_add_workspace"],
         ) == (False, False)
 
+    async def test_an_org_admin_is_offered_every_workspace_of_the_organization(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The session's `tenants` are the workspaces the caller may switch to,
+        so an `org_admin` sees the organization's workspaces they hold no
+        membership in, and a member of the same workspace does not. The
+        dashboard relies on it to follow a link naming one of them."""
+        admin_id = await _make_user(
+            session_factory, name="covering-admin", tenant_id=TENANT_ZERO_ID
+        )
+        member_id = await _make_user(
+            session_factory, name="plain-colleague", tenant_id=TENANT_ZERO_ID
+        )
+        async with session_factory() as session:
+            session.add(
+                Tenant(
+                    id=TENANT_B,
+                    slug=TENANT_B,
+                    name=TENANT_B,
+                    organization_id=TENANT_ZERO_ID,
+                )
+            )
+            for user_id, role in ((admin_id, "org_admin"), (member_id, "member")):
+                member = await session.get(
+                    OrganizationMember, (TENANT_ZERO_ID, user_id)
+                )
+                if member is None:
+                    session.add(
+                        OrganizationMember(
+                            organization_id=TENANT_ZERO_ID, user_id=user_id, role=role
+                        )
+                    )
+                else:
+                    member.role = role
+            await session.commit()
+
+        def token(user_id: str) -> str:
+            return create_jwt(
+                user_id,
+                "x@example.invalid",
+                "user",
+                _KEYRING,
+                TENANT_ZERO_ID,
+                session_version=0,
+                auth_time=datetime.now(UTC),
+                session_id=secrets.token_urlsafe(16),
+                identity_session=None,
+            )
+
+        as_admin = (
+            await self._get(
+                session_factory, token(admin_id), signup_mode="default_tenant"
+            )
+        ).json()
+        as_member = (
+            await self._get(
+                session_factory, token(member_id), signup_mode="default_tenant"
+            )
+        ).json()
+
+        covered = next(t for t in as_admin["tenants"] if t["id"] == TENANT_B)
+        assert covered["role"] == "admin"
+        assert covered["organization_role"] == "org_admin"
+        assert {t["id"] for t in as_member["tenants"]} == {TENANT_ZERO_ID}
+
+    async def test_someone_who_created_an_organization_is_offered_no_other(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id = await _make_user_with_memberships(
+            session_factory, name="founded", tenant_ids=[]
+        )
+        async with session_factory() as session:
+            user = await session.get(User, user_id)
+            assert user is not None
+            user.organizations_created = 1
+            await session.commit()
+        token = create_jwt(
+            user_id,
+            "founded@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        ruled = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
+
+        assert ruled["can_create_workspace"] is False
+        assert unruled["can_create_workspace"] is True
+
+    async def test_an_org_admin_is_offered_no_second_workspace(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        admin_id = await _make_user(
+            session_factory, name="sole-org-admin", tenant_id=TENANT_ZERO_ID
+        )
+        async with session_factory() as session:
+            member = await session.get(OrganizationMember, (TENANT_ZERO_ID, admin_id))
+            if member is None:
+                session.add(
+                    OrganizationMember(
+                        organization_id=TENANT_ZERO_ID,
+                        user_id=admin_id,
+                        role="org_admin",
+                    )
+                )
+            else:
+                member.role = "org_admin"
+            await session.commit()
+        token = create_jwt(
+            admin_id,
+            "a@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_ZERO_ID,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
+
+        body = (await self._get(session_factory, token, signup_mode="open")).json()
+        unruled = (
+            await self._get(
+                session_factory,
+                token,
+                signup_mode="open",
+                one_organization_one_workspace=False,
+            )
+        ).json()
+
+        assert body["state"] == "ready"
+        assert body["can_add_workspace"] is False
+        assert body["one_workspace_per_organization"] is True
+        assert unruled["can_add_workspace"] is True
+        assert unruled["one_workspace_per_organization"] is False
+
     async def test_invite_only_offers_no_workspace_creation(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         user_id = await _make_user_with_memberships(
             session_factory, name="waiting", tenant_ids=[]
         )
-        token = create_jwt(user_id, "waiting@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "waiting@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         body = (
             await self._get(session_factory, token, signup_mode="invite_only")
@@ -618,7 +1062,17 @@ class TestSessionStateEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="single", tenant_ids=[TENANT_ZERO_ID]
         )
-        token = create_jwt(user_id, "single@example.invalid", "admin", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "single@example.invalid",
+            "admin",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         body = (
             await self._get(
@@ -634,7 +1088,17 @@ class TestSessionStateEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="mailer", tenant_ids=[TENANT_B]
         )
-        token = create_jwt(user_id, "mailer@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "mailer@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         off = await self._get(session_factory, token, signup_mode="open")
         on = await self._get(
@@ -672,7 +1136,17 @@ class TestAGatewayRequestBindsTheCallersTenant:
             await session.commit()
             user_id = user.id
 
-        token = create_jwt(user_id, "ada@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "ada@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
         async with _client(_app(session_factory), token) as client:
             response = await client.get("/whoami")
 
@@ -708,7 +1182,15 @@ class TestAClaimSelectsAMembership:
             session_factory, name="claimant", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
         token = create_jwt(
-            user_id, "claimant@example.invalid", "user", _KEYRING, TENANT_B
+            user_id,
+            "claimant@example.invalid",
+            "user",
+            _KEYRING,
+            TENANT_B,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_app(session_factory), token) as client:
@@ -724,7 +1206,15 @@ class TestAClaimSelectsAMembership:
             session_factory, name="mismatched", tenant_id=TENANT_ZERO_ID
         )
         token = create_jwt(
-            user_id, "mismatched@example.invalid", "user", _KEYRING, NOT_A_MEMBER_TENANT
+            user_id,
+            "mismatched@example.invalid",
+            "user",
+            _KEYRING,
+            NOT_A_MEMBER_TENANT,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_app(session_factory), token) as client:
@@ -755,7 +1245,17 @@ class TestNoClaimWithSeveralMemberships:
         user_id = await _make_user_with_memberships(
             session_factory, name="undecided", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "undecided@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "undecided@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(
             _app(session_factory, choice_enabled=False), token
@@ -771,7 +1271,17 @@ class TestNoClaimWithSeveralMemberships:
         user_id = await _make_user_with_memberships(
             session_factory, name="chooser", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "chooser@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "chooser@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_app(session_factory, choice_enabled=True), token) as client:
             response = await client.get("/whoami")
@@ -811,7 +1321,17 @@ class TestNoClaimWithSeveralMemberships:
         user_id = await _make_user_with_memberships(
             session_factory, name="counted", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "counted@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "counted@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_app(session_factory, choice_enabled=True), token) as client:
             response = await client.get("/whoami")
@@ -840,7 +1360,17 @@ class TestAUserWithNoMembership:
             await session.commit()
             user_id = user.id
 
-        token = create_jwt(user_id, "orphan@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "orphan@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
         async with _client(_app(session_factory), token) as client:
             response = await client.get("/whoami")
 
@@ -862,7 +1392,15 @@ class TestConcurrentRequests:
 
         async def _call(user_id: str, name: str) -> dict:
             token = create_jwt(
-                user_id, f"{name}@example.invalid", "user", _KEYRING, None
+                user_id,
+                f"{name}@example.invalid",
+                "user",
+                _KEYRING,
+                None,
+                session_version=0,
+                auth_time=datetime.now(UTC),
+                session_id=secrets.token_urlsafe(16),
+                identity_session=None,
             )
             async with _client(app, token) as client:
                 response = await client.get("/whoami", params={"hold": 0.2})
@@ -890,7 +1428,17 @@ class TestListTenantsEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="lister", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "lister@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "lister@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_tenants_app(session_factory), token) as client:
             response = await client.get("/tenants")
@@ -912,7 +1460,15 @@ class TestListTenantsEndpoint:
             session_factory, name="undecided2", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
         token = create_jwt(
-            user_id, "undecided2@example.invalid", "user", _KEYRING, None
+            user_id,
+            "undecided2@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_tenants_app(session_factory), token) as client:
@@ -929,7 +1485,17 @@ class TestSwitchTenantEndpoint:
         user_id = await _make_user_with_memberships(
             session_factory, name="switcher", tenant_ids=[TENANT_ZERO_ID, TENANT_B]
         )
-        token = create_jwt(user_id, "switcher@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "switcher@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_tenants_app(session_factory), token) as client:
             response = await client.post(f"/tenants/{TENANT_B}/switch")
@@ -948,7 +1514,17 @@ class TestSwitchTenantEndpoint:
         user_id = await _make_user(
             session_factory, name="notmember", tenant_id=TENANT_ZERO_ID
         )
-        token = create_jwt(user_id, "notmember@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "notmember@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_tenants_app(session_factory), token) as client:
             response = await client.post(f"/tenants/{TENANT_B}/switch")
@@ -995,7 +1571,17 @@ class TestARequestHoldsOneConnection:
         user_id = await _make_user(
             one_connection_session_factory, name="solo", tenant_id=TENANT_ZERO_ID
         )
-        token = create_jwt(user_id, "solo@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "solo@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(_app(one_connection_session_factory), token) as client:
             response = await client.get("/whoami")
@@ -1009,7 +1595,17 @@ class TestARequestHoldsOneConnection:
         user_id = await _make_user(
             one_connection_session_factory, name="editable", tenant_id=TENANT_ZERO_ID
         )
-        token = create_jwt(user_id, "editable@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "editable@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
         app = _app(one_connection_session_factory)
 
         @app.post("/rename")
@@ -1052,7 +1648,17 @@ class TestTenantListingHoldsOneConnectionAtATime:
             name="poolsolo",
             tenant_ids=[TENANT_ZERO_ID, TENANT_B],
         )
-        token = create_jwt(user_id, "poolsolo@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "poolsolo@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(
             _tenants_app(one_connection_session_factory), token
@@ -1095,6 +1701,7 @@ class TestSigningInHoldsOneConnectionAtATime:
                     email="poollogin@example.invalid",
                     password="correct horse battery staple",
                 ),
+                _login_request(),
                 response,
                 session,
                 factory,
@@ -1112,7 +1719,17 @@ class TestSigningInHoldsOneConnectionAtATime:
             name="poolstate",
             tenant_ids=[TENANT_ZERO_ID, TENANT_B],
         )
-        token = create_jwt(user_id, "poolstate@example.invalid", "user", _KEYRING, None)
+        token = create_jwt(
+            user_id,
+            "poolstate@example.invalid",
+            "user",
+            _KEYRING,
+            None,
+            session_version=0,
+            auth_time=datetime.now(UTC),
+            session_id=secrets.token_urlsafe(16),
+            identity_session=None,
+        )
 
         async with _client(
             _session_app(one_connection_session_factory, signup_mode="open"), token

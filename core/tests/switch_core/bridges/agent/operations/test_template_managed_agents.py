@@ -20,6 +20,7 @@ from switch_core.agent_refusals import AgentRefused
 from switch_core.agent_templates import plan_template
 from switch_core.bridges.agent.operations import definitions
 from switch_core.bridges.agent.operations.agent_management import (
+    WORKSPACE_NOT_ENABLED_MESSAGE,
     disable_agent_management,
     enable_agent_management,
 )
@@ -35,9 +36,11 @@ from switch_core.bridges.agent.protocol.agent_management import (
     CheckedPlacement,
     NewManagedAgent,
 )
-from switch_core.db.models import Agent, Room, Template
+from switch_core.db.audit import AuditAction
+from switch_core.db.models import Agent, AuditEvent, Room, Template
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.official_templates import current_revision
+from switch_core.providers.registry import provider_ids
 from switch_core.template_installs import fingerprint
 from switch_core.template_runs import AgentsNotCreated, RunUndone
 from tests.switch_core.bridges.agent.operations.conftest import _make_agent
@@ -47,7 +50,10 @@ MACHINES = [
         "id": "m-laptop",
         "name": "laptop",
         "state": "online",
-        "providers": [{"provider": "claude", "installed": True, "auth": "ok"}],
+        "providers": [
+            {"provider": "claude", "installed": True, "auth": "ok"},
+            {"provider": "cursor", "installed": True, "auth": "ok"},
+        ],
     },
     {
         "id": "m-box",
@@ -161,7 +167,11 @@ async def managed(env, monkeypatch):
     monkeypatch.setattr(definitions, "LISTEN_TIMEOUT_SECONDS", 0.2)
     env["protocol"].config = SimpleNamespace(
         template_max_bytes=64 * 1024,
-        feature_flags={"agent_management": True, "switch_buddy": True},
+        feature_flags={
+            "agent_management": True,
+            "switch_buddy": True,
+            "additional_agent_providers": True,
+        },
     )
     env["protocol"].telemetry = None
     env["protocol"].service_broker = None
@@ -359,6 +369,33 @@ async def test_each_placement_refusal_carries_managements_reason(managed):
 
 
 @pytest.mark.asyncio
+async def test_a_directory_that_climbs_out_of_the_workspaces_is_refused(managed):
+    """`{$agents_dir}` becomes a path only once the machine is known, so the
+    directory it makes is checked then, as any other directory is."""
+    template_id = await _stored(
+        managed,
+        """\
+agent:
+  name: solo
+  instructions: Work alone.
+  provider: claude
+  machine: laptop
+  directory: "{$agents_dir}/../../etc"
+""",
+        kind="agent",
+    )
+
+    with pytest.raises(AgentsNotCreated) as e:
+        await _as(managed["agent_id"], run_template, template_id=template_id)
+
+    assert {(p.slot, p.code) for p in e.value.problems} == {
+        ("solo", "invalid_directory")
+    }
+    assert "'..' segment" in str(e.value)
+    assert managed["management"].created == []
+
+
+@pytest.mark.asyncio
 async def test_a_name_already_taken_refuses_the_run(managed):
     template_id = await _stored(
         managed, TEAM.replace('name: "{team}-lead"', "name: claude-code.bob")
@@ -481,6 +518,63 @@ agent:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "line",
+    [
+        "  auto_approve: true\n",
+        "  advanced_config:\n    permissionMode: bypassPermissions\n",
+    ],
+)
+async def test_an_agent_cannot_make_a_bypass_agent_through_a_template(managed, line):
+    """Bypass waits for the owner when an agent asks for it with create_agent;
+    a template an agent runs is refused it rather than let it skip that."""
+    template_id = await _stored(
+        managed,
+        "agent:\n"
+        "  name: solo\n"
+        "  instructions: Work alone.\n"
+        "  provider: claude\n"
+        "  machine: laptop\n"
+        "  directory: /srv/solo\n" + line,
+        kind="agent",
+    )
+
+    with pytest.raises(AgentsNotCreated) as e:
+        await _as(managed["agent_id"], run_template, template_id=template_id)
+
+    assert {(p.slot, p.code) for p in e.value.problems} == {
+        ("solo", "needs_owner_confirmation")
+    }
+    assert "create_agent" in str(e.value)
+    assert managed["management"].created == []
+
+
+@pytest.mark.asyncio
+async def test_an_agent_run_template_gives_a_cursor_agent_approvals_not_bypass(
+    managed,
+):
+    """Cursor's default is bypass, which an agent may not give another agent
+    without its owner; a template that does not ask for bypass is not refused
+    for that default, and its Cursor agent asks for approval instead."""
+    template_id = await _stored(
+        managed,
+        "agent:\n"
+        "  name: solo\n"
+        "  instructions: Work alone.\n"
+        "  provider: cursor\n"
+        "  machine: laptop\n"
+        "  directory: /srv/solo\n",
+        kind="agent",
+    )
+
+    result = await _as(managed["agent_id"], run_template, template_id=template_id)
+
+    assert [a["name"] for a in result["created_agents"]] == ["solo"]
+    created = managed["management"].created[0]
+    assert (created.auto_mode, created.auto_approve) == (False, False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("written", "expected"), [("true", True), (None, False)])
 async def test_a_template_says_whether_its_agent_can_manage_agents(
     managed, written, expected
@@ -532,6 +626,37 @@ async def test_a_template_agent_runs_in_auto_mode_unless_it_says_not(
 
 
 @pytest.mark.asyncio
+async def test_an_agent_granting_can_manage_agents_is_recorded_as_not_by_the_owner(
+    managed,
+):
+    template_id = await _stored(
+        managed,
+        "agent:\n"
+        "  name: helper\n"
+        "  instructions: Help.\n"
+        "  provider: claude\n"
+        "  machine: laptop\n"
+        "  directory: /srv/helper\n"
+        "  can_manage_agents: true\n",
+        kind="agent",
+    )
+
+    await _as(managed["agent_id"], run_template, template_id=template_id)
+
+    async with managed["session_factory"]() as session:
+        [event] = (
+            await session.execute(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.AGENT_MANAGEMENT_GRANTED.value
+                )
+            )
+        ).scalars()
+    assert event.details is not None
+    assert event.details["acting_agent_id"] == managed["agent_id"]
+    assert event.details["by_owner"] is False
+
+
+@pytest.mark.asyncio
 async def test_switch_buddy_is_created_under_its_name_and_can_manage_agents(managed):
     result = await _as(
         managed["agent_id"],
@@ -553,6 +678,36 @@ async def test_switch_buddy_is_created_under_its_name_and_can_manage_agents(mana
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chosen", "defined"),
+    [(None, None), ("/home/me/code/switch", "/home/me/code/switch")],
+)
+async def test_an_agent_runs_switch_expert_in_the_folder_the_person_chose(
+    managed, chosen, defined
+):
+    """An agent running an agent template passes the folder the person named
+    as `directory` (switch-buddy's AGENT.md, "Where it works"), or none for a
+    fresh one. The run creates the agent there, with nobody asked to confirm:
+    the machine asks its person before an agent works outside its
+    workspaces. The Switch expert is served where switch-buddy is not."""
+    managed["protocol"].config.feature_flags["switch_buddy"] = False
+    inputs = {} if chosen is None else {"directory": chosen}
+
+    result = await _as(
+        managed["agent_id"],
+        run_template,
+        template_id="official:switch-expert",
+        inputs=inputs,
+    )
+
+    assert [a["name"] for a in result["created_agents"]] == ["switch-expert"]
+    (created,) = managed["management"].created
+    assert created.directory == defined
+    assert created.auto_approve is False
+    assert "permissionMode" not in created.advanced_config
+
+
 def _plan(template: str, **kw: Any) -> Any:
     return plan_template(
         template,
@@ -560,6 +715,7 @@ def _plan(template: str, **kw: Any) -> Any:
         kw.pop("inputs", {}),
         builtins={},
         machines=kw.pop("machines", MACHINES),
+        providers=kw.pop("providers", frozenset(provider_ids())),
     )
 
 
@@ -588,6 +744,29 @@ def test_can_manage_agents_must_be_true_or_false():
         "  machine: laptop\n  directory: /srv/a\n  can_manage_agents: maybe\n"
     )
     assert _codes(template) == {"invalid_can_manage_agents"}
+
+
+@pytest.mark.parametrize(
+    ("provider", "written", "expected"),
+    [
+        ("claude", None, True),
+        ("claude", "false", False),
+        # OpenCode's auto mode reviews nothing before a command runs, so a new
+        # OpenCode agent asks unless the template turns auto mode on.
+        ("opencode", None, False),
+        ("opencode", "true", True),
+    ],
+)
+def test_auto_mode_left_out_is_the_providers_default_for_a_new_agent(
+    provider, written, expected
+):
+    line = f"  auto_mode: {written}\n" if written else ""
+    template = (
+        f"agent:\n  name: a\n  instructions: Hi.\n  provider: {provider}\n"
+        "  machine: laptop\n  directory: /srv/a\n" + line
+    )
+    (agent,) = _plan(template).new_agents
+    assert agent.auto_mode is expected
 
 
 def test_auto_mode_must_be_true_or_false():
@@ -663,6 +842,55 @@ agent:
     assert added == [(lobby_id, [created["agent_id"]])]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_type", ["direct", "group"])
+@pytest.mark.parametrize(
+    ("owner_in_it", "refusal"),
+    [(False, "join_unknown_room"), (True, "join_fixed_membership")],
+)
+async def test_a_new_agent_never_joins_a_direct_or_group_conversation(
+    managed, channel_type, owner_in_it, refusal
+):
+    """Its platform fixes who is in it, however writable its room is: a DM the
+    bridge adopted is writable by every member of the workspace."""
+    added: list[tuple[str, list[str]]] = []
+
+    async def add_agents_to_room(room_id: str, agent_ids: list[str]) -> None:
+        added.append((room_id, agent_ids))
+
+    managed["protocol"].room_service.add_agents_to_room = add_agents_to_room
+    async with managed["session_factory"]() as session:
+        session.add(
+            Room(
+                transport_room_id="!someones-dm:test.local",
+                name="someones-dm",
+                description="d",
+                owner_id=managed["user_id"] if owner_in_it else None,
+                channel_type=channel_type,
+                write_visibility="public",
+            )
+        )
+        await session.commit()
+    template = """\
+agent:
+  name: joiner
+  instructions: Join.
+  provider: claude
+  machine: laptop
+  directory: /srv/joiner
+  join: [someones-dm]
+"""
+    stored = await _stored(managed, template, kind="agent")
+    with pytest.raises(AgentsNotCreated) as e:
+        await _as(managed["agent_id"], run_template, template_id=stored)
+    # Someone else's DM or group is hidden from the agent's owner, so it is
+    # not a room the template can name at all; one they are in is refused
+    # for what it is.
+    assert {p.code for p in e.value.problems} == {refusal}
+    assert managed["management"].created == []
+    assert added == []
+
+
 def test_a_provider_chain_takes_the_first_ready_on_the_machine():
     template = """\
 params:
@@ -677,6 +905,52 @@ agent:
     (agent,) = _plan(template).new_agents
     # server's claude login has expired, so codex.
     assert agent.provider == "codex"
+
+
+GOOSE_AND_CLAUDE = [
+    {
+        "id": "m-laptop",
+        "name": "laptop",
+        "state": "online",
+        "providers": [
+            {"provider": "goose", "installed": True, "auth": "ok"},
+            {"provider": "claude", "installed": True, "auth": "ok"},
+        ],
+    },
+]
+WITHOUT_GOOSE = frozenset(provider_ids()) - {"goose"}
+
+
+@pytest.mark.parametrize("default", ["[goose, claude]", "[$first]"])
+def test_a_provider_chain_passes_over_a_provider_the_server_does_not_offer(default):
+    template = f"""\
+params:
+  coder: {{ type: provider, default: {default} }}
+agent:
+  name: a
+  instructions: Hi.
+  provider: "{{coder}}"
+  machine: laptop
+  directory: /x
+"""
+    (agent,) = _plan(
+        template, machines=GOOSE_AND_CLAUDE, providers=WITHOUT_GOOSE
+    ).new_agents
+    assert agent.provider == "claude"
+
+
+def test_an_agent_naming_a_provider_the_server_does_not_offer_is_refused():
+    template = """\
+agent:
+  name: a
+  instructions: Hi.
+  provider: goose
+  machine: laptop
+  directory: /x
+"""
+    assert _codes(template, machines=GOOSE_AND_CLAUDE, providers=WITHOUT_GOOSE) == {
+        "provider_not_offered"
+    }
 
 
 def test_a_repo_is_cloned_by_the_agent_and_grants_nothing():
@@ -757,10 +1031,10 @@ async def test_the_rooms_wait_until_the_new_agents_are_listening(managed):
     managed["protocol"].room_service.create_room = create_room
     lifecycle = managed["protocol"].client_lifecycle
 
-    def get_by_agent_id(agent_id: str) -> Any:
+    def get_tenant_agent(agent_id: str, tenant_id: str) -> Any:
         return ListeningActor(order, names.setdefault(agent_id, agent_id))
 
-    lifecycle.get_by_agent_id = get_by_agent_id
+    lifecycle.get_tenant_agent = get_tenant_agent
     template_id = await _stored(managed, TEAM)
 
     result = await _as(
@@ -851,6 +1125,36 @@ async def test_a_v2_template_runs_and_opens_its_agent_to_its_room(managed):
 
 
 @pytest.mark.asyncio
+async def test_an_agent_is_opened_to_its_room_before_the_kickoff_is_posted(managed):
+    """The kickoff speaks for the agent running the template (switch-buddy),
+    which an agent left on its owner alone would refuse: it must already be
+    open to the room by the time the kickoff lands there."""
+    template_id = await _stored(managed, V2_EXPERT, kind="agent")
+    admin = managed["admin"]
+    policies_at_kickoff: list[Any] = []
+    send = admin.send_platform_message
+
+    async def snapshot_then_send(room_id: str, body: str, **kwargs: Any) -> Any:
+        async with managed["session_factory"]() as session:
+            agent = (
+                await session.execute(
+                    select(Agent).where(Agent.name == "switch-expert")
+                )
+            ).scalar_one()
+            policies_at_kickoff.append((room_id, agent.addressing_policy))
+        return await send(room_id, body, **kwargs)
+
+    admin.send_platform_message = snapshot_then_send
+
+    result = await _as(managed["agent_id"], run_template, template_id=template_id)
+
+    assert policies_at_kickoff
+    for _room, policy in policies_at_kickoff:
+        assert policy is not None
+        assert any(rule.get("rooms") == [result["room_id"]] for rule in policy["rules"])
+
+
+@pytest.mark.asyncio
 async def test_a_v2_template_with_its_room_off_creates_the_agent_alone(managed):
     template_id = await _stored(managed, V2_EXPERT, kind="agent")
 
@@ -931,3 +1235,29 @@ async def test_a_saved_template_run_by_an_agent_is_recorded_at_its_version(manag
     assert (install.source, install.revision) == ("saved", 1)
     assert resource.key == "helper"
     assert resource.fingerprints["instructions"] == fingerprint("Help.")
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_agent_management_isnt_on_for_creates_nothing(managed):
+    """Security (workspace gates v3): an agent in a workspace off `management_tenant_ids` can't run a template that
+    creates managed agents, whatever its capability says. "Off" is a refusal, naming the workspace, not another path
+    that creates them."""
+    enable_agent_management(
+        managed["management"], lambda _tenant_id: False, restricted=True
+    )  # type: ignore[arg-type]
+    template_id = await _stored(managed, TEAM)
+    before = await _agent_names(managed)
+
+    with pytest.raises(AgentsNotCreated) as e:
+        await _as(
+            managed["agent_id"],
+            run_template,
+            template_id=template_id,
+            inputs={"team": "red", "where": "laptop"},
+        )
+
+    assert {p.code for p in e.value.problems} == {"agent_management_off"}
+    assert WORKSPACE_NOT_ENABLED_MESSAGE in str(e.value)
+    assert managed["management"].created == []
+    assert await _agent_names(managed) == before
+    assert await _rooms(managed) == []

@@ -1,0 +1,1355 @@
+{
+  "files": [
+    {
+      "path": "admission/bad/add-only-a-removal-entry-removed.json",
+      "sha256": "dcfaa5792a202719244d757f7ec215a062df675e22b979818c5c5101017a8fd2"
+    },
+    {
+      "path": "admission/bad/add-only-a-removal-entry-value-changed.json",
+      "sha256": "cd3b8a36ac7a97b5b141ae42811e8a5db465923442e085a668b91ea1c6bdff80"
+    },
+    {
+      "path": "admission/bad/cordon-a-status-change.json",
+      "sha256": "6d33ebbb8ae79ec6091167844cd1ccf496e2706dc54f8b0759c854dd22806f0d"
+    },
+    {
+      "path": "admission/bad/cordon-already-cordoned.json",
+      "sha256": "b0f798ff15907c2a5ed4bba91154f5850949a2cf7be395d1251601fa409d9ea4"
+    },
+    {
+      "path": "admission/bad/cordon-and-label.json",
+      "sha256": "8c22b6d667505398c67526df5db8c0e987660822043bb6d842d14f720502f8ac"
+    },
+    {
+      "path": "admission/bad/cordon-and-taint.json",
+      "sha256": "cc2cc3f039f49e1896c4519193e38deb06ee9eb8615ec9c568216e3ee2c95ebf"
+    },
+    {
+      "path": "admission/bad/cordon-not-an-agents-node.json",
+      "sha256": "70dccadc71dd57573d61bc6a93206f211a1f789cacaaae0cafed6acb0982b476"
+    },
+    {
+      "path": "admission/bad/ephemeral-container-on-a-box.json",
+      "sha256": "aa30330afc31013b54a1b56514a0af7a793b48de57b4ec4315edea960a575d10"
+    },
+    {
+      "path": "admission/bad/evict-another-pod.json",
+      "sha256": "6446537a9e2b5f2a789a0c5882a91642d87eb1fa092bdbcb15da414c7f874b1f"
+    },
+    {
+      "path": "admission/bad/evict-outside-a-box-namespace.json",
+      "sha256": "208abecb78ef53761e50498d3537b658fe9b0bd4ff58530e551b305b07fe97f7"
+    },
+    {
+      "path": "admission/bad/gvisor-a-class-outside-the-box-namespaces.json",
+      "sha256": "774aebbe072bb23b7e2d362ff351e9753afe7cb50fa6513e9538e58f7bd1d11d"
+    },
+    {
+      "path": "admission/bad/gvisor-agent-toleration-without-gvisor.json",
+      "sha256": "a85d4a1c3ef622b0fbb56f20683120d709b69d3e76d148e81d3f2f0a71246f87"
+    },
+    {
+      "path": "admission/bad/identity-machine-id-changed.json",
+      "sha256": "4a4da430cf8479907c1751366455a90ce20e7bea415b4c0502d30e5f8c9daa85"
+    },
+    {
+      "path": "admission/bad/identity-name-label-changed.json",
+      "sha256": "a6fe88448697f4f9839e0484b0c37f2dd6872627897fc8f2a6eb19050d923e52"
+    },
+    {
+      "path": "admission/bad/image-update-a-command.json",
+      "sha256": "364b689a83158a388aa8edd8ba8003a69cfc9507c035d22a4e267bd7a6e2fa53"
+    },
+    {
+      "path": "admission/bad/image-update-a-digest-not-listed.json",
+      "sha256": "bf79f363e496ab85b309ef5bc2c6d4a4c718dd537e895c321aaf3c180cce8592"
+    },
+    {
+      "path": "admission/bad/image-update-a-tag.json",
+      "sha256": "752bfc54c12a13034dfa15bf29d642c4d137b1105b4fb40df4ba67affbec6c2a"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-annotation.json",
+      "sha256": "123b60181e2510f693464debd0e4cb71a180fd84a1173d83e181e1fc645e1cba"
+    },
+    {
+      "path": "admission/bad/image-update-a-template-label.json",
+      "sha256": "9ec1155382d329e4a3ebcc9da7760d434d408a5429f21be7f63a89e77a0a69d6"
+    },
+    {
+      "path": "admission/bad/image-update-a-volume-mount.json",
+      "sha256": "ccd043bf27f00d6ca81f8a3a3c9896380904fd10d9de2d6a39ca22ab303a7d2f"
+    },
+    {
+      "path": "admission/bad/image-update-an-extra-container.json",
+      "sha256": "461e897bf97f9c758f9c1402bc8f09f90bcd959f456d47199386405d5ce47328"
+    },
+    {
+      "path": "admission/bad/image-update-another-image-for-one-container.json",
+      "sha256": "f43cfd8778a245f1927bb9dceec3c20bea2b13285514e626ddad8714679df14c"
+    },
+    {
+      "path": "admission/bad/image-update-another-statefulset.json",
+      "sha256": "f0fee97a51c027f140ddffa348e7d93f14cd171579d19cd65c4daf9165fd6ae1"
+    },
+    {
+      "path": "admission/bad/image-update-args.json",
+      "sha256": "5873b1cb95dee6285579fd0d5530d5a1b729750707d76b8f6d75ed5125152da2"
+    },
+    {
+      "path": "admission/bad/image-update-env.json",
+      "sha256": "d865d2d1dfc15467f2e52ec259ac87f43e9c3b594ae7e972a7f90ac620897563"
+    },
+    {
+      "path": "admission/bad/image-update-host-network.json",
+      "sha256": "a85485d3a95708cc528e298ef4d9f53685a87d46687e4199dc028b07414b1ba0"
+    },
+    {
+      "path": "admission/bad/image-update-node-selector.json",
+      "sha256": "ece3a5b33124427bef4b695999d41602ff584916a2bc68585678695ff886f9d8"
+    },
+    {
+      "path": "admission/bad/image-update-outside-a-box-namespace.json",
+      "sha256": "47b0c0f074c878919d4758c9785a11454bae2b67498907deacb00c9e22cfd2f4"
+    },
+    {
+      "path": "admission/bad/image-update-replicas.json",
+      "sha256": "c66cd3e9c35644366d58c3ffcd67c78b35eaad5a885f881a6b8e54727a3e5115"
+    },
+    {
+      "path": "admission/bad/image-update-resources.json",
+      "sha256": "f5ab4c540f3ccb5c84f733ef70539ecfe93ff0b8cf67c00eded975ae96258b48"
+    },
+    {
+      "path": "admission/bad/image-update-runtime-class.json",
+      "sha256": "09e53144995494433942862fb3001e9d80b446948d7fa0df7424adf51d162560"
+    },
+    {
+      "path": "admission/bad/image-update-security-context.json",
+      "sha256": "3d5d9ce62de6b267914e450fc8e978d1e6ccf57d1496338c08fc9cd5eb73246a"
+    },
+    {
+      "path": "admission/bad/image-update-service-account.json",
+      "sha256": "c8987bb435b0328905c6141fe434cf7a2afa28904473be5500a1f020ac88aa90"
+    },
+    {
+      "path": "admission/bad/image-update-the-init-containers-dropped.json",
+      "sha256": "4ddf1a63205d68c2b830cc4733e909fec062bd57b6bed38f9516e320abbdf55e"
+    },
+    {
+      "path": "admission/bad/image-update-volumes.json",
+      "sha256": "a7806c4c66a14464ff5909d77d40d0cb706b608d42f8c7b69c2565560639d215"
+    },
+    {
+      "path": "admission/bad/m1-another-label.json",
+      "sha256": "b2e1f12454938b45bd96069d5755e4008f0c9bbc5ad7d0b616458c1132196397"
+    },
+    {
+      "path": "admission/bad/m1-baseline-by-someone-else.json",
+      "sha256": "489ef8fd550b54b91cd10aa405381e485ef18b4bdc04762122c18cbe5f4be4ad"
+    },
+    {
+      "path": "admission/bad/m1-enforce-privileged.json",
+      "sha256": "c9cf04e0011b9ed217b79d66d47a612478b493a4e581579b62540342bc06df96"
+    },
+    {
+      "path": "admission/bad/m1-warn-changed.json",
+      "sha256": "093f41928109959b2260596a68cd453e01c7fde285daa00a5e8fc6ebed3cbd15"
+    },
+    {
+      "path": "admission/bad/m1-window-closed-by-someone-else.json",
+      "sha256": "11590b913400d1a37b80be2381ef0d813433d312a1b4fdd06cce5bdaad6dcf73"
+    },
+    {
+      "path": "admission/bad/m2-egress-deleted-outside-the-window.json",
+      "sha256": "bd7df7279803a276dddd7fe12f7c9646936fd69d0d6b56314cc9722614d5b5e3"
+    },
+    {
+      "path": "admission/bad/m2-egress-recreated-by-someone-else.json",
+      "sha256": "71118c3cdd58825026309aa1080915a877803a0cfd586ec9102587c3cf30c305"
+    },
+    {
+      "path": "admission/bad/m2-egress-recreated-looser.json",
+      "sha256": "84f699e3b724e8f1f8f8a02fb091d9ec7d1703c65901ca9c96d39bb53dbb2626"
+    },
+    {
+      "path": "admission/bad/m2b-egress-updated-inside-the-window.json",
+      "sha256": "83b12ffdfc39448b12330411c7e389ca3849277d5d04465c648c310e8674853a"
+    },
+    {
+      "path": "admission/bad/m3-content-another-machine-label.json",
+      "sha256": "c4241b283a81fa9baf29374b7e26a1cb9c9070a7b66fdc519118bcdb466f599f"
+    },
+    {
+      "path": "admission/bad/m3-content-deletes-the-snapshot.json",
+      "sha256": "a4cd9c7115c99b76aad8151aaf85b7317d4d97a82a31fe63f092be0a43125af2"
+    },
+    {
+      "path": "admission/bad/m3-content-names-a-volume.json",
+      "sha256": "db75589b0ec3aefacf2dd245fa97654988e6787dbf9678019801bd7528499db7"
+    },
+    {
+      "path": "admission/bad/m3-content-points-outside-a-box.json",
+      "sha256": "242ddfedef0fa856989254da7bf7e404930e36860a02b61b1ff7bc80e6904786"
+    },
+    {
+      "path": "admission/bad/m3-snapshot-another-machines-content.json",
+      "sha256": "3689ab296d63730e55db82b274aa3c52b868d7842d3cda928ea7dbd3b541d0af"
+    },
+    {
+      "path": "admission/bad/m4-claim-clones-the-box-disk.json",
+      "sha256": "534905afd5e2b1deb0621f4180fb91af2c81f1b776e81b63a0d2e753e38f21a8"
+    },
+    {
+      "path": "admission/bad/m4-claim-names-a-volume.json",
+      "sha256": "5a825fd212a00e2bc4b8fa27c83d813e65096a308e435338289479ed583c1531"
+    },
+    {
+      "path": "admission/bad/m4-delete-the-box-disk.json",
+      "sha256": "0d3ff23143106f1d5bc44de97e761311743cf2efd6a619633109ad969a8daef2"
+    },
+    {
+      "path": "admission/bad/m5-job-outside-the-window.json",
+      "sha256": "7bb0a7aeb73f824203315af5ae0e2160615271d84187531dfe2b505dd1aecb1a"
+    },
+    {
+      "path": "admission/bad/m5-job-retries.json",
+      "sha256": "37c9b308e502627608d05f7819b3db109b093d6ae73e7bb38003d9225c5fca36"
+    },
+    {
+      "path": "admission/bad/m6-a-host-path.json",
+      "sha256": "4cb5880f9155bf29d3b14047687f5327003cfe53267c9f74657baf44305b5b25"
+    },
+    {
+      "path": "admission/bad/m6-another-image.json",
+      "sha256": "6b2f103aedb4c5328cc17c7504448b81616d651e35a03c79e6f620b7a42f0695"
+    },
+    {
+      "path": "admission/bad/m6-delete-another-pod.json",
+      "sha256": "20f6b323f62a9435f7ab9fe46a9192752c9858c669df0c23dbd43cda281c3f64"
+    },
+    {
+      "path": "admission/bad/m6-outside-the-window.json",
+      "sha256": "b218e621778faf55df1ed8752076520a6939136403af4373b2b3432159cf2c63"
+    },
+    {
+      "path": "admission/bad/m6-reader-can-chown.json",
+      "sha256": "2af2694d0d276b39385d4fc1a6857385abd91dc3402c93b8dda5d5fceb0ec148"
+    },
+    {
+      "path": "admission/bad/m6-with-a-token.json",
+      "sha256": "4f8f330a72a75e5520be7d352e7f0010451ee4f7fa013227451c1ffcdb83e12b"
+    },
+    {
+      "path": "admission/bad/m6-writer-as-root.json",
+      "sha256": "a4dae01fc3fad99dbf56c28065fdf9ba8ee72c747b545a6852e8973d1f105325"
+    },
+    {
+      "path": "admission/bad/m7-box-started-inside-the-window.json",
+      "sha256": "af4fc6b1ab1ad6ed14c12323abc251a01cec28143027308bced8b1c7b34128d6"
+    },
+    {
+      "path": "admission/bad/m8-runner-configmap-in-default.json",
+      "sha256": "1a369d2d0305ebbd365a5339590cc80bc43180288abd73f5c49357bec80702a2"
+    },
+    {
+      "path": "admission/bad/m8-runner-patches-kube-system.json",
+      "sha256": "ffe7fcbf467a14fea73a8436ed24a695dbe107ab59bf0314d7d33a0cc4461b31"
+    },
+    {
+      "path": "admission/bad/nudge-a-label.json",
+      "sha256": "b88a1a04f9b52a8a9f184acc4cb0ffbf66df6eef1bdcb333a77dc9d5c88b898c"
+    },
+    {
+      "path": "admission/bad/nudge-a-value-not-a-time.json",
+      "sha256": "37c50b7625de8c5d3a507b8ffa16457ec5156166a24b44b7ab80ef01192b25de"
+    },
+    {
+      "path": "admission/bad/nudge-another-annotation.json",
+      "sha256": "76030dd0bbe6693910979f06f140fd11f3751d9b839073fc44262c40dc8aa6a0"
+    },
+    {
+      "path": "admission/bad/nudge-another-pod.json",
+      "sha256": "f6e8248cbdee4f7b33a95a5d1b9fb3317b044aaf872a022bd00cc2e5273c6bf5"
+    },
+    {
+      "path": "admission/bad/nudge-outside-a-box-namespace.json",
+      "sha256": "f977b928e08a025c2b041985d9dbbda39459d4680dea0c24e01745d3083adb3a"
+    },
+    {
+      "path": "admission/bad/nudge-the-spec.json",
+      "sha256": "e815a46776f306e0ec1780ba4dfd723d3e6bef51ea1118996bc52a395bf1d00e"
+    },
+    {
+      "path": "admission/bad/p1-a-finalizer.json",
+      "sha256": "165952ba47ed00335c1117a3d4e1e6dd96abe506181e915026fc60ab32947d2f"
+    },
+    {
+      "path": "admission/bad/p1-a-machine-id-out-of-form.json",
+      "sha256": "651f6659c4b6745e8062ceb9247b445792d585a79a14354a09b698569ad19daa"
+    },
+    {
+      "path": "admission/bad/p1-a-name-out-of-form.json",
+      "sha256": "a9d96e8e9081948c4189914a3ac9326eb0f2569e445f06819457008534304052"
+    },
+    {
+      "path": "admission/bad/p1-a-template-label-missing.json",
+      "sha256": "d6cb24d644d4ca11fd759f93e327311adc3fc07087588a180516df6466de28af"
+    },
+    {
+      "path": "admission/bad/p1-an-extra-label.json",
+      "sha256": "1a6cdb3a3f090a8d686748b0cb28afe32c82b19e47c1388b20d7005b3038eb97"
+    },
+    {
+      "path": "admission/bad/p1-an-update.json",
+      "sha256": "6b0d197f663e8cf394141f03d72970cd7e09093a9b56c89fc1341e6c3665f3e7"
+    },
+    {
+      "path": "admission/bad/p2-a-delete.json",
+      "sha256": "b33beddad3e2c9f8d1d58ecea6e4e4987bfaad35f2f2433640348d9291f90930"
+    },
+    {
+      "path": "admission/bad/p2-a-finalizer.json",
+      "sha256": "6bd158092ef5fbc3860f4978192b7f9fc8be3313fcf4a317de560f8a07c0b165"
+    },
+    {
+      "path": "admission/bad/p2-an-object-not-in-the-template.json",
+      "sha256": "b9720570199bc3f0092e30f9a4734bf6a7b8a41004008601b6577ded9affd6df"
+    },
+    {
+      "path": "admission/bad/p2-an-unlabelled-namespace.json",
+      "sha256": "1e8a61c568fde1f6279e02ae1b522f7a4edbbeb9b863ada3569503555be87a74"
+    },
+    {
+      "path": "admission/bad/p3-account-mounts-its-token.json",
+      "sha256": "4179d59172643a48171bcdcafe00f39ac2668ae258b6f13756bbfca465a5a41f"
+    },
+    {
+      "path": "admission/bad/p3-configmap-an-extra-key.json",
+      "sha256": "085351af8f21b319b5e4f828eb760c34157759ef23fad278f26ceebddbc554b2"
+    },
+    {
+      "path": "admission/bad/p3-configmap-binary-data.json",
+      "sha256": "ee22c52d7cffe7b860cbee7e33c9ef4969d660dee5032847cea54a1607b4adf5"
+    },
+    {
+      "path": "admission/bad/p3-disk-another-class.json",
+      "sha256": "5901caf849ce41fdb88820443d906d206945781e1d0be0a7c24a34b609e48aed"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-a-rule-more.json",
+      "sha256": "c2e60b5cc29f796ee6aaffb3ee93a02df43a0c0ac7b5b843be0605d6e2782312"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-core-a-wider-range.json",
+      "sha256": "aab88c167add4a1a71c61be07797ee8085fc1f995ea109da18a8cf9dbefa1494"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-core-another-range.json",
+      "sha256": "213b58ea0638f110e26d77c32d72c0e4cc054cedd562ab6b453acde6cc3648d2"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-deny-lets-egress-out.json",
+      "sha256": "308385af4baf63b052abbaf2fca6034f8c4cd0e103022e18dd30515ef3e5a334"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-egress-to-another-port.json",
+      "sha256": "4b715a7c4d3d15416dfca5ba68413a316c5b6b3cb8f24d3ef6c3c9ce8d5bd45a"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-ingress-allowed.json",
+      "sha256": "5a5e6fa24c0ed691a9f1a2bb52c16dfa52aa76ff48a1f76edbcde320cb5610cc"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-mixed-shape.json",
+      "sha256": "9bca6e7c358659a92e36f1dce62e3e003d3d378c600b043a680d365b7cea7e2e"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-a-mixed-shape.json",
+      "sha256": "06058713e9a988ce87d683f0e2bc8dcd47eff8f08f12a560735ebcc8af138dea"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-a-wider-range.json",
+      "sha256": "a3c6a1976cd02b52411b89726cd47c8f2c9a58a066f1107526c466e1437c1a93"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-port.json",
+      "sha256": "d0482efdf67443da28c3f05e3958d72b9a7060c7aea07415e702a0e72c1dcbbd"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-to-another-range.json",
+      "sha256": "8eceea108bff1d19914b376655060689002f95165feb2c2e7f2327d31c280dc8"
+    },
+    {
+      "path": "admission/bad/p3-networkpolicy-update-with-a-rule-more.json",
+      "sha256": "0ebf1dbc83adde88568a75f571ac543021214861c9c80c05234ab07a8dbbc5ac"
+    },
+    {
+      "path": "admission/bad/p3-quota-pods-allowed.json",
+      "sha256": "e1d47c3c0a6ceca4e6f910e127d2ca34f9157144cebf077d39f61c4069af0065"
+    },
+    {
+      "path": "admission/bad/p3-secret-made-with-data.json",
+      "sha256": "7a20263c4232de8379cad20fc0b4c67596e8af43d40dad528b75597ae1a2a193"
+    },
+    {
+      "path": "admission/bad/p3-secret-not-opaque.json",
+      "sha256": "496dca4a683a494d3d9c4fbf953e18eb24bc69daf302d292dc3e5fb8ca554594"
+    },
+    {
+      "path": "admission/bad/p4-a-capability-added.json",
+      "sha256": "02629b553bfcb038a7b09673990f4b0d98859b9a6fc362907dba071299362627"
+    },
+    {
+      "path": "admission/bad/p4-a-container-renamed.json",
+      "sha256": "ef13a735a36dc6fe2536ac55ab45efeee90393d9ebac9d683085a3d25feb3e31"
+    },
+    {
+      "path": "admission/bad/p4-a-writable-root.json",
+      "sha256": "91d7c72ec3bee75745b5e0d03f9eb197186d3d0cb6ac25dd0c90639d70a42006"
+    },
+    {
+      "path": "admission/bad/p4-an-extra-volume.json",
+      "sha256": "5e28e2e2d64911bc0f1e75dd6be68b9586fc1636b5baa23605b18ec11253b372"
+    },
+    {
+      "path": "admission/bad/p4-an-image-not-allowed.json",
+      "sha256": "171afbe3653041300f0af2173ff2e1add1f66efbb8245a5660f388c92e5c3e10"
+    },
+    {
+      "path": "admission/bad/p4-another-controller-command.json",
+      "sha256": "0a0f560c9b367ed3dc66671e7ad63d174eeef7afa38578fc97c2936369b5832b"
+    },
+    {
+      "path": "admission/bad/p4-another-service-name.json",
+      "sha256": "f3bb2f665f45b96795363046d6eb1cd20e4c7c6e3fe7c4d4f370e20f6756c26c"
+    },
+    {
+      "path": "admission/bad/p4-another-zone.json",
+      "sha256": "c217ab7add31d5dbd1574ee20a27815589b6de3cfe7ba1084bc2fceb307dcd40"
+    },
+    {
+      "path": "admission/bad/p4-env-from-a-configmap.json",
+      "sha256": "711950ebea505792492c7d1c55b8c35fad4077abf45af28a19aff09bbae17ff4"
+    },
+    {
+      "path": "admission/bad/p4-host-network.json",
+      "sha256": "cc713c6fc765059f0dc31e14ce40030e14aff11bf6a34283b5d8aaedddc0180e"
+    },
+    {
+      "path": "admission/bad/p4-made-running.json",
+      "sha256": "da6e50f56bc63fbfb08950946c02e417c191f741b0f6b5ac3c758fd04afc60d4"
+    },
+    {
+      "path": "admission/bad/p4-not-a-tier.json",
+      "sha256": "80084650832b0972dfb4aed1ecf345ae4a49a8567b40c83564749bbcec5ef8c6"
+    },
+    {
+      "path": "admission/bad/p4-not-gvisor.json",
+      "sha256": "a9fc5c83d9922b2444cfa2f5aaef3460ad4dea975e01aa1edd523f155d502b7a"
+    },
+    {
+      "path": "admission/bad/p4-privilege-escalation.json",
+      "sha256": "1119c4943f8dfebad4335869c45f6bfb45d529bbb8e09eba7f20d79a0a3863d3"
+    },
+    {
+      "path": "admission/bad/p4-privileged.json",
+      "sha256": "af0e2760409c490bafa6206656d086c74ff85aad09dd9e15a25b1895bcf389a8"
+    },
+    {
+      "path": "admission/bad/p4-root-allowed.json",
+      "sha256": "9dd4b57edfb0db9e5ee73f8f24738a3f5002234b4cc12cb509d0e323da16230e"
+    },
+    {
+      "path": "admission/bad/p4-starter-another-command.json",
+      "sha256": "a99f0bba7c328082afd87130aa129c1f10f5f0a4713adda524a363b24997454b"
+    },
+    {
+      "path": "admission/bad/p4-the-agents-disk-in-the-controller.json",
+      "sha256": "31f7722f8d7ddaa2553aa9fd5b0ddbfd8223f7c5c6bf86c6c7644670364c5aff"
+    },
+    {
+      "path": "admission/bad/p5-box-map-deleted.json",
+      "sha256": "f567b7ac3e0133b6014300ceb7db64d5ad4fbcf6777118110b15cfe37e755449"
+    },
+    {
+      "path": "admission/bad/p5-box-map-entry-out-of-form.json",
+      "sha256": "90dd6b5beef52db4b920a5d6db237494ef624371bd30c960f4dc4d0d12b43271"
+    },
+    {
+      "path": "admission/bad/p5-box-map-entry-removed.json",
+      "sha256": "fc810dc55509bff931be661cf522991201ea9b5a4864af633b044b4b638ab1a5"
+    },
+    {
+      "path": "admission/bad/p5-box-map-entry-value-changed.json",
+      "sha256": "e87dfc11003daf772c29d7c699a902e100ef233cc5ad7bfbc47fe92d312778ee"
+    },
+    {
+      "path": "admission/bad/p5-box-map-label-changed.json",
+      "sha256": "ca48f8ffb68129e41e8740aaf212543632322dbf6c2303f9adcdcd12bb21ca14"
+    },
+    {
+      "path": "admission/bad/p5-box-owners-deleted.json",
+      "sha256": "2d7c7debad098ad8cd117706795e958d2533e01073b8d3fdf64ce8dfa102a87f"
+    },
+    {
+      "path": "admission/bad/p5-box-owners-entry-out-of-form.json",
+      "sha256": "5f9081f6f5d9c0cae76cbfa74a83b7c214a587b9df7fafcaf6f90f38477818a3"
+    },
+    {
+      "path": "admission/bad/p5-box-owners-entry-removed.json",
+      "sha256": "89eb47a67dc4bd3866aa04b65a6fa40d6e12e7c83f73753bcc2799d7c5a167f4"
+    },
+    {
+      "path": "admission/bad/p5-box-owners-entry-value-changed.json",
+      "sha256": "c6ea364e092f6730140a33befaaa376fdb20b6c7f4f05e1a6fb7ca1100de0ccd"
+    },
+    {
+      "path": "admission/bad/p5-box-owners-label-changed.json",
+      "sha256": "3c5768e47ab9ee97479f6306a6cf1c15f62836d32d83897d8c3f694a374e4234"
+    },
+    {
+      "path": "admission/bad/p5-pool-map-deleted.json",
+      "sha256": "1b5ee00392265beb7f663c2b4fdd3fa8208e746d3b883efc2fdef5c2b743c5a2"
+    },
+    {
+      "path": "admission/bad/p5-pool-map-entry-out-of-form.json",
+      "sha256": "8ce4c3db3497b3e10781e910c0a33478b7d7474d1a015e26860c7371c7db702c"
+    },
+    {
+      "path": "admission/bad/p5-pool-map-entry-removed.json",
+      "sha256": "beb5b049f1ecbde289436ba68255e72fde807e9974105573f504c5263ef7943e"
+    },
+    {
+      "path": "admission/bad/p5-pool-map-entry-value-changed.json",
+      "sha256": "2a770c299fcfd6c1a0c0be00206ae7c2ac2c971a70af4577ba61ff614802a753"
+    },
+    {
+      "path": "admission/bad/p5-pool-map-label-changed.json",
+      "sha256": "ba9954ebefa841edd556206ff5a9090210f41fdac3c7d7067a16ed4b791560b2"
+    },
+    {
+      "path": "admission/bad/p5-re-map-of-a-live-entry.json",
+      "sha256": "ab32415941911c811530dd8c6a02843f357960e691490a7be634d33a7fdcdeb0"
+    },
+    {
+      "path": "admission/bad/p5-re-map-of-a-second-entry.json",
+      "sha256": "5b89e5abb67f434d4dc9aeb4e36d507574b5dbc3372f39a23595228ce60372e5"
+    },
+    {
+      "path": "admission/bad/p5-re-map-onto-a-name-in-the-map.json",
+      "sha256": "de603f1014797c9ea542dc0d8bd001b3a3d4ccb032b0d2f54d651088ddd8b5c4"
+    },
+    {
+      "path": "admission/bad/p5-re-map-onto-a-retired-name.json",
+      "sha256": "e8a929abc379d25c0284cbaea5d614de0446be328c554513f61f05315e4d1d23"
+    },
+    {
+      "path": "admission/bad/p6-a-configmap-outside-a-box.json",
+      "sha256": "279b29a44b7ba3db74e7371e24f105a1ef73c1ef63d84d6a48faa5edb99c4cf9"
+    },
+    {
+      "path": "admission/bad/p7-a-write-in-an-unlabelled-namespace.json",
+      "sha256": "cdc407cd1f08bbf670aa10deb056159eea22308c580b1267137f26f5cbee3f29"
+    },
+    {
+      "path": "admission/bad/p7-enrolment-secret-another-key.json",
+      "sha256": "78c296592b59b07da5bffdb18a21561acf8b105eebd803c30a0105cb5da01aa7"
+    },
+    {
+      "path": "admission/bad/p7-generator-in-an-unlabelled-namespace.json",
+      "sha256": "343aeee66b955b6ad154a61a57780e8853650e65aee8e2a87106bdba9e5a76c7"
+    },
+    {
+      "path": "admission/bad/p7-scale-outside-a-box-namespace.json",
+      "sha256": "e60d2b9487facc44c23258afdf9b067fbbafb74f7e626c0c3ed4ebd7dab78de4"
+    },
+    {
+      "path": "admission/bad/p8-a-finalizer.json",
+      "sha256": "204b08627285d45595baccc8f29659c712092c3f39ddbf54b3f7bf469c0c8444"
+    },
+    {
+      "path": "admission/bad/p8-an-unlabelled-namespace.json",
+      "sha256": "148c74ee41f2cdab968d15a9072309d93de9fc6b1700fd586315b8dbd4b5e6af"
+    },
+    {
+      "path": "admission/bad/p8-an-update.json",
+      "sha256": "3f7f31a976d4fb43509166b03cf803206a7ba234324e76c14a565ea7060a010b"
+    },
+    {
+      "path": "admission/bad/p8-another-name.json",
+      "sha256": "a64115a2128be2e52925a5b863a0b1ca38cf61e5de10f0e9b89399cd4aa0d817"
+    },
+    {
+      "path": "admission/bad/p8-another-subject.json",
+      "sha256": "bde7a26d9a9d969df8b342f1a46c38e1fcc73962a3e501a489cb931a8a3c17ac"
+    },
+    {
+      "path": "admission/bad/p8-binds-another-role.json",
+      "sha256": "524939c91f194900e3387ca93544f9a78554835a1bcd4ababd2b45d711a7b150"
+    },
+    {
+      "path": "admission/bad/placeholder-a-higher-priority.json",
+      "sha256": "2444f7ed09b1821ebc6b09c1c8fbda1ca2c6f7f66b77c59b48da3aac934619e2"
+    },
+    {
+      "path": "admission/bad/placeholder-a-long-name.json",
+      "sha256": "1140b909abd837b151513d758024f2091007fd822ec1b18a91c07748aacf63a7"
+    },
+    {
+      "path": "admission/bad/placeholder-a-port.json",
+      "sha256": "8b8406a81ca4da4b8f364bc20fbd04941340e6b7a2d5af91122024b1de486715"
+    },
+    {
+      "path": "admission/bad/placeholder-an-unlisted-security-key.json",
+      "sha256": "abdd1bf8b7c9134bb937b1a3ab8b866206a74d71521c1dca7abad1268120328d"
+    },
+    {
+      "path": "admission/bad/placeholder-an-unlisted-spec-key.json",
+      "sha256": "50bb68e897a79c7aa73729f9b153ac5b04ec563ec889c705794ce515f6818e1c"
+    },
+    {
+      "path": "admission/bad/placeholder-another-scheduler.json",
+      "sha256": "b7fb551e36fabd24a3e64ad27b28a42129eaf920fab4205a50ebcea9cc5aea44"
+    },
+    {
+      "path": "admission/bad/placeholder-another-toleration.json",
+      "sha256": "2b891b7e3f41958a32fbf8fd154fce298d8f73f8ce34367d2b9eced133d59956"
+    },
+    {
+      "path": "admission/bad/placeholder-another-zone.json",
+      "sha256": "0e79eb7e0bd73890ecb45f39ccdde4f19bf974c88d7769ffa108e230c113d8a0"
+    },
+    {
+      "path": "admission/bad/placeholder-bigger-than-a-box.json",
+      "sha256": "209b9ad3d89982d2b393bbcb1c99f717157f55c499c325286cc0423442b5c452"
+    },
+    {
+      "path": "admission/bad/placeholder-elsewhere.json",
+      "sha256": "e85903da5cb50f493a4ac2ac2d253df35693cfab702320fe9873a6e7b52a7a07"
+    },
+    {
+      "path": "admission/bad/placeholder-not-plain-gvisor.json",
+      "sha256": "4e5b20785c57b9c8b71472ea2731a28f9d50a52fcd0fbcdbd63a2cb35c3b2df8"
+    },
+    {
+      "path": "admission/bad/placeholder-with-a-token.json",
+      "sha256": "7abeb7a45a2f249f528c8ec35462bbe8c61b9d76f02381c1923531eb2a870b7c"
+    },
+    {
+      "path": "admission/bad/placeholder-with-env.json",
+      "sha256": "e95ac7784bceaf817e1dba3a485ed5476902944b28095b06610c04b5396150b9"
+    },
+    {
+      "path": "admission/bad/reaper-a-person-keyed-namespace.json",
+      "sha256": "a35ed7d0194f0f878b562a83767eefb8af5d04386b692ef721e3fef10245d6e4"
+    },
+    {
+      "path": "admission/bad/reaper-an-owned-box.json",
+      "sha256": "d210f3858aa5631423c289fe82efe91bf89c9e7076bbd96e9034ba24b62f8f73"
+    },
+    {
+      "path": "admission/bad/reaper-deletes-a-secret.json",
+      "sha256": "dc6f6d0e1489cc2022b75f4b77c34dc6ebc2772beaea85f93a54b72c6c209b9a"
+    },
+    {
+      "path": "admission/bad/remover-a-box-not-listed.json",
+      "sha256": "1acf525e191951f0c7d030140bf01f087c76d7b1295afe3e6491123e181745e9"
+    },
+    {
+      "path": "admission/bad/remover-deletes-a-secret.json",
+      "sha256": "ad1f1b19c61b0c5e2271e58052f5e776ee39bece027d436cd0c2810e27f7305d"
+    },
+    {
+      "path": "admission/bad/remover-not-a-box-namespace.json",
+      "sha256": "cd92aaa51fb90bb639064332e335fda63736d9c122970a062056dc0a340ca293"
+    },
+    {
+      "path": "admission/good/drain-worker-a-box-evicted-post-pod-eviction-box-0.json",
+      "sha256": "d0d0634d69a8d7a0594b270b9a9235a5a18164d0e5df9b14aaf8e912b533f059"
+    },
+    {
+      "path": "admission/good/drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json",
+      "sha256": "d5117fd18410b59d1a34ac1ad62e287d1677bf1d79241e70d0babe1c335efb4b"
+    },
+    {
+      "path": "admission/good/drain-worker-a-placeholder-taken-away-delete-pod-drain-room-contract1.json",
+      "sha256": "b03d2d01928a278900ab765ac8448b3e3d3dfe8a3e9f7fd4c7d65e4af54ce1b4"
+    },
+    {
+      "path": "admission/good/drain-worker-an-agents-node-cordoned-patch-node-contract-agents-node-1.json",
+      "sha256": "f05e5d3816651d933dbed497fe3e282a73e473bc8d340674f2e677317dc9d064"
+    },
+    {
+      "path": "admission/good/egress-lists-a-box-s-proxy-login-written-patch-secret-switch-proxy-login.json",
+      "sha256": "aa1570ad79f4971e88e428f0e42cac675e4dffa029eab0211ad2b64bf276b767"
+    },
+    {
+      "path": "admission/good/egress-lists-squid-s-box-files-written-patch-configmap-squid-boxes.json",
+      "sha256": "24884022ac1ea077c989a1eccba378a5f7e4870137640df012a05c4ee8b7e09a"
+    },
+    {
+      "path": "admission/good/egress-lists-squid-s-logins-written-patch-secret-squid-passwd.json",
+      "sha256": "95be60ef78751ccb6152fe7c375d065362bfa85a403b3b10d110a9ccb23cba3b"
+    },
+    {
+      "path": "admission/good/eviction-watch-a-warning-event-on-a-box-post-event.json",
+      "sha256": "3f1e3e2a8568f8cd7a58004fafa62bc227631bfe270d35780cab81f876e52638"
+    },
+    {
+      "path": "admission/good/job-controller-the-migration-copy-pod-box-keyed-post-pod-migration-copy-contract.json",
+      "sha256": "fedd5f20a7c65181d10b0141c6f008c0723cb63d04989759baa11d55481001dc"
+    },
+    {
+      "path": "admission/good/job-controller-the-migration-copy-pod-post-pod-migration-copy-contract.json",
+      "sha256": "39075fa86e6682023f78f4dbe44a3e93d78a750d4004ad2ab079e8493d0dc6e2"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-configmap-migration-manifest.json",
+      "sha256": "57bb80a0a28cc69a580fec0d7a709c125865b7629228c4e0c708da056cab2c7f"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-job-migration-copy.json",
+      "sha256": "1cef31d48a9f66d3e7b6a347e7e4fead975e0feb41fdb8e1b14168a8b37b8e39"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-networkpolicy-agent-egress.json",
+      "sha256": "2335d75f7ef7fa8f32ef619d5e6043f83ee313a9114427bc955bd893689fa92d"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-persistentvolumeclaim-migration-source.json",
+      "sha256": "84033cbae3cd2f326f199619c4e35ca39bb322cd249e9bbeb5ae92284dbc7ba5"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-pod-migration-copy-contract.json",
+      "sha256": "6adbab7e06f4f46df7755affe632e6e9f1f90addc6002e88110baac1358ddbc2"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-volumesnapshot-migration-copy.json",
+      "sha256": "e90b5d8e52022c03882460147d83bbbc20764904bdcb47d80bcd836d853bb817"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-delete-volumesnapshotcontent-migration-copy-00000007-0000-4000-8000-000000000007.json",
+      "sha256": "958b731e649ae87a05eb59ec44796aeb9c31e04e89faaca17939f8365308cab2"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-patch-namespace-box-namespace-2.json",
+      "sha256": "914603147052d72a1e73aa7b9b8c66409ddce7e78e236d5c1390535d03d2d937"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-patch-namespace-box-namespace.json",
+      "sha256": "8d9fb4af19890da912fb7744115372135de457ac50e5eff10adc63a93448ff81"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-configmap-migration-manifest.json",
+      "sha256": "f289405213efcb6129a025698cda1ca074d113eb5f41e528437c9e884580e22d"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-job-migration-copy.json",
+      "sha256": "16505e5d2beba81f96b41c0f70a049914af297543b4df51465fb1d3cc53efcc6"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-networkpolicy-agent-egress.json",
+      "sha256": "e95a7c6e89b1e264891cee12225f8f35343dab4d563286c9a16c08891357f1fa"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-persistentvolumeclaim-migration-source.json",
+      "sha256": "5f465d19aa979f5fee7aaa91f38cd1d49a71d6e4bdf5641bda81d0b41d21f7b7"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-volumesnapshot-migration-copy.json",
+      "sha256": "10dd872e4a05c56fb17c8c1087e3d458e301b22e673bdbf94480adcddb37462c"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-box-keyed-post-volumesnapshotcontent-migration-copy-00000007-0000-4000-8000-000000000007.json",
+      "sha256": "003c8ca3d819874c5b2ba97292c4239bf6e6ab326420f43c27e26e384d23fb16"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-configmap-migration-manifest.json",
+      "sha256": "d3a417a53ca4af0ede437350c0d35ee630bec5fe1762e5a8e8d7f9f217c3c1e5"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-job-migration-copy.json",
+      "sha256": "3e6fd230aa163c20d684302c5d9433fcf193e7e5383ae5b87e72a2e99e793c2a"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-networkpolicy-agent-egress.json",
+      "sha256": "9e6574e529ca7952e577c0a4e2ccb5bb4827bc3a1747172011a9f974345c9de9"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-persistentvolumeclaim-migration-source.json",
+      "sha256": "010f5d787d97455a2d53c900e0750762b7c38145a3c909b4440d65b5e5c15b2e"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-pod-migration-copy-contract.json",
+      "sha256": "6f8bc7a2bb1bd7d5f6c1f2b6aea5a7ef6a9a03fc9c77c1dce6a57e11ce8c6091"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-volumesnapshot-migration-copy.json",
+      "sha256": "977853e8fd8407be3fea91be6f0c40b313352a278aaf822f1c4a2dc216e0d3db"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-delete-volumesnapshotcontent-migration-copy-00000006-0000-4000-8000-000000000006.json",
+      "sha256": "1195ff25d588cbd0ffb3e2b3a87608494e9389e06749d4ebbc439c46e7be8586"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-patch-namespace-box-namespace-2.json",
+      "sha256": "33de418165017aabdf7b8caa398e4f7bef6015c95aacda1497139d305b2939a5"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-patch-namespace-box-namespace.json",
+      "sha256": "c18d93038f8bc0eecb3fc27ae66121ca5f5f4d21a6591fbe918d9ad933f0a22a"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-configmap-migration-manifest.json",
+      "sha256": "ba41bbe0945323adfe17ce2f85149e483ca21c2adb5d43e02a518e2bc026a7e8"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-job-migration-copy.json",
+      "sha256": "3a96b0b4817ab836239df693fc275da9a6be1ec7ee8464172a2a705f12a7346f"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-networkpolicy-agent-egress.json",
+      "sha256": "f0b7af3b2f5e69f1e5ecf6df7a506a025b3767226669fd74b73af325b61a59b8"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-persistentvolumeclaim-migration-source.json",
+      "sha256": "4f146a2c89c1be3c51103500ff247112b2f2fce1c08dff8b8168958b96b6724e"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-volumesnapshot-migration-copy.json",
+      "sha256": "d1776d620324f71a99781322222a623508810d49722640ea91f0c8cdc509f4de"
+    },
+    {
+      "path": "admission/good/migration-runner-the-copy-post-volumesnapshotcontent-migration-copy-00000006-0000-4000-8000-000000000006.json",
+      "sha256": "dc3b44674b36df260f5807cce2f80fa99af088cf68a62baaf3b81476f1ef834e"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-configmap-claude-managed-settings.json",
+      "sha256": "c3ae681d70e26d65cda40371a31301a48068b03b2174da89c163e59fd00bf55c"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-configmap-switch-ca.json",
+      "sha256": "a13ab0ae71d767a7348f5850baf8e84d193946de0c3ac6eb27b3108b61a1c4f8"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-namespace-box-namespace.json",
+      "sha256": "0917f0fba2570eac6cac1e7f27020539a0505dbd3cefe506e93e3584ae777b7e"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-networkpolicy-agent-egress.json",
+      "sha256": "21c3dd2b56fa49d356e792f9a535c55bd3f5832666da7ccf2ab40a4844abad9a"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-networkpolicy-default-deny.json",
+      "sha256": "688eeeb2f1368d900d8e5b2721d2e1017b8943c9235ea03a0d55ae96ae28308e"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "9a06248804af4ce797602c9420aca40e34bf0a29acc9ce5f5d8ceae2ce603b4e"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "dea96af5db14c6ac8e941eaf4c1ed9330516dd2da4444f52158cca4cfa6c1556"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "7cb50f0272733e742ef0b0c8b785376e56f8764a98b22470844cd33b885b58a5"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-rolebinding-switch-box-watch.json",
+      "sha256": "c2501dfd83b765ee115708e704c998a26cfd40e22347f4269346c51f9bb0eb5f"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-rolebinding-switch-operator-restart.json",
+      "sha256": "3378fd327099f22af13a0bb9e13646b9efa2d269c1a7a2392b0a8478fa6a9fe0"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-secret-switch-enrol.json",
+      "sha256": "6b8c371d0ee087eab1e7dc498ba9a6bbce1e15d25803ce686552a228d1669fad"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-secret-switch-proxy-login.json",
+      "sha256": "fff2f25b5d5fa0f3c6710583cd65768b286ac582bb5eb0da6b754926a8499978"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-serviceaccount-box.json",
+      "sha256": "eea7f6dac5f5851b2aa3c400cb44a1c2408da3803eb03931651b51033b0abea4"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-post-statefulset-box.json",
+      "sha256": "db09271643220e4f55ca37939f57eada2a24bdef447eba2da0a70b8eb81fb903"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-put-secret-box-map.json",
+      "sha256": "ce9c51edb8304ba8d5be635e4dc841067e957f7df0f348327f9d56056be139eb"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-box-keyed-put-secret-box-owners.json",
+      "sha256": "4d1f555b47036794953d520dde58e10f45af7f5a91df63bcd25229ccb9f73493"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-configmap-claude-managed-settings.json",
+      "sha256": "3aeb108a65317e5c46273f4f71e1f477998fe4df860b8db5315b110f73da34a2"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-configmap-switch-ca.json",
+      "sha256": "6bc21e387d60aae03f55a97282bef959a7bc1aa70f76486febd72e0bb14f4355"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-namespace-box-namespace.json",
+      "sha256": "5476ea013fb7813581a1e2ee7bba85182a9bdd0b7965c29d03d992f47e7c5955"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-networkpolicy-agent-egress.json",
+      "sha256": "ffcac00ace92e48850666f04a414c9ee9d2e29745f01ce84f178865485052307"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-networkpolicy-default-deny.json",
+      "sha256": "dab6cd3e181d0ebb854d6721c5ba87de5b7362b95fcf1374c2129752a5c53379"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "e763f31f6ea7d83bb18e25fc8486a6da30d5148541dc432f0d6159d16b400197"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "809ea794085310fec82a2f7d01b09aa728a6729cb151c68cb3c0baad628400a6"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "56a88ab5870b86468f3ebda485f1fbefa47d5f3fc82e9413a1617011b879846f"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-rolebinding-switch-box-watch.json",
+      "sha256": "2ea3d0b448bf9cf62195bdb882e7b5cda4e7734a63b94f99a88903d7bcd9934a"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-rolebinding-switch-operator-restart.json",
+      "sha256": "607a77cee80067e674e33169a8bece51b98992884e10294bee4b48e453410f0f"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-secret-switch-enrol.json",
+      "sha256": "b1a21ad2e7d94c20a5f35cb9ff7f10875205a5744a9233b3040feb547f684da3"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-secret-switch-proxy-login.json",
+      "sha256": "e641ffaac80fa3acc71518cd5c997b0603dc8e37ce863fb912f37aa6f95905c0"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-serviceaccount-box.json",
+      "sha256": "9371352079e216fe4977e2bb3487fd791d9ef3bfe31aa3ebebfaa868d97945fe"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-post-statefulset-box.json",
+      "sha256": "879dc809bcf1184a406bd5df70aada40d7b87df769212415552a2b4cd9bcf45f"
+    },
+    {
+      "path": "admission/good/provisioner-a-base-box-person-keyed-put-secret-box-map.json",
+      "sha256": "6f4dbbb673293493ec10e309ee81c69bf118777417abcc86bac1aff6089fb008"
+    },
+    {
+      "path": "admission/good/provisioner-a-box-moved-to-the-next-image-patch-statefulset-box.json",
+      "sha256": "e6195ddd814a9fb736a12eb2c06944a5a931f621b543e1a4c8638205b8c7f7f4"
+    },
+    {
+      "path": "admission/good/provisioner-a-box-named-for-removal-listed-put-secret-box-removals.json",
+      "sha256": "c4c189a6472c42bd8c5a6e9a02107f9606b4e7d01b244eaceee07868ccf63d7f"
+    },
+    {
+      "path": "admission/good/provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json",
+      "sha256": "d8b2a1b8c544dcdd132df73c96a2484386a0212e00f62c46bf6be86e86894c24"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-configmap-claude-managed-settings.json",
+      "sha256": "6ae30b375b76e25007fef7fa8f70200fea4f93249d33ff65141d42201af768d9"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-configmap-switch-ca.json",
+      "sha256": "4e504f31a5486a934d7eade461a5fc40bf43f3b5c750d5e580d16006b497af9a"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-namespace-box-namespace.json",
+      "sha256": "16a4b5ca675316ac851cd0d6d0fd482af5fb5bae376bea2ae4fcfcdf1ad50a8f"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-networkpolicy-agent-egress.json",
+      "sha256": "74ace8a3abe8a843efa46e5225b5e18556fd80cf84d3024cb10aa8489f5555de"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-networkpolicy-default-deny.json",
+      "sha256": "be37f0da457f0c3bcbae6ec2ae934bf58f8733fc53ed50afcdd4f38cd5b517c3"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "1567ff4b19c2c48309c6eea6e1f3dbc8def7eb57230d20e0faa47a0a444fe3ba"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "3e3560c5d5e253324d96853d8ad99a3885ae46bf1c67ee684adef208cf92aba8"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "84835f5284174bb15df28febcfd6e3663b684eeaa799beab411bddaa85f24206"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-rolebinding-switch-box-watch.json",
+      "sha256": "6be7467f5c47b7f2a1a7029cf72f5f551bcf22f06c1a7368e0bd25330ce19e53"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-rolebinding-switch-operator-restart.json",
+      "sha256": "77ef0860b5cfc7878c0aae6227c2a8f056c7dbbcd9d991c8d3a07b0b0023be85"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-secret-switch-enrol.json",
+      "sha256": "db4bd2da563f75c578ba2d0fc97cc71227ed5bd2ed6e35fa5db2bc7724a8dc56"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-secret-switch-proxy-login.json",
+      "sha256": "a53c3bcba3d7e65a433bd6af4c558b9f5f8e64f864f34bd40de23e950f24d6af"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-serviceaccount-box.json",
+      "sha256": "d1e3cf9abbe1901bbbc70e05802e9a97e90d7518d559fca68f367f1de376b984"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-post-statefulset-box.json",
+      "sha256": "8cce1c0b26b5bbe32e44585b1f3291b949403e98fc8c54ccf1daf4ed3649a4cf"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-put-secret-box-map.json",
+      "sha256": "c673dfe59c1c0aa99547dcdf2d0036da4a38a35d98bd26c4acd6c8ab774cd849"
+    },
+    {
+      "path": "admission/good/provisioner-a-max-box-box-keyed-put-secret-box-owners.json",
+      "sha256": "9c567f79c1b8149d614bd7e735329504baba25bc017f581167427535d5755400"
+    },
+    {
+      "path": "admission/good/provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json",
+      "sha256": "c94e8a3b32db0880b83363feeda2131099dcf93424ccbbc97e32f656b5c8e292"
+    },
+    {
+      "path": "admission/good/provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-owners.json",
+      "sha256": "ad0fc76c38bff3d15e3054a49bbcfca20953a9d40170f4f8c45939eabfd1851e"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-configmap-claude-managed-settings.json",
+      "sha256": "bf23fd774ea33012f3b14d365bd194a2f6c09319cbfb1acc405e4c088e150740"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-configmap-switch-ca.json",
+      "sha256": "7c4c4e0dbc96a7b9a3a3028bf1bc9732b7bfab1664a4130173cbb6be353120d7"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-namespace-box-namespace.json",
+      "sha256": "358062647b9308541a94daa2821b943abcc284a1178ad8f08610187d1830be16"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-networkpolicy-agent-egress.json",
+      "sha256": "e47530341fbdc2bbb544c8842a9dc3c0d7e9e0dd60af74cde6a94d3faacc97ac"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-networkpolicy-default-deny.json",
+      "sha256": "844357ab2de8927a9c98a6d2db4a5cb75ce84a15eca360c18666a1bdd7d6c105"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "f2170bbbf7011141612e585bf6c343b6141257f5c4eb864bfaee12525393d222"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "1e4a97d5a0b1bddac879c2aea49e7766f36f8bc30aa03d95eb04a4aac8878a3f"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "869ed7fb0591042cab866031a369bfb63f0290a9c63b2d49ffb9e4c3b3a2f124"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-rolebinding-switch-box-watch.json",
+      "sha256": "d79e6cc29aebe870d2adb4d5459f39d48bcf5c1c0218ea797982e6b553edd726"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-rolebinding-switch-operator-restart.json",
+      "sha256": "759dce7636e0aa1e0762ae9f93d08d438f2926ef7e0b353b337348ee3f8ff387"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-secret-switch-enrol.json",
+      "sha256": "3b230eef367e07b780b7be5d61970ee91b4f75dab0b466056719c658ad72f90c"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-secret-switch-proxy-login.json",
+      "sha256": "a98e04a502ccd4887e963684e49451f6bc13c43d9c320670bf8d642d3dc112d1"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-serviceaccount-box.json",
+      "sha256": "af372b625f992f204a7c68e86d6e1efbd2528ea74f426a43b4bc19513da69baf"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-post-statefulset-box.json",
+      "sha256": "82b52fd167d745ca62c6ecb2a8f2714170b381337b8d95d758e1d583476e8831"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-put-secret-box-map.json",
+      "sha256": "773a03a226656b8e803daef78e49e6a6ce60c289306e263ad914649ed6999cfc"
+    },
+    {
+      "path": "admission/good/provisioner-a-plus-box-box-keyed-put-secret-box-owners.json",
+      "sha256": "e256ba3478787326c6ffc10e6fb0156a38a23cf47a2cd6251a8a0d5c2f7392fe"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-configmap-claude-managed-settings.json",
+      "sha256": "e950c23eb6f5f0d56083b6d064b23ee63e759227e78429d1752077192a095335"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-configmap-switch-ca.json",
+      "sha256": "da847c68c6062fa7ba1b39d2cfbea1474787e1089eaa08de12d815c9c6b818c8"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-namespace-box-namespace.json",
+      "sha256": "7e8008df51f81a601116fa1b7420629815db4a0fa70ec65ce6079d75bd7a9ef8"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-networkpolicy-default-deny.json",
+      "sha256": "cc55e0c3db30734a8f0b11c1819ab214963eb5a1e69b576cf0a2c8566c58c39f"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "b8e9f5675e5e45b227538074d4c9b0d813c9d4edeef33f67765e85a10c98d93a"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "e0881b459cba09daa7be8addf12758317229f0358a781e89ded53eb2a62ef4e7"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "4f19ce21db113981fcab2f721ab8c680577670a2fc04aafba066bfe90a04abf5"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-rolebinding-switch-box-watch.json",
+      "sha256": "cfc9253b6d92385a7491d09f1d55658bcdbcaecfa2e51cbe87df28b3b19c2c15"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-rolebinding-switch-operator-restart.json",
+      "sha256": "d56a7969b239b2743dde3ffc383daea9885156e41333fd30b6f4dee62185785b"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-secret-switch-enrol.json",
+      "sha256": "8e0556c4b3b30080d1bf197be4852b6f33d45ebd47c21df536f0521f52a143bb"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-secret-switch-proxy-login.json",
+      "sha256": "8ac939c61c262b33bfeed989e79c5e659abbff0a9d51eb2f809d847b0140941c"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-serviceaccount-box.json",
+      "sha256": "bb88f80c459a5744450c8e3c646e0960c56d9d92b5b33619c549a003241bc8d4"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-post-statefulset-box.json",
+      "sha256": "182c2a95e832e4d2926fd02d66ecc290b2751beaa20e410e0a7798ac4592a270"
+    },
+    {
+      "path": "admission/good/provisioner-a-second-warm-pool-box-never-claimed-put-secret-pool-map.json",
+      "sha256": "8be37a5d15b1ca17ccb4a61b95764750edc4a957466f8ac95346760f094f5b06"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-configmap-claude-managed-settings.json",
+      "sha256": "7db6a24344388f0610ffd0ead5ca82c9b47f91a78260717fb84e47e7a4103d86"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-configmap-switch-ca.json",
+      "sha256": "1c467c73cd2ee877bafd95c3bfe7edd8b433a20507209a530f2c44e4a3cdacb4"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-namespace-box-namespace.json",
+      "sha256": "f40bb1ef23efdb9e96314345d8ad420175280ce479efb0e693646f30c08b3c00"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-networkpolicy-default-deny.json",
+      "sha256": "4d674bd0978144e06a14b0bc62ea4b7eca2a6ef5299483ffacbbc43ef08695ee"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "cef5d920c8b2c5dfa794a5d555758fcb8fa492e30b1434b6bd44d262b8179180"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "6c36f9865ca1a3866d01207f3e420030b8a802e2b655bf7eae3b5787364167c9"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "de0b693eca450612c06c90347eaf84be672b546a3e168cc153c516b7a6bb035d"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-rolebinding-switch-box-watch.json",
+      "sha256": "be0cdecff71ef4f6bbc1159fce41d5a44dc785b99242b40ab4297f5589ac627a"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-rolebinding-switch-operator-restart.json",
+      "sha256": "9d68c6faf36fc570ff832d4e734c0dc8440275fdf6b91b590c361acdacb2d9f7"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-secret-switch-enrol.json",
+      "sha256": "55657b660530af767b21b08d78be537882dfeb26e7662049948bc1a4bea7c49c"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-secret-switch-proxy-login.json",
+      "sha256": "e8429cfe5b3ac0d9a4dff66400b46d9d14ee3cac712a22af5391d05e3829e3c3"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-serviceaccount-box.json",
+      "sha256": "e62c80459e5d2307301578e2729019330b229a2c864a307497d8f98e5dd3712e"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-post-statefulset-box.json",
+      "sha256": "6e035b4cc3fe3392a3cc4b525e7122341e821065d563bc12a89edce1f756a2f5"
+    },
+    {
+      "path": "admission/good/provisioner-a-warm-pool-box-put-secret-pool-map.json",
+      "sha256": "c3b5c3a96671a66a697c794bda329ded07c53bd83c7e9faadb437de1873acb46"
+    },
+    {
+      "path": "admission/good/provisioner-the-box-keyed-names-check-post-namespace-box-namespace.json",
+      "sha256": "e9d7fb262889f9bd2f46dac5bd7955de45ea9a23acdff64ed726fd2dbc1ea3c3"
+    },
+    {
+      "path": "admission/good/provisioner-the-pool-box-bound-to-its-person-post-networkpolicy-agent-egress.json",
+      "sha256": "430e64e4a8015a770705e6ec4bda514736dcc95ccd1e2c21317659ffd44fb7bb"
+    },
+    {
+      "path": "admission/good/provisioner-the-pool-box-bound-to-its-person-put-secret-box-map.json",
+      "sha256": "f658b4045d7d0996eb39e621c1871f21ea9bd9bdce8526ad29d4185a9d57145d"
+    },
+    {
+      "path": "admission/good/provisioner-the-pool-box-bound-to-its-person-put-secret-box-owners.json",
+      "sha256": "16fac58fdb514a1d26995554ad30d77e12cc9a59d5de87e4087d89f93f899e89"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-claude-managed-settings.json",
+      "sha256": "44df55417379f608a3b9f5dc2a9a02a732866808a91400d4bbe2463ed133eb84"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-configmap-switch-ca.json",
+      "sha256": "8fbf356b1ac461beae36614c4bbe88a0b04cd2b25dbdc7d1f505703db9eb0d49"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-namespace-box-namespace.json",
+      "sha256": "dcfd2ab2c7854fc2d195e5dc77a32491a8cd114494659d288428b72e1508dc88"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-agent-egress.json",
+      "sha256": "cdec7a022cdb7d35f9b1ea05aa739264a46420c79ce739855f099832437c23e0"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-networkpolicy-default-deny.json",
+      "sha256": "c4dc03e3f63fda336c69bd1d34af1c4fc917a86eee2f8c5b903bcd4b26330ab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-agents.json",
+      "sha256": "385632a27f8934551d0918e492b9f0d12b862cb219dee51c27bce838490fe7d4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-persistentvolumeclaim-data-controller.json",
+      "sha256": "101dc2d4820c0c1d4074a1dbe44947a7894b14c969c67f3e769ec145a903eab7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-resourcequota-no-shared-services-priority.json",
+      "sha256": "69c58c837e812a0d9f4708cb9b57bbf83929bcf22f72b83091e8c1ead7c38605"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-box-watch.json",
+      "sha256": "61f5d4593a0edf9d0c24aa1d8b5e416232dec9c0dee855755a8291c362e497d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-rolebinding-switch-operator-restart.json",
+      "sha256": "b4b364ff41416d3ebe85be8046437e0a4ea8cf8f04a5bca897c40ffb879a3509"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-enrol.json",
+      "sha256": "cfede7b0eb24fcefbbdfce245c2a14deac16e0e2751ce6240672e1c3e05af6d8"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-secret-switch-proxy-login.json",
+      "sha256": "04d0914fa080898b5b04a90d5d4e5cc8a11948c772cb41cb1c5276e634226585"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-serviceaccount-box.json",
+      "sha256": "e0a21e9a84973ec6c52203a758ccb5af3aeedad275d6f460207be0c61c5f8fe4"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-post-statefulset-box.json",
+      "sha256": "122ea67797bcd018fa78062760b8108b7736a84d9df9322089adb6f674c008d7"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-map.json",
+      "sha256": "1fe07ec7036e2c5d1715857327b3029bd1a6fbab9cb731fb6b44556ce75dcc23"
+    },
+    {
+      "path": "admission/good/provisioner-the-same-person-s-box-in-another-workspace-put-secret-box-owners.json",
+      "sha256": "5df2d0121bcfc4b4606c2c47487f820c0e43d0ab3f99d0a860fa04c40cfcf75e"
+    },
+    {
+      "path": "admission/good/provisioner-the-update-pass-s-progress-saved-post-configmap-box-rollout.json",
+      "sha256": "2e59212db6e7cc0023c3384993b1c15eb46c9fa4008d714c6d455a1a5847d066"
+    },
+    {
+      "path": "admission/good/provisioner-the-update-pass-s-progress-saved-put-configmap-box-rollout.json",
+      "sha256": "5385665a80581910e6291d28dd28e41661060ba3c3e6a78f74372542d1a79ba8"
+    },
+    {
+      "path": "admission/good/reaper-an-unclaimed-pool-box-s-namespace-deleted-delete-namespace-box-namespace.json",
+      "sha256": "081a7e0e7a44ea216bb7cc303e641083e6b6e843d1059ababe7edd4705758e9c"
+    },
+    {
+      "path": "admission/good/remover-a-listed-box-s-namespace-deleted-delete-namespace-box-namespace.json",
+      "sha256": "df62d71ea92b7873dcfa51eccbf383ff5c740346493f45b110a6e6e0bfefa6ec"
+    },
+    {
+      "path": "admission/good/restart-worker-a-box-s-pod-restarted-delete-pod-box-0.json",
+      "sha256": "7d08c37a5c92deb7f64394537e018fb25ab21aedffa2e13bc464ba110d8d734e"
+    },
+    {
+      "path": "admission/good/scaler-a-box-held-without-its-proxy-login-put-configmap-egress-held.json",
+      "sha256": "dc7dbac775add10f93cd34be1d00477d450c482af37cdb378d519fa929083742"
+    },
+    {
+      "path": "admission/good/scaler-a-box-s-enrolment-code-set-patch-secret-switch-enrol.json",
+      "sha256": "4bf4b7ab3a071d46e5cf46cdd9e544afe5f34b87d11a704643da4814a027d9ec"
+    },
+    {
+      "path": "admission/good/scaler-a-box-started-patch-statefulset-scale-box.json",
+      "sha256": "537a869f91b7142f5f79e266b8b882fe96be53441c3788b76b3a2af5cb045a66"
+    },
+    {
+      "path": "admission/good/scaler-a-box-stopped-patch-statefulset-scale-box.json",
+      "sha256": "ff14671fee33717e7fa96994fc311106991bc42815de4a745a2396c46ad8b80b"
+    },
+    {
+      "path": "admission/good/scaler-a-waiting-box-nudged-patch-pod-box-0.json",
+      "sha256": "6548d1d8f7e7c06cfbbfea2803b9a151f51b57dbf3ff5f77eaadbc08a834ffe6"
+    },
+    {
+      "path": "fills.json",
+      "sha256": "373e8a1d6bb691d68d80e5244cec089c0e22c92c6d887fb51be4ed61281b531f"
+    },
+    {
+      "path": "log-lines.json",
+      "sha256": "62e2e985ed59018815c60290c0b58c8a39a619f33c527771928a25609b725e3f"
+    },
+    {
+      "path": "rbac.json",
+      "sha256": "ffd27290d2509bb17cb1734ed9abe7fb6cf8983dc7cbcadaad2765470f80405b"
+    },
+    {
+      "path": "tiers.json",
+      "sha256": "2f0aa39762ecb9a38039a912980ca29ecaae80cfbe73f0ef6f76b5ca9ddfb47a"
+    }
+  ],
+  "format": 1,
+  "template_revision": "t4-83d77cb13462",
+  "tiers": [
+    "base",
+    "plus",
+    "max"
+  ]
+}

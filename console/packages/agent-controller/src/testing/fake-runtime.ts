@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type {
   OpenAgentStream,
   ProviderReadiness,
@@ -19,11 +20,14 @@ export type RuntimeCall =
   | { kind: 'launch'; agentId: string; template: SharedHostConfig; options: LaunchOptions }
   | { kind: 'stop'; agentId: string; wait: boolean }
   | { kind: 'writeCredentials'; agentId: string; endpoint: string; token: string }
-  | { kind: 'deleteCredentials'; agentId: string };
+  | { kind: 'deleteCredentials'; agentId: string }
+  | { kind: 'forgetProviderLogin'; agentId: string };
 
 /** An `AgentRuntime` that keeps every agent in memory and records what it was asked to do. */
 export class FakeRuntime implements AgentRuntime {
   readonly calls: RuntimeCall[] = [];
+  /** As a split box's runtime: the launcher writes the agents' skills. */
+  skillsAtLaunch = false;
   readonly agents = new Map<string, AgentObservation>();
   readonly credentials = new Map<string, RelayCredentials>();
   readiness: ProviderReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
@@ -64,7 +68,7 @@ export class FakeRuntime implements AgentRuntime {
     return structuredClone(this.observation(agentId));
   }
 
-  credentialsPath(agentId: string): string {
+  credentialsPath(agentId: string, _provider: Provider): string {
     return `/data/agents/${agentId}/credentials.json`;
   }
 
@@ -82,13 +86,23 @@ export class FakeRuntime implements AgentRuntime {
     this.credentials.delete(agentId);
   }
 
+  /** Thrown from the next `forgetProviderLogin`, once. */
+  failNextForget: Error | null = null;
+
+  async forgetProviderLogin(agentId: string): Promise<void> {
+    this.calls.push({ kind: 'forgetProviderLogin', agentId });
+    const failure = this.failNextForget;
+    this.failNextForget = null;
+    if (failure) throw failure;
+  }
+
   async workingDirectory(
     _agentId: string,
     name: string,
     directory: string | null
   ): Promise<string> {
     if (directory === null) return `/data/workspaces/${name}`;
-    if (!directory.startsWith('/'))
+    if (!isAbsolute(directory))
       throw new ReasonedError('definition_invalid', `'${directory}' is not absolute.`);
     return directory;
   }
@@ -103,7 +117,12 @@ export class FakeRuntime implements AgentRuntime {
     const observation = this.observation(agentId);
     Object.assign(observation, {
       alive: true,
-      configured: { provider: template.start.provider, cwd: template.start.input.cwd },
+      configured: {
+        provider: template.start.provider,
+        cwd: template.start.input.cwd,
+        runtimeMode: template.start.input.runtimeMode,
+        permissionMode: template.start.input.agentDefinition?.permissionMode ?? null,
+      },
       flags: { enabled: true, spawn: true },
       failure: null,
       takenOver: options.clearTakenOver ? null : observation.takenOver,

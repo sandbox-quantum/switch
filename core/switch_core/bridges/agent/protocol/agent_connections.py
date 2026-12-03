@@ -70,10 +70,6 @@ logger = logging.getLogger(__name__)
 
 Scope = Literal["single", "all"]
 DeliveryFilter = Literal["all", "addressed"]
-# How a connection's stream reaches its client. `sse` is the event stream an
-# agent runtime built before the WebSocket still asks for, served for a
-# compatibility window and counted apart so we can see those clients drain.
-Transport = Literal["websocket", "sse"]
 
 # Refuse a client that cannot meet this server's protocol rather than degrading
 # in ways neither side can see. The runtime lives on the user's machine and
@@ -334,9 +330,6 @@ class ClientDeclaration:
     accepts: int | None = None
     artifact: str | None = None
     version: str | None = None
-    # Why a client that has the WebSocket opened the event stream instead, as
-    # `sse_fallback` cleaned it. Logged only: not recorded and not reported.
-    fallback: str | None = None
 
     @property
     def declares_protocol(self) -> bool:
@@ -364,31 +357,6 @@ class ClientDeclaration:
         }
 
 
-SSE_FALLBACK_REASONS = frozenset({"socket_never_opened"})
-
-
-def sse_fallback(reason: str | None, close_code: str | None) -> str | None:
-    """Why a client opened the event stream, as it goes in the log line.
-
-    A runtime that has the WebSocket asks for the event stream only when its
-    socket never opened, and says so, so the log can tell it apart from a
-    client built before the socket. Both values are the client's own, so an
-    unknown reason becomes "other" and a close code that is not a short number
-    is dropped.
-    """
-    if not reason:
-        return None
-    label = reason if reason in SSE_FALLBACK_REASONS else "other"
-    if (
-        close_code
-        and close_code.isascii()
-        and close_code.isdigit()
-        and len(close_code) <= 4
-    ):
-        return f"{label}:{close_code}"
-    return label
-
-
 def client_label(declaration: ClientDeclaration) -> str:
     """The declared artifact as a metric value: a registered name, or a bucket.
 
@@ -401,14 +369,6 @@ def client_label(declaration: ClientDeclaration) -> str:
     if declaration.artifact in ARTIFACT_VERSIONS:
         return declaration.artifact
     return "other"
-
-
-def _fallback_suffix(declaration: ClientDeclaration) -> str:
-    """` fallback=<why>` for the `[CONN]` log lines, or nothing when the
-    client did not fall back, so the line reads as it always has."""
-    if declaration.fallback is None:
-        return ""
-    return f" fallback={declaration.fallback}"
 
 
 class ProtocolVersionError(ConnectionError_):
@@ -464,8 +424,6 @@ class AgentConnection:
     # agent belongs to that no sibling has claimed.
     rooms: set[str] = field(default_factory=set)
     stream_attached: bool = False
-    # What the attached stream travels over, as of the last attach.
-    stream_transport: Transport = "websocket"
     # How many heartbeats this connection has received. Diagnostic: it is the
     # difference between a client that never started beating and one that beat
     # and then stopped, which the timestamp alone cannot tell you.
@@ -548,10 +506,9 @@ CONTROLLER_LABEL = ("controller", "agents-controller")
 
 
 def connection_transport(conn: AgentConnection) -> str:
-    """`websocket` or `sse` while a stream is attached, by what it travels over;
-    `detached` while it has dropped and the connection waits out its heartbeat
-    window for a reconnect."""
-    return conn.stream_transport if conn.stream_attached else "detached"
+    """`websocket` while the socket is attached; `detached` while the socket has
+    dropped and the connection waits out its heartbeat window for a reconnect."""
+    return "websocket" if conn.stream_attached else "detached"
 
 
 #: How a deleted agent's connections end, in whichever process holds them. A
@@ -568,9 +525,33 @@ KEY_REISSUED = Closure(
     room_id=None,
 )
 
+#: How a connection ends when the block that opened it could not record it,
+#: so no other process could see it (`connection_rows.py`).
+UNRECORDED = Closure(
+    code="closed", message="the connection could not be recorded", room_id=None
+)
+
 #: Why an agent's connections were ended by deleting their rows, by the name a
 #: signal carries to the other processes (`connection_rows.py`).
-ENDINGS: dict[str, Closure] = {"deleted": AGENT_DELETED, "key_reissued": KEY_REISSUED}
+#: How an agent's connections end when its workspace is archived. A client that
+#: reopens is refused until the workspace is restored.
+WORKSPACE_ARCHIVED = Closure(
+    code="closed", message="the agent's workspace was archived", room_id=None
+)
+
+#: How an agent's connections end when it, or its owner, is suspended
+#: (`accounts/suspension.py`). A client that reopens is refused until the
+#: suspension is lifted.
+AGENT_SUSPENDED = Closure(
+    code="closed", message="the agent was suspended", room_id=None
+)
+
+ENDINGS: dict[str, Closure] = {
+    "deleted": AGENT_DELETED,
+    "key_reissued": KEY_REISSUED,
+    "workspace_archived": WORKSPACE_ARCHIVED,
+    "suspended": AGENT_SUSPENDED,
+}
 
 
 class ConnectionRows(Protocol):
@@ -708,7 +689,6 @@ class AgentConnectionRegistry:
         position: Position,
         declaration: ClientDeclaration,
         expected_generation: int | None,
-        transport: Transport = "websocket",
     ) -> AgentConnection:
         """Open a connection, or reattach to one the client already owns.
 
@@ -770,7 +750,6 @@ class AgentConnectionRegistry:
             existing.last_beat = time.monotonic()
             existing.closure = None
             existing.stream_attached = True
-            existing.stream_transport = transport
             existing.stream_generation = self._new_incarnation()
             # Wake the stream this one replaces, so its client hears it was
             # taken over now rather than on the stream's next idle tick.
@@ -781,15 +760,12 @@ class AgentConnectionRegistry:
             existing.declaration = declaration
             metrics().increment(AGENT_CONNECTIONS_OPENED, {"kind": "reattach"})
             logger.info(
-                "[CONN] reattached agent=%s connection=%s scope=%s generation=%s "
-                "transport=%s%s%s",
+                "[CONN] reattached agent=%s connection=%s scope=%s generation=%s%s",
                 agent_id,
                 connection_id,
                 scope,
                 existing.stream_generation,
-                transport,
                 f" from process={moved_from}" if moved_from is not None else "",
-                _fallback_suffix(declaration),
             )
             return existing
 
@@ -808,7 +784,6 @@ class AgentConnectionRegistry:
             last_beat=now,
             opened_at=now,
             stream_attached=True,
-            stream_transport=transport,
             stream_generation=self._new_incarnation(),
             declaration=declaration,
         )
@@ -820,7 +795,7 @@ class AgentConnectionRegistry:
         )
         logger.info(
             "[CONN] opened agent=%s connection=%s scope=%s filter=%s spawn=%s "
-            "client=%s version=%s protocol=%s transport=%s%s",
+            "client=%s version=%s protocol=%s",
             agent_id,
             connection_id,
             scope,
@@ -831,8 +806,6 @@ class AgentConnectionRegistry:
             f"{floor}-{declaration.speaks}"
             if declaration.declares_protocol
             else "unknown",
-            transport,
-            _fallback_suffix(declaration),
         )
         return conn
 
@@ -1262,8 +1235,35 @@ class AgentConnectionRegistry:
         """Each of the agent's sessions that connected to a room, and the room."""
         return dict(self._session_rooms.get(agent_id, {}))
 
-    def placed_rooms(self, agent_id: str) -> set[str]:
-        return set(self._session_rooms.get(agent_id, {}).values())
+    def _live_placements(self, agent_id: str) -> dict[str, str]:
+        """The agent's sessions placed over a connection that is still live,
+        and their rooms. A placement outlives the connection it arrived on, so
+        the session has its room back when that connection reattaches or the
+        watcher restates its placements on a new one, but nothing is in the
+        room in the meantime."""
+        placed = self._session_rooms.get(agent_id)
+        if not placed:
+            return {}
+        live = {conn.id for conn in self.for_agent(agent_id)}
+        owners = self._placement_owners.get(agent_id, {})
+        return {
+            session_id: room_id
+            for session_id, room_id in placed.items()
+            if owners.get(session_id) in live
+        }
+
+    def live_placed_rooms(self, agent_id: str) -> set[str]:
+        return set(self._live_placements(agent_id).values())
+
+    def live_session_in_room(self, agent_id: str, room_id: str) -> str | None:
+        return next(
+            (
+                session_id
+                for session_id, room in self._live_placements(agent_id).items()
+                if room == room_id
+            ),
+            None,
+        )
 
     def session_in_room(self, agent_id: str, room_id: str) -> str | None:
         return next(
@@ -1428,6 +1428,20 @@ class AgentConnectionRegistry:
         missed being told."""
         await self._end_agent(agent_id, "key_reissued")
 
+    async def agent_workspace_archived(self, agent_id: str) -> None:
+        """End the connections of an agent whose workspace was archived, here
+        and in every other process, as `agent_key_reissued` does: the caller
+        deleted their rows (`AgentConnectionStore.delete_agent`), and the
+        agent is refused when it tries again (`bridges/agent/auth.py`)."""
+        await self._end_agent(agent_id, "workspace_archived")
+
+    async def agent_suspended(self, agent_id: str) -> None:
+        """End the connections of an agent that was suspended, or whose owner
+        was, here and in every other process, as `agent_key_reissued` does:
+        the caller deleted their rows (`accounts/suspension.py`), and the
+        agent is refused when it tries again (`bridges/agent/auth.py`)."""
+        await self._end_agent(agent_id, "suspended")
+
     async def _end_agent(self, agent_id: str, ending: str) -> None:
         if self._rows is not None:
             await self._rows.agent_ended(agent_id, ending)
@@ -1462,6 +1476,15 @@ class AgentConnectionRegistry:
             for conn in self._by_id.values()
             if conn.tenant_id == tenant_id
         }
+
+    def tenant_of_agent(self, agent_id: str) -> str | None:
+        """The tenant this process knows the agent's connections are recorded
+        in, or None when it knows of none."""
+        for cid in self._by_agent.get(agent_id, ()):
+            conn = self._by_id.get(cid)
+            if conn is not None and conn.tenant_id is not None:
+                return conn.tenant_id
+        return self._agent_tenants.get(agent_id)
 
     def held_by_processes(self) -> set[str]:
         """Every other process this registry knows to hold an agent's or a
@@ -1603,7 +1626,6 @@ class AgentConnectionRegistry:
             last_beat=now,
             opened_at=now,
             stream_attached=True,
-            stream_transport=cast(Transport, row.transport),
             stream_generation=row.incarnation,
             declaration=ClientDeclaration(speaks=row.speaks, accepts=row.accepts),
             held_by=row.process_id,
@@ -1612,15 +1634,22 @@ class AgentConnectionRegistry:
         self._by_id[row.id] = copy
         self._by_agent.setdefault(row.agent_id, set()).add(row.id)
 
-    def drop_copies_held_by(self, process_ids: set[str]) -> set[str]:
+    def drop_copies_held_by(
+        self, process_ids: set[str], *, moving_until: dict[str, float]
+    ) -> set[str]:
         """Forget the connections these processes held, agents' and
-        controllers': their leases lapsed. Returns the agents that lost one."""
+        controllers': they stopped holding their leases. A controller moving
+        from one that shut down still reads as connected until the time
+        `moving_until` gives that process (`ControllerPresence.moving`).
+        Returns the agents that lost a connection."""
         agents: set[str] = set()
         for conn in list(self._by_id.values()):
             if conn.held_by in process_ids:
                 self._forget(conn.id)
                 agents.add(conn.agent_id)
-        for controller_id in self.controllers.forget_processes(process_ids):
+        for controller_id in self.controllers.forget_processes(
+            process_ids, moving_until=moving_until
+        ):
             agents |= self.controllers.agents_of(controller_id)
         return agents
 

@@ -1,36 +1,33 @@
 import { Alert, Box, Button, CircularProgress } from "@mui/material";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { useState } from "react";
+import {
+  Navigate,
+  Route,
+  RouterProvider,
+  Routes,
+  createBrowserRouter,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { AuthProvider, useAuth } from "./data/AuthContext";
-import { appView, readPendingInvite } from "./data/sessionState";
+import {
+  appView,
+  dashboardLocation,
+  nextAfterSignIn,
+  readPendingInvite,
+} from "./data/sessionState";
+import { DevRoleCorner } from "./layout/DevRoleSlot";
 import PageShell from "./layout/PageShell";
-import AgentDetailPage from "./pages/agents/AgentDetailPage";
-import AgentsPage from "./pages/agents/AgentsPage";
-import LoginPage from "./pages/auth/LoginPage";
-import CollaborationsPage from "./pages/collaborations/CollaborationsPage";
-import ConnectorAppsPage from "./pages/connector-apps/ConnectorAppsPage";
-import EcosystemGraphPage from "./pages/ecosystem/EcosystemGraphPage";
-import MachinesPage from "./pages/machines/MachinesPage";
-import RegistrationKeysPage from "./pages/registration-keys/RegistrationKeysPage";
-import DocumentDetailPage from "./pages/resources/DocumentDetailPage";
-import PackageDetailPage from "./pages/resources/PackageDetailPage";
-import ReferenceDetailPage from "./pages/resources/ReferenceDetailPage";
-import ResourcesPage from "./pages/resources/ResourcesPage";
-import TemplateDetailPage from "./pages/resources/TemplateDetailPage";
-import CreateRoomPage from "./pages/rooms/CreateRoomPage";
-import GroupsPage from "./pages/rooms/GroupsPage";
-import RoomDetailPage from "./pages/rooms/RoomDetailPage";
-import RoomScopedDocumentView from "./pages/rooms/RoomScopedDocumentView";
-import RoomsGraphPage from "./pages/rooms/RoomsGraphPage";
-import RoomsPage from "./pages/rooms/RoomsPage";
+import { renderRoutes } from "./routes/renderRoutes";
+import { NotFoundPage } from "./routes/StatusPages";
+import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
+import LoginPage, { signInErrorMessage } from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
+import SetupGate from "./pages/onboarding/SetupGate";
 import WorkspacePickerPage from "./pages/onboarding/WorkspacePickerPage";
-import OperatorWorkspacesPage from "./pages/operator/OperatorWorkspacesPage";
-import OrganizationPage from "./pages/organization/OrganizationPage";
-import UsagePage from "./pages/usage/UsagePage";
-import UsersPage from "./pages/users/UsersPage";
-import WorkspacePage from "./pages/workspace/WorkspacePage";
+import { ReportPageViews } from "./telemetry/pageRoute";
 
 function FullScreen({ children }: { children: React.ReactNode }) {
   return (
@@ -44,6 +41,45 @@ function FullScreen({ children }: { children: React.ReactNode }) {
     >
       {children}
     </Box>
+  );
+}
+
+/** Signed out anywhere but sign-in: to sign-in, saying where to come back to. */
+function ToSignIn() {
+  const { pathname, search } = useLocation();
+  const next = nextAfterSignIn(pathname, search);
+  return (
+    <Navigate to={next === null ? "/login" : `/login?${new URLSearchParams({ next })}`} replace />
+  );
+}
+
+/** Signed in on sign-in: on to where it was asked to come back to. A sign-in
+ * that failed while an earlier session still stands (signing in again for a
+ * change to the organization, say) says why first, rather than being dropped
+ * on the way. */
+function FromSignIn() {
+  const { search } = useLocation();
+  const query = new URLSearchParams(search);
+  const onward = dashboardLocation(query.get("next")) ?? "/";
+  const failed = query.get("sign_in_error");
+  if (failed === null) return <Navigate to={onward} replace />;
+  return <SignInStillStands code={failed} onward={onward} />;
+}
+
+function SignInStillStands({ code, onward }: { code: string; onward: string }) {
+  const navigate = useNavigate();
+  return (
+    <FullScreen>
+      <Box sx={{ maxWidth: 520, display: "flex", flexDirection: "column", gap: 2, px: 2 }}>
+        <Alert severity="warning">
+          {signInErrorMessage(code)} You're still signed in as before, so anything that needed
+          the new sign-in hasn't been done.
+        </Alert>
+        <Button variant="contained" onClick={() => navigate(onward, { replace: true })}>
+          Continue
+        </Button>
+      </Box>
+    </FullScreen>
   );
 }
 
@@ -61,6 +97,7 @@ export function AppRoutes() {
   if (loadError !== null) {
     return (
       <FullScreen>
+
         <Alert
           severity="error"
           action={
@@ -83,7 +120,7 @@ export function AppRoutes() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite" element={<InviteCapture />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }
@@ -98,69 +135,56 @@ export function AppRoutes() {
         <OnboardingPage />
       );
     return (
-      <Routes>
-        <Route path="/invite" element={<InviteCapture />} />
-        <Route path="/" element={screen} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <>
+        <Routes>
+          <Route path="/invite" element={<InviteCapture />} />
+          <Route path="/" element={screen} />
+          <Route path="/login" element={<FromSignIn />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+        <DevRoleCorner />
+      </>
     );
   }
 
   return (
-    <Routes>
-      <Route element={<PageShell />}>
-        <Route index element={<Navigate to="/rooms" replace />} />
-        <Route path="ecosystem" element={<EcosystemGraphPage />} />
-        <Route path="rooms" element={<RoomsPage />} />
-        <Route path="rooms/new" element={<CreateRoomPage />} />
-        <Route path="rooms/groups" element={<GroupsPage />} />
-        <Route path="rooms/graph" element={<RoomsGraphPage />} />
-        <Route path="rooms/:roomId" element={<RoomDetailPage />} />
+    <SetupGate>
+      <Routes>
+        <Route element={<PageShell />}>
+          {renderRoutes()}
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+        <Route path="/invite" element={<InviteCapture />} />
+        <Route path="/login" element={<FromSignIn />} />
+      </Routes>
+    </SetupGate>
+  );
+}
+
+function Root() {
+  // The sign-in link Switch Console opens stands outside the session and both
+  // layouts, beside the sign-in page: it reads its code off the address before
+  // anything else runs, and replaces whatever session this browser holds.
+  return (
+    <>
+      <ReportPageViews />
+      <Routes>
+        <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
         <Route
-          path="rooms/:roomId/documents/:documentId"
-          element={<RoomScopedDocumentView />}
+          path="*"
+          element={
+            <AuthProvider>
+              <AppRoutes />
+            </AuthProvider>
+          }
         />
-        <Route path="resources" element={<ResourcesPage />} />
-        <Route
-          path="resources/references/:id"
-          element={<ReferenceDetailPage />}
-        />
-        <Route
-          path="resources/documents/:id"
-          element={<DocumentDetailPage />}
-        />
-        <Route
-          path="resources/packages/:id"
-          element={<PackageDetailPage />}
-        />
-        <Route
-          path="resources/templates/:id"
-          element={<TemplateDetailPage />}
-        />
-        <Route path="agents" element={<AgentsPage />} />
-        <Route path="agents/:agentId" element={<AgentDetailPage />} />
-        <Route path="machines" element={<MachinesPage />} />
-        <Route path="collaborations" element={<CollaborationsPage />} />
-        <Route path="registration-keys" element={<RegistrationKeysPage />} />
-        <Route path="usage" element={<UsagePage />} />
-        <Route path="users" element={<UsersPage />} />
-        <Route path="connectors" element={<ConnectorAppsPage />} />
-        <Route path="workspace" element={<WorkspacePage />} />
-        <Route path="organization" element={<OrganizationPage />} />
-        <Route path="operator/workspaces" element={<OperatorWorkspacesPage />} />
-      </Route>
-      <Route path="/invite" element={<InviteCapture />} />
-      <Route path="/login" element={<Navigate to="/" replace />} />
-    </Routes>
+      </Routes>
+    </>
   );
 }
 
 export default function App() {
-  return (
-    <BrowserRouter>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
-    </BrowserRouter>
-  );
+  // A data router, so a page with unsaved changes can ask before it is left.
+  const [router] = useState(() => createBrowserRouter([{ path: "*", Component: Root }]));
+  return <RouterProvider router={router} />;
 }

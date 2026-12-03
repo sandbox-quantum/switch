@@ -3,8 +3,9 @@
  * displayed by the components: each app's state, the one sentence and button
  * that go with it, the order, which actions it offers, and the wording of
  * every dialog. Labels follow what Google and GitHub call things, so the
- * operator can copy values across. The gateway dashboard's page reads the
- * same rules from its own copy, until that page is retired.
+ * operator can copy values across. The gateway dashboard's Connectors page
+ * keeps its own copy of the same rules (`gateway/src/pages/connector-apps/
+ * connectorApps.ts`), so a change to one is made to the other.
  */
 import {
   redirectUris,
@@ -55,6 +56,9 @@ export interface SecretField {
 
 const GOOGLE = 'google-workspace';
 const AIRTABLE = 'airtable';
+const BIGQUERY = 'bigquery';
+const GITLAB = 'gitlab';
+const SALESFORCE = 'salesforce';
 
 export function vendorName(app: Pick<ConnectorApp, 'slug' | 'kind' | 'name'>): string {
   if (app.kind === 'github_app') return 'GitHub';
@@ -239,9 +243,28 @@ export function usedBy(app: ConnectorApp): string {
   return `Used by ${peopleIn(app)}`;
 }
 
+/** "Contents", "Contents and Pull requests", "A, B and C". */
+function joined(names: string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/** What a GitHub App short of the write permissions means; null for any other app. */
+export function readOnlySentence(
+  app: Pick<ConnectorApp, 'read_only' | 'lacks_write'>
+): string | null {
+  if (!app.read_only) return null;
+  return `Agents can read only: the App lacks ${joined(app.lacks_write)} write. Write grants are refused.`;
+}
+
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, 'slug'>): boolean {
   return app.slug === GOOGLE;
+}
+
+/** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
+export function asksForOrgAddress(app: Pick<ConnectorApp, 'slug'>): boolean {
+  return app.slug === SALESFORCE;
 }
 
 export function audienceText(audience: Audience): string {
@@ -271,11 +294,42 @@ function present(value: string | null): string[] {
   return value === null ? [] : [value];
 }
 
+// A Salesforce org's own name, as its URLs carry it: "acme", or
+// "acme--uat.sandbox" and "acme-dev-ed.develop" for the other kinds of org.
+const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|sandbox|scratch|demo|patch|trailblaze))?$/;
+const SALESFORCE_HOST =
+  /^(.+?)\.(?:my\.salesforce\.com|lightning\.force\.com|my\.salesforce-setup\.com)$/;
+
+/**
+ * The base of an org's Setup pages, read from any address of that org a
+ * person pastes (or its My Domain name alone), or null when it isn't one.
+ * Only `https://<org>.lightning.force.com` is ever built, so a pasted address
+ * never decides where a link goes beyond naming the org.
+ */
+export function salesforceSetupBase(address: string): string | null {
+  let host = address.trim().toLowerCase();
+  if (host === '') return null;
+  if (host.includes('/')) {
+    try {
+      host = new URL(host.includes('://') ? host : `https://${host}`).hostname;
+    } catch {
+      return null;
+    }
+  }
+  const org = SALESFORCE_HOST.exec(host)?.[1] ?? host;
+  return SALESFORCE_ORG.test(org) ? `https://${org}.lightning.force.com` : null;
+}
+
+function salesforceLink(base: string | null, label: string, page: string): Instruction['link'] {
+  return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
 export function setupInstructions(
   app: ConnectorApp,
   audience: Audience,
-  publicUrl: string | null
+  publicUrl: string | null,
+  salesforceAddress = ''
 ): Instruction[] {
   const redirect = app.redirect_uri;
   if (app.kind === 'github_app')
@@ -319,6 +373,93 @@ export function setupInstructions(
       },
       {
         text: 'Create the GitHub App. On its page, generate a client secret, then a private key, and keep the downloaded .pem file.',
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
+  if (app.slug === SALESFORCE) {
+    const setup = salesforceSetupBase(salesforceAddress);
+    return [
+      {
+        text: 'This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.',
+        copy: [],
+        link: salesforceLink(setup, 'Open the MCP page', 'McpServer/home'),
+        items: [],
+      },
+      {
+        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        copy: [],
+        link: salesforceLink(
+          setup,
+          'Open New External Client App',
+          'ManageExternalClientApplication/create'
+        ),
+        items: [],
+      },
+      {
+        text: 'Under API (Enable OAuth Settings), tick Enable OAuth.',
+        copy: [],
+        link: null,
+        items: [],
+      },
+      redirectStep('In Callback URL, enter this:', redirectUris(app)),
+      {
+        text: 'Under OAuth Scopes, add exactly these:',
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+      },
+      {
+        text: 'Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.',
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
+        copy: [],
+        link: salesforceLink(
+          setup,
+          'Open External Client App Manager',
+          'ManageExternalClientApplication/home'
+        ),
+        items: [],
+      },
+    ];
+  }
+  if (app.slug === BIGQUERY)
+    return [
+      {
+        text: 'In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.',
+        copy: [],
+        link: { label: 'Create a project', href: `${GOOGLE_CLOUD}/projectcreate` },
+        items: [],
+      },
+      {
+        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.',
+        copy: [],
+        link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
+        items: [],
+      },
+      {
+        text: 'Under Clients, create a client of type Web application.',
+        copy: [],
+        link: { label: 'Open Clients', href: `${GOOGLE_CLOUD}/auth/clients` },
+        items: [],
+      },
+      redirectStep(
+        'Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:',
+        redirectUris(app)
+      ),
+      {
+        text: 'Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.',
         copy: [],
         link: null,
         items: [],
@@ -398,12 +539,16 @@ export function setupInstructions(
       },
     ];
   const redirects = redirectUris(app);
-  return [
+  const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${redirects.length > 1 ? 'these redirect URIs' : 'this redirect URI'}:`,
       redirects
     ),
   ];
+  // A vendor refuses a sign-in that asks for a scope its app lacks.
+  if (app.scopes.length > 0)
+    steps.push({ text: 'Give it exactly these scopes:', copy: [], link: null, items: app.scopes });
+  return steps;
 }
 
 export const UPDATE_SECRET_NOTE = 'Nobody is disconnected.';
@@ -416,7 +561,7 @@ export function switchWarning(app: ConnectorApp, impact: ConnectorAppImpact): st
   if (app.kind === 'github_app')
     lines.push('They will also need to choose their repositories again.');
   lines.push(
-    `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid for up to an hour.`
+    `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid until they expire.`
   );
   return lines;
 }
@@ -438,6 +583,9 @@ const HELM_VALUES: Record<string, string> = {
   github: 'switchCore.githubConnectionsSecret and switchCore.githubAppPrivateKeyPath',
   [GOOGLE]: 'switchCore.googleWorkspaceClientSecret',
   [AIRTABLE]: 'switchCore.airtableClientSecret',
+  [BIGQUERY]: 'switchCore.bigqueryClientSecret',
+  [GITLAB]: 'switchCore.gitlabClientSecret',
+  [SALESFORCE]: 'switchCore.salesforceClientSecret',
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */
@@ -455,10 +603,7 @@ export function moveChecklist(app: ConnectorApp): ChecklistItem[] {
 
 export const sentBackTo = (publicUrl: string): string => `People are sent back to ${publicUrl}.`;
 
-/**
- * Whether an app can be set up or changed here now: a vendor that sends people
- * back to the server needs the public URL first.
- */
+/** Something the operator confirms is so, and what goes wrong when it isn't. */
 export interface Confirmation {
   label: string;
   /** What goes wrong when it isn't so. */
@@ -474,6 +619,11 @@ export function confirmBeforeCheck(app: Pick<ConnectorApp, 'slug'>): Confirmatio
   };
 }
 
+/**
+ * Whether the app can't be set up or changed here now: a vendor that sends
+ * people back to the server needs the public URL first, and the server may
+ * say why it can't have the app at all (`setup_blocked`).
+ */
 export function changeBlocked(app: ConnectorApp, publicUrl: string | null): boolean {
   return (publicUrl === null && app.needs_public_url) || app.setup_blocked !== null;
 }
@@ -498,14 +648,15 @@ export const STATE_BADGE = {
 } as const satisfies Record<CardState, string>;
 
 /**
- * The tile's one line: what needs doing, or who it serves. The long account
- * of where a configured app comes from is the profile's.
+ * The tile's one line: what needs doing, that agents can only read through
+ * it, or who it serves. The long account of where a configured app comes
+ * from is the profile's.
  */
 export function tileStanding(app: ConnectorApp, checkFailure: string | null): string {
   const needs = attention(app, checkFailure);
   if (needs !== null) return needs.sentence;
   if (cardState(app, checkFailure) === 'not_set_up') return notSetUpSentence(app);
-  return usedBy(app);
+  return readOnlySentence(app) ?? usedBy(app);
 }
 
 /**

@@ -1,9 +1,9 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import { MessagesSquare, ShieldCheck, Users } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { ReactNode } from 'react';
 import { UsageDataNotice } from '@renderer/features/telemetry/usage-data-line';
 import { SwitchConsoleAppIcon } from '@renderer/lib/switch-console-app-icon';
-import { Button } from '@renderer/lib/ui/button';
 import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
 
 /**
@@ -76,7 +76,11 @@ export function WelcomePage({
           </h1>
         </Enter>
         <ul className="grid w-full gap-8 sm:grid-cols-3">
-          <Point order={2} icon={<MessagesSquare className="size-5" />} title="In your chat app">
+          <Point
+            order={2}
+            icon={<MessagesSquare className="size-5" />}
+            title="In your messaging app"
+          >
             Bring your agents from any provider to your messaging apps and start working together.
           </Point>
           <Point order={3} icon={<Users className="size-5" />} title="Shared knowledge">

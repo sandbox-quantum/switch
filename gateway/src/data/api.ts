@@ -1,17 +1,35 @@
+import {
+  type DecisionSettingsJson,
+  type DecisionTestJson,
+  type DefaultRoutingJson,
+  decisionRefusalFromBody,
+  decisionSettingsBody,
+  decisionSettingsFromJson,
+  decisionTestOutcomeFromJson,
+  defaultRoutingFromJson,
+} from "@switch-console/chat-ui/client/decision-routing-wire";
+import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DecisionSaveResult,
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from "@switch-console/chat-ui/contracts/decision-routing";
+import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
+import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
+import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
+import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
+import { learnTelemetryEnabled } from "../telemetry/report";
+import { signUpReferral } from "../telemetry/referral";
+
 const BASE = "/gateway";
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
-  try {
-    const res = await fetch(`${BASE}${path}`, { ...init, credentials: "include" });
-    if (!res.ok) {
-      console.error(`${res.status} ${res.statusText}: ${path}`);
-      return null;
-    }
-    return (await res.json()) as T;
-  } catch (err) {
-    console.error(`Fetch error: ${path}`, err);
-    return null;
-  }
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await gatewayFetch(`${BASE}${path}`, init);
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -27,6 +45,9 @@ export interface RoomSummary {
   connected_user_names: string[];
   bridge_id: string | null;
   bridge_display_name: string | null;
+  // The messaging app's platform ("slack", "mattermost"), unlike the name its
+  // admin chose for it; null when the room has no channel.
+  bridge_type: string | null;
   group_id: string | null;
   group_name: string | null;
   owner_id: string | null;
@@ -34,23 +55,73 @@ export interface RoomSummary {
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   created_at: string;
+  // When its newest message was sent; null when it has none. Absent from
+  // servers that predate it.
+  last_message_at?: string | null;
   archived: boolean;
-  // What the viewer may do, as the server decides it. `can_write` covers the
-  // room's settings, roles, participants, links and attaching resources;
-  // `can_manage` (owner or workspace admin) covers its access and deleting it;
-  // `can_unlink` (taking part in it, or workspace admin) covers unlinking a
-  // reference, document or package from it.
+  // The viewer takes part in it: owns it, is in it (in Switch Console or
+  // through a platform account they claimed), or owns an agent in it.
+  viewer_is_member: boolean;
+  // The viewer is one of the room's room admins: its owner, or a workspace
+  // admin, made them one. Absent from servers that predate room admins.
+  viewer_is_room_admin?: boolean;
+  // Made in Switch Console as a chat: its people are its members, named by
+  // their Switch name, rather than accounts on a messaging app. Absent from
+  // servers that predate it.
+  is_console_chat?: boolean;
+  // What the viewer may do, as the server's room policy decides it.
+  // `can_write` (owner, room admin or workspace admin) covers the room's
+  // settings, roles, group and linked rooms; `can_manage` (owner or workspace
+  // admin) covers its access and deleting it; `can_archive` (owner, room
+  // admin or workspace admin) covers archiving it, and is absent from servers
+  // that predate room admins, which read it from `can_manage`;
+  // `can_manage_admins` (owner or workspace admin) covers choosing its room
+  // admins. `can_attach`, `can_invite_agents` and
+  // `can_add_people` (anyone in the room) cover attaching resources and
+  // adding agents and people, though each agent's own "who can address me"
+  // setting can still refuse a particular one;
+  // `can_remove_members` (owner, room admin or workspace admin) covers taking
+  // them out, and neither membership flag is set on a direct or group chat. A
+  // person may also take out their own agent. `can_unlink` (owner, room admin
+  // or workspace admin) covers unlinking a reference, document or package; a resource's
+  // own owner may also unlink theirs while in the room. `can_transfer`
+  // (managing it, and never for a chat) covers handing it to someone else.
   can_write: boolean;
   can_manage: boolean;
+  can_archive?: boolean;
+  can_manage_admins?: boolean;
+  can_attach: boolean;
+  can_invite_agents: boolean;
+  can_add_people: boolean;
+  can_remove_members: boolean;
   can_unlink: boolean;
+  can_transfer: boolean;
+}
+
+/** Whether the viewer may archive or unarchive the room. Servers that
+ * predate room admins send no `can_archive`, and archiving took managing it. */
+export function canArchiveRoom(room: RoomSummary): boolean {
+  return room.can_archive ?? room.can_manage;
+}
+
+export interface AgentSuspension {
+  suspended_at: string;
+  reason: string | null;
+  by_role: 'owner' | 'admin' | 'operator';
+  // Suspended because its owner's account is.
+  with_owner: boolean;
 }
 
 export interface AgentSummary {
+  // Null unless the agent is suspended; then it is refused everything.
+  suspension: AgentSuspension | null;
   id: string;
   name: string;
   // The label people read ("Notes Helper"); null when none was chosen and the
   // name is shown instead.
   display_name: string | null;
+  // The agent's picture; null for none. Absent from servers that predate it.
+  icon_url?: string | null;
   description: string;
   connector_type: string;
   connection_model: string | null;
@@ -58,14 +129,48 @@ export interface AgentSummary {
   model_count: number;
   owner_id: string | null;
   owner_name: string | null;
+  // How it is set up on its owner's machine: null to anyone who may not
+  // manage it (`can_manage`), as `known_agent_options` is.
   oauth_client_id: string | null;
   created_at: string;
   parent_agent_id: string | null;
   known_agent_type: string | null;
   known_agent_options: Record<string, unknown> | null;
-  // Whether the caller may rename the agent and edit its options and who may
-  // address it, as the server decides it: its owner or a workspace admin.
+  // What the caller may do to the agent, as the server decides it.
+  // `can_manage` (its owner or a workspace admin) covers its options, icon,
+  // display name, description, who may address it, and deleting it.
   can_manage: boolean;
+  // Renaming it: managing it, and neither a sub-agent nor a parent of one.
+  can_rename: boolean;
+  // Editing its options: managing it, and Switch Console running it from an
+  // agent type it knows, which is where its options come from.
+  can_edit_options: boolean;
+  can_transfer: boolean;
+  // Why it cannot be handed to someone else, for whoever manages it; null
+  // when it can, or when they could not anyway.
+  transfer_blocked_reason: string | null;
+}
+
+/** A row of the agent list: the summary, with where the agent stands now.
+ * Only the list sends these. */
+export interface AgentListEntry extends AgentSummary {
+  // `not_tracked`: an agent that only polls, which holds nothing Switch can
+  // see between polls.
+  status: "online" | "offline" | "not_tracked";
+  // The device a managed agent is placed on, named to its owner and to
+  // workspace admins; null when it is placed on none, and for anyone else.
+  device: AgentDevice | null;
+}
+
+export interface AgentDevice {
+  id: string;
+  name: string;
+  // Whose device it is: two people's devices can share a name, as every
+  // Switch Cloud device does.
+  owner_name: string;
+  // Removed from Switch: the agent stays placed on it, and runs nowhere,
+  // until its owner moves it.
+  removed: boolean;
 }
 
 export interface AgentToolSummary {
@@ -94,7 +199,8 @@ export interface AgentSessionDetail {
   lifecycle: string;
   state: string;
   last_seen_at: string;
-  // The agent controller running it, for a `controller` session; else null.
+  // The agent controller running it, for a `controller` session, named to
+  // whoever may manage the agent; else null.
   controller_id: string | null;
 }
 
@@ -113,6 +219,21 @@ export interface AgentDetail extends AgentSummary {
    * Only the owner changes it.
    */
   can_manage_agents: boolean;
+  /**
+   * What a message sent while the agent works does: "steer" hands it to the
+   * running turn where its sender may, "queue" always waits. Absent from a
+   * server that predates it.
+   */
+  mid_turn_delivery?: "steer" | "queue";
+  // Its owner's alone: letting it manage their agents, and granting it their
+  // service connections (only where the server runs them, and only to an
+  // agent run from a known agent type). Seeing and removing the grants it
+  // has needs only ownership.
+  can_change_manage_agents: boolean;
+  can_grant_services: boolean;
+  // Its owner's alone: letting more people or agents address it. Whoever has
+  // `can_manage` may still narrow who can.
+  can_widen_addressing: boolean;
 }
 
 // Scoped agent-addressing permissions (CHOO-1585). Each dimension is "*" (any)
@@ -159,9 +280,18 @@ export interface BridgeDetail {
   // Whether this operator has allowed this connection to create channels.
   // Only meaningful when channel_creation_supported is true.
   channel_creation_enabled: boolean;
+  // Why a new channel cannot be made here yet even so — a Teams connection
+  // with no default team — or null. Absent on an older server.
+  channel_creation_blocker?: string | null;
   // Why no existing channel can be linked by id on this connection, or null
   // when one can — the Switch Telegram app, whose chats come from connecting.
   channel_ids_refused?: string | null;
+  // Whether a new room here can have a private channel, and whether that needs
+  // the person asking to have linked their account there (Teams names them its
+  // owner). Absent on an older server.
+  private_channels_supported?: boolean;
+  private_channel_needs_linked_account?: boolean;
+  public_channel_adds_creator?: boolean;
   room_count: number;
   created_at: string;
   // Empty for platforms whose app is installed through their own admin UI.
@@ -177,6 +307,27 @@ export interface BridgeDetail {
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.
   team_placement_supported: boolean;
+  // What the caller may do to the connection: change it, and delete it. A
+  // connection an install holds is refused at the time, with the reason.
+  can_manage: boolean;
+  can_delete: boolean;
+  // The app new rooms use when none is named.
+  is_default: boolean;
+  // Opens the app's workspace in the platform itself. Null when the bridge is
+  // not running or the platform has no such link.
+  home_url: string | null;
+  // Whether the platform delivers this app's events to an address of its
+  // own, and that address. Null where Switch's configuration has no public
+  // address to give it.
+  receives_webhooks: boolean;
+  webhook_url: string | null;
+  // Whether the platform's user directory can be searched. Where it cannot
+  // (Telegram), only people who have written in a connected chat can be
+  // found.
+  directory_search_supported: boolean;
+  // What the account search can find a person by here, as its placeholder
+  // ("Your name or handle"): only what really matches.
+  directory_search_hint: string;
 }
 
 export interface ExternalUserSummary {
@@ -200,20 +351,67 @@ export interface RoomRoleDetail extends RoomRoleSpec {
   held_by: string[];
 }
 
+/** One of a room's room admins. `name` is null when the account has no name
+ * to show; `granted_by` is who made them one, null once that account is gone. */
+export interface RoomAdminEntry {
+  user_id: string;
+  name: string | null;
+  granted_by: string | null;
+  granted_at: string;
+}
+
+/** A Switch user who takes part in a room. */
+export interface RoomPerson {
+  user_id: string;
+  name: string;
+}
+
 export interface RoomDetail extends RoomSummary {
+  /** The room's channel on its messaging app, where Switch knows how to link to it; absent from older servers. */
+  external_channel_url?: string | null;
+  /** The channel's name on its messaging app; absent from older servers. */
+  linked_channel_name?: string | null;
   transport_room_id: string;
   /** @deprecated Alias of `transport_room_id`, carried for the compatibility window. */
   matrix_room_id: string;
   external_channel_id: string | null;
   instructions: string | null;
-  protection_config: Record<string, unknown> | null;
   observe_config: Record<string, unknown> | null;
   agent_ids: string[];
   agent_statuses: Record<string, string>;
   roles: RoomRoleDetail[];
-  // Agent ids configured to receive room_join events in this room.
+  // Agent ids configured to receive room_join and room_leave events in this room.
   join_event_listeners: string[];
   archived_at: string | null;
+  // What deleting the room can do to its platform channel, as that platform's
+  // bridge declares it; null when the room has no channel.
+  channel_on_delete: ChannelRetirement | null;
+  /** Absent on servers that predate decision routing, and null on a server
+   * with it switched off. Read beside `routing` for whether Auto-route can act. */
+  auto_route?: RoomAutoRouteJson | null;
+  /** What happens to a message that tags no agent, and where that comes
+   * from. Absent on servers that predate one routing mode per room. */
+  routing?: RoomRoutingJson | null;
+  /** The room's room admins, longest-standing first. Absent on servers that
+   * predate room admins. */
+  room_admins?: RoomAdminEntry[];
+  /** Who the viewer could make a room admin: the workspace members in the
+   * room other than its owner and its room admins. Filled only when
+   * `can_manage_admins`; absent on servers that predate it. */
+  room_admin_candidates?: RoomPerson[];
+}
+
+/** What deleting a room does to its platform channel when asked to: archived
+ * on Slack and Mattermost, deleted on Discord, left by the bot on Telegram,
+ * and kept on Teams, where Switch may not remove it. */
+export type ChannelRetirement = "archived" | "deleted" | "left" | "kept";
+
+/** What deleting a room did to its platform channel. `failed` means the
+ * channel is still there and someone has to remove it by hand; `reason`
+ * says why. */
+export interface RetireOutcome {
+  outcome: ChannelRetirement | "failed";
+  reason: string | null;
 }
 
 export interface CreateRoomInput {
@@ -225,7 +423,7 @@ export interface CreateRoomInput {
   agent_names?: string[];
   // Per-agent opt-in: ids (subset of agent_ids) whose subagents to also add.
   include_subagents_for?: string[];
-  // Per-agent opt-in: ids (subset of agent_ids) that should receive room_join
+  // Per-agent opt-in: ids (subset of agent_ids) that should receive room_join and room_leave
   // events in this room.
   join_event_listeners?: string[];
   user_names?: string[];
@@ -235,8 +433,9 @@ export interface CreateRoomInput {
   internal_only?: boolean;
   external_channel_id?: string | null;
   group_id?: string | null;
+  // Left out, the room takes it from its channel: a private channel makes a
+  // private room, anything else a public one.
   read_visibility?: "public" | "private";
-  write_visibility?: "public" | "private";
   roles?: RoomRoleSpec[];
 }
 
@@ -246,7 +445,6 @@ export interface UpdateRoomInput {
   instructions?: string | null;
   admin_mode?: boolean;
   read_visibility?: "public" | "private";
-  write_visibility?: "public" | "private";
 }
 
 /** A failed gateway call that keeps what the server said: the status, for
@@ -284,26 +482,25 @@ export function errorText(detail: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The error a failed answer carries: its status, and the server's reason
+ * as text. */
+async function failure(res: Response): Promise<ApiError> {
+  const payload = await res.json().catch(() => null);
+  const detail = payload?.detail ?? null;
+  return new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
+}
+
 async function jsonRequest<T>(
   path: string,
   method: string,
   body?: unknown,
 ): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await gatewayFetch(`${BASE}${path}`, {
     method,
-    credentials: "include",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) {
-    const payload = await res.json().catch(() => null);
-    const detail = payload?.detail ?? null;
-    throw new ApiError(
-      res.status,
-      detail,
-      errorText(detail, `${res.status} ${res.statusText}`),
-    );
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as T;
 }
 
@@ -311,16 +508,8 @@ async function jsonRequest<T>(
 // `jsonRequest` would fail calling `.json()` on it, so this skips that parse
 // on success and only reads a body back on failure, where FastAPI puts one.
 async function noContentRequest(path: string, method: string): Promise<void> {
-  const res = await fetch(`${BASE}${path}`, { method, credentials: "include" });
-  if (!res.ok) {
-    const payload = await res.json().catch(() => null);
-    const detail = payload?.detail ?? null;
-    throw new ApiError(
-      res.status,
-      detail,
-      errorText(detail, `${res.status} ${res.statusText}`),
-    );
-  }
+  const res = await gatewayFetch(`${BASE}${path}`, { method });
+  if (!res.ok) throw await failure(res);
 }
 
 export async function fetchRooms(
@@ -332,6 +521,18 @@ export async function fetchRooms(
   if (includeArchived) params.set("include_archived", "true");
   const q = params.toString();
   return fetchJson<RoomSummary[]>(`/rooms${q ? `?${q}` : ""}`);
+}
+
+/** The rooms the Rooms list opens on (archived ones left out), throwing
+ * rather than answering null so a failure can say why. */
+export async function loadRooms(): Promise<RoomSummary[]> {
+  return jsonRequest<RoomSummary[]>("/rooms", "GET");
+}
+
+/** Every room the viewer may read, archived ones included, throwing rather
+ * than answering null so a failure can say why. */
+export async function loadRoomsWithArchived(): Promise<RoomSummary[]> {
+  return jsonRequest<RoomSummary[]>("/rooms?include_archived=true", "GET");
 }
 
 export async function fetchRoom(roomId: string): Promise<RoomDetail | null> {
@@ -370,16 +571,16 @@ export interface ExportYamlToggles {
 export async function createRoomFromYaml(
   yamlText: string,
 ): Promise<ProvisionResult> {
-  const res = await fetch(`${BASE}/rooms/from-yaml`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/x-yaml" },
-    body: yamlText,
-  });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  const res = await gatewayFetch(
+    `${BASE}/rooms/from-yaml`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-yaml" },
+      body: yamlText,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as ProvisionResult;
 }
 
@@ -392,14 +593,11 @@ export async function exportRoomYaml(
     if (toggles[key] === false) params.set(key, "false");
   }
   const q = params.toString();
-  const res = await fetch(
+  const res = await gatewayFetch(
     `${BASE}/rooms/${roomId}/yaml${q ? `?${q}` : ""}`,
     { credentials: "include" },
   );
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
   return res.text();
 }
 
@@ -453,13 +651,25 @@ export async function unarchiveRoom(roomId: string): Promise<RoomDetail> {
   return jsonRequest<RoomDetail>(`/rooms/${roomId}/unarchive`, "POST");
 }
 
-export async function updateRoomProtection(
-  roomId: string,
-  config: Record<string, unknown>,
-): Promise<RoomDetail> {
-  return jsonRequest<RoomDetail>(`/rooms/${roomId}/protection`, "PUT", {
-    protection_config: config,
-  });
+export async function fetchRoomAdmins(roomId: string): Promise<RoomAdminEntry[] | null> {
+  return fetchJson<RoomAdminEntry[]>(`/rooms/${roomId}/admins`);
+}
+
+/** Make a person in the room one of its room admins. The server refuses
+ * (400, with its reason) anyone who can't be one. */
+export async function addRoomAdmin(roomId: string, userId: string): Promise<RoomDetail> {
+  return jsonRequest<RoomDetail>(
+    `/rooms/${roomId}/admins/${encodeURIComponent(userId)}`,
+    "PUT",
+  );
+}
+
+/** Take someone off the room's room admins, or step down as one. */
+export async function removeRoomAdmin(roomId: string, userId: string): Promise<RoomDetail> {
+  return jsonRequest<RoomDetail>(
+    `/rooms/${roomId}/admins/${encodeURIComponent(userId)}`,
+    "DELETE",
+  );
 }
 
 export async function updateRoomObserve(
@@ -502,41 +712,59 @@ export async function setRoomAgentJoinEvents(
   });
 }
 
+// One request per `ROOM_USERS_MAX` people, one after another; the room as
+// the last one left it.
 export async function addRoomUsers(
   roomId: string,
   userNames: string[],
 ): Promise<RoomDetail> {
-  return jsonRequest<RoomDetail>(`/rooms/${roomId}/users`, "POST", {
-    user_names: userNames,
+  const [first = [], ...rest] = inChunks(userNames, ROOM_USERS_MAX);
+  let room = await jsonRequest<RoomDetail>(`/rooms/${roomId}/users`, "POST", {
+    user_names: first,
   });
+  for (const chunk of rest) {
+    room = await jsonRequest<RoomDetail>(`/rooms/${roomId}/users`, "POST", {
+      user_names: chunk,
+    });
+  }
+  return room;
 }
 
-export async function deleteRoom(roomId: string): Promise<boolean> {
-  const res = await fetchJson<{ ok: boolean }>(`/rooms/${roomId}`, {
-    method: "DELETE",
-  });
-  return res?.ok ?? false;
+/** Delete the room. Its platform channel is kept unless `retireChannel`
+ * asks for what `channel_on_delete` says; `channel` reports how that went. */
+export async function deleteRoom(
+  roomId: string,
+  retireChannel: boolean,
+): Promise<{ ok: boolean; channel: RetireOutcome | null }> {
+  return jsonRequest(`/rooms/${roomId}?retire_channel=${retireChannel}`, "DELETE");
 }
 
-export async function bulkDeleteRooms(
-  roomIds: string[],
-): Promise<{ deleted: number } | null> {
-  return fetchJson<{ deleted: number }>("/rooms/bulk-delete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ room_ids: roomIds }),
-  });
+/** A room a bulk action left alone, and why, in the words the action on
+ * that one room would be refused with. */
+export interface BulkRoomRefusal {
+  room_id: string;
+  reason: string;
 }
 
+/** Archive or unarchive many rooms. The server skips, without failing, any
+ * room the viewer may not change or that is gone, says how many it did
+ * change, and names each it skipped with the reason. */
+// One request per `BULK_ROOMS_MAX` rooms, one after another.
 export async function bulkArchiveRooms(
   roomIds: string[],
   archived: boolean,
-): Promise<{ updated: number } | null> {
-  return fetchJson<{ updated: number }>("/rooms/bulk-archive", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ room_ids: roomIds, archived }),
-  });
+): Promise<{ updated: number; refused: BulkRoomRefusal[] }> {
+  const done = { updated: 0, refused: [] as BulkRoomRefusal[] };
+  for (const chunk of inChunks(roomIds, BULK_ROOMS_MAX)) {
+    const result = await jsonRequest<{ updated: number; refused: BulkRoomRefusal[] }>(
+      "/rooms/bulk-archive",
+      "POST",
+      { room_ids: chunk, archived },
+    );
+    done.updated += result.updated;
+    done.refused.push(...result.refused);
+  }
+  return done;
 }
 
 // ── Room groups ──────────────────────────────────────────────────────────────
@@ -584,26 +812,29 @@ export async function updateRoomGroup(
   return jsonRequest<RoomGroupDetail>(`/room-groups/${groupId}`, "PATCH", input);
 }
 
+// One request per `BULK_ROOMS_MAX` rooms, one after another.
 export async function assignRoomsToGroup(
   groupId: string,
   roomIds: string[],
 ): Promise<{ assigned: number }> {
-  return jsonRequest<{ assigned: number }>(
-    `/room-groups/${groupId}/rooms`,
-    "PUT",
-    { room_ids: roomIds },
-  );
+  let assigned = 0;
+  for (const chunk of inChunks(roomIds, BULK_ROOMS_MAX)) {
+    const result = await jsonRequest<{ assigned: number }>(
+      `/room-groups/${groupId}/rooms`,
+      "PUT",
+      { room_ids: chunk },
+    );
+    assigned += result.assigned;
+  }
+  return { assigned };
 }
 
 export async function deleteRoomGroup(groupId: string): Promise<void> {
-  const res = await fetch(`${BASE}/room-groups/${groupId}`, {
+  const res = await gatewayFetch(`${BASE}/room-groups/${groupId}`, {
     method: "DELETE",
     credentials: "include",
   });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 export async function setRoomGroup(
@@ -635,6 +866,45 @@ export async function fetchAgents(): Promise<AgentSummary[] | null> {
   return fetchJson<AgentSummary[]>("/agents");
 }
 
+/** The agents the Agents list shows, throwing rather than answering null so
+ * a failure can say why. */
+/** Whether the server lets clients draw agents with icons from outside avatar services. */
+export async function fetchAvatarSettings(): Promise<{ third_party_avatars_enabled: boolean }> {
+  return jsonRequest<{ third_party_avatars_enabled: boolean }>("/agents/avatar-settings", "GET");
+}
+
+export async function loadAgents(): Promise<AgentListEntry[]> {
+  return jsonRequest<AgentListEntry[]>("/agents", "GET");
+}
+
+/**
+ * The agents the viewer may bring in, as the server's invite rule decides: into
+ * `roomId`, less those already in it, or into a new room when it is absent.
+ * `agent_ids` is null when the server cannot say (one from before the route),
+ * where a picker offers every agent and leaves the refusal to the invite.
+ */
+export async function fetchRoomAgentCandidates(
+  roomId?: string,
+): Promise<{ agent_ids: string[] | null }> {
+  const query = roomId ? `?room_id=${encodeURIComponent(roomId)}` : "";
+  try {
+    return await fetchJson<{ agent_ids: string[] }>(`/rooms/agent-candidates${query}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return { agent_ids: null };
+    throw err;
+  }
+}
+
+/** Of `agents`, the ones a picker may offer given the candidates: all when unknown. */
+export function invitableAgents<T extends { id: string }>(
+  agents: readonly T[],
+  candidateIds: readonly string[] | null | undefined,
+): T[] {
+  if (!candidateIds) return [...agents];
+  const allowed = new Set(candidateIds);
+  return agents.filter((agent) => allowed.has(agent.id));
+}
+
 export async function fetchAgent(agentId: string): Promise<AgentDetail | null> {
   return fetchJson<AgentDetail>(`/agents/${agentId}`);
 }
@@ -646,10 +916,9 @@ export interface DeleteAgentResult {
   bridge_cleanup_failures: string[];
 }
 
-export async function deleteAgent(agentId: string): Promise<DeleteAgentResult | null> {
-  return fetchJson<DeleteAgentResult>(`/agents/${agentId}`, {
-    method: "DELETE",
-  });
+/** Throws `ApiError` with the server's reason when it refuses. */
+export async function deleteAgent(agentId: string): Promise<DeleteAgentResult> {
+  return jsonRequest<DeleteAgentResult>(`/agents/${agentId}`, "DELETE");
 }
 
 export interface RenameAgentResult {
@@ -685,6 +954,17 @@ export async function updateAgentAddressingPolicy(
   );
 }
 
+export async function updateAgentMidTurnDelivery(
+  agentId: string,
+  mode: "steer" | "queue",
+): Promise<AgentDetail> {
+  return jsonRequest<AgentDetail>(
+    `/agents/${agentId}/mid-turn-delivery`,
+    "PUT",
+    { mid_turn_delivery: mode },
+  );
+}
+
 export async function updateAgentCanManageAgents(
   agentId: string,
   enabled: boolean,
@@ -706,17 +986,13 @@ export async function registerKnownAgent(
   description: string,
   options: Record<string, unknown> = {},
 ): Promise<RegisterResult> {
-  const res = await fetch(`${BASE}/agents/register`, {
+  const res = await gatewayFetch(`${BASE}/agents/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ agent_type: agentType, name, description, options }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const detail = body?.detail ?? `${res.status} ${res.statusText}`;
-    throw new Error(detail);
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as RegisterResult;
 }
 
@@ -724,35 +1000,60 @@ export async function updateAgentOptions(
   agentId: string,
   options: Record<string, unknown>,
 ): Promise<AgentSummary> {
-  const res = await fetch(`${BASE}/agents/${agentId}/options`, {
+  const res = await gatewayFetch(`${BASE}/agents/${agentId}/options`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ options }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const detail = body?.detail ?? `${res.status} ${res.statusText}`;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as AgentSummary;
+}
+
+export async function updateAgentDisplayName(
+  agentId: string,
+  displayName: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/display-name`,
+    "PUT",
+    { display_name: displayName },
+  );
+}
+
+export async function updateAgentDescription(
+  agentId: string,
+  description: string,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/description`,
+    "PUT",
+    { description },
+  );
+}
+
+export async function updateAgentIcon(
+  agentId: string,
+  iconUrl: string | null,
+): Promise<AgentSummary> {
+  return jsonRequest<AgentSummary>(
+    `/agents/${agentId}/icon`,
+    "PUT",
+    { icon_url: iconUrl },
+  );
 }
 
 export async function registerOtherAgent(
   name: string,
   description: string,
 ): Promise<RegisterResult> {
-  const res = await fetch(`${BASE}/agents/register-other`, {
+  const res = await gatewayFetch(`${BASE}/agents/register-other`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ name, description }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const detail = body?.detail ?? `${res.status} ${res.statusText}`;
-    throw new Error(detail);
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as RegisterResult;
 }
 
@@ -762,52 +1063,93 @@ export interface ApiKeyDetail {
   id: string;
   label: string;
   type: string;
+  /** The start of the key's hash, not of the key: tells keys apart without
+   *  giving any of the secret away. */
   key_prefix: string;
   created_at: string;
+  /** `null` for a key that never expires. */
+  expires_at: string | null;
+  owner_id: string;
+  owner_name: string;
+  /** The agent that holds it, by its name now: its own key, or one retired
+   *  while the agent stays. Null for any other key, and once the agent is
+   *  gone. */
+  agent_id: string | null;
+  agent_name: string | null;
+  // Copying the key, its owner's alone and never a retired one; and deleting
+  // it, its owner's or an admin's for a key that adds agents or a retired one,
+  // and never one an agent still holds, though one a deleted agent left
+  // behind can go.
+  can_reveal: boolean;
+  can_delete: boolean;
 }
+
+/** A key that no longer authenticates, kept for a person to see and remove. */
+export const RETIRED_KEY_TYPE = "retired";
 
 export interface CreateApiKeyResult {
   id: string;
   label: string;
   key: string;
   created_at: string;
+  expires_at: string | null;
 }
 
-export async function fetchApiKeys(): Promise<ApiKeyDetail[] | null> {
-  return fetchJson<ApiKeyDetail[]>("/api-keys");
+/** Days until a new key stops working, or `"never"`. The server allows 1–365. */
+export type ApiKeyLifetime = number | "never";
+
+/** The caller's own keys. */
+export async function loadApiKeys(): Promise<ApiKeyDetail[]> {
+  return jsonRequest<ApiKeyDetail[]>("/api-keys", "GET");
 }
 
-export async function createApiKey(label: string): Promise<CreateApiKeyResult> {
-  const res = await fetch(`${BASE}/api-keys`, {
+/** Every key in the workspace, for its admins. */
+export async function loadWorkspaceApiKeys(): Promise<ApiKeyDetail[]> {
+  return jsonRequest<ApiKeyDetail[]>("/api-keys/workspace", "GET");
+}
+
+export async function createApiKey(
+  label: string,
+  expiresInDays: ApiKeyLifetime,
+): Promise<CreateApiKeyResult> {
+  const res = await gatewayFetch(`${BASE}/api-keys`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ label }),
+    body: JSON.stringify({ label, expires_in_days: expiresInDays }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as CreateApiKeyResult;
 }
 
 export async function revealApiKey(keyId: string): Promise<string> {
-  const res = await fetch(`${BASE}/api-keys/${keyId}/reveal`, {
+  const res = await gatewayFetch(`${BASE}/api-keys/${keyId}/reveal`, {
     credentials: "include",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
   const data = (await res.json()) as { key: string };
   return data.key;
 }
 
-export async function deleteApiKey(keyId: string): Promise<boolean> {
-  const res = await fetchJson<{ ok: boolean }>(`/api-keys/${keyId}`, {
-    method: "DELETE",
-  });
-  return res?.ok ?? false;
+export async function deleteApiKey(keyId: string): Promise<void> {
+  await jsonRequest<{ ok: boolean }>(`/api-keys/${encodeURIComponent(keyId)}`, "DELETE");
+}
+
+// ── Guardrails ───────────────────────────────────────────────────────────────
+
+/** The Switch Trust policy that checks the workspace's messages, its
+ *  organization's: null `policy_id` when nothing checks them, `policy_name`
+ *  when Switch Trust gave none, and null `policy_url` when the policy is on a
+ *  Switch Trust Switch can't link into. */
+export interface WorkspaceGuardrails {
+  checking: boolean;
+  policy_id: string | null;
+  policy_name: string | null;
+  policy_url: string | null;
+}
+
+export async function loadWorkspaceGuardrails(): Promise<WorkspaceGuardrails> {
+  return jsonRequest<WorkspaceGuardrails>("/workspace/guardrails", "GET");
 }
 
 // ── Collaborations ───────────────────────────────────────────────────────────
@@ -829,9 +1171,18 @@ export interface BridgeConfigSchema {
 
 export interface BridgeTypeInfo {
   key: string;
+  // How a person names the platform ("Microsoft Teams").
+  display_name: string;
+  // The platform's logo as SVG markup, or null where Switch ships none. Drawn
+  // as an image from a data: URL, never inlined into the page.
+  icon_svg: string | null;
   config_schema: BridgeConfigSchema;
   // Whether this platform can create channels at all. Fixed per platform.
   channel_creation_supported: boolean;
+  // The platform's page under the messaging-apps docs, or null where there is none.
+  docs_slug: string | null;
+  // Whether its people can be searched, which linking an account needs.
+  directory_search_supported: boolean;
 }
 
 export async function fetchBridges(): Promise<BridgeDetail[] | null> {
@@ -846,11 +1197,12 @@ export async function createBridge(
   bridgeType: string,
   displayName: string,
   connectionConfig: Record<string, unknown>,
-  // Defaults to true on the backend when omitted. Posting true for a platform
-  // that doesn't support channel creation returns 400.
-  channelCreationEnabled?: boolean,
+  // Posting true for a platform that doesn't support channel creation returns 400.
+  channelCreationEnabled: boolean,
+  // Makes it the app new rooms use when none is named.
+  setAsDefault: boolean,
 ): Promise<BridgeDetail> {
-  const res = await fetch(`${BASE}/collaborations`, {
+  const res = await gatewayFetch(`${BASE}/collaborations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
@@ -859,14 +1211,30 @@ export async function createBridge(
       display_name: displayName,
       connection_config: connectionConfig,
       channel_creation_enabled: channelCreationEnabled,
+      set_as_default: setAsDefault,
     }),
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const detail = body?.detail ?? `${res.status} ${res.statusText}`;
-    throw new Error(detail);
-  }
+  if (!res.ok) throw await failure(res);
   return (await res.json()) as BridgeDetail;
+}
+
+/** Slack's create-app page, filled in with the app Switch needs, and its manifest for pasting by hand. */
+export async function fetchSlackOwnAppSetup(): Promise<{
+  create_url: string;
+  manifest?: Record<string, unknown>;
+}> {
+  return jsonRequest("/collaborations/setup/slack", "GET");
+}
+
+/** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
+export async function checkSlackTokens(
+  botToken: string,
+  appToken: string,
+): Promise<{ workspace_id: string; workspace_name: string; bot_name: string }> {
+  return jsonRequest("/collaborations/setup/slack/check", "POST", {
+    bot_token: botToken,
+    app_token: appToken,
+  });
 }
 
 export async function fetchBridgeUsers(
@@ -911,15 +1279,220 @@ export interface BridgeUpdateInput {
   connection_config?: Record<string, unknown>;
 }
 
+// Throws with the server's reason, so a refused switch says why rather than
+// flicking back as if nothing had been asked.
 export async function updateBridge(
   bridgeId: string,
   update: BridgeUpdateInput,
-): Promise<BridgeDetail | null> {
-  return fetchJson<BridgeDetail>(`/collaborations/${bridgeId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(update),
+): Promise<BridgeDetail> {
+  return jsonRequest<BridgeDetail>(`/collaborations/${bridgeId}`, "PATCH", update);
+}
+
+// ── Your chat accounts ───────────────────────────────────────────────────────
+//
+// Which account in each messaging app is the signed-in person. A link waits
+// until the account itself confirms it, by posting a one-time code from it,
+// and counts for nothing before then. Every call here throws `ApiError` with
+// the server's words: they say what to do next (the app is not running, the
+// account is a bot nobody can link, the code has already been used).
+
+/** An account linked to the signed-in person, from `GET /auth/me/identities`. */
+export interface LinkedIdentity {
+  /** The account's row id, which the calls below take. */
+  id: string;
+  bridge_id: string;
+  bridge_display_name: string;
+  bridge_type: string;
+  external_user_id: string;
+  external_username: string;
+  /** How to name the account: absent (older servers) or `has_handle` true
+   *  means `@external_username`; else the person's name, as the platform
+   *  shows it, because the handle is one Switch made up. */
+  external_display_name?: string;
+  has_handle?: boolean;
+  /** False for a link made before links had to be confirmed: it counts, and
+   *  its owner is asked to confirm it. */
+  verified: boolean;
+  /** When the link started counting. */
+  linked_at: string;
+  /** For an older link: whether a request to confirm it is waiting for the
+   *  account. It ending while the link stays means the confirmation was
+   *  cancelled (a wrong number tapped, say), not the link. */
+  awaiting_confirmation: boolean;
+}
+
+/** An account waiting to confirm a link to the signed-in person. It counts
+ *  for nothing yet. */
+export interface PendingIdentity {
+  id: string;
+  bridge_id: string;
+  bridge_display_name: string;
+  bridge_type: string;
+  external_user_id: string;
+  external_username: string;
+  /** How to name the account: absent (older servers) or `has_handle` true
+   *  means `@external_username`; else the person's name, as the platform
+   *  shows it, because the handle is one Switch made up. */
+  external_display_name?: string;
+  has_handle?: boolean;
+  /** Who started it, when that was an admin rather than the person. */
+  requested_by_name: string | null;
+  /** When the last code stops working; null when none has been issued. */
+  code_expires_at: string | null;
+}
+
+/** A one-time code that confirms a link when posted from the account. The
+ *  server keeps no copy: asking again issues a new one and retires this. */
+export interface LinkCode {
+  code: string;
+  expires_at: string;
+  /** Its lifetime when issued, to count down on this machine's clock rather
+   *  than compare `expires_at` with a clock that may be wrong. */
+  expires_in_seconds: number;
+  /** How to post it on this platform, in Markdown whose only markup is the
+   *  command in backticks. */
+  instructions: string;
+  /** The message Switch sent the account with numbers to tap, the quicker way
+   *  to confirm; absent from a server that sends none. */
+  prompt?: LinkPrompt | null;
+}
+
+/** The direct message offering numbers to tap: tapping `number` confirms
+ *  the link, the same proof as posting the code. */
+export interface LinkPrompt {
+  number: number;
+  sent: boolean;
+  /** Why no message went out, when `sent` is false. */
+  unavailable_reason: string | null;
+  /** Opens the message on the platform, where it can link to one. */
+  link: string | null;
+}
+
+export interface IdentityClaimant {
+  user_id: string;
+  user_name: string;
+  verified: boolean;
+  can_unlink: boolean;
+}
+
+/** The account a claim was made on, with everyone recognised on it and, when
+ *  the link now waits for the account, the code that confirms it. */
+export interface ClaimedAccount extends ExternalUserSummary {
+  claimed_by: IdentityClaimant[];
+  link_request: { user_id: string; code: LinkCode | null } | null;
+}
+
+export interface DirectoryPerson {
+  /** The platform's own id for the account, which a claim names. */
+  external_user_id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  /** False when `username` is a handle Switch made up for someone the
+   *  platform gave none (Telegram without a username): show the name alone. */
+  has_handle: boolean;
+  /** The account's row id when Switch has seen it, else null. */
+  known_external_user_id: string | null;
+  claimed_by: IdentityClaimant[];
+}
+
+/** Who a search found. `known` means the platform has no directory and the
+ *  answer is only the accounts Switch has seen, which `note` explains. */
+export interface DirectorySearch {
+  source: "directory" | "known";
+  note: string | null;
+  users: DirectoryPerson[];
+}
+
+/** A link made before links had to be confirmed, as an admin reviews them. */
+export interface UnconfirmedLink {
+  id: string;
+  external_user_id: string;
+  external_username: string;
+  user_id: string;
+  user_name: string;
+}
+
+export async function fetchMyIdentities(): Promise<LinkedIdentity[]> {
+  return jsonRequest<LinkedIdentity[]>("/auth/me/identities", "GET");
+}
+
+export async function fetchMyPendingIdentities(): Promise<PendingIdentity[]> {
+  return jsonRequest<PendingIdentity[]>("/auth/me/identities/pending", "GET");
+}
+
+export async function searchBridgeDirectory(
+  bridgeId: string,
+  query: string,
+): Promise<DirectorySearch> {
+  return jsonRequest<DirectorySearch>(
+    `/collaborations/${bridgeId}/directory?query=${encodeURIComponent(query)}`,
+    "GET",
+  );
+}
+
+/** Start linking an account to the signed-in person. */
+export async function claimBridgeIdentity(
+  bridgeId: string,
+  person: { external_user_id: string; username: string },
+): Promise<ClaimedAccount> {
+  return jsonRequest<ClaimedAccount>(`/collaborations/${bridgeId}/identities`, "POST", {
+    external_user_id: person.external_user_id,
+    username: person.username,
+    expects_confirmation: true,
+    // Asks Switch to message the account a number to tap as well; a server
+    // that sends none ignores it and the code is the way.
+    wants_prompt: true,
   });
+}
+
+/** A fresh code for the signed-in person's link to this account, and a new
+ *  message to tap, replacing any issued before. */
+export async function issueLinkCode(bridgeId: string, identityId: string): Promise<LinkCode> {
+  return jsonRequest<LinkCode>(
+    `/collaborations/${bridgeId}/identities/${identityId}/code`,
+    "POST",
+    { wants_prompt: true },
+  );
+}
+
+/** Stop waiting for the account to confirm. Never unlinks: an older link
+ *  being confirmed keeps counting. */
+export async function cancelLinkRequest(bridgeId: string, identityId: string): Promise<void> {
+  await jsonRequest<ClaimedAccount>(
+    `/collaborations/${bridgeId}/identities/${identityId}/request`,
+    "DELETE",
+  );
+}
+
+/** Unlink the signed-in person from this account, and drop any link to it
+ *  still waiting. Anyone else linked to it stays linked. */
+export async function releaseBridgeIdentity(bridgeId: string, identityId: string): Promise<void> {
+  await jsonRequest<ClaimedAccount>(
+    `/collaborations/${bridgeId}/identities/${identityId}`,
+    "DELETE",
+  );
+}
+
+export async function fetchUnconfirmedLinks(bridgeId: string): Promise<UnconfirmedLink[]> {
+  return jsonRequest<UnconfirmedLink[]>(
+    `/collaborations/${bridgeId}/identities/unconfirmed`,
+    "GET",
+  );
+}
+
+/** Stop trusting these older links until each owner confirms theirs. Returns
+ *  how many stopped counting. */
+export async function requireLinkConfirmation(
+  bridgeId: string,
+  links: readonly UnconfirmedLink[],
+): Promise<number> {
+  const result = await jsonRequest<{ moved: number }>(
+    `/collaborations/${bridgeId}/identities/require-confirmation`,
+    "POST",
+    { links: links.map((link) => ({ id: link.id, user_id: link.user_id })) },
+  );
+  return result.moved;
 }
 
 /** Make a team the connection's default for new channels, which also turns
@@ -996,13 +1569,10 @@ export interface DownloadedFile {
 // panel can keep the admin on the page and report a failure in place, the
 // same way `exportRoomYaml` does for a text download.
 export async function fetchTeamsAppPackage(bridgeId: string): Promise<DownloadedFile> {
-  const res = await fetch(`${BASE}/collaborations/${bridgeId}/teams-package`, {
+  const res = await gatewayFetch(`${BASE}/collaborations/${bridgeId}/teams-package`, {
     credentials: "include",
   });
-  if (!res.ok) {
-    const payload = await res.json().catch(() => null);
-    throw new Error(errorText(payload?.detail, `${res.status} ${res.statusText}`));
-  }
+  if (!res.ok) throw await failure(res);
   const match = res.headers.get("Content-Disposition")?.match(/filename="?([^"]+)"?/);
   return { blob: await res.blob(), filename: match?.[1] ?? "switch-teams-app.zip" };
 }
@@ -1032,6 +1602,7 @@ export interface InstalledApp {
   bridge_id: string | null;
   installed_at: string;
   ended_at: string | null;
+  can_disconnect: boolean;
 }
 
 // A platform installed by claiming a chat (Telegram) rather than by OAuth, and
@@ -1052,21 +1623,19 @@ export type InstallablePlatforms = string[] & {
   claimable?: ClaimablePlatform[];
 };
 
-export async function fetchInstallablePlatforms(): Promise<InstallablePlatforms | null> {
+export async function fetchInstallablePlatforms(): Promise<InstallablePlatforms> {
   const res = await fetchJson<{
     platforms: string[];
     claimable?: ClaimablePlatform[];
   }>("/messaging-apps");
-  return res === null
-    ? null
-    : Object.assign([...res.platforms], { claimable: res.claimable ?? [] });
+  return Object.assign([...res.platforms], { claimable: res.claimable ?? [] });
 }
 
-export async function fetchInstalledApps(): Promise<InstalledApp[] | null> {
+export async function fetchInstalledApps(): Promise<InstalledApp[]> {
   const res = await fetchJson<{ installs: InstalledApp[] }>(
     "/messaging-apps/installs",
   );
-  return res === null ? null : res.installs;
+  return res.installs;
 }
 
 // Answers with a URL rather than redirecting, because the install has to begin
@@ -1117,24 +1686,313 @@ export async function login(email: string, password: string): Promise<UserInfo> 
   return jsonRequest<UserInfo>("/auth/login", "POST", { email, password });
 }
 
-export async function logout(): Promise<void> {
-  await fetch(`${BASE}/auth/logout`, {
-    method: "POST",
-    credentials: "include",
-  });
+/** What signing out answers. `endSessionUrl` is set when the session stood on
+ * a WorkOS AuthKit session: the browser goes there for WorkOS to end that too,
+ * and comes back to sign-in. `notice` says what could not be ended. */
+export interface SignedOut {
+  endSessionUrl: string | null;
+  notice: string | null;
 }
 
-export async function fetchMe(): Promise<UserInfo | null> {
-  return fetchJson<UserInfo>("/auth/me");
+interface SignOutAnswer {
+  end_session_url?: string | null;
+  detail?: unknown;
+}
+
+function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
+  return { endSessionUrl: answer.end_session_url ?? null, notice };
+}
+
+/** Creates an account and signs it in, where the server offers sign-up. */
+export async function signUp(input: {
+  email: string;
+  password: string;
+  display_name: string | null;
+}): Promise<UserInfo> {
+  const referral = signUpReferral();
+  const res = await gatewayFetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      // A header, not a body field: the body is strict, and an older server
+      // ignores a header it does not know.
+      ...(referral === null ? {} : { "X-Switch-Referral": referral }),
+    },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as UserInfo;
+}
+
+// Throws when the cookie wasn't cleared, so a failed sign-out never looks
+// like a signed-out browser that a reload would sign straight back in.
+export async function logout(): Promise<SignedOut> {
+  return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
+}
+
+// Ends every session the account holds, this one included: a copied cookie or
+// a browser left signed in elsewhere stops working at once. A 502 means some
+// sign-ins elsewhere could not be ended at WorkOS; this one is signed out all
+// the same, so it is answered, not thrown.
+export async function signOutEverywhere(): Promise<SignedOut> {
+  const res = await gatewayFetch(`${BASE}/auth/sessions/revoke`, { method: "POST" });
+  if (res.status === 502) {
+    const answer = ((await res.json().catch(() => null)) ?? {}) as SignOutAnswer;
+    return signedOut(answer, errorText(answer.detail ?? null, "Some sign-ins could not be ended."));
+  }
+  if (!res.ok) throw await failure(res);
+  return signedOut((await res.json()) as SignOutAnswer, null);
+}
+
+/** The signed-in account, as Your account shows it. */
+export interface Me extends UserInfo {
+  // False for an account made through single sign-on, which has no password
+  // of its own to change.
+  has_password: boolean;
+}
+
+export async function fetchMe(): Promise<Me> {
+  return jsonRequest<Me>("/auth/me", "GET");
+}
+
+export interface TeamSurveyAnswers {
+  company_size: string;
+  role: string;
+  use_cases: string[];
+  /** "How did you hear about Switch?", which a person may leave. */
+  heard_from: string | null;
+}
+
+/** "Tell us about your team": the choices, which the server keeps, and the
+ * signed-in person's answers once given. */
+export interface TeamSurvey {
+  choices: { [K in keyof TeamSurveyAnswers]-?: string[] };
+  answers: TeamSurveyAnswers | null;
+  answered_at: string | null;
+  /** Whether the person is asked: they created an organization. Someone who
+   * joined one is not. Absent from a server from before it said. */
+  asked?: boolean;
+}
+
+export async function fetchTeamSurvey(): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "GET");
+}
+
+export async function answerTeamSurvey(answers: TeamSurveyAnswers): Promise<TeamSurvey> {
+  return jsonRequest<TeamSurvey>("/auth/me/team-survey", "PUT", answers);
+}
+
+/** A message for Switch support, from the Contact support dialog (Switch
+ * Cloud only). `page` is where it was sent from, for context. */
+export interface SupportRequestInput {
+  subject: string;
+  message: string;
+  page?: string;
+}
+
+export interface SupportRequestSent {
+  /** The address it went to. */
+  sent_to: string;
+}
+
+/** E-mails Switch support, replying to the signed-in person. The server
+ * limits how many each person and workspace may send (429, with when to try
+ * again), and answers 503 when it cannot send e-mail at all. */
+export async function sendSupportRequest(
+  input: SupportRequestInput,
+): Promise<SupportRequestSent> {
+  return jsonRequest<SupportRequestSent>("/support/requests", "POST", input);
+}
+
+/** The license Switch is offered under; `version` changes with its text. */
+export interface LicenseText {
+  version: string;
+  text: string;
+}
+
+export async function fetchLicense(): Promise<LicenseText> {
+  return fetchJson<LicenseText>("/license");
+}
+
+export interface LicenseAcceptance {
+  version: string;
+  accepted_version: string | null;
+  accepted_at: string | null;
+}
+
+export async function fetchLicenseAcceptance(): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "GET");
+}
+
+export async function acceptLicense(version: string): Promise<LicenseAcceptance> {
+  return jsonRequest<LicenseAcceptance>("/auth/me/license", "PUT", { version });
+}
+
+export async function changeMyName(name: string): Promise<Me> {
+  return jsonRequest<Me>("/auth/me", "PATCH", { name });
+}
+
+/** What deleting the account (or, with `reset`, resetting the test
+ * account) would be refused with now, saying what to do first, or null when
+ * it would go ahead. A reset tears down the cloud machine itself, so that
+ * blocks only a deletion. */
+/** What deleting (or resetting) the account would do now: the refusal it
+ * would answer, or null; the Switch Cloud it removes with it (`box`, a v1
+ * `cloud_machine`, or null for none); and whether a copy kept from before a
+ * move to a box still exists, which goes too. */
+export type CloudKind = "box" | "cloud_machine" | null;
+
+export interface AccountDeletionCheck {
+  refusal: string | null;
+  /** The Switch Cloud the deletion removes with the account. */
+  cloud: CloudKind;
+  /** How many go: a box in each workspace the person uses. */
+  cloudCount: number;
+  movedRecently: boolean;
+}
+
+export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{
+    refusal: string | null;
+    machine?: string | null;
+    machines?: number;
+    moved_recently?: boolean;
+  }>(path, "GET");
+  return {
+    refusal: check.refusal,
+    cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    cloudCount: typeof check.machines === "number" ? check.machines : 0,
+    movedRecently: check.moved_recently === true,
+  };
+}
+
+/** Deletes the account everywhere, confirmed by its email typed out. While
+ * the account's Switch Cloud is still being removed it answers `finished:
+ * false` with what it waits on, having deleted nothing yet: asking again
+ * carries on, and the account goes only once its cloud machine has. */
+export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me?progress=1`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
+}
+
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on.
+ * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
+ * the AuthKit session it stood on, as signing out does. */
+export interface StartOverProgress {
+  finished: boolean;
+  waiting: string | null;
+  endSessionUrl: string | null;
+}
+
+interface StartOverAnswer {
+  finished?: boolean;
+  waiting?: unknown;
+  end_session_url?: string | null;
+}
+
+function startOverProgress(body: StartOverAnswer): StartOverProgress {
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === "string" ? body.waiting : null,
+      endSessionUrl: null,
+    };
+  }
+  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
+}
+
+export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/start-over`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json()) as StartOverAnswer);
+}
+
+/** A sign-in link Switch Console handed this browser, as its page asks about
+ * it before spending it. */
+export interface BrowserHandoffPeek {
+  // Whose link it is, and the workspace it opens; null when it names none, or
+  // one deleted since.
+  name: string;
+  email: string;
+  workspace_name: string | null;
+  // Whom this browser is signed in as already, if anyone.
+  signed_in_as: { name: string; email: string } | null;
+  same_person: boolean;
+}
+
+// The code goes in the body, never in an address, so no log or Referer holds it.
+export async function peekBrowserHandoff(code: string): Promise<BrowserHandoffPeek> {
+  return jsonRequest<BrowserHandoffPeek>("/auth/handoff/peek", "POST", { code });
+}
+
+/** Spends the link and signs this browser in; `next` is the page to open. */
+export async function redeemBrowserHandoff(code: string): Promise<{ next: string }> {
+  return jsonRequest<{ next: string }>("/auth/handoff/redeem", "POST", { code });
 }
 
 export type SignupMode = "default_tenant" | "invite_only" | "open";
 
+/** One of the sign-in buttons configured for the identity provider: `id`
+ * goes back to `/auth/oidc/login` to start that way of signing in. */
+export interface OidcLoginOption {
+  id: string;
+  label: string;
+}
+
 export interface AuthConfig {
   password_login_enabled: boolean;
+  /** Whether this page offers sign-up; absent from older servers. */
+  web_signup_enabled?: boolean;
+  /** Whether this is a test server, which offers test tools; absent from older servers. */
+  test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
   oidc_provider_label: string | null;
+  /** One sign-in button each (Google, GitHub…); empty for one labelled
+   * `oidc_provider_label`. Absent from older servers. */
+  oidc_login_options?: OidcLoginOption[];
   signup_mode: SignupMode;
+  /** Whether this server reports usage, so the dashboard sends it none when
+   * it does not; absent from older servers, which take none. */
+  telemetry_enabled?: boolean;
+  /** Which kind of server this is; absent from older servers. */
+  deployment_kind?: "switch_cloud" | "managed_by_console" | "self_hosted";
 }
 
 // ── Session and workspaces ──────────────────────────────────────────────────
@@ -1150,6 +2008,10 @@ export interface TenantMembership {
   role: TenantRole;
   organization_role: OrganizationRole | null;
   organization_id: string | null;
+  /** When it was archived; null while it is not. Only its organization's
+   * admins, and the operator, are ever told of an archived one: nobody else
+   * may enter it. */
+  archived_at: string | null;
 }
 
 export interface SessionUser {
@@ -1172,6 +2034,32 @@ export interface Session {
   can_add_workspace: boolean;
   // Whether an invitation naming an e-mail is sent there by this server.
   invite_email_enabled: boolean;
+  // Whether the caller may set up the deployment's connector apps: the
+  // operator, and the admins of its only organization while it has one.
+  can_manage_connector_apps: boolean;
+  // Whether those apps are set up here in the dashboard, by the admins of
+  // the deployment's organization, which has exactly one; with several, the
+  // operator sets them up with the switch-connector-apps command. Absent
+  // from a server from before it said.
+  connector_apps_in_dashboard?: boolean;
+  // Whether a new organization is created in the account every Switch
+  // product shares, with one workspace, under its naming rules. Absent from a
+  // server from before it said.
+  organizations_in_directory?: boolean;
+  // Switch Trust's web app, which the product switcher opens. Absent from a
+  // server from before it said.
+  trust_url?: string;
+  // Where the Contact support dialog sends messages (Switch Cloud only); its
+  // fallback names it. Absent elsewhere, and from a server from before it said.
+  support_email?: string | null;
+  // Whether the caller's organizations in that account couldn't be read just
+  // now, so creating one isn't offered until they can. Absent from a server
+  // from before it said.
+  organizations_unreadable?: boolean;
+  // Whether the caller, in no workspace yet, is already in an organization in
+  // that account that Switch doesn't follow yet. Absent from a server from
+  // before it said.
+  in_unfollowed_organization?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
@@ -1185,15 +2073,52 @@ export async function fetchSession(): Promise<Session | null> {
   }
 }
 
+/** The most characters an organization's name may have where organizations
+ * are kept in the account every Switch product shares, as it counts them. */
+export const DIRECTORY_ORGANIZATION_NAME_MAX = 64;
+
 /** Create an organization with a first workspace of the same name, and switch
  * the session into the workspace. */
 export async function createTenant(name: string): Promise<TenantMembership> {
-  const created = await jsonRequest<{ workspace: TenantMembership }>(
-    "/organizations",
-    "POST",
-    { name },
+  // Creating it in the account every Switch product shares can take the
+  // server up to 90 seconds, past the usual request timeout: giving up sooner
+  // shows a failure for an organization that is still being made, and trying
+  // again finds it made.
+  const res = await gatewayFetch(
+    `${BASE}/organizations`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
   );
+  if (!res.ok) throw await failure(res);
+  const created = (await res.json()) as { workspace: TenantMembership };
   return created.workspace;
+}
+
+export interface OrganizationSummary {
+  id: string;
+  slug: string;
+  name: string;
+  role: OrganizationRole;
+}
+
+/** The organizations of the workspaces the caller may enter. */
+export async function fetchOrganizations(): Promise<OrganizationSummary[]> {
+  return jsonRequest<OrganizationSummary[]>("/organizations", "GET");
+}
+
+export interface WorkspaceCounts {
+  id: string;
+  users: number;
+  agents: number;
+}
+
+/** How many people and agents each workspace the caller may enter has. */
+export async function fetchWorkspaceCounts(): Promise<WorkspaceCounts[]> {
+  return jsonRequest<WorkspaceCounts[]>("/tenants/counts", "GET");
 }
 
 export async function switchTenant(tenantId: string): Promise<void> {
@@ -1206,10 +2131,23 @@ export interface Member {
   email: string;
   role: TenantRole;
   created_at: string;
+  // The account agents added with the shared registration token are owned
+  // by: not a person.
+  service_account: boolean;
   organization_role: OrganizationRole | null;
   // An organization admin with no membership of their own here, listed
   // because the organization makes them an admin of every workspace.
   via_organization: boolean;
+  // What you may do with this member, as the server decides it: change their
+  // role or remove them (an admin, your own row included, never an
+  // organization admin's), and hand them something you own. The reasons are
+  // set when you administer the workspace but the flag is still false: the
+  // last admin, or making the service account an admin.
+  can_change_role: boolean;
+  change_role_blocked_reason: string | null;
+  can_remove: boolean;
+  remove_blocked_reason: string | null;
+  can_receive_transfer: boolean;
 }
 
 export async function fetchMembers(tenantId: string): Promise<Member[]> {
@@ -1220,6 +2158,18 @@ export async function fetchMembers(tenantId: string): Promise<Member[]> {
 // otherwise, listing what is left.
 export async function deleteWorkspace(tenantId: string, name: string): Promise<void> {
   await jsonRequest(`/tenants/${encodeURIComponent(tenantId)}`, "DELETE", { name });
+}
+
+/** The longest name the server takes for a workspace. */
+export const WORKSPACE_NAME_MAX = 255;
+
+/** Rename the bound workspace. The server trims the name and answers with
+ * it as stored. */
+export async function renameWorkspace(
+  tenantId: string,
+  name: string,
+): Promise<{ id: string; name: string }> {
+  return jsonRequest(`/tenants/${encodeURIComponent(tenantId)}`, "PATCH", { name });
 }
 
 export type OwnershipKind =
@@ -1264,8 +2214,44 @@ export async function updateMemberRole(
   );
 }
 
-export async function removeMember(tenantId: string, userId: string): Promise<void> {
-  await jsonRequest(
+/** Who receives what a removed member owns in the workspace: the admin
+ * removing them when that admin is a member, otherwise its longest-standing
+ * other admin. */
+export interface RemovalHeir {
+  user_id: string;
+  name: string;
+  email: string;
+}
+
+export interface MemberRemovalPreview {
+  /** Null when the workspace has no other admin: what they own stays theirs. */
+  handed_over_to: RemovalHeir | null;
+}
+
+export interface MemberRemovalResult {
+  ok: true;
+  /** Sign-ins Switch could not revoke at a vendor. */
+  warning: string | null;
+  handed_over_to: RemovalHeir | null;
+  /** How many of each kind passed to `handed_over_to`; kinds with none are absent. */
+  handed_over: Partial<Record<Exclude<OwnershipKind, "agent">, number>>;
+}
+
+export async function previewMemberRemoval(
+  tenantId: string,
+  userId: string,
+): Promise<MemberRemovalPreview> {
+  return jsonRequest<MemberRemovalPreview>(
+    `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}/removal`,
+    "GET",
+  );
+}
+
+export async function removeMember(
+  tenantId: string,
+  userId: string,
+): Promise<MemberRemovalResult> {
+  return jsonRequest<MemberRemovalResult>(
     `/tenants/${encodeURIComponent(tenantId)}/members/${encodeURIComponent(userId)}`,
     "DELETE",
   );
@@ -1281,6 +2267,18 @@ export interface OrganizationMember {
    * taking away what they held in workspaces they were in only as an
    * organization admin. */
   warning: string | null;
+  // The account agents added with the shared registration token are owned
+  // by: not a person, and never made an admin.
+  service_account: boolean;
+  /** What you may do with them, as the server decides it: making them Org
+   * Admin not where the members come from account settings Switch cannot
+   * change; removing them as an Org Admin only; neither for the
+   * organization's only Org Admin, which the `_blocked_reason` says. */
+  can_change_role: boolean;
+  change_role_blocked_reason: string | null;
+  can_grant_org_admin: boolean;
+  can_remove: boolean;
+  remove_blocked_reason: string | null;
 }
 
 export interface OrganizationAuditEvent {
@@ -1309,22 +2307,177 @@ export interface CurrentOrganization {
   // Changes made here to those members are made in that directory too, so
   // they last; the admin may first be sent to sign in there.
   directory_takes_changes: boolean;
-}
-
-export interface OperatorWorkspace {
-  id: string;
-  slug: string;
-  name: string;
-  organization_id: string | null;
-  organization_name: string | null;
+  // Whether the caller is one of its admins, and whether they may manage its
+  // members and read what needs their attention: its admins, or the
+  // operator while it has none.
+  administers: boolean;
+  can_manage_members: boolean;
 }
 
 export async function fetchCurrentOrganization(): Promise<CurrentOrganization> {
   return jsonRequest<CurrentOrganization>("/organizations/current", "GET");
 }
 
-export async function fetchOrganizationWorkspaces(): Promise<TenantMembership[]> {
-  return jsonRequest<TenantMembership[]>("/organizations/current/workspaces", "GET");
+/** The Switch Trust policy the organization connected, as its admins see
+ * it: never the API key, only its last four characters. */
+export interface OrganizationGuardrails {
+  connected: boolean;
+  policy_id: string | null;
+  /** Switch Trust's name for the policy, from its answer when connected. */
+  policy_name: string | null;
+  /** Where Switch Trust shows the policy; null when Switch can't link there. */
+  policy_url: string | null;
+  api_key_last4: string | null;
+  connected_by_name: string | null;
+  connected_at: string | null;
+}
+
+export async function fetchOrganizationGuardrails(): Promise<OrganizationGuardrails> {
+  return jsonRequest("/organizations/current/guardrails", "GET");
+}
+
+/** Connect a policy, checked with Switch Trust first; refused when it
+ * refuses the policy ID or the key. */
+export async function connectOrganizationGuardrails(
+  policyId: string,
+  apiKey: string,
+): Promise<OrganizationGuardrails> {
+  return jsonRequest("/organizations/current/guardrails", "PUT", {
+    policy_id: policyId,
+    api_key: apiKey,
+  });
+}
+
+export async function disconnectOrganizationGuardrails(): Promise<OrganizationGuardrails> {
+  return jsonRequest("/organizations/current/guardrails", "DELETE");
+}
+
+/** The longest organization name the server takes. */
+export const ORGANIZATION_NAME_MAX = 255;
+
+/** Rename the organization; its admins only. */
+export async function renameOrganization(name: string): Promise<{ id: string; name: string }> {
+  return jsonRequest("/organizations/current", "PATCH", { name });
+}
+
+/** One of the organization's workspaces, as its Workspaces page lists it.
+ * The counts are what each list shows: people (org admins included),
+ * agents, and rooms not archived. `admins` names its admins by membership,
+ * the organization's admins left out. */
+export interface OrganizationWorkspace extends TenantMembership {
+  created_at: string;
+  users: number;
+  agents: number;
+  rooms: number;
+  admins: string[];
+  can_archive: boolean;
+  archive_blocked_reason: string | null;
+  can_restore: boolean;
+}
+
+export async function fetchOrganizationWorkspaces(): Promise<OrganizationWorkspace[]> {
+  return jsonRequest<OrganizationWorkspace[]>("/organizations/current/workspaces", "GET");
+}
+
+function organizationWorkspacePath(workspaceId: string, rest = ""): string {
+  return `/organizations/current/workspaces/${encodeURIComponent(workspaceId)}${rest}`;
+}
+
+/** Rename one of the organization's workspaces, from the organization. */
+export async function renameOrganizationWorkspace(
+  workspaceId: string,
+  name: string,
+): Promise<{ id: string; name: string }> {
+  return jsonRequest(organizationWorkspacePath(workspaceId), "PATCH", { name });
+}
+
+/** Make exactly `userIds` the workspace's admins among its members who are
+ * not organization admins; the rest become members. All or nothing. */
+export async function setOrganizationWorkspaceAdmins(
+  workspaceId: string,
+  userIds: string[],
+): Promise<{ id: string; name: string; admins: string[] }> {
+  return jsonRequest(organizationWorkspacePath(workspaceId, "/admins"), "PUT", {
+    user_ids: userIds,
+  });
+}
+
+export interface WorkspaceArchiveState {
+  id: string;
+  name: string;
+  archived_at: string | null;
+}
+
+export async function archiveOrganizationWorkspace(
+  workspaceId: string,
+): Promise<WorkspaceArchiveState> {
+  return jsonRequest(organizationWorkspacePath(workspaceId, "/archive"), "POST");
+}
+
+export async function restoreOrganizationWorkspace(
+  workspaceId: string,
+): Promise<WorkspaceArchiveState> {
+  return jsonRequest(organizationWorkspacePath(workspaceId, "/restore"), "POST");
+}
+
+/** One of the organization's workspaces someone holds a membership in. */
+export interface OrganizationMemberWorkspace {
+  id: string;
+  name: string;
+  role: TenantRole;
+  archived: boolean;
+}
+
+/** Add someone already in the organization to one of its workspaces. */
+export async function addToOrganizationWorkspace(
+  workspaceId: string,
+  userId: string,
+  role: TenantRole,
+): Promise<OrganizationMemberWorkspace> {
+  return jsonRequest(organizationWorkspacePath(workspaceId, "/members"), "POST", {
+    user_id: userId,
+    role,
+  });
+}
+
+export async function changeOrganizationWorkspaceRole(
+  workspaceId: string,
+  userId: string,
+  role: TenantRole,
+): Promise<OrganizationMemberWorkspace> {
+  return jsonRequest(
+    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}`),
+    "PATCH",
+    { role },
+  );
+}
+
+export async function previewOrganizationWorkspaceRemoval(
+  workspaceId: string,
+  userId: string,
+): Promise<MemberRemovalPreview> {
+  return jsonRequest(
+    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}/removal`),
+    "GET",
+  );
+}
+
+export async function removeFromOrganizationWorkspace(
+  workspaceId: string,
+  userId: string,
+): Promise<MemberRemovalResult> {
+  return jsonRequest(
+    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}`),
+    "DELETE",
+  );
+}
+
+/** An invite link to one of the organization's workspaces. */
+export async function inviteToOrganizationWorkspace(
+  workspaceId: string,
+  input: CreateInvitationInput,
+): Promise<CreatedInvitation> {
+  return jsonRequest(organizationWorkspacePath(workspaceId, "/invitations"), "POST", input);
 }
 
 /** Add a workspace to the current organization. The session stays where it is. */
@@ -1343,6 +2496,8 @@ export interface OrganizationServiceSetting {
 export interface OrganizationService {
   slug: string;
   name: string;
+  category: string;
+  description: string;
   /** Null: the organization has no say, and each workspace decides. */
   setting: OrganizationServiceSetting | null;
   updated_by_name: string | null;
@@ -1382,8 +2537,15 @@ export async function clearOrganizationService(
   return jsonRequest(`/organizations/current/services/${service}`, "DELETE");
 }
 
-export async function fetchOrganizationMembers(): Promise<OrganizationMember[]> {
-  return jsonRequest<OrganizationMember[]>("/organizations/current/members", "GET");
+/** An organization member as its Users page lists them: with the
+ * organization's workspaces they hold a membership in. An org admin in none
+ * is in the organization as a whole. */
+export interface OrganizationMemberEntry extends OrganizationMember {
+  workspaces: OrganizationMemberWorkspace[];
+}
+
+export async function fetchOrganizationMembers(): Promise<OrganizationMemberEntry[]> {
+  return jsonRequest<OrganizationMemberEntry[]>("/organizations/current/members", "GET");
 }
 
 export async function updateOrganizationRole(
@@ -1405,6 +2567,44 @@ export async function removeOrganizationMember(
     `/organizations/current/members/${encodeURIComponent(userId)}`,
     "DELETE",
   );
+}
+
+/** An invitation to an organization whose members come from its account
+ * settings (WorkOS), as they have it: the email is sent there, and accepting
+ * it signs the person in to the organization. `state` is theirs: pending,
+ * accepted, revoked or expired. */
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
+  return jsonRequest<OrganizationInvitation[]>("/organizations/current/invitations", "GET");
+}
+
+export async function inviteToOrganization(
+  email: string,
+  role: OrganizationRole,
+): Promise<OrganizationInvitation> {
+  return jsonRequest<OrganizationInvitation>("/organizations/current/invitations", "POST", {
+    email,
+    role,
+  });
+}
+
+export async function resendOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitations/${encodeURIComponent(id)}/resend`,
+    "POST",
+  );
+}
+
+export async function revokeOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
 }
 
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
@@ -1444,9 +2644,21 @@ export async function fetchOrganizationAuditEvents(
   );
 }
 
-/** Every workspace on the server; the platform operator only. */
-export async function fetchOperatorWorkspaces(): Promise<OperatorWorkspace[]> {
-  return jsonRequest<OperatorWorkspace[]>("/operator/workspaces", "GET");
+/** An organization you're still a member of, though in none of its
+ * workspaces: someone removed from their last one is left in it. */
+export interface OrganizationWithoutWorkspace {
+  id: string;
+  name: string;
+}
+
+export async function fetchOrganizationsWithoutWorkspace(): Promise<
+  OrganizationWithoutWorkspace[]
+> {
+  return jsonRequest<OrganizationWithoutWorkspace[]>("/organizations/without-workspace", "GET");
+}
+
+export async function leaveOrganization(organizationId: string): Promise<void> {
+  await jsonRequest(`/organizations/${encodeURIComponent(organizationId)}/leave`, "POST");
 }
 
 export interface Invitation {
@@ -1473,6 +2685,202 @@ export interface CreateInvitationInput {
   email: string | null;
   expires_in_hours: number;
   uses_remaining: number;
+}
+
+// ── Data retention ─────────────────────────────────────────────────────────
+
+export const MAX_MESSAGE_RETENTION_DAYS = 3650;
+
+export interface RetentionPolicy {
+  // Null means messages are kept forever.
+  message_retention_days: number | null;
+  updated_at: string | null;
+  updated_by_user_id: string | null;
+}
+
+export interface RetentionPreview {
+  message_retention_days: number;
+  messages_to_delete: number;
+}
+
+export async function fetchRetentionPolicy(tenantId: string): Promise<RetentionPolicy> {
+  return jsonRequest<RetentionPolicy>(
+    `/tenants/${encodeURIComponent(tenantId)}/retention`,
+    "GET",
+  );
+}
+
+export async function previewRetentionPolicy(
+  tenantId: string,
+  days: number,
+): Promise<RetentionPreview> {
+  return jsonRequest<RetentionPreview>(
+    `/tenants/${encodeURIComponent(tenantId)}/retention/preview?days=${days}`,
+    "GET",
+  );
+}
+
+export async function setRetentionPolicy(
+  tenantId: string,
+  days: number,
+): Promise<RetentionPolicy> {
+  return jsonRequest<RetentionPolicy>(
+    `/tenants/${encodeURIComponent(tenantId)}/retention`,
+    "PUT",
+    { message_retention_days: days },
+  );
+}
+
+export async function clearRetentionPolicy(tenantId: string): Promise<RetentionPolicy> {
+  return jsonRequest<RetentionPolicy>(
+    `/tenants/${encodeURIComponent(tenantId)}/retention`,
+    "DELETE",
+  );
+}
+
+// ── Public rooms on private channels ──────────────────────────────────────
+
+/** Why a listed room starts unticked. */
+export type PrivateChannelRoomCaution =
+  | "members_not_listed"
+  | "channel_type_not_recorded"
+  | "channel_type_unknown"
+  | "many_people"
+  | "bridge_not_connected";
+
+export interface PrivateChannelRoom {
+  room_id: string;
+  name: string;
+  bridge_id: string;
+  bridge_name: string | null;
+  bridge_type: string | null;
+  // The recorded type; null when none was recorded.
+  channel_type: string | null;
+  people: number;
+  // Null when the room's messaging app is not running.
+  members_listed: boolean | null;
+  cautions: PrivateChannelRoomCaution[];
+  recommended: boolean;
+}
+
+export interface MakeRoomsPrivateResult {
+  changed: string[];
+  skipped: { room_id: string; reason: string }[];
+}
+
+export interface AskPlatformResult {
+  answered: { room_id: string; channel_type: string }[];
+  unanswered: { room_id: string; reason: "bridge_not_connected" | "could_not_tell" }[];
+  // Set when the batch stopped early.
+  stopped: "rate_limited" | "timed_out" | null;
+  // Listed rooms still to ask about: no recorded type, not already found
+  // unplaceable.
+  remaining: number;
+}
+
+/** The most rooms one apply changes; the server refuses more. */
+export const MAKE_PRIVATE_MAX = 200;
+
+/** How many rooms the review page would list. One query; no platform. */
+export async function countPrivateChannelRooms(tenantId: string): Promise<number> {
+  const result = await jsonRequest<{ count: number }>(
+    `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/count`,
+    "GET",
+  );
+  return result.count;
+}
+
+/** Ask the messaging apps about a batch of rooms of unrecorded type; the
+ * answers are saved on the rooms. */
+export async function askPlatformAboutRooms(tenantId: string): Promise<AskPlatformResult> {
+  return jsonRequest<AskPlatformResult>(
+    `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/ask-platform`,
+    "POST",
+    {},
+  );
+}
+
+/** The Public rooms bound to a private channel, a group, a DM or a channel
+ * of unrecorded type. A dry run: changes nothing, calls no platform. */
+export async function previewPrivateChannelRooms(
+  tenantId: string,
+): Promise<PrivateChannelRoom[]> {
+  const result = await jsonRequest<{ rooms: PrivateChannelRoom[] }>(
+    `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms`,
+    "GET",
+  );
+  return result.rooms;
+}
+
+// One request per `MAKE_PRIVATE_MAX` rooms, one after another.
+export async function makeRoomsPrivate(
+  tenantId: string,
+  roomIds: string[],
+): Promise<MakeRoomsPrivateResult> {
+  const done: MakeRoomsPrivateResult = { changed: [], skipped: [] };
+  for (const chunk of inChunks(roomIds, MAKE_PRIVATE_MAX)) {
+    const result = await jsonRequest<MakeRoomsPrivateResult>(
+      `/tenants/${encodeURIComponent(tenantId)}/private-channel-rooms/make-private`,
+      "POST",
+      { room_ids: chunk },
+    );
+    done.changed.push(...result.changed);
+    done.skipped.push(...result.skipped);
+  }
+  return done;
+}
+
+// ── Erasing a person ───────────────────────────────────────────────────────
+
+export interface PersonClaimant {
+  user_id: string;
+  name: string;
+}
+
+/** `identity`: someone on a connected app, `id` is their platform identity.
+ * `former`: someone on an app since disconnected, `id` is the sender id their
+ * messages carry, and `bridge_name` is null. `member`: someone taking part
+ * from Switch Console, `id` is their member client, `platform` is `switch` and
+ * `bridge_name` is null; a deleted account's is named "Former member". */
+export interface Person {
+  id: string;
+  kind: "identity" | "former" | "member";
+  username: string;
+  platform: string;
+  bridge_name: string | null;
+  message_count: number;
+  claimed_by: PersonClaimant[];
+}
+
+export type ErasureState = "queued" | "running" | "done" | "failed";
+
+export interface Erasure {
+  id: string;
+  state: ErasureState;
+  identities: number;
+  identities_erased: number;
+  messages_deleted: number;
+  files_deleted: number;
+  error: string | null;
+  requested_by_user_id: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export async function fetchPeople(tenantId: string): Promise<Person[]> {
+  return jsonRequest<Person[]>(`/tenants/${encodeURIComponent(tenantId)}/people`, "GET");
+}
+
+export async function fetchErasures(tenantId: string): Promise<Erasure[]> {
+  return jsonRequest<Erasure[]>(`/tenants/${encodeURIComponent(tenantId)}/erasures`, "GET");
+}
+
+export async function erasePeople(tenantId: string, people: Person[]): Promise<Erasure> {
+  return jsonRequest<Erasure>(`/tenants/${encodeURIComponent(tenantId)}/erasures`, "POST", {
+    external_user_ids: people.filter((p) => p.kind === "identity").map((p) => p.id),
+    former_sender_ids: people.filter((p) => p.kind === "former").map((p) => p.id),
+    member_client_ids: people.filter((p) => p.kind === "member").map((p) => p.id),
+  });
 }
 
 export async function fetchInvitations(tenantId: string): Promise<Invitation[]> {
@@ -1503,37 +2911,102 @@ export async function revokeInvitation(
   );
 }
 
-export async function acceptInvitation(token: string): Promise<TenantMembership> {
-  return jsonRequest<TenantMembership>("/invitations/accept", "POST", { token });
+/** `already_member`: they were in the workspace already at the invitation's
+ * role or above, so nothing changed and the invitation wasn't spent. */
+export interface InvitationAcceptResult extends TenantMembership {
+  already_member: boolean;
+}
+
+export async function acceptInvitation(token: string): Promise<InvitationAcceptResult> {
+  return jsonRequest<InvitationAcceptResult>("/invitations/accept", "POST", { token });
+}
+
+/** A live invitation addressed to the signed-in person's own email, to a
+ * workspace they are not in yet (or at a higher role). Never the token. */
+export interface AddressedInvitation {
+  id: string;
+  tenant_id: string;
+  tenant_slug: string;
+  tenant_name: string;
+  role: TenantRole;
+  expires_at: string;
+  invited_by: string;
+  created_at: string;
+}
+
+export async function fetchMyInvitations(): Promise<AddressedInvitation[]> {
+  return fetchJson<AddressedInvitation[]>("/invitations/mine");
+}
+
+/** Accepts it by id, their email standing in for the token, and switches the
+ * session into its workspace. */
+export async function acceptMyInvitation(
+  invitation: AddressedInvitation,
+): Promise<InvitationAcceptResult> {
+  return jsonRequest<InvitationAcceptResult>("/invitations/mine/accept", "POST", {
+    tenant_id: invitation.tenant_id,
+    invitation_id: invitation.id,
+  });
+}
+
+/** What an invitation is to, and nothing else. */
+export interface InvitationPreview {
+  workspace_name: string;
+  organization_name: string | null;
+  role: TenantRole;
+}
+
+/** Refused exactly as accepting it now would be; changes nothing. */
+export async function previewInvitation(token: string): Promise<InvitationPreview> {
+  return jsonRequest<InvitationPreview>("/invitations/preview", "POST", { token });
 }
 
 // Unauthenticated: tells the login page which methods to offer.
-export async function fetchAuthConfig(): Promise<AuthConfig | null> {
-  return fetchJson<AuthConfig>("/auth/config");
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const config = await jsonRequest<AuthConfig>("/auth/config", "GET");
+  // Usage reporting needs the same answer, and need not ask for it again.
+  learnTelemetryEnabled(config.telemetry_enabled ?? false);
+  return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
-// at the top level so cookies and the callback redirect work.
-export function oidcLoginUrl(): string {
-  return `${BASE}/auth/oidc/login`;
+// at the top level so cookies and the callback redirect work. `provider` is
+// one of the configured login options, or null for the provider's own choice;
+// `next` is where on the dashboard to land.
+export function oidcLoginUrl(provider: string | null, next: string | null): string {
+  const query = new URLSearchParams();
+  if (provider !== null) query.set("provider", provider);
+  if (next !== null) query.set("next", next);
+  // Where the link that brought this tab came from, for a sign-in that makes an account.
+  const referral = signUpReferral();
+  if (referral !== null) query.set("referral", referral);
+  const search = query.toString();
+  return `${BASE}/auth/oidc/login${search === "" ? "" : `?${search}`}`;
 }
 
-/** Where an admin signs in to their organization's WorkOS account, for the
- * token a change to its members needs, and comes back to `returnTo`. */
-// A dashboard path, and nothing that could leave it: no `//`, which a browser
-// reads as another host. The server checks the same.
-const DASHBOARD_PATH = /^\/(?!\/)[A-Za-z0-9/_.-]*$/;
-
-export function organizationSignInUrl(returnTo: string): string {
-  const path = DASHBOARD_PATH.test(returnTo) ? returnTo : "/organization";
-  return `${BASE}/auth/workos/organization?return_to=${encodeURIComponent(path)}`;
+/** Where an admin signs in again when a change to their organization's
+ * members needs it, and comes back to `next` (the server lands anywhere off
+ * the dashboard on its home instead). With the WorkOS organization the server
+ * named, the sign-in is to it, so its own way of signing in applies. */
+export function organizationSignInUrl(next: string, organizationId: string | null): string {
+  const query = new URLSearchParams({ next });
+  if (organizationId !== null) query.set("organization_id", organizationId);
+  return `${BASE}/auth/oidc/login?${query.toString()}`;
 }
 
 /** The server's answer when a change to a linked organization's members
- * waits on the admin signing in to its WorkOS account. */
+ * waits on the admin signing in again. */
 export function needsOrganizationSignIn(err: unknown): boolean {
   if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
   return (err.detail as Record<string, unknown>).error === "directory_sign_in_required";
+}
+
+/** The WorkOS organization a sign-in asked for by `needsOrganizationSignIn`
+ * is to, when the server named one. */
+export function organizationToSignInTo(err: unknown): string | null {
+  if (!needsOrganizationSignIn(err)) return null;
+  const named = (err as ApiError & { detail: Record<string, unknown> }).detail.organization_id;
+  return typeof named === "string" ? named : null;
 }
 
 /** Whether the change that asked for a sign-in had already taken away the
@@ -1553,29 +3026,6 @@ export async function changePassword(
     current_password: currentPassword,
     new_password: newPassword,
   });
-}
-
-export async function fetchUsers(): Promise<UserInfo[] | null> {
-  return fetchJson<UserInfo[]>("/users");
-}
-
-// The roles `POST /users` accepts; `admin` makes a deployment operator.
-export type UserRole = "user" | "admin";
-
-export async function createUser(
-  name: string,
-  email: string,
-  password: string,
-  role: UserRole,
-): Promise<UserInfo> {
-  return jsonRequest<UserInfo>("/users", "POST", { name, email, password, role });
-}
-
-// Deployment operator only. Deletes the whole account, as the person
-// deleting it themselves would; the server refuses its own administrator
-// account and the caller's own.
-export async function deleteUser(userId: string): Promise<void> {
-  await jsonRequest(`/users/${encodeURIComponent(userId)}`, "DELETE");
 }
 
 // ── Resources (References & Documents) ─────────────────────────────────────
@@ -1606,6 +3056,11 @@ export interface ReferenceTypeDetail {
   write_visibility: "public" | "private";
   shadowed_by_builtin: boolean;
   created_at: string;
+  // What the caller may do to it, as the server decides it. `can_edit` is
+  // writing it; `can_manage` is deleting it, changing who may see or change
+  // it, and handing it to someone else.
+  can_edit: boolean;
+  can_manage: boolean;
 }
 
 export interface ReferenceTypeCreateInput {
@@ -1649,7 +3104,24 @@ export interface ReferenceDetail {
   // Resolved server-side and unfiltered by the type's visibility. Null when
   // the slug resolves to no type at all.
   type_display_name: string | null;
+  // What the caller may do to it, as the server decides it. `can_edit` is
+  // writing it; `can_manage` is deleting it, changing who may see or change
+  // it, and handing it to someone else.
+  can_edit: boolean;
+  can_manage: boolean;
+  // Whether what is in it came with it, and so whether its page opens for
+  // the viewer. Always true here: only a package's list withholds anything
+  // (`PackageReference`).
+  can_read: boolean;
 }
+
+/** A reference as a package lists it. Someone else's private item in a
+ * package, which its owner cannot share, comes with `can_read` false and
+ * what is in it null. */
+export type PackageReference = Omit<ReferenceDetail, "instructions" | "value"> & {
+  instructions: string | null;
+  value: Record<string, unknown> | null;
+};
 
 export interface ReferenceCreateInput {
   read_visibility: "public" | "private";
@@ -1689,11 +3161,25 @@ export interface DocumentSummary {
   created_by_agent_id: string | null;
   created_by_agent_name: string | null;
   created_at: string;
+  // What the caller may do to it, as the server decides it. `can_edit` is
+  // writing it; `can_manage` is deleting it, changing who may see or change
+  // it, and handing it to someone else.
+  can_edit: boolean;
+  can_manage: boolean;
+  // Handing it to someone else: never for a document scoped to one room.
+  can_transfer: boolean;
+  // As on `ReferenceDetail`.
+  can_read: boolean;
 }
 
 export interface DocumentDetail extends DocumentSummary {
   content: string;
 }
+
+/** A document as a package lists it, withheld as `PackageReference` is. */
+export type PackageDocument = Omit<DocumentSummary, "instructions"> & {
+  instructions: string | null;
+};
 
 // Whether the viewer may remove a document from a room it is in: delete it if
 // it is room-scoped (its creator, the room's owner, a workspace admin), unlink
@@ -1751,6 +3237,19 @@ export async function fetchOwnedReferenceTypes(): Promise<
   return fetchJson<ReferenceTypeDetail[]>("/references/reference-types/owned");
 }
 
+// The `load*` calls below throw the server's reason, where their `fetch*`
+// twins answer null: a list or page that failed to load says why rather than
+// passing for an empty one.
+
+export async function loadReferenceTypes(): Promise<ReferenceTypeInfo[]> {
+  return jsonRequest<ReferenceTypeInfo[]>("/references/reference-types", "GET");
+}
+
+/** Every stored type the caller may read, with what they may do to each. */
+export async function loadOwnedReferenceTypes(): Promise<ReferenceTypeDetail[]> {
+  return jsonRequest<ReferenceTypeDetail[]>("/references/reference-types/owned", "GET");
+}
+
 export async function createReferenceType(
   input: ReferenceTypeCreateInput,
 ): Promise<ReferenceTypeDetail> {
@@ -1789,6 +3288,14 @@ export async function fetchReference(id: string): Promise<ReferenceDetail | null
   return fetchJson<ReferenceDetail>(`/references/${id}`);
 }
 
+export async function loadReferences(): Promise<ReferenceDetail[]> {
+  return jsonRequest<ReferenceDetail[]>("/references", "GET");
+}
+
+export async function loadReference(id: string): Promise<ReferenceDetail> {
+  return jsonRequest<ReferenceDetail>(`/references/${id}`, "GET");
+}
+
 export async function createReference(
   input: ReferenceCreateInput,
 ): Promise<ReferenceDetail> {
@@ -1808,6 +3315,10 @@ export async function deleteReference(id: string): Promise<ResourceDeleteResult>
 
 export async function fetchReferenceRooms(id: string): Promise<ResourceRoom[] | null> {
   return fetchJson<ResourceRoom[]>(`/references/${id}/rooms`);
+}
+
+export async function loadReferenceRooms(id: string): Promise<ResourceRoom[]> {
+  return jsonRequest<ResourceRoom[]>(`/references/${id}/rooms`, "GET");
 }
 
 export async function fetchRoomReferences(
@@ -1830,14 +3341,11 @@ export async function detachReferenceFromRoom(
   roomId: string,
   referenceId: string,
 ): Promise<void> {
-  const res = await fetch(`${BASE}/rooms/${roomId}/references/${referenceId}`, {
+  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/references/${referenceId}`, {
     method: "DELETE",
     credentials: "include",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 // ── Linked rooms ─────────────────────────────────────────────────────────────
@@ -1946,14 +3454,11 @@ export async function detachLinkedRoom(
   roomId: string,
   targetRoomId: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await gatewayFetch(
     `${BASE}/rooms/${roomId}/linked-rooms/${targetRoomId}`,
     { method: "DELETE", credentials: "include" },
   );
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 export async function fetchDocuments(): Promise<DocumentSummary[] | null> {
@@ -1962,6 +3467,14 @@ export async function fetchDocuments(): Promise<DocumentSummary[] | null> {
 
 export async function fetchDocument(id: string): Promise<DocumentDetail | null> {
   return fetchJson<DocumentDetail>(`/documents/${id}`);
+}
+
+export async function loadDocuments(): Promise<DocumentSummary[]> {
+  return jsonRequest<DocumentSummary[]>("/documents", "GET");
+}
+
+export async function loadDocument(id: string): Promise<DocumentDetail> {
+  return jsonRequest<DocumentDetail>(`/documents/${id}`, "GET");
 }
 
 export async function createDocument(
@@ -1983,6 +3496,10 @@ export async function deleteDocument(id: string): Promise<ResourceDeleteResult> 
 
 export async function fetchDocumentRooms(id: string): Promise<ResourceRoom[] | null> {
   return fetchJson<ResourceRoom[]>(`/documents/${id}/rooms`);
+}
+
+export async function loadDocumentRooms(id: string): Promise<ResourceRoom[]> {
+  return jsonRequest<ResourceRoom[]>(`/documents/${id}/rooms`, "GET");
 }
 
 export async function fetchRoomDocuments(
@@ -2012,14 +3529,11 @@ export async function detachDocumentFromRoom(
   roomId: string,
   documentId: string,
 ): Promise<void> {
-  const res = await fetch(`${BASE}/rooms/${roomId}/documents/${documentId}`, {
+  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/documents/${documentId}`, {
     method: "DELETE",
     credentials: "include",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 // ── Packages ─────────────────────────────────────────────────────────────────
@@ -2043,6 +3557,11 @@ export interface PackageDetail {
   // Whether the caller may open the package. Only a room's package list
   // includes packages the caller cannot read.
   can_read: boolean;
+  // What the caller may do to it, as the server decides it. `can_edit` is
+  // writing it; `can_manage` is deleting it, changing who may see or change
+  // it, and handing it to someone else.
+  can_edit: boolean;
+  can_manage: boolean;
 }
 
 export interface PackageCreateInput {
@@ -2079,6 +3598,14 @@ export async function fetchPackage(id: string): Promise<PackageDetail | null> {
   return fetchJson<PackageDetail>(`/packages/${id}`);
 }
 
+export async function loadPackages(): Promise<PackageDetail[]> {
+  return jsonRequest<PackageDetail[]>("/packages", "GET");
+}
+
+export async function loadPackage(id: string): Promise<PackageDetail> {
+  return jsonRequest<PackageDetail>(`/packages/${id}`, "GET");
+}
+
 export async function createPackage(
   input: PackageCreateInput,
 ): Promise<PackageDetail> {
@@ -2100,30 +3627,39 @@ export async function fetchPackageRooms(id: string): Promise<ResourceRoom[] | nu
   return fetchJson<ResourceRoom[]>(`/packages/${id}/rooms`);
 }
 
+export async function loadPackageRooms(id: string): Promise<ResourceRoom[]> {
+  return jsonRequest<ResourceRoom[]>(`/packages/${id}/rooms`, "GET");
+}
+
 export async function fetchPackageReferences(
   id: string,
-): Promise<ReferenceDetail[] | null> {
-  return fetchJson<ReferenceDetail[]>(`/packages/${id}/references`);
+): Promise<PackageReference[] | null> {
+  return fetchJson<PackageReference[]>(`/packages/${id}/references`);
 }
 
 export async function fetchPackageDocuments(
   id: string,
-): Promise<DocumentSummary[] | null> {
-  return fetchJson<DocumentSummary[]>(`/packages/${id}/documents`);
+): Promise<PackageDocument[] | null> {
+  return fetchJson<PackageDocument[]>(`/packages/${id}/documents`);
+}
+
+export async function loadPackageReferences(id: string): Promise<PackageReference[]> {
+  return jsonRequest<PackageReference[]>(`/packages/${id}/references`, "GET");
+}
+
+export async function loadPackageDocuments(id: string): Promise<PackageDocument[]> {
+  return jsonRequest<PackageDocument[]>(`/packages/${id}/documents`, "GET");
 }
 
 export async function addReferenceToPackage(
   packageId: string,
   referenceId: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await gatewayFetch(
     `${BASE}/packages/${packageId}/references/${referenceId}`,
     { method: "POST", credentials: "include" },
   );
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 export async function removeReferenceFromPackage(
@@ -2140,14 +3676,11 @@ export async function addDocumentToPackage(
   packageId: string,
   documentId: string,
 ): Promise<void> {
-  const res = await fetch(
+  const res = await gatewayFetch(
     `${BASE}/packages/${packageId}/documents/${documentId}`,
     { method: "POST", credentials: "include" },
   );
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 export async function removeDocumentFromPackage(
@@ -2180,17 +3713,25 @@ export async function detachPackageFromRoom(
   roomId: string,
   packageId: string,
 ): Promise<void> {
-  const res = await fetch(`${BASE}/rooms/${roomId}/packages/${packageId}`, {
+  const res = await gatewayFetch(`${BASE}/rooms/${roomId}/packages/${packageId}`, {
     method: "DELETE",
     credentials: "include",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 // ── Templates ────────────────────────────────────────────────────────────────
+
+/** What a template is for, from the server's fixed list. */
+export type TemplateUseCase =
+  | "engineering"
+  | "product"
+  | "support"
+  | "research"
+  | "ops"
+  | "personal"
+  | "sales"
+  | "marketing";
 
 export interface TemplateSummary {
   id: string;
@@ -2202,11 +3743,24 @@ export interface TemplateSummary {
   name: string;
   description: string;
   kind: string;
+  /** Null when nobody said. */
+  use_case: TemplateUseCase | null;
+  /** How many agents and rooms its document describes, conditional ones
+   * included; null for a document the server could not read. */
+  agent_count: number | null;
+  room_count: number | null;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   /** What the signed-in user may do with it, as the server judges it. */
   can_edit: boolean;
   can_manage: boolean;
+  /** Why a person should not run it by hand (switch-buddy, which Switch
+   * Console sets up itself); null when nothing stands in the way. */
+  run_blocked_reason: string | null;
+  /** How many times it has been run in this workspace, since runs were
+   * first counted, and when last (ISO 8601); null if never. */
+  run_count: number;
+  last_run_at: string | null;
   version: number;
   size_bytes: number;
   created_at: string;
@@ -2222,6 +3776,7 @@ export interface TemplateCreateInput {
   description: string;
   kind: string;
   content: string;
+  use_case: TemplateUseCase | null;
   read_visibility?: "public" | "private";
   write_visibility?: "public" | "private";
 }
@@ -2231,6 +3786,8 @@ export interface TemplateUpdateInput {
   description?: string;
   kind?: string;
   content?: string;
+  /** Null clears it; left out, it stays as it is. */
+  use_case?: TemplateUseCase | null;
   read_visibility?: "public" | "private";
   write_visibility?: "public" | "private";
 }
@@ -2246,17 +3803,18 @@ export interface TemplateFilter {
   owner_id?: string;
 }
 
-/** The templates the signed-in user may see, narrowed on the server. */
+/** The templates the signed-in user may see, narrowed on the server, or an
+ * error carrying the server's reason. */
 export async function fetchTemplates(
   filter: TemplateFilter = {},
-): Promise<TemplateSummary[] | null> {
+): Promise<TemplateSummary[]> {
   const params = new URLSearchParams();
   const q = filter.q?.trim();
   if (q) params.set("q", q);
   if (filter.kind) params.set("kind", filter.kind);
   if (filter.owner_id) params.set("owner_id", filter.owner_id);
   const qs = params.toString();
-  return fetchJson<TemplateSummary[]>(`/templates${qs ? `?${qs}` : ""}`);
+  return jsonRequest<TemplateSummary[]>(`/templates${qs ? `?${qs}` : ""}`, "GET");
 }
 
 /** One template, or an error carrying the server's reason (403, 404, or the
@@ -2284,13 +3842,8 @@ export async function deleteTemplate(id: string): Promise<TemplateDeleteResult> 
 
 /** The stored document itself, exactly as uploaded — for download and copy. */
 export async function fetchTemplateContent(id: string): Promise<string> {
-  const res = await fetch(`${BASE}/templates/${id}/content`, {
-    credentials: "include",
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    throw new Error(body?.detail ?? `${res.status} ${res.statusText}`);
-  }
+  const res = await gatewayFetch(`${BASE}/templates/${id}/content`);
+  if (!res.ok) throw await failure(res);
   // Decoded without BOM stripping: `text()` drops a leading byte order mark,
   // and the download promises the stored bytes.
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
@@ -2338,6 +3891,16 @@ export interface CurrentTenant {
   // Whether the caller may manage the workspace: an admin membership,
   // `org_admin` of its organization, or the operator bit.
   administers: boolean;
+  // Whether they may delete it: an admin membership of their own, which the
+  // organization admin's and the operator's reach do not count as, and never
+  // the server's default workspace.
+  can_delete: boolean;
+  // Whether they may set a retention window and erase people's data: their
+  // own admin membership, as for deleting it.
+  can_manage_data_protection: boolean;
+  // Whether its organization's members come from a directory. Then its
+  // workspace and its members are not changed here.
+  members_from_directory: boolean;
 }
 
 export type UsageMetric =
@@ -2413,6 +3976,18 @@ export async function fetchCurrentTenant(): Promise<CurrentTenant | null> {
   return fetchJson<CurrentTenant>("/tenants/current");
 }
 
+/** The current workspace as the server sees the caller in it. Throws rather
+ * than answering null: what the dashboard lets someone open is worked out
+ * from it, so a failed read must not look like "not an admin". */
+export async function loadCurrentTenant(): Promise<CurrentTenant> {
+  return jsonRequest<CurrentTenant>("/tenants/current", "GET");
+}
+
+export async function fetchFeatureFlags(): Promise<FeatureFlags> {
+  const { flags } = await jsonRequest<{ flags: FeatureFlagState[] }>("/feature-flags", "GET");
+  return featureFlagsFrom(flags);
+}
+
 export async function fetchUsage(
   tenantId: string,
   since: Date,
@@ -2442,14 +4017,11 @@ export async function updateBudget(
 }
 
 export async function deleteBudget(tenantId: string, budgetId: string): Promise<void> {
-  const res = await fetch(`${BASE}/tenants/${tenantId}/budgets/${budgetId}`, {
+  const res = await gatewayFetch(`${BASE}/tenants/${tenantId}/budgets/${budgetId}`, {
     method: "DELETE",
     credentials: "include",
   });
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    throw new Error(errorText(detail?.detail, `${res.status} ${res.statusText}`));
-  }
+  if (!res.ok) throw await failure(res);
 }
 
 // ── Service connections and grants ───────────────────────────────────────────
@@ -2493,6 +4065,16 @@ export async function setServiceGrant(
 }
 
 /** A catalog service, with the signed-in person's connection to it. */
+/**
+ * Whether the service is GitHub reached through the Switch GitHub App, whose
+ * grants name repositories and a level. GitHub connected with a pasted token
+ * is on or off for an agent, like any service that hands out the owner's own
+ * token.
+ */
+export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass_through">): boolean {
+  return service.slug === "github" && !service.pass_through;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -2503,19 +4085,88 @@ export interface ServiceConnection {
   /** Why the service cannot be granted to agents on this server; null when it can. */
   unavailable_reason: string | null;
   /** Whether it waits on the server's operator setting up its app under Connectors. */
+  /** Why a person cannot sign in to it here though pasting a credential
+   * connects it (GitHub with no App set up); null where signing in works. */
+  sign_in_unavailable_reason: string | null;
   server_setup_needed: boolean;
   /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
   app_source: "organization" | "server";
-  status: "not_connected" | "active" | "needs_reauthorization" | "error";
-  /** Whether a grant hands the agent the owner's own token: on or off, at the connection's level. */
+  /**
+   * Why it can be granted for reading only here (its GitHub App lacks the
+   * write permissions), said beside the write choice it disables; null where
+   * writing can be granted too.
+   */
+  read_only_reason: string | null;
+  status: "not_connected" | "active" | "needs_reauthorization";
+  /**
+   * Whether a grant hands the agent the owner's own token: on or off, at the
+   * connection's level. False for GitHub through its App, whose grant names
+   * repositories; true for GitHub connected with a pasted token.
+   */
   pass_through: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
-  /**
-   * What a person pastes to connect a service connected with a key, and where
-   * they make one; null for any other. A key is connected from Switch Console.
-   */
+  /** What a person pastes to connect a service connected with a key, and
+   * where they make one; null for any other. */
   key: ServiceKeyForm | null;
+  auth_type: "oauth" | "api_key";
+  /** Whether the server can grant it here; `unavailable_reason` says why not. */
+  configured: boolean;
+  unavailable_code: string | null;
+  /** Who makes it, and its own pages; null for one not built yet. */
+  publisher: string | null;
+  links: { documentation: string; support: string; privacy: string } | null;
+  /** The vendor's MCP servers its agents' sessions call, if any. */
+  mcp_urls: string[];
+  /** Whether it is on in this workspace. */
+  workspace_enabled: boolean;
+  /** The workspace's organization locked it on or off, out of the workspace admin's reach. */
+  organization_locked: boolean;
+  /** Which setting `workspace_enabled` comes from; null where workspaces have no switch. */
+  decided_by: WorkspaceServiceDecider | null;
+  /** Whether a sign-in can start and finish here in the browser; false where
+   * it returns only to Switch Console, and for a key. */
+  web_sign_in: boolean;
+  /** What a person picks before signing in or pasting (a vendor's site),
+   * each from its fixed list; null where nothing is asked. */
+  sign_in_choices: ServiceKeyField[] | null;
+  /** What a person may paste in place of signing in (a token, or keys);
+   * empty where the service takes none here. */
+  paste: ServicePasteMethod[];
+  /** Why the connection must be reconnected, where it must: `token_refused`
+   * and `token_never_expires` ask for a new pasted credential, and
+   * `sign_in_unavailable` for one in place of a sign-in this server can no
+   * longer make. */
+  reconnect_code: string | null;
+  reconnect_reason: string | null;
+  /** The level the person allowed when connecting; null while not connected. */
+  consent: "read" | "write" | null;
+  /** The account connected, as the vendor names it. */
+  external_identity: string | null;
+  /** Whether the person may disconnect it: their own, while they have one. */
+  can_revoke: boolean;
+  /** How the person connected, and what they picked (a site); null while
+   * not connected. */
+  method: "oauth" | "token" | "keys" | null;
+  choices: Record<string, string> | null;
+  /** What a pasted credential reaches, said in place of an access level;
+   * null for a sign-in. */
+  access_note: string | null;
+}
+
+/** A credential a person may paste in place of signing in: its fields, and
+ * whether it ends on a date the vendor holds or only when revoked. */
+export interface ServicePasteMethod {
+  method: "token" | "keys";
+  label: string;
+  fields: ServiceKeyField[];
+  help_url: string | null;
+  /** The vendor's form for a new one, already filled in for Switch, where it offers one. */
+  create_url: string | null;
+  /** The vendor's page listing the ones a person has made, where one is deleted. */
+  manage_url: string | null;
+  expires: "vendor" | "never";
+  access_note: string;
 }
 
 /** One value a person pastes (a key: secret) or picks (a site, among `choices`) to connect. */
@@ -2536,6 +4187,83 @@ export interface ServiceKeyForm {
 export async function fetchServiceConnections(): Promise<ServiceConnection[]> {
   return (await jsonRequest<{ connections: ServiceConnection[] }>("/service-connections", "GET"))
     .connections;
+}
+
+/** Why nobody in a workspace can use a service: `UnavailableCode` in
+ * `core/switch_core/connections/broker.py`. A server newer than this
+ * dashboard may send one it doesn't know yet. */
+export type UnavailableCode =
+  | "coming_soon"
+  | "switched_off"
+  | "needs_https"
+  | "needs_public_url"
+  | "app_not_set_up"
+  | "not_set_up"
+  | "organization_app_unusable"
+  | "not_fully_set_up"
+  | "key_never_expires";
+
+/** Which setting decides whether a service is on in the workspace. */
+export type WorkspaceServiceDecider =
+  | "organization_locked"
+  | "workspace"
+  | "organization_default"
+  | "workspace_default";
+
+/** A catalog service as the workspace's settings show it: on or off here, and why. */
+export interface WorkspaceService {
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  auth_type: "oauth" | "api_key";
+  enabled: boolean;
+  decided_by: WorkspaceServiceDecider;
+  organization_locked: boolean;
+  /** The organization's unlocked setting, which applies once the workspace drops its own; null where it has none. */
+  organization_default: boolean | null;
+  /** Whether the caller may switch it here: an admin, on a service the organization has not locked. */
+  can_change: boolean;
+  /** Who made the setting that decides it; null for the workspace's default or a deleted account. */
+  updated_by_name: string | null;
+  updated_at: string | null;
+  /** Whether the workspace's admin set it themselves. */
+  workspace_set: boolean;
+  /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
+  app_source: "organization" | "server";
+  /** Why nobody here can use it whatever the switch says; null when they can. */
+  unavailable_reason: string | null;
+  unavailable_code: string | null;
+  /** How many people have connected it and agents are granted it; null for anyone but an admin. */
+  connected_members: number | null;
+  granted_agents: number | null;
+}
+
+export interface WorkspaceServices {
+  /** Whether the caller administers the workspace, and so may switch what isn't locked. */
+  can_change: boolean;
+  /** Whether a service nobody has set is on here. */
+  on_by_default: boolean;
+  /** The workspace's organization, where it has a say in connectors; null where it has none. */
+  organization_name: string | null;
+  services: WorkspaceService[];
+}
+
+export async function fetchWorkspaceServices(): Promise<WorkspaceServices> {
+  return jsonRequest<WorkspaceServices>("/workspace/services", "GET");
+}
+
+/** Switch a service on or off for the workspace; `warning` says what could not be revoked yet. */
+export async function setWorkspaceService(
+  service: string,
+  enabled: boolean,
+): Promise<{ warning: string | null }> {
+  return jsonRequest(`/workspace/services/${service}`, "PUT", { enabled });
+}
+
+/** Drop the workspace's own setting, so its organization's default applies. */
+export async function clearWorkspaceService(service: string): Promise<{ warning: string | null }> {
+  return jsonRequest(`/workspace/services/${service}`, "DELETE");
 }
 
 export async function removeServiceGrant(
@@ -2571,8 +4299,10 @@ export async function fetchGitHubConnection(): Promise<GitHubConnection> {
 }
 
 /**
- * Owner-only addressing: the owner, and agents the owner runs. What the grant
- * screens offer when anyone can address an agent with grants.
+ * Owner-only addressing: the owner alone, none of the owner's agents, as
+ * Switch Console sends it. What the grant screens offer when others can
+ * address an agent with grants: an agent the owner runs could pass on a
+ * request someone else gave it.
  */
 export const OWNER_ONLY_POLICY: AddressingPolicy = {
   rules: [
@@ -2582,10 +4312,67 @@ export const OWNER_ONLY_POLICY: AddressingPolicy = {
       users: [],
       agents: [],
       owner: true,
-      owner_agents: true,
+      owner_agents: false,
     },
   ],
 };
+
+// ── Decision routing ──────────────────────────────────────────────────────
+
+/** A read whose route a server may not have: null for its 404. */
+async function jsonOrAbsent<T>(path: string): Promise<T | null> {
+  try {
+    return await fetchJson<T>(path);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** Where the workspace's Auto-route decisions come from, its admins only. Null
+ * on a server without Auto-route, which has no such route. */
+export async function fetchDecisionSettings(): Promise<DecisionSettings | null> {
+  const json = await jsonOrAbsent<DecisionSettingsJson>("/decision-settings");
+  return json === null ? null : decisionSettingsFromJson(json);
+}
+
+/** Save the workspace's decision settings. A refusal of the values (an own
+ * endpoint where the server takes none, a model named, a bad URL) answers
+ * `refused` with the server's reason and code; anything else throws. */
+export async function updateDecisionSettings(input: DecisionSettingsInput): Promise<DecisionSaveResult> {
+  const res = await gatewayFetch(`${BASE}/decision-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decisionSettingsBody(input)),
+  });
+  const payload = await res.json().catch(() => null);
+  if (res.ok) return { kind: "saved", settings: decisionSettingsFromJson(payload as DecisionSettingsJson) };
+  const refusal = res.status === 400 || res.status === 422 ? decisionRefusalFromBody(payload) : null;
+  if (refusal !== null) return { kind: "refused", refusal };
+  const detail = payload?.detail ?? null;
+  throw new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
+}
+
+/** Run one sample decision against the endpoint as entered, or the server's model. */
+export async function testDecisionSettings(input: DecisionTestInput): Promise<DecisionTestOutcome> {
+  return decisionTestOutcomeFromJson(
+    await jsonRequest<DecisionTestJson>("/decision-settings/test", "POST", decisionSettingsBody(input)),
+  );
+}
+
+/** The routing every room of the workspace follows until it chooses its own,
+ * its admins only. Null on a server that predates a workspace default. */
+export async function fetchDefaultRouting(): Promise<DefaultRouting | null> {
+  const json = await jsonOrAbsent<DefaultRoutingJson>("/decision-settings/default-routing");
+  return json === null ? null : defaultRoutingFromJson(json);
+}
+
+/** Set the workspace's default routing, or null to follow the server's. */
+export async function updateDefaultRouting(mode: DefaultRoutingMode | null): Promise<DefaultRouting> {
+  return defaultRoutingFromJson(
+    await jsonRequest<DefaultRoutingJson>("/decision-settings/default-routing", "PUT", { mode }),
+  );
+}
 
 // ── Connector app credentials (the server's operator only) ───────────────
 
@@ -2632,11 +4419,22 @@ export interface ConnectorApp {
   scopes: string[];
   /** Why it can't be set up here, before any vendor is asked; null when nothing stops it. */
   setup_blocked: string | null;
+  /**
+   * A GitHub App short of the write permissions, as GitHub last answered:
+   * agents can only read through it, and a write grant is refused.
+   */
+  read_only: boolean;
+  /** The permissions it lacks to write, as the App's settings page names them. */
+  lacks_write: string[];
   install_url: string | null;
+  /** When the app saved here was first saved; null with none saved. */
+  created_at: string | null;
   updated_by_name: string | null;
   updated_at: string | null;
   connected_members: number;
   workspaces: number;
+  /** Agents' grants on the connections made through the app in use. */
+  agent_grants: number;
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
   /** An organization's page only: whether the server has an app its
@@ -2670,6 +4468,7 @@ export interface SaveConnectorAppInput {
 export interface ConnectorAppImpact {
   connected_members: number;
   workspaces: number;
+  agent_grants: number;
 }
 
 /** A save the vendor refused: what it said, and the value to look at again. */
@@ -2686,7 +4485,7 @@ export class ConnectorAppRefusal extends ApiError {
 /** What the operator reads when the server has no connector-apps routes:
  * they are mounted only with the `service_connections` flag. */
 export const CONNECTORS_NOT_ENABLED =
-  "Connectors are not enabled on this server. An operator turns them on by adding service_connections to FEATURE_FLAGS_ENABLED.";
+  "Connectors aren't turned on here. An operator turns them on by adding service_connections to FEATURE_FLAGS_ENABLED.";
 
 /** Whose apps a page manages: the server's, its operator's alone, or the
  * current workspace's organization's, its org admins'. */
@@ -2712,7 +4511,7 @@ export async function saveConnectorApp(
   service: string,
   input: SaveConnectorAppInput,
 ): Promise<SavedConnectorApp> {
-  const res = await fetch(`${BASE}${CONNECTOR_APPS_PATH[scope]}/${service}`, {
+  const res = await gatewayFetch(`${BASE}${CONNECTOR_APPS_PATH[scope]}/${service}`, {
     method: "PUT",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -2759,4 +4558,120 @@ export async function removeConnectorApp(
   service: string,
 ): Promise<ConnectorAppImpact> {
   return jsonRequest<ConnectorAppImpact>(`${CONNECTOR_APPS_PATH[scope]}/${service}`, "DELETE");
+}
+
+// ── Who uses a connector, from its page ──────────────────────────────────
+
+/** One of the signed-in person's own agents, and its grant on a connector. */
+export interface ServiceAgent {
+  agent_id: string;
+  name: string;
+  granted: boolean;
+  grant: ServiceGrant | null;
+  /** Whether Switch Console runs it, so it can be granted a connector at all. */
+  grantable: boolean;
+  /** Others can address it, so they could have it act as its owner. */
+  addressing_open: boolean;
+}
+
+export async function fetchServiceAgents(service: string): Promise<ServiceAgent[]> {
+  return jsonRequest<ServiceAgent[]>(`/service-connections/${service}/agents`, "GET");
+}
+
+/** Someone connected to a connector in this workspace, as its admins see them. */
+export interface ConnectedPerson {
+  user_id: string;
+  name: string;
+  status: Exclude<ServiceConnection["status"], "not_connected">;
+  connected_at: string;
+  /** How many of their agents are granted it. */
+  agents: number;
+  /** Someone else's: an admin's own is disconnected, not revoked. */
+  can_revoke: boolean;
+}
+
+/** An agent granted a connector in this workspace, whoever owns it. */
+export interface GrantedAgent {
+  agent_id: string;
+  name: string;
+  owner_id: string;
+  owner_name: string;
+  grant: ServiceGrant;
+  /** Others than its owner can address it, and so have it act as its owner. */
+  addressing_open: boolean;
+}
+
+export interface ServiceInWorkspace {
+  people: ConnectedPerson[];
+  agents: GrantedAgent[];
+}
+
+/** Who uses a connector in this workspace: its admins only. */
+export async function fetchServiceInWorkspace(service: string): Promise<ServiceInWorkspace> {
+  return jsonRequest<ServiceInWorkspace>(`/service-connections/${service}/workspace`, "GET");
+}
+
+/** End someone else's connection, as a workspace admin. */
+export async function revokeServiceConnection(
+  service: string,
+  userId: string,
+): Promise<{ warning: string | null }> {
+  return jsonRequest(`/service-connections/${service}/people/${userId}`, "DELETE");
+}
+
+/** End your own connection; `warning` names what could not be revoked. */
+export async function disconnectService(service: string): Promise<{ warning: string | null }> {
+  return jsonRequest(`/service-connections/${service}`, "DELETE");
+}
+
+/** Where a sign-in started here sends the browser, and the id the
+ * connector's page reads its outcome by when the browser comes back. GitHub
+ * signs in through its own App, so its flows have their own routes. */
+function signInFlows(service: string): string {
+  return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
+}
+
+export async function startWebSignIn(service: string): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/web`, "POST");
+}
+
+/** How a sign-in ended, as the connector's page reads it on the way back:
+ * `pending` while it never got back from the vendor. */
+export interface SignInOutcome {
+  status: "pending" | "checking" | "connected" | "failed";
+  account: string | null;
+  error: string | null;
+  warning: string | null;
+}
+
+export async function fetchSignInOutcome(service: string, id: string): Promise<SignInOutcome> {
+  const answer = await jsonRequest<SignInOutcome & { login?: string }>(`${signInFlows(service)}/${id}`, "GET");
+  return {
+    status: answer.status,
+    account: answer.account ?? (answer.login || null),
+    error: answer.error,
+    warning: answer.warning,
+  };
+}
+
+/** Done with a sign-in's outcome: it is dropped rather than left to expire. */
+export async function dropSignIn(service: string, id: string): Promise<void> {
+  return noContentRequest(`${signInFlows(service)}/${id}`, "DELETE");
+}
+
+/** Connect a service by pasting a token or keys in place of signing in, at
+ * the site picked, once its vendor accepts them; pasting again replaces them. */
+export async function connectServiceWithPaste(
+  service: string,
+  paste: { method: ServicePasteMethod["method"]; fields: Record<string, string>; choices: Record<string, string> },
+): Promise<{ warning: string | null; external_identity: string }> {
+  return jsonRequest(`/service-connections/${service}/paste`, "PUT", paste);
+}
+
+/** Connect a key-based connector, or replace its key, once the vendor accepts it. */
+export async function connectServiceWithKey(
+  service: string,
+  fields: Record<string, string>,
+): Promise<{ warning: string | null; external_identity: string }> {
+  return jsonRequest(`/service-connections/${service}/key`, "PUT", { fields });
 }

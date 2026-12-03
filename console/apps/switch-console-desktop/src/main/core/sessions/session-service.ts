@@ -2,6 +2,7 @@ import { err, ok, type Result } from '@switch-console/shared';
 import { eq, sql } from 'drizzle-orm';
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { locationManager } from '@main/core/locations/location-manager';
+import { serverKindById } from '@main/core/switch-servers/server-kind';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import type { TelemetryOutcome, TelemetrySessionStartFailure } from '@main/core/telemetry/events';
 import { entryPointOf, startSourceOf } from '@main/core/telemetry/narrow';
@@ -78,27 +79,39 @@ const SESSION_START_FAILURE_REASON: Record<
  * the shape is honestly `unknown` rather than guessed.
  */
 function reportFailedSessionStart(params: CreateSessionParams, error: CreateSessionError): void {
+  // A session the app could not adopt is not a start anybody asked for: it is
+  // nearly always the poll finding one it had already taken on, and the poll
+  // logs anything else.
+  const startSource = startSourceOf(params.startSource);
+  if (startSource === 'adopted') return;
   // Not awaited: the reads that describe the attempt are ours, not the caller's,
   // and the person whose session failed should hear about it no later for our
   // having asked what kind it was.
   void (async () => {
     const agent = await getAgentById(params.agentId);
+    const serverId = agent?.serverId ?? null;
 
-    trackEvent('session_started', {
-      agent_type: agent ? agentTypeOf(agent.providerId) : 'unknown',
-      location: agent ? await locationKindOf(agent.locationId) : 'unknown',
-      outcome: 'failure',
-      failure_reason: SESSION_START_FAILURE_REASON[error.type],
-      entry_point: entryPointOf(params.entryPoint),
-      start_source: startSourceOf(params.startSource),
-      has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
-      connected_to_room: params.connectedToRoom === true,
-    });
+    trackEvent(
+      'session_started',
+      {
+        agent_type: agent ? agentTypeOf(agent.providerId) : 'unknown',
+        location: agent ? await locationKindOf(agent.locationId) : 'unknown',
+        outcome: 'failure',
+        failure_reason: SESSION_START_FAILURE_REASON[error.type],
+        entry_point: entryPointOf(params.entryPoint),
+        start_source: startSource,
+        has_initial_prompt: (params.initialPrompt?.trim().length ?? 0) > 0,
+        connected_to_room: params.connectedToRoom === true,
+        server_kind: await serverKindById(serverId),
+      },
+      { serverId }
+    );
   })().catch(() => {});
 }
 
 /**
- * Report a provision that was a retry.
+ * Report a provision that was a retry: one someone asked for, or the app's own
+ * (`auto`), which is `session_reopened`.
  *
  * The first attempt for a session is not one, and reporting it would drown the
  * signal: nearly every session is provisioned once. The session is read back
@@ -117,12 +130,13 @@ function reportProvisionRetry(
   void (async () => {
     const session = await getSession(sessionId);
     const agent = session ? await getAgentById(session.agentId) : null;
-    trackEvent('session_provision_retried', {
-      agent_type: session ? agentTypeOf(session.providerId) : 'unknown',
-      location: agent ? await locationKindOf(agent.locationId) : 'unknown',
-      trigger,
+    const shape = {
+      agent_type: session ? agentTypeOf(session.providerId) : ('unknown' as const),
+      location: agent ? await locationKindOf(agent.locationId) : ('unknown' as const),
       outcome,
-    });
+    };
+    if (trigger === 'auto') trackEvent('session_reopened', shape);
+    else trackEvent('session_provision_retried', { ...shape, trigger });
   })().catch(() => {});
 }
 

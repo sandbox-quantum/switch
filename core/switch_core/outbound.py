@@ -7,9 +7,9 @@ whatever credentials go with it.
 
 `OutboundPolicy` decides which addresses may be reached: any public address,
 plus the private hosts and networks an operator lists in
-`OUTBOUND_ALLOWED_PRIVATE_HOSTS` (a bundled Mattermost, a tailnet server, a
-server on `localhost` in development). Link-local addresses, which include the
-metadata endpoints, are refused even when listed.
+`OUTBOUND_ALLOWED_PRIVATE_HOSTS` (a Mattermost on the same network, a tailnet
+server, a server on `localhost` in development). Link-local addresses, which
+include the metadata endpoints, are refused even when listed.
 
 The check is made on the resolved addresses, not on the hostname, so a public
 name pointing at a private address is caught. `guarded_async_client` goes
@@ -23,6 +23,7 @@ import asyncio
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -63,6 +64,10 @@ _POOL_LIMITS = httpx.Limits(
 
 class OutboundURLRefused(ValueError):
     """A URL names an address Switch will not connect to on a tenant's behalf."""
+
+
+class OutboundHostUnresolved(OutboundURLRefused):
+    """The host does not resolve, so there is no address to check."""
 
 
 @dataclass(frozen=True)
@@ -129,7 +134,9 @@ class OutboundPolicy:
                     hostname, port, type=socket.SOCK_STREAM
                 )
             except socket.gaierror as exc:
-                raise OutboundURLRefused(f"{hostname} does not resolve: {exc}") from exc
+                raise OutboundHostUnresolved(
+                    f"{hostname} does not resolve: {exc}"
+                ) from exc
             candidates = [str(info[4][0]) for info in infos]
 
         addresses: list[str] = []
@@ -181,19 +188,27 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.AsyncNetworkStream:
         addresses = await self._policy.resolve(host, port)
+        # `timeout` bounds the whole connect, not each address: a name with
+        # several unreachable addresses would otherwise take that long once
+        # per address, outlasting whoever is waiting for the answer.
+        deadline = None if timeout is None else time.monotonic() + timeout
         failure: Exception | None = None
         for address in addresses:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                break
             try:
                 return await self._inner.connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=remaining,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
-        assert failure is not None
+        if failure is None:
+            raise httpcore.ConnectTimeout(f"connecting to {host} timed out")
         raise failure
 
     async def connect_unix_socket(
@@ -208,10 +223,10 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def guarded_async_client(
-    policy: OutboundPolicy, *, verify: bool = True, **client_kwargs: Any
-) -> httpx.AsyncClient:
-    """An `httpx.AsyncClient` that can reach only what `policy` allows.
+def guarded_transport(
+    policy: OutboundPolicy, *, verify: bool = True
+) -> httpx.AsyncHTTPTransport:
+    """An httpx transport that can reach only what `policy` allows.
 
     Each connection resolves its host, checks every address and connects to a
     checked one, so redirects and re-resolution are covered as well. Proxy
@@ -234,4 +249,48 @@ def guarded_async_client(
         keepalive_expiry=limits.keepalive_expiry,
         network_backend=_GuardedNetworkBackend(policy),
     )
-    return httpx.AsyncClient(transport=transport, trust_env=False, **client_kwargs)
+    return transport
+
+
+# Each sends some or all of a client's traffic through a transport other
+# than the guarded one: its own, a mounted one, a proxy's, or the
+# environment's proxy.
+_UNGUARDED_CLIENT_OPTIONS = ("transport", "mounts", "proxy", "trust_env")
+
+
+class GuardedAsyncClient(httpx.AsyncClient):
+    """A client over `guarded_transport`. It names its policy and TLS
+    setting, so code that needs its own transport can hold it to the same."""
+
+    def __init__(
+        self, policy: OutboundPolicy, *, verify: bool, **client_kwargs: Any
+    ) -> None:
+        for option in _UNGUARDED_CLIENT_OPTIONS:
+            if option in client_kwargs:
+                raise TypeError(
+                    f"A guarded client cannot take {option}: it would send "
+                    "traffic around the outbound policy."
+                )
+        super().__init__(
+            transport=guarded_transport(policy, verify=verify),
+            trust_env=False,
+            **client_kwargs,
+        )
+        self._policy = policy
+        self._verify = verify
+
+    @property
+    def policy(self) -> OutboundPolicy:
+        return self._policy
+
+    @property
+    def verify(self) -> bool:
+        return self._verify
+
+
+def guarded_async_client(
+    policy: OutboundPolicy, *, verify: bool = True, **client_kwargs: Any
+) -> GuardedAsyncClient:
+    """An `httpx.AsyncClient` that can reach only what `policy` allows; see
+    `guarded_transport`."""
+    return GuardedAsyncClient(policy, verify=verify, **client_kwargs)

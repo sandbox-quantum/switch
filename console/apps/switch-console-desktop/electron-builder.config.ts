@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import type { AfterPackContext, Configuration } from 'electron-builder';
 import {
   APP_ID,
@@ -38,10 +39,52 @@ async function adhocSignMac(context: AfterPackContext): Promise<void> {
   execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], { stdio: 'inherit' });
 }
 
+// Notarize + staple ourselves, with retry, instead of electron-builder's built-in
+// `mac.notarize`. Reason: @electron/notarize submits to Apple and then staples the
+// ticket in one call, and the staple's online lookup (api.apple-cloudkit.com)
+// intermittently drops with NSURLError -1005 ("network connection was lost",
+// "staple and validate action failed, Error 68"), failing the whole release. That
+// staple runs inside electron-builder, out of reach of the shell-level retry around
+// the post-build verify. Here we own the call, so we retry it with backoff.
+// Notarization is deduplicated by Apple by content hash, so a retry re-staples in a
+// fresh network window without re-doing the slow upload. A genuine failure still
+// throws after the attempts are spent — signing and notarization guarantees are
+// unchanged, only made resilient to the transient. Runs only when a Developer ID
+// cert is present (see `afterSign` below); `mac.notarize` is off so this is the
+// single notarization path.
+async function notarizeWithRetryMac(context: AfterPackContext): Promise<void> {
+  if (context.electronPlatformName !== 'darwin') return;
+  const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+  const appleApiKey = process.env.APPLE_API_KEY;
+  const appleApiKeyId = process.env.APPLE_API_KEY_ID;
+  const appleApiIssuer = process.env.APPLE_API_ISSUER;
+  if (!appleApiKey || !appleApiKeyId || !appleApiIssuer) {
+    throw new Error(
+      'Notarization is on (a Developer ID cert is present) but APPLE_API_KEY, ' +
+        'APPLE_API_KEY_ID and APPLE_API_ISSUER are not all set.'
+    );
+  }
+  const { notarize } = await import('@electron/notarize');
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await notarize({ appPath, appleApiKey, appleApiKeyId, appleApiIssuer });
+      return;
+    } catch (err) {
+      if (attempt === maxAttempts) throw err;
+      const delayMs = 15_000 * 2 ** (attempt - 1);
+      console.warn(
+        `notarize+staple attempt ${attempt}/${maxAttempts} failed; retrying in ${delayMs / 1000}s\n${String(err)}`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 // When a real Developer ID cert is provided (CSC_LINK set), electron-builder does
-// proper signing + notarization and the ad-hoc fallback must be skipped — they
-// conflict. Without a cert (CI dispatch, forks) we fall back to ad-hoc signing so
-// the bundle at least launches on Apple Silicon.
+// proper signing and we notarize ourselves (notarizeWithRetryMac); the ad-hoc
+// fallback must be skipped — they conflict. Without a cert (CI dispatch, forks) we
+// fall back to ad-hoc signing so the bundle at least launches on Apple Silicon.
 const hasDeveloperIdCert = Boolean(process.env.CSC_LINK);
 
 // Azure Artifact Signing credentials reach the build as an OIDC login performed
@@ -56,11 +99,60 @@ const hasDeveloperIdCert = Boolean(process.env.CSC_LINK);
 // install (CHOO-1468).
 const hasAzureSigning = Boolean(process.env.AZURE_CLIENT_ID);
 
+const LOCAL_SERVER_DIR = resolve('dist-local-server');
+const LOCAL_SERVER_RESOURCE = 'local-server';
+const MACHO_MAGICS = new Set([
+  0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca,
+]);
+
+function isMachO(file: string): boolean {
+  const fd = openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(4);
+    return readSync(fd, head, 0, 4, 0) === 4 && MACHO_MAGICS.has(head.readUInt32BE(0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Paths (relative to the bundle, following symlinks as @electron/osx-sign does)
+// of every Mach-O in the local-server bundle.
+function localServerMachOs(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (current: string): void => {
+    for (const name of readdirSync(current)) {
+      const path = join(current, name);
+      const stat = statSync(path);
+      if (stat.isDirectory()) walk(path);
+      else if (stat.isFile() && isMachO(path)) found.push(relative(dir, path));
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+// @electron/osx-sign codesigns every file it considers binary, which in the
+// local-server bundle means hundreds of data files (PostgreSQL's timezone
+// tables, fonts, wheels) on top of its few dozen executables and libraries.
+// Each signature makes a round trip to Apple's timestamp server, and a single
+// dropped one fails the whole build. Only Mach-O needs a signature for
+// notarization, so everything else under the resource is left out of signing
+// (it is still sealed by the app's own signature). The exceptions are found by
+// file magic, not by path, so a binary added to the bundle later is signed
+// without anyone updating a list. Without a bundle on disk nothing is skipped.
+function localServerSignIgnore(): string[] {
+  if (!existsSync(LOCAL_SERVER_DIR)) return [];
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keep = localServerMachOs(LOCAL_SERVER_DIR).map(escape).join('|');
+  const prefix = escape(`/Contents/Resources/${LOCAL_SERVER_RESOURCE}/`);
+  return [keep ? `${prefix}(?!(?:${keep})$)` : prefix];
+}
+
 const config: Configuration = {
   // Must run AFTER electron-builder applies @electron/fuses (which rewrites the
   // Electron Framework binary and would invalidate an earlier signature). afterSign
   // fires after the fuse + (skipped) signing phase, so it's the correct hook.
-  afterSign: hasDeveloperIdCert ? undefined : adhocSignMac,
+  afterSign: hasDeveloperIdCert ? notarizeWithRetryMac : adhocSignMac,
   appId: APP_ID,
   productName: PRODUCT_NAME,
   executableName: PRODUCT_NAME,
@@ -112,14 +204,23 @@ const config: Configuration = {
   // running them, so a running server never holds the app's own files.
   extraResources: [
     { from: 'dist-sidecar', to: 'dist-sidecar' },
-    { from: 'dist-local-server', to: 'local-server' },
+    { from: 'dist-local-server', to: LOCAL_SERVER_RESOURCE },
   ],
   asarUnpack: ['node_modules/better-sqlite3/**', 'node_modules/@parcel/watcher/**', '**/*.node'],
   mac: {
     category: 'public.app-category.developer-tools',
     hardenedRuntime: true,
-    entitlements: 'build/entitlements.mac.plist',
+    // A Developer ID build signs every nested native module with the same team,
+    // so the app's own executable keeps library validation: nothing unsigned can
+    // be loaded into the process the keychain trusts with the safeStorage key.
+    // The ad-hoc fallback has no team to match and keeps
+    // disable-library-validation (see adhocSignMac). Nested executables (the
+    // helpers and the local server's toolchain) keep it either way.
+    entitlements: hasDeveloperIdCert
+      ? 'build/entitlements.mac.developer-id.plist'
+      : 'build/entitlements.mac.plist',
     entitlementsInherit: 'build/entitlements.mac.plist',
+    signIgnore: localServerSignIgnore(),
     // No `arch` here, for the same reason as `linux` below: naming an arch makes
     // every invocation build it and ignore the `--x64` / `--arm64` flag, and
     // `npmRebuild: false` means the package carries whatever native modules the
@@ -127,9 +228,11 @@ const config: Configuration = {
     // each arch on a runner of that arch and passes the matching flag.
     target: ['dmg', 'zip'],
     icon: 'src/assets/images/switch-console/switch-console-beta.icns',
-    // electron-builder reads the App Store Connect API key from APPLE_API_KEY
-    // (path to .p8) / APPLE_API_KEY_ID / APPLE_API_ISSUER when notarize is on.
-    notarize: hasDeveloperIdCert,
+    // Notarization is done by notarizeWithRetryMac in `afterSign` (with retry),
+    // not by electron-builder, so its built-in step stays off. The App Store
+    // Connect API key is read there from APPLE_API_KEY (path to .p8) /
+    // APPLE_API_KEY_ID / APPLE_API_ISSUER.
+    notarize: false,
   },
   dmg: {
     icon: 'src/assets/images/switch-console/switch-console-beta.icns',
@@ -212,11 +315,37 @@ const config: Configuration = {
     perMachine: false,
   },
   npmRebuild: false,
-  // Encrypt Chromium's on-disk cookie store (in-app browser logins) with OS-level
-  // keys, like Chrome does. One-way: never disable once shipped or existing
-  // cookie stores become unreadable.
+  // Flipped in the packaged binary only; `pnpm run dev` runs the stock Electron
+  // from node_modules, which has none of them. Every fuse electron-builder can
+  // set is named, so none is left to whatever the Electron release defaults to.
   electronFuses: {
+    // Encrypt Chromium's on-disk cookie store (in-app browser logins) with OS-level
+    // keys, like Chrome does. One-way: never disable once shipped or existing
+    // cookie stores become unreadable.
     enableCookieEncryption: true,
+    // Left on, and needed: Console runs its own Node payloads by starting this
+    // binary with ELECTRON_RUN_AS_NODE — the embedded agent controller and its
+    // provider precheck, the local SDK host, and agent migration's scripts.
+    // Turning it off needs a separate Node runtime for them first.
+    runAsNode: true,
+    // The app's own process takes no debugger: --inspect flags and SIGUSR1 do
+    // nothing there. A process started with ELECTRON_RUN_AS_NODE is plain Node,
+    // inspector included, for as long as runAsNode stays on.
+    enableNodeCliInspectArguments: false,
+    // Left on: the same fuse governs NODE_EXTRA_CA_CERTS, which a network behind a
+    // TLS-inspecting proxy relies on for Console's Node-side HTTPS (the main
+    // process's server calls, the controller, the SDK host). While runAsNode is
+    // on, turning it off would protect nothing.
+    enableNodeOptionsEnvironmentVariable: true,
+    // App code loads only from app.asar, and app.asar is checked against the hash
+    // electron-builder writes into the bundle (macOS and Windows; Linux has no
+    // such check). The unpacked natives and extra resources sit outside the
+    // archive and load as before.
+    onlyLoadAppFromAsar: true,
+    enableEmbeddedAsarIntegrityValidation: true,
+    // The window is served from app://; nothing is loaded as a file:// page.
+    grantFileProtocolExtraPrivileges: false,
+    loadBrowserProcessSpecificV8Snapshot: false,
   },
 };
 

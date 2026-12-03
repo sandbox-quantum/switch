@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.chats import CHAT_OPERATION_ID_KEY, MEMBER_CLIENT_TYPE
 from switch_core.db.models import (
     Agent,
     ApiKey,
@@ -25,10 +26,17 @@ from switch_core.db.models import (
     ClientRoom,
     CollaborationBridge,
     Room,
+    TemplateInstall,
+    TemplateInstallResource,
+    TenantMember,
     User,
 )
 from switch_core.telemetry import messages as messages_module
+from switch_core.telemetry import milestones
+from switch_core.telemetry.attribution import attributed
+from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.messages import MessageTelemetry, _RoomFacts, _TtlCache
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 from switch_core.transport.observer import ParticipantMessage
@@ -58,6 +66,7 @@ def _service(sink: _RecordingSink, *, enabled: bool = True) -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -192,6 +201,9 @@ async def _a_slack_room(tenant_id: str, room_id: str) -> _RoomFacts:
         channel_type="channel_public",
         user_count=1,
         agent_count=1,
+        console_chat="false",
+        buddy_in_room="false",
+        buddy_owner=None,
     )
 
 
@@ -217,6 +229,16 @@ def _one_at_a_time(messages: MessageTelemetry) -> None:
     messages._read_tenant = _not_read  # type: ignore[method-assign]
 
 
+# Whether a buddy is in the room, said it or was asked: `TestBuddies` covers
+# them, and every other test leaves them out of what it compares.
+_BUDDY_FLAGS = (
+    "buddy_in_room",
+    "from_owner",
+    "seconds_since_person_message",
+    "seconds_since_agent_reply",
+)
+
+
 async def _reported(
     messages: MessageTelemetry, service: TelemetryService, sink: _RecordingSink
 ) -> list[tuple[str, dict[str, object]]]:
@@ -227,10 +249,20 @@ async def _reported(
         await messages._queue.join()
     await messages.aclose()
     await service.aclose()
-    return [(record.name, declared(record)) for record in sink.sent]
+    return [
+        (
+            record.name,
+            {
+                name: value
+                for name, value in declared(record).items()
+                if name not in _BUDDY_FLAGS
+            },
+        )
+        for record in sink.sent
+    ]
 
 
-class TestRoomMessageSent:
+class TestMessageSent:
     async def test_a_person_speaking_is_reported_with_the_room_it_was_said_in(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -243,11 +275,12 @@ class TestRoomMessageSent:
 
         assert await _reported(messages, service, sink) == [
             (
-                "switch_core.room_message_sent",
+                "switch_core.message_sent",
                 {
                     "sender_kind": "user",
                     "bridge_platform": "slack",
                     "channel_type": "channel_private",
+                    "console_chat": "false",
                     "room_user_count": 2,
                     "room_agent_count": 1,
                     "has_attachment": False,
@@ -274,6 +307,30 @@ class TestRoomMessageSent:
 
         reported = await _reported(messages, service, sink)
         assert [p["sender_kind"] for _, p in reported] == ["bot"]
+
+    async def test_a_person_in_switch_console_is_a_member(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A Console chat post, as the chat service reports it. Its people are
+        counted in the room's size beside those on a platform."""
+        async with session_factory() as session:
+            room = await _room(session, bridge_platform=None, channel_type="direct")
+            member = await _client(session, "member")
+            agent = await _client(session, "agent")
+            await _join(session, member.id, room)
+            await _join(session, agent.id, room)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said_in(room.id, sender_role="member"))
+
+        [(_, properties)] = await _reported(messages, service, sink)
+        assert properties["sender_kind"] == "member"
+        assert "known_agent_type" not in properties
+        assert properties["room_user_count"] == 1
+        assert properties["room_agent_count"] == 1
 
     async def test_an_internal_room_has_no_platform(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -329,12 +386,43 @@ class TestRoomMessageSent:
         [(_, properties)] = await _reported(messages, service, sink)
         assert properties["bridge_platform"] == "unknown"
         assert properties["channel_type"] == "unknown"
-        assert properties["room_user_count"] == -1
-        assert properties["room_agent_count"] == -1
+        assert "room_user_count" not in properties
+        assert "room_agent_count" not in properties
+        assert properties["console_chat"] == "unknown"
+
+    async def test_a_console_chat_message_says_the_room_is_one(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            room = await _room(session, bridge_platform=None, channel_type="direct")
+            room.metadata_ = {CHAT_OPERATION_ID_KEY: "op"}
+            member = await _client(session, MEMBER_CLIENT_TYPE)
+            await _join(session, member.id, room)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(
+            ParticipantMessage(
+                tenant_id=TENANT_ZERO,
+                room_id=room.id,
+                sender_client_id=member.id,
+                sender_role=MEMBER_CLIENT_TYPE,
+                sender_is_app=False,
+                has_attachment=False,
+                in_thread=False,
+            )
+        )
+
+        [(_, properties)] = await _reported(messages, service, sink)
+        assert properties["sender_kind"] == "member"
+        assert properties["console_chat"] == "true"
+        assert properties["room_user_count"] == 1
 
 
-class TestAgentMessageSent:
-    async def test_an_agent_speaking_is_also_reported_with_its_runtime(
+class TestAnAgentsMessage:
+    async def test_an_agent_speaking_is_one_event_carrying_its_runtime(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         world = await _world(session_factory)
@@ -344,20 +432,23 @@ class TestAgentMessageSent:
 
         messages.observe(_said(world, world.agent.client_id, "agent"))
 
-        reported = await _reported(messages, service, sink)
-        assert [name for name, _ in reported] == [
-            "switch_core.room_message_sent",
-            "switch_core.agent_message_sent",
+        assert await _reported(messages, service, sink) == [
+            (
+                "switch_core.message_sent",
+                {
+                    "sender_kind": "agent",
+                    "known_agent_type": "codex",
+                    "agent_origin": "other",
+                    "bridge_platform": "slack",
+                    "channel_type": "channel_private",
+                    "console_chat": "false",
+                    "room_user_count": 2,
+                    "room_agent_count": 1,
+                    "has_attachment": False,
+                    "in_thread": False,
+                },
+            )
         ]
-        assert reported[0][1]["sender_kind"] == "agent"
-        assert reported[1][1] == {
-            "known_agent_type": "codex",
-            "bridge_platform": "slack",
-            "channel_type": "channel_private",
-            "room_user_count": 2,
-            "has_attachment": False,
-            "in_thread": False,
-        }
 
     async def test_an_agent_that_cannot_be_found_has_an_unknown_runtime(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -375,7 +466,7 @@ class TestAgentMessageSent:
         messages.observe(_said(world, unregistered.id, "agent"))
 
         reported = await _reported(messages, service, sink)
-        assert reported[1][1]["known_agent_type"] == "unknown"
+        assert reported[0][1]["known_agent_type"] == "unknown"
 
 
 class TestAgentMessageReceived:
@@ -396,6 +487,7 @@ class TestAgentMessageReceived:
             agent_metadata={"known_agent_type": "claude-code"},
             agent_live=True,
             has_attachment=False,
+            agent_client_id=world.agent.client_id,
         )
 
         assert await _reported(messages, service, sink) == [
@@ -404,8 +496,10 @@ class TestAgentMessageReceived:
                 {
                     "sender_kind": "user",
                     "known_agent_type": "claude-code",
+                    "agent_origin": "other",
                     "bridge_platform": "slack",
                     "channel_type": "channel_private",
+                    "console_chat": "false",
                     "has_attachment": False,
                     "agent_live": True,
                 },
@@ -421,16 +515,19 @@ class TestAgentMessageReceived:
         messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
         async with session_factory() as session:
             sender_agent = await _client(session, "agent")
+            sender_member = await _client(session, "member")
             await session.commit()
 
         for sender, from_platform in (
             (sender_agent.transport_user_id, False),
+            (sender_member.transport_user_id, False),
             ("@admin:test", True),
             ("@nobody-we-know:test", False),
         ):
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=sender,
                 from_platform=from_platform,
                 from_app=False,
@@ -442,6 +539,7 @@ class TestAgentMessageReceived:
         reported = await _reported(messages, service, sink)
         assert [p["sender_kind"] for _, p in reported] == [
             "agent",
+            "member",
             "platform",
             "unknown",
         ]
@@ -458,6 +556,7 @@ class TestAgentMessageReceived:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
+            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=True,
@@ -624,6 +723,7 @@ class TestCaching:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=world.humans[0].transport_user_id,
                 from_platform=False,
                 from_app=False,
@@ -665,7 +765,7 @@ class TestCaching:
         assert [
             p["known_agent_type"]
             for name, p in reported
-            if name == "switch_core.agent_message_sent"
+            if name == "switch_core.message_sent" and "known_agent_type" in p
         ] == ["codex", "codex"]
 
     async def test_a_room_that_cannot_be_found_is_looked_up_once(self) -> None:
@@ -713,6 +813,7 @@ class TestCaching:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id=late_sender,
                 from_platform=False,
                 from_app=False,
@@ -742,7 +843,7 @@ class TestCaching:
         assert [
             p["known_agent_type"]
             for name, p in reported
-            if name == "switch_core.agent_message_sent"
+            if name == "switch_core.message_sent" and "known_agent_type" in p
         ] == ["unknown", "unknown"]
 
 
@@ -772,6 +873,7 @@ class TestTheWholeWorkspace:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=other.id,
+            agent_client_id=world.agent.client_id,
             sender_transport_user_id=world.humans[1].transport_user_id,
             from_platform=False,
             from_app=False,
@@ -786,12 +888,12 @@ class TestTheWholeWorkspace:
             (name, p.get("bridge_platform"), p.get("room_user_count"))
             for name, p in reported
         }
-        assert ("switch_core.room_message_sent", "slack", 2) in facts
-        assert ("switch_core.room_message_sent", "none", 1) in facts
+        assert ("switch_core.message_sent", "slack", 2) in facts
+        assert ("switch_core.message_sent", "none", 1) in facts
         assert [
             p["known_agent_type"]
             for name, p in reported
-            if name == "switch_core.agent_message_sent"
+            if name == "switch_core.message_sent" and "known_agent_type" in p
         ] == ["codex"]
         assert [
             p["sender_kind"]
@@ -850,7 +952,13 @@ class TestHowLongLookupsAreKept:
         )
         telemetry = MessageTelemetry(telemetry=MagicMock(), session_factory=MagicMock())
         room = _RoomFacts(
-            bridge_platform="slack", channel_type="channel", user_count=2, agent_count=1
+            bridge_platform="slack",
+            channel_type="channel",
+            user_count=2,
+            agent_count=1,
+            console_chat="false",
+            buddy_in_room="false",
+            buddy_owner=None,
         )
         telemetry._rooms.put(("t", "room"), room)
         telemetry._sender_kinds.put(("t", "@alice:test"), "user")
@@ -945,6 +1053,7 @@ class TestFailingSenderAndRuntimeLookups:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id="room",
+                agent_client_id="agent-client",
                 sender_transport_user_id=sender,
                 from_platform=False,
                 from_app=False,
@@ -956,7 +1065,9 @@ class TestFailingSenderAndRuntimeLookups:
             reported = await _reported(messages, service, sink)
 
         assert [p["sender_kind"] for _, p in reported] == ["unknown", "unknown"]
-        assert database.attempts == 1
+        # Once for the sender and once for the agent asked (whether it is a
+        # switch-buddy), and neither again for the second message.
+        assert database.attempts == 2
         assert "could not look up a message sender" in caplog.text
 
     async def test_a_runtime_lookup_that_fails_reports_unknown_and_pauses(
@@ -982,7 +1093,7 @@ class TestFailingSenderAndRuntimeLookups:
         assert [
             p["known_agent_type"]
             for name, p in reported
-            if name == "switch_core.agent_message_sent"
+            if name == "switch_core.message_sent" and "known_agent_type" in p
         ] == ["unknown", "unknown"]
         assert database.attempts == 1
         assert "could not look up an agent's runtime" in caplog.text
@@ -1094,6 +1205,7 @@ class TestFailingReports:
             messages.agent_addressed(
                 tenant_id=TENANT_ZERO,
                 room_id=world.room.id,
+                agent_client_id="agent-client",
                 sender_transport_user_id="@nobody-we-know:test",
                 from_platform=False,
                 from_app=False,
@@ -1253,6 +1365,7 @@ class TestOff:
         messages.agent_addressed(
             tenant_id=TENANT_ZERO,
             room_id=world.room.id,
+            agent_client_id="agent-client",
             sender_transport_user_id=world.humans[0].transport_user_id,
             from_platform=False,
             from_app=False,
@@ -1263,3 +1376,474 @@ class TestOff:
 
         assert messages._worker is None
         assert await _reported(messages, service, sink) == []
+
+
+async def _make_buddy(session: AsyncSession, agent: Agent) -> str:
+    """Make `agent` someone's switch-buddy, as a run of the template records
+    it, and return its owner."""
+    owner = User(
+        name="buddy owner",
+        email=f"buddy-owner-{uuid.uuid4().hex[:8]}@test",
+        role="user",
+        password_hash="x",
+    )
+    session.add(owner)
+    await session.flush()
+    agent.owner_id = owner.id
+    install = TemplateInstall(
+        owner_id=owner.id,
+        source="official",
+        template_id=BUDDY_TEMPLATE_ID,
+        template_name="switch-buddy",
+        revision=1,
+        inputs={},
+        builtins={},
+    )
+    session.add(install)
+    await session.flush()
+    session.add(
+        TemplateInstallResource(
+            install_id=install.id, key="buddy", agent_id=agent.id, fingerprints={}
+        )
+    )
+    await session.flush()
+    return owner.id
+
+
+async def _buddy_world(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[_World, str]:
+    world = await _world(session_factory)
+    async with session_factory() as session:
+        agent = await session.get(Agent, world.agent.id)
+        assert agent is not None
+        owner = await _make_buddy(session, agent)
+        await session.commit()
+    return world, owner
+
+
+async def _all_reported(
+    messages: MessageTelemetry, service: TelemetryService, sink: _RecordingSink
+) -> list[TelemetryRecord]:
+    async with asyncio.timeout(10):
+        await messages._queue.join()
+    await messages.aclose()
+    await service.aclose()
+    return sink.sent
+
+
+class TestBuddies:
+    async def test_a_room_without_a_buddy_says_so(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world = await _world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+
+        sent = await _all_reported(messages, service, sink)
+        assert [record.properties["buddy_in_room"] for record in sent] == [
+            "false",
+            "false",
+        ]
+
+    @pytest.mark.parametrize("read_whole_tenant", [True, False])
+    async def test_talking_to_a_buddy_is_its_owners_funnel(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        read_whole_tenant: bool,
+    ) -> None:
+        """Whether the buddy is known from the read of the whole workspace or
+        looked up on its own, as one made after that read is."""
+        world, owner = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        if not read_whole_tenant:
+            _one_at_a_time(messages)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        messages.agent_addressed(
+            tenant_id=TENANT_ZERO,
+            room_id=world.room.id,
+            agent_client_id=world.agent.client_id,
+            sender_transport_user_id=world.humans[0].transport_user_id,
+            from_platform=False,
+            from_app=False,
+            agent_metadata={"known_agent_type": "codex"},
+            agent_live=True,
+            has_attachment=False,
+        )
+
+        sent = await _all_reported(messages, service, sink)
+        by_name: dict[str, list[TelemetryRecord]] = {}
+        for record in sent:
+            by_name.setdefault(record.name, []).append(record)
+        person_said, buddy_said = by_name["switch_core.message_sent"]
+        assert person_said.properties["buddy_in_room"] == "true"
+        assert buddy_said.properties["agent_origin"] == "buddy"
+        (asked,) = by_name["switch_core.agent_message_received"]
+        assert asked.properties["agent_origin"] == "buddy"
+
+        owners_id = Pseudonyms(bytes(32)).of(owner).user_id
+        (to_buddy,) = by_name["switch_core.buddy_message_sent"]
+        assert declared(to_buddy) == {
+            "sender_kind": "user",
+            "bridge_platform": "slack",
+            "channel_type": "channel_private",
+            "console_chat": "false",
+            "has_attachment": False,
+        }
+        # Two people in the room, neither named: nobody's (`TestBuddyInAGroupRoom`).
+        assert to_buddy.identity == {}
+        (replied,) = by_name["switch_core.buddy_replied"]
+        assert replied.identity["user_id"] == owners_id
+        assert isinstance(declared(replied)["seconds_since_person_message"], float)
+
+    async def test_a_signed_in_person_asking_is_reported_as_them(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, _ = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        with attributed("web", person="someone-else"):
+            messages.observe(_said(world, world.humans[0].id, MEMBER_CLIENT_TYPE))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.properties["source"] == "web"
+        assert (
+            to_buddy.identity["user_id"]
+            == Pseudonyms(bytes(32)).of("someone-else").user_id
+        )
+
+
+class TestBuddyInAGroupRoom:
+    async def test_someone_unnamed_in_a_room_of_several_is_nobodys(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A messaging platform's sender cannot be named, and in a room of
+        several people it could be anyone, so it is not the owner's."""
+        world, _ = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.identity == {}
+
+    async def test_the_one_person_in_its_room_is_the_owner(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner = await _buddy_world(session_factory)
+        async with session_factory() as session:
+            alone = await _room(session, bridge_platform="slack", channel_type="direct")
+            await _join(session, world.humans[0].id, alone)
+            await _join(session, world.agent.client_id, alone)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said_in(alone.id, sender_client_id=world.humans[0].id))
+
+        sent = await _all_reported(messages, service, sink)
+        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert to_buddy.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+
+
+class TestABuddyJoiningARoomAlreadyRead:
+    async def test_its_first_word_there_puts_the_room_right(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A room's facts are kept for a quarter of an hour, so a buddy added
+        to one already read is not seen in it until it speaks; from then on
+        what people say there is reported as to the buddy."""
+        world = await _world(session_factory)
+        async with session_factory() as session:
+            buddy = await _agent(session, "codex")
+            owner = await _make_buddy(session, buddy)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        await messages._queue.join()
+        async with session_factory() as session:
+            await _join(session, buddy.client_id, world.room)
+            await session.commit()
+
+        messages.observe(_said(world, buddy.client_id, "agent"))
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        sent = await _all_reported(messages, service, sink)
+        assert [
+            r.properties["buddy_in_room"]
+            for r in sent
+            if r.name == "switch_core.message_sent"
+        ] == [
+            "false",
+            "true",
+            "true",
+        ]
+        (replied,) = [r for r in sent if r.name == "switch_core.buddy_replied"]
+        assert replied.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+        assert [r.name for r in sent].count("switch_core.buddy_message_sent") == 1
+
+
+async def _milestones_reported(
+    messages: MessageTelemetry, service: TelemetryService, sink: _RecordingSink
+) -> list[TelemetryRecord]:
+    """Everything reported, the milestones' own tasks included."""
+    async with asyncio.timeout(10):
+        await messages._queue.join()
+        while milestones._running:
+            await asyncio.gather(*milestones._running)
+    await messages.aclose()
+    await service.aclose()
+    return sink.sent
+
+
+def _milestones_in(sent: list[TelemetryRecord]) -> list[tuple[str, str]]:
+    return [
+        (str(record.properties["milestone"]), str(record.properties["route"]))
+        for record in sent
+        if record.name == "switch_core.person_milestone"
+    ]
+
+
+class TestReplyTimes:
+    async def test_an_answer_and_the_answer_to_it_are_timed(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world = await _world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.humans[0].id, "human"))
+        messages.observe(_said(world, world.humans[1].id, "human"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        messages.observe(_said(world, world.humans[0].id, "human"))
+
+        sent = await _all_reported(messages, service, sink)
+        times = [
+            (
+                declared(record).get("seconds_since_person_message"),
+                declared(record).get("seconds_since_agent_reply"),
+            )
+            for record in sent
+        ]
+        asked, also_asked, answer, more, reply = times
+        # Nothing to time from yet.
+        assert asked == also_asked == (None, None)
+        # Timed from the first person's message no agent had answered.
+        assert isinstance(answer[0], float) and answer[1] is None
+        # Only the first agent message answers it.
+        assert more == (None, None)
+        assert reply[0] is None and isinstance(reply[1], float)
+
+
+class TestOwnAgents:
+    async def _owned_world(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> tuple[_World, str, Client]:
+        """The world, with its agent owned by someone who also writes in the
+        room from Switch Console."""
+        world = await _world(session_factory)
+        async with session_factory() as session:
+            agent = await session.get(Agent, world.agent.id)
+            assert agent is not None
+            owner = User(
+                name="owner",
+                email=f"own-{uuid.uuid4().hex[:8]}@test",
+                role="user",
+                password_hash="x",
+            )
+            session.add(owner)
+            await session.flush()
+            agent.owner_id = owner.id
+            member = Client(
+                transport_user_id=f"@member-{uuid.uuid4().hex[:8]}:test",
+                display_name="owner in Console",
+                type=MEMBER_CLIENT_TYPE,
+                user_id=owner.id,
+            )
+            session.add(member)
+            await session.commit()
+        return world, owner.id, member
+
+    def _ask(self, messages: MessageTelemetry, world: _World, sender: str) -> None:
+        messages.agent_addressed(
+            tenant_id=TENANT_ZERO,
+            room_id=world.room.id,
+            agent_client_id=world.agent.client_id,
+            sender_transport_user_id=sender,
+            from_platform=False,
+            from_app=False,
+            agent_metadata={"known_agent_type": "codex"},
+            agent_live=True,
+            has_attachment=False,
+        )
+
+    @pytest.mark.parametrize("read_whole_tenant", [True, False])
+    async def test_someone_asking_their_own_agent_is_its_first_use(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        read_whole_tenant: bool,
+    ) -> None:
+        world, owner, member = await self._owned_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        if not read_whole_tenant:
+            _one_at_a_time(messages)
+
+        self._ask(messages, world, member.transport_user_id)
+        self._ask(messages, world, world.humans[0].transport_user_id)
+        self._ask(messages, world, member.transport_user_id)
+
+        sent = await _milestones_reported(messages, service, sink)
+        received = [r for r in sent if r.name == "switch_core.agent_message_received"]
+        assert [r.properties["from_owner"] for r in received] == [
+            "true",
+            # A chat account nobody has claimed is nobody's.
+            "false",
+            "true",
+        ]
+        owners_id = Pseudonyms(bytes(32)).of(owner).user_id
+        assert received[0].identity["user_id"] == owners_id
+        assert received[1].identity == {}
+        # Once, however often they ask.
+        assert _milestones_in(sent) == [("own_agent_used", "manual")]
+        (used,) = [r for r in sent if r.name == "switch_core.person_milestone"]
+        assert used.identity["user_id"] == owners_id
+        assert isinstance(used.properties["seconds_since_signup"], float)
+
+    async def test_an_agent_a_template_made_was_reached_by_template(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner, member = await self._owned_world(session_factory)
+        async with session_factory() as session:
+            install = TemplateInstall(
+                owner_id=owner,
+                source="saved",
+                template_id=str(uuid.uuid4()),
+                template_name="mine",
+                revision=1,
+                inputs={},
+                builtins={},
+            )
+            session.add(install)
+            await session.flush()
+            session.add(
+                TemplateInstallResource(
+                    install_id=install.id,
+                    key="helper",
+                    agent_id=world.agent.id,
+                    fingerprints={},
+                )
+            )
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        self._ask(messages, world, member.transport_user_id)
+
+        sent = await _milestones_reported(messages, service, sink)
+        assert _milestones_in(sent) == [("own_agent_used", "template")]
+
+    async def test_asking_your_switch_buddy_is_not_using_your_own_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner = await _buddy_world(session_factory)
+        async with session_factory() as session:
+            member = Client(
+                transport_user_id=f"@member-{uuid.uuid4().hex[:8]}:test",
+                display_name="owner in Console",
+                type=MEMBER_CLIENT_TYPE,
+                user_id=owner,
+            )
+            session.add(member)
+            await session.commit()
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        self._ask(messages, world, member.transport_user_id)
+
+        sent = await _milestones_reported(messages, service, sink)
+        (received,) = [
+            r for r in sent if r.name == "switch_core.agent_message_received"
+        ]
+        assert received.properties["from_owner"] == "true"
+        assert _milestones_in(sent) == []
+
+
+class TestFirstReplies:
+    async def test_a_buddys_first_reply_is_its_owners_milestone_once(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world, owner = await _buddy_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+        async with asyncio.timeout(10):
+            await messages._queue.join()
+            while milestones._running:
+                await asyncio.gather(*milestones._running)
+        messages.observe(_said(world, world.agent.client_id, "agent"))
+
+        sent = await _milestones_reported(messages, service, sink)
+        assert _milestones_in(sent) == [("first_buddy_reply", "buddy")]
+        (reached,) = [r for r in sent if r.name == "switch_core.person_milestone"]
+        assert reached.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+
+    async def test_a_teammates_first_post_is_the_workspace_makers_milestone(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        world = await _world(session_factory)
+        async with session_factory() as session:
+            people = []
+            for name in ("maker", "teammate"):
+                person = User(
+                    name=name,
+                    email=f"{name}-{uuid.uuid4().hex[:8]}@test",
+                    role="user",
+                    password_hash="x",
+                )
+                session.add(person)
+                await session.flush()
+                session.add(
+                    TenantMember(tenant_id=TENANT_ZERO, user_id=person.id, role="admin")
+                )
+                await session.flush()
+                people.append(person.id)
+            await session.commit()
+        maker, teammate = people
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+
+        with attributed("console", person=maker):
+            messages.observe(_said(world, world.humans[0].id, MEMBER_CLIENT_TYPE))
+        with attributed("console", person=teammate):
+            messages.observe(_said(world, world.humans[1].id, MEMBER_CLIENT_TYPE))
+
+        sent = await _milestones_reported(messages, service, sink)
+        assert _milestones_in(sent) == [("first_teammate_post", "none")]
+        (reached,) = [r for r in sent if r.name == "switch_core.person_milestone"]
+        assert reached.identity["user_id"] == Pseudonyms(bytes(32)).of(maker).user_id

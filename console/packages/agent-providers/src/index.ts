@@ -15,7 +15,19 @@ export type {
   StdioMcpServerSpec,
   TurnAttachment,
 } from './adapter';
-export { ProviderSessionError, ProviderUnavailableError, runtimeModeFor } from './adapter';
+export {
+  BOX_MARKER_PATH,
+  BoxModeMismatch,
+  hostBoxMode,
+  insideBox,
+  resolveControllerBoxMode,
+} from './box-mode';
+export {
+  ProviderSessionError,
+  ProviderUnavailableError,
+  runtimeModeFor,
+  sessionInput,
+} from './adapter';
 export type { ClaudeAdapterLogger, ClaudeAdapterOptions } from './claude/claude-adapter';
 export { ClaudeAdapter, createClaudeAdapter } from './claude/claude-adapter';
 export type {
@@ -39,9 +51,12 @@ export { createOpencodeAdapter, OpencodeAdapter } from './opencode/opencode-adap
 export type { OpencodeSkill } from './opencode/server';
 export type { CodexAdapterOptions } from './codex/codex-adapter';
 export { CodexAdapter, createCodexAdapter } from './codex/codex-adapter';
+export type { PiAdapterOptions } from './pi/pi-adapter';
+export { createPiAdapter, PiAdapter } from './pi/pi-adapter';
 export { AcpAdapter, createAcpAdapter } from './acp/acp-adapter';
 export type {
   AcpAdapterOptions,
+  AcpConnection,
   AcpExtensionRegistrar,
   AcpLaunch,
   AcpLaunchInput,
@@ -52,6 +67,17 @@ export type {
 } from './acp/hooks';
 export { antigravityAcp, createAntigravityAdapter } from './antigravity/antigravity-adapter';
 export { cursorAcp, createCursorAdapter } from './cursor/cursor-adapter';
+export {
+  createDeepseekHarnessAdapter,
+  deepseekHarnessAcp,
+  DSH_GATE_VERSIONS,
+} from './deepseek-harness/deepseek-harness-acp';
+export { droidAcp, createDroidAdapter } from './droid/droid-adapter';
+export { gooseAcp, createGooseAdapter } from './goose/goose-adapter';
+export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
+export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
+export { clineAcp, createClineAdapter } from './cline/cline-adapter';
+export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
@@ -65,12 +91,21 @@ export {
   ensureSharedProcess,
   inProcessSupervision,
   liveSupervisor,
+  SDK_SESSIONS_DIR_ENV,
+  sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';
 export type { Supervision } from './host/launch';
 export { commandLineNames, killProcessTree, processCommandLine } from './host/process-fence';
 export { execProvider, findOnPath, spawnProvider, stopProvider } from './provider-process';
 export { replaceFile } from './host/replace-file';
+export { IS_PROCESS_ALIVE, isProcessAlive, type PidOrigin } from './process-alive';
+export {
+  systemdEnvironment,
+  systemdExecArgument,
+  systemdExecCommand,
+  systemdText,
+} from './systemd-unit';
 export {
   isStopMessage,
   onStopRequest,
@@ -87,16 +122,30 @@ export {
   type ProviderRecheckRequest,
 } from './host/provider-recheck';
 export {
-  hostStartSources,
-  type HostStartSource,
-  type OwedSessionStart,
-} from './host/session-start';
-export {
-  isSessionStartedNotice,
-  reportedStartSource,
-  SESSION_STARTED_KIND,
-  type SessionStartedNotice,
-} from './host/session-started';
+  allowInPolicy,
+  changeDevicePolicy,
+  DEVICE_CONSENT_NEEDED_KIND,
+  DEVICE_POLICY_CHANGED_KIND,
+  DEVICE_POLICY_FILE,
+  type DeviceConsentNeed,
+  type DeviceConsentNeededMessage,
+  type DeviceGrant,
+  type DevicePolicy,
+  type DevicePolicyChangedMessage,
+  disallowInPolicy,
+  emptyDevicePolicy,
+  EVERY_AGENT,
+  isDeviceConsentNeededMessage,
+  isDevicePolicyChangedMessage,
+  isSafeAgentId,
+  policyAllowsBypass,
+  allowedDirectories,
+  policyAllowsDirectory,
+  readDevicePolicy,
+  withinDirectory,
+  writeDevicePolicy,
+} from './host/device-policy';
+export { hostStartSources, type HostStartSource } from './host/session-start';
 export {
   type AgentEventStream,
   type AgentStreamDeps,
@@ -112,8 +161,10 @@ export {
   hubClientMessageSchema,
   type HubServerMessage,
   openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
+export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
 export {
   bundleIdentity,
   recordWatcherHealth,
@@ -129,14 +180,14 @@ export {
 } from './host/watch-flags';
 export { superviseSharedHost } from './host/supervisor';
 export { controllerConnectionId } from './host/connection-id';
-export { AGENT_ENV_VARS, EXECUTION_INHERIT_ENV } from './host/agent-env';
+export { AGENT_ENV_VARS, EXECUTION_INHERIT_ENV, PROVIDER_ENV_VARS } from './host/agent-env';
 export { SHARED_GROUP_ENV } from './host/host-permissions';
 export {
   type HostedCredential,
   hostedCredentialSchema,
   providerLoginEnvironment,
 } from './host/provider-login';
-export { materializeHostedProvider } from './host/hosted-provider';
+export { clearHostedProvider, materializeHostedProvider } from './host/hosted-provider';
 export {
   generateSealingKeyPair,
   openProviderLogin,
@@ -145,6 +196,7 @@ export {
   SEALED_LOGIN_ALG,
   type SealedLogin,
   sealedLoginSchema,
+  sealingKeyFingerprint,
   sealingKeyId,
   sealProviderLogin,
   type SealingKeyPair,
@@ -154,7 +206,9 @@ export {
   googleCredentialsSchema,
   parseGoogleCredentials,
   parseVertexLogin,
+  signsInThroughVertex,
   VERTEX_CREDENTIALS_FILE,
+  VERTEX_PROVIDERS_ONLY,
   type VertexLogin,
   vertexLoginCredential,
   vertexLoginSchema,
@@ -174,11 +228,12 @@ export {
   watcherHealthSchema,
 } from './host/watcher-tools';
 
-export { codexSourceHome, prepareCodexSessionHome, withManagedCodexSandbox } from './codex/home';
+export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
 export type { SharedHostConfig } from './host/shared-config';
 
 export { loginCommandOf, providerReadinessSchema } from './readiness';
+export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
   deletedCliConversationCopiesSchema,
@@ -205,4 +260,11 @@ export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/regist
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';
+export { loadNodeSqlite } from './node-sqlite';
 export { openCodeConsoleCredentialSchema } from './opencode/console-credential';
+export {
+  opencodeDataHome,
+  opencodeV1DatabaseEnv,
+  opencodeV1DatabasePath,
+} from './opencode/v1-database';
+export { windowsRegistryPath, withWindowsPathEntries } from './windows-registry-path';

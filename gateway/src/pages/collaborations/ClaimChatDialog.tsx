@@ -1,5 +1,4 @@
-import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
+import { Copy, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
@@ -15,7 +14,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import type { ChatClaim } from "../../data/api";
-import { MONO_SX, titleCase } from "../../theme/hootFormat";
+import { MONO_SX, platformLabel } from "../../theme/format";
 
 interface Props {
   platform: string;
@@ -38,7 +37,7 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
   const command = claim ? `/connect ${claim.code}` : "";
   const handle = claim?.bot_handle ?? "";
-  const name = titleCase(platform);
+  const name = platformLabel(platform);
 
   const copy = async (text: string) => {
     await navigator.clipboard.writeText(text);
@@ -58,7 +57,7 @@ export default function ClaimChatDialog({ platform, claim, onClose }: Props) {
           <Stack spacing={1} alignItems="flex-start">
             <Button
               variant="contained"
-              startIcon={<OpenInNewOutlined />}
+              startIcon={<ExternalLink size="1em" />}
               href={claim?.url ?? ""}
               target="_blank"
               rel="noreferrer noopener"
@@ -146,7 +145,7 @@ function Copyable({
           onClick={() => onCopy(text)}
           aria-label={label}
         >
-          <ContentCopyOutlined fontSize="small" />
+          <Copy size={18} />
         </IconButton>
       </Tooltip>
     </Stack>

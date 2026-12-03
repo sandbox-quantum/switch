@@ -60,13 +60,15 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from sqlalchemy import and_, bindparam, delete, func, literal, select, update
+from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -74,7 +76,11 @@ from switch_core.attachments import ATTACHMENT_GROUP_KEY, parse_attachment_group
 from switch_core.bridges.agent.protocol.event_buffer import OwnEventToStore
 from switch_core.budgets import BudgetGuard
 from switch_core.clients.actor import AgentActor, ClientConfig, SystemActor
-from switch_core.clients.admin_messages import ADMIN_MARKER, PLATFORM_MARKER
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    AUTO_REPLY_FLAG,
+    PLATFORM_MARKER,
+)
 from switch_core.clients.mention_warnings import MentionWarnings, unmatched_mentions
 from switch_core.clients.room_meta import RoomMeta
 from switch_core.db.agent_event_notify_ddl import (
@@ -87,6 +93,7 @@ from switch_core.db.models import (
     Client,
     ClientRoom,
     CollaborationBridge,
+    DecisionSettings,
     Message,
     PendingAttachmentGroup,
     RoleLease,
@@ -97,14 +104,31 @@ from switch_core.db.models import (
 from switch_core.db.notify_ddl import MESSAGE_CHANNEL, message_announcement
 from switch_core.db.raw import RawStatement
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.room_store import follow_ups_enabled_in, main_agent_in
+from switch_core.db.stores.pending_decision_store import Pending, PendingDecisionStore
+from switch_core.db.stores.room_store import auto_route_fallback_in
 from switch_core.db.stores.template_install_store import TemplateInstallStore
+from switch_core.decision.client import Decided, Failed, Unavailable
+from switch_core.decision.routing import (
+    ResolvedRouting,
+    RoutingMode,
+    parse_default,
+    resolve_choice,
+    room_routing_in,
+)
+from switch_core.decision.untagged import UntaggedOutcome, count_untagged
 from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.conversation import (
     ConversationMessage,
+    ConversationRoute,
     ConversationRules,
     RoomConversation,
+    is_small_talk,
     may_follow,
+)
+from switch_core.delivery.decision import (
+    DECISION_NOTICE,
+    DECISION_NOTICE_EVERY_SECONDS,
+    decision_request,
 )
 from switch_core.delivery.recipient import (
     NOTHING,
@@ -117,10 +141,25 @@ from switch_core.delivery.recipient import (
     file_index,
     post_anchor,
 )
-from switch_core.logging_context import log_context
-from switch_core.observability.catalogue import ROUTING_FAILURES
+from switch_core.delivery.send_limits import SendLimits
+from switch_core.logging_context import STRUCTURED_FIELDS, StructuredValue, log_context
+from switch_core.observability.catalogue import (
+    DECISION_NOTICES,
+    DECISION_SETTLED,
+    DECISION_WAIT,
+    ROUTING_FAILURES,
+)
 from switch_core.observability.metrics import metrics
 from switch_core.process_lease import LEASE_TTL
+from switch_core.room_read_only import (
+    SYSTEM_CLIENT_TYPE,
+    ReadOnlyState,
+    RoomReadOnly,
+    needs_sender_check,
+    read_only_state,
+    written_regardless,
+)
+from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.stored import to_inbound
 from switch_core.transport.types import (
@@ -142,6 +181,8 @@ if TYPE_CHECKING:
     from switch_core.db.stores.budget_store import BudgetStanding, BudgetStore
     from switch_core.db.stores.client_store import ClientStore
     from switch_core.db.stores.message_store import MessageStore
+    from switch_core.decision.client import DynamicDecisionClient
+    from switch_core.decision.gate import DecisionGate
     from switch_core.transport.port import MessageTransport
 
 logger = logging.getLogger(__name__)
@@ -158,12 +199,173 @@ ATTACHMENT_GROUP_TIMEOUT_SECONDS = 5.0
 # what decides a post whose writer has stopped since.
 GROUP_SWEEP_SECONDS = 5.0
 
+# The most agents one query of the agent-room re-check names, well under the
+# driver's limit on parameters in one statement.
+RECHECK_AGENTS_PER_QUERY = 1000
+
+# How often every process looks for messages waiting for a decision, for one
+# whose process stopped before deciding it. The process that wrote a message
+# starts deciding it as soon as the message commits.
+DECISION_SWEEP_SECONDS = 5.0
+
+# The most rooms one pass decides at once, one message each.
+_DECISION_BATCH = 20
+
+# The most messages this process decides side by side, every tenant's
+# together, while a room is read or a message settled: each holds a database
+# session then. The decision service is asked outside it.
+DECISIONS_AT_ONCE = 8
+
+# A person's untagged message a conversation rule delivered, as
+# `switch.decision.untagged` counts it.
+_ROUTE_OUTCOMES: dict[ConversationRoute, UntaggedOutcome] = {
+    ConversationRoute.THREAD_FOLLOW_UP: "follow_up",
+    ConversationRoute.CHANNEL_FOLLOW_UP: "follow_up",
+    ConversationRoute.ONE_TO_ONE: "one_to_one",
+    ConversationRoute.MAIN_AGENT: "one_agent",
+}
+
+
+async def sweep_pending_decisions(
+    tenant_ids: list[str],
+    decide: Callable[[str], Awaitable[int]],
+    concurrency: int,
+) -> None:
+    """Decide the waiting messages of each of `tenant_ids`, at most
+    `concurrency` tenants at a time, so a tenant with a slow or failing
+    backend holds up one slot rather than every tenant after it. A tenant
+    that fails is logged and leaves the others to finish."""
+    gate = asyncio.Semaphore(concurrency)
+
+    async def one(tenant_id: str) -> None:
+        async with gate:
+            try:
+                await decide(tenant_id)
+            except Exception:
+                logger.exception("Decision sweep failed for tenant %s", tenant_id)
+
+    await asyncio.gather(*(one(tenant_id) for tenant_id in tenant_ids))
+
+
 # The one custom event an agent can be part of. The rest (reports,
 # observations) are the platform's own bookkeeping and are nobody's own event.
 _COMMAND_EVENT = "com.switch.command"
 
 
 _INSTALLS = TemplateInstallStore()
+
+
+# How an undecided message ended: the `outcome` of its decision record and of
+# `switch.decision.settled`. `unavailable` is a message nobody was asked about
+# (auto-route turned off, the room or message gone, no agent allowed to answer,
+# no backend any more); `settled_elsewhere` one another process settled after
+# this one's claim lapsed.
+SettledOutcome = Literal[
+    "delivered",
+    "nobody_chosen",
+    "nobody_failed",
+    "triage",
+    "dropped_not_member",
+    "dropped_not_allowed",
+    "expired",
+    "settled_elsewhere",
+    "unavailable",
+]
+
+
+@dataclass(frozen=True)
+class AskedBackend:
+    """What one undecided message's backend was asked and answered, for the
+    message's decision record: how many candidates, how many files the
+    message carried, and how many of the context's messages carried any."""
+
+    candidates: int
+    outcome: Decided | Failed
+    attachments: int
+    attachments_in_context: int
+
+
+def decision_record_fields(
+    pending: Pending,
+    *,
+    outcome: SettledOutcome,
+    reason: str | None,
+    decision_id: str | None,
+    asked: AskedBackend | None,
+    agent: str | None,
+) -> dict[str, StructuredValue]:
+    """The fields of one message's decision record. Names and numbers only:
+    the message's text, the room's instructions and any key never reach it."""
+    fields: dict[str, StructuredValue] = {
+        "decision_id": decision_id,
+        "message_key": pending.message_key,
+        "outcome": outcome,
+        "choice": agent,
+        "reason": reason,
+        "wait_ms": round(pending.waited_seconds() * 1000),
+    }
+    if asked is None:
+        return fields
+    result = asked.outcome
+    answer = result.answer
+    fields.update(
+        backend=result.backend,
+        candidates=asked.candidates,
+        attachments=asked.attachments,
+        attachments_in_context=asked.attachments_in_context,
+        latency_ms=result.latency_ms,
+        failure=result.reason if isinstance(result, Failed) else None,
+        error_kind=result.error_kind if isinstance(result, Failed) else None,
+    )
+    if answer is not None:
+        fields.update(
+            model=answer.model,
+            answered_by=answer.backend,
+            model_choice=(answer.model_choice or "")[:60] or None,
+            confidence=answer.confidence,
+            threshold=answer.threshold,
+            model_ms=answer.latency_ms,
+        )
+    return fields
+
+
+def _settled_outcome(
+    *,
+    reason: Literal["decided", "fallback"],
+    asked: AskedBackend,
+    picked: bool,
+    chosen: AgentRecipient | None,
+    delivery: Delivery | None,
+    stored: bool,
+) -> tuple[SettledOutcome, str | None]:
+    """How a decided message ended, and why when it reached nobody."""
+    failure = asked.outcome.reason if isinstance(asked.outcome, Failed) else None
+    if not picked:
+        if reason == "decided":
+            return "nobody_chosen", "the decision service picked nobody"
+        return (
+            "nobody_failed",
+            f"the decision service failed ({failure}) and the room has no triage agent",
+        )
+    if chosen is None:
+        return "dropped_not_member", "the agent is not in the room"
+    assert delivery is not None
+    if delivery.own_event is None:
+        return (
+            "dropped_not_allowed",
+            "the sender may not instruct this agent, or it is over budget",
+        )
+    if not stored:
+        return "dropped_not_member", "the agent left the room before it was stored"
+    if reason == "fallback":
+        return "triage", f"the decision service failed ({failure})"
+    return "delivered", None
+
+
+def decision_lease_seconds(timeout_seconds: float) -> float:
+    """How long a worker's claim on a pending decision lasts: the decision
+    call's timeout plus a margin for the delivery that follows it."""
+    return timeout_seconds + 10
 
 
 class RoomReads:
@@ -191,6 +393,7 @@ class RoomReads:
         meta: RoomMeta,
         group_id: str | None,
         members: list[RoomMember],
+        read_only: ReadOnlyState | None,
     ) -> None:
         self.tenant_id = tenant_id
         self.room_id = room_id
@@ -198,6 +401,8 @@ class RoomReads:
         self.meta = meta
         self.group_id = group_id
         self.members = members
+        # Whether the room is frozen or archived (`room_read_only.py`).
+        self.read_only = read_only
         self._services = services
         self._client_store = client_store
         self._budget_store = budget_store
@@ -238,6 +443,9 @@ class RoomReads:
                     select(func.count())
                     .where(room_agents.c.room_id == Room.id)
                     .scalar_subquery(),
+                    select(DecisionSettings.default_routing)
+                    .where(DecisionSettings.tenant_id == Room.tenant_id)
+                    .scalar_subquery(),
                 )
                 .outerjoin(
                     CollaborationBridge,
@@ -251,7 +459,7 @@ class RoomReads:
         ).first()
         if found is None:
             return None
-        room, greetings, agent_count = found
+        room, greetings, agent_count, workspace_default_routing = found
         rows = (
             await session.execute(
                 select(
@@ -310,13 +518,15 @@ class RoomReads:
                 agent_greetings_enabled=True if greetings is None else greetings,
                 channel_type=room.channel_type,
                 agent_count=agent_count,
-                follow_ups_enabled=follow_ups_enabled_in(room.metadata_),
-                main_agent_id=main_agent_in(room.metadata_),
+                routing_choice=room_routing_in(room.metadata_),
+                workspace_default_routing=parse_default(workspace_default_routing),
+                auto_route_fallback_agent_id=auto_route_fallback_in(room.metadata_),
                 agent_greeting=(room.metadata_ or {}).get("agent_greeting"),
                 console_chat="chat_operation_id" in (room.metadata_ or {}),
             ),
             group_id=room.group_id,
             members=sorted(members, key=lambda member: member.agent.id),
+            read_only=read_only_state(room),
         )
 
     def member(self, client_id: str | None) -> RoomMember | None:
@@ -532,6 +742,35 @@ class _Plan:
     # The agent whose arrival this row is, when it is one.
     arrival: AgentRecipient | None = None
     group: _GroupStep | None = None
+    # A message no rule delivered, which the decision service is asked about
+    # once it has committed (`delivery/decision.py`): recorded in
+    # `pending_decisions` with the message.
+    undecided: bool = False
+    # The post, when what is undecided is a post of files.
+    post: _UndecidedPost | None = None
+
+
+@dataclass(frozen=True)
+class _UndecidedPost:
+    """A post of files marked undecided, as its pending row records it: the
+    key its own events go under (its group's id, or its one file's id), and
+    for a post of several files its group and the room row its files are
+    counted from (None: the file being written now)."""
+
+    message_key: str
+    group_id: str | None
+    from_seq: int | None
+
+
+@dataclass(frozen=True)
+class _ClaimedPost:
+    """A post of files being decided after it committed: its files in the
+    order they were written, the file that completed it, and whether every
+    file arrived."""
+
+    files: list[InboundMedia]
+    lead: InboundMedia
+    complete: bool
 
 
 class Routed:
@@ -552,6 +791,7 @@ class Routed:
         seq: int,
         stored: list[tuple[str, int]],
         deadline_in: float | None,
+        sent_by: RoomMember | None,
         announcement: str | None = None,
     ) -> None:
         self._router = router
@@ -562,6 +802,8 @@ class Routed:
         self.seq = seq
         self._stored = stored
         self._deadline_in = deadline_in
+        # The agent that posted the row, when it is a message an agent posted.
+        self._sent_by = sent_by
         # What the trigger would have announced for the row, when the writer
         # announces it and its own events itself once it has committed.
         self._announcement = announcement
@@ -599,6 +841,20 @@ class Routed:
         reads = self._reads
         if reads is None:
             return
+        if self._sent_by is not None:
+            log_security_event(
+                SecuritySignal.AGENT_MESSAGE_SENT,
+                tenant_id=reads.tenant_id,
+                actor_user_id=None,
+                target_type="room",
+                target_id=reads.room_id,
+                agent_id=self._sent_by.agent.id,
+                room_id=reads.room_id,
+                details={
+                    "message_id": self._row.event_id,
+                    "kind": "file" if isinstance(self._row, InboundMedia) else "text",
+                },
+            )
         plan = self._plan
         if plan.arrival is not None:
             router.services.connections.controllers.room_joined(
@@ -612,7 +868,7 @@ class Routed:
             if delivery.after is not None:
                 work.append(
                     (
-                        recipient.agent.name,
+                        _owed_by(recipient),
                         _bind(
                             recipient,
                             delivery.after,
@@ -625,15 +881,21 @@ class Routed:
             arrival = plan.arrival
             work.append(
                 (
-                    arrival.agent.name,
+                    _owed_by(arrival),
                     _bind(arrival, lambda _row: arrival.greet(), row),
                 )
             )
         warning = router.mention_warning(reads, row)
         if warning is not None:
-            work.append(("Switch", warning))
+            work.append(("A mention heads-up from Switch", warning))
+        if plan.undecided:
+            router.wake_decisions(reads.tenant_id)
         if work:
             router.after_commit(reads.tenant_id, reads.room_id, work)
+
+
+def _owed_by(recipient: AgentRecipient) -> str:
+    return f"A reply owed by agent {recipient.agent.name}"
 
 
 def _bind(
@@ -730,6 +992,11 @@ class _Unwritten:
     thread_root_event_id: str | None
 
 
+# How many pieces of after-commit work (`_AfterCommit`) run at once, across
+# every room of this process.
+AFTER_COMMIT_AT_ONCE = 8
+
+
 class _AfterCommit:
     """The replies and reports routed rows owe, run once each row's
     transaction has committed.
@@ -748,6 +1015,10 @@ class _AfterCommit:
     def __init__(self) -> None:
         self._queues: dict[str, deque[tuple[str, Callable[[], Awaitable[None]]]]] = {}
         self._runners: dict[str, asyncio.Task[None]] = {}
+        # Rooms' work runs side by side, but only this many pieces at once:
+        # rows written in many rooms together (a platform sending a burst)
+        # would otherwise ask the pool for a session per room at once.
+        self._slots = asyncio.Semaphore(AFTER_COMMIT_AT_ONCE)
 
     def add(
         self,
@@ -755,7 +1026,8 @@ class _AfterCommit:
         room_id: str,
         work: list[tuple[str, Callable[[], Awaitable[None]]]],
     ) -> None:
-        """Queue `work`, each piece named by who it posts as."""
+        """Queue `work` for the room: what each piece is, for the log should
+        it fail, and the piece itself."""
         queue = self._queues.setdefault(room_id, deque())
         queue.extend(work)
         if room_id not in self._runners:
@@ -768,17 +1040,18 @@ class _AfterCommit:
         try:
             with tenant_scope(tenant_id), log_context(room_id=room_id):
                 while queue:
-                    poster, run = queue.popleft()
+                    what, run = queue.popleft()
                     try:
-                        await run()
+                        async with self._slots:
+                            await run()
                     except asyncio.CancelledError:
                         raise
                     except Exception:
                         metrics().increment(ROUTING_FAILURES, {"stage": "after_commit"})
                         logger.error(
-                            "A reply owed by %s in room %s could not be "
-                            "posted; the message it answers was delivered",
-                            poster,
+                            "%s in room %s failed; the row it follows is written "
+                            "and its own events are stored",
+                            what,
                             room_id,
                             exc_info=True,
                         )
@@ -804,10 +1077,35 @@ class MessageRouter:
         client_store: ClientStore,
         budget_store: BudgetStore,
         conversation: ConversationRules,
+        decisions: DynamicDecisionClient | None,
+        decision_gate: DecisionGate,
+        decision_max_age_seconds: float,
+        send_limits: SendLimits,
     ) -> None:
+        """`decisions` is the decision client, None when this server does
+        not route by decision (the `decision_routing` flag is off), and
+        `decision_gate` the operator's kill switch and this process's breaker
+        in front of it (`decision/gate.py`). A message still waiting for a
+        decision after `decision_max_age_seconds` is dropped. `send_limits` are
+        what every sender is held to: each row
+        stored is held to its length here, and the paths a person or an agent
+        sends by admit their messages through it first."""
         self.services = services
+        self.send_limits = send_limits
         self._messages = message_store
         self._conversation = conversation
+        self._decisions = decisions
+        self._decision_gate = decision_gate
+        self._decision_max_age_seconds = decision_max_age_seconds
+        self._pending = PendingDecisionStore()
+        # How the room is told auto-route is unavailable: as Switch's admin
+        # client, which the client factory builds after this router.
+        self._notices: Callable[[str, str, str], Awaitable[None]] | None = None
+        # The pass deciding each tenant's waiting messages in this process,
+        # and the tenants woken again while theirs ran.
+        self._decision_runs: dict[str, asyncio.Task[None]] = {}
+        self._decision_again: set[str] = set()
+        self._decision_slots = asyncio.Semaphore(DECISIONS_AT_ONCE)
         self._client_store = client_store
         self._budget_store = budget_store
         self._transports: Callable[[Actor[ClientConfig]], MessageTransport] | None = (
@@ -822,6 +1120,15 @@ class MessageRouter:
         self._admin_for: Callable[[str], SystemActor | None] | None = None
         self._timers: set[asyncio.TimerHandle] = set()
         self._flushes: set[asyncio.Task[None]] = set()
+        # The pass deciding each tenant's due posts, and the tenants whose
+        # deadlines came while theirs ran (`flush_groups_after`).
+        self._flush_runs: dict[str, asyncio.Task[None]] = {}
+        self._flush_again: set[str] = set()
+
+    def use_notices(self, post: Callable[[str, str, str], Awaitable[None]]) -> None:
+        """How a room is told auto-route is unavailable: `post(tenant_id,
+        transport_room_id, body)` posts an admin notice there."""
+        self._notices = post
 
     def use_transports(
         self, transport_for: Callable[[Actor[ClientConfig]], MessageTransport]
@@ -879,7 +1186,11 @@ class MessageRouter:
         stored is neither written nor routed again, and None comes back: the
         id was derived from what caused the write (`transport/derived_ids.py`),
         and an earlier run of the same cause wrote it and owed what it owed.
+
+        Raises `MessageTooLong`, before anything is read or written, for a
+        body longer than any row may be (`SendLimits.require_row_length`).
         """
+        self.send_limits.require_row_length(message.body)
         reads = await RoomReads.load(
             session,
             services=self.services,
@@ -888,6 +1199,8 @@ class MessageRouter:
             tenant_id=tenant_id,
             room_id=room_id,
         )
+        if reads is not None and reads.read_only is not None:
+            await self._require_writable(session, reads, message)
         plan = _Plan()
         if reads is not None:
             unwritten = to_inbound(
@@ -944,6 +1257,25 @@ class MessageRouter:
         if reads is not None:
             if plan.group is not None:
                 deadline_in = await self._step_group(session, reads, plan, row)
+            if plan.undecided:
+                post = plan.post
+                await self._pending.add(
+                    session,
+                    tenant_id=tenant_id,
+                    room_id=room_id,
+                    room_seq=message.seq,
+                    message_key=(
+                        message.transport_event_id if post is None else post.message_key
+                    ),
+                    group_id=None if post is None else post.group_id,
+                    from_seq=(
+                        None
+                        if post is None or post.group_id is None
+                        else (
+                            post.from_seq if post.from_seq is not None else message.seq
+                        )
+                    ),
+                )
             stored = await self._store_own_events(session, reads, plan.deliveries, row)
         return Routed(
             self,
@@ -953,6 +1285,11 @@ class MessageRouter:
             seq=message.seq,
             stored=stored,
             deadline_in=deadline_in,
+            sent_by=(
+                reads.member(message.sender_client_id)
+                if reads is not None and isinstance(row, InboundMessage)
+                else None
+            ),
             announcement=(
                 message_announcement(
                     room_id, message.seq, message.id, message.event_type
@@ -961,6 +1298,33 @@ class MessageRouter:
                 else None
             ),
         )
+
+    @staticmethod
+    async def _require_writable(
+        session: AsyncSession, reads: RoomReads, message: Message
+    ) -> None:
+        """Refuse `message` in a frozen or archived room unless it is one of
+        the rows such a room still takes (`room_read_only.py`)."""
+        assert reads.read_only is not None
+        if written_regardless(message.event_type):
+            return
+        if (
+            needs_sender_check(message.event_type, message.content or {})
+            and message.sender_client_id is not None
+            and await session.scalar(
+                select(Client.type).where(Client.id == message.sender_client_id)
+            )
+            == SYSTEM_CLIENT_TYPE
+        ):
+            return
+        logger.warning(
+            "Refused a %s from %s in room %s: the room is %s",
+            message.event_type,
+            message.sender_id,
+            reads.room_id,
+            reads.read_only,
+        )
+        raise RoomReadOnly(reads.meta.name, reads.read_only)
 
     @staticmethod
     async def _joined_since(session: AsyncSession, reads: RoomReads) -> bool:
@@ -1030,17 +1394,27 @@ class MessageRouter:
         controllers = connections.controllers
         claimed = connections.claims_held_here()
         kept = controllers.rooms_kept()
-        agents = set(claimed) | set(kept)
+        agents = {
+            agent_id
+            for agent_id in set(claimed) | set(kept)
+            if self._held_tenant(agent_id) in (tenant_id, None)
+        }
         if not agents:
             return
+        rows: list[Row[tuple[str, str]]] = []
         async with tenant_session(self.services.session_factory, tenant_id) as session:
-            rows = (
-                await session.execute(
-                    select(Agent.id, ClientRoom.room_id)
-                    .outerjoin(ClientRoom, ClientRoom.client_id == Agent.client_id)
-                    .where(Agent.id.in_(agents))
+            for batch in batched(sorted(agents), RECHECK_AGENTS_PER_QUERY):
+                rows.extend(
+                    (
+                        await session.execute(
+                            select(Agent.id, ClientRoom.room_id)
+                            .outerjoin(
+                                ClientRoom, ClientRoom.client_id == Agent.client_id
+                            )
+                            .where(Agent.id.in_(batch))
+                        )
+                    ).all()
                 )
-            ).all()
         memberships: dict[str, set[str]] = {}
         for agent_id, room_id in rows:
             rooms = memberships.setdefault(agent_id, set())
@@ -1056,6 +1430,16 @@ class MessageRouter:
                     controllers.room_left(agent_id, room_id)
                 for room_id in rooms - controllers.rooms(agent_id):
                     controllers.room_joined(agent_id, room_id)
+
+    def _held_tenant(self, agent_id: str) -> str | None:
+        """The tenant of an agent this process holds a connection or a
+        controller's rooms for, or None when it does not know: such an agent
+        is checked in every tenant."""
+        connections = self.services.connections
+        binding = connections.controllers.binding(agent_id)
+        if binding is not None:
+            return binding.tenant_id
+        return connections.tenant_of_agent(agent_id)
 
     async def release_room(self, tenant_id: str, agent_id: str, room_id: str) -> None:
         """Take a room the agent is no longer in off a controller streaming
@@ -1169,10 +1553,15 @@ class MessageRouter:
         """The agents a message that names nobody reaches anyway, by the rules
         in `delivery/conversation.py`. Most chatter is settled by `may_follow`
         without a read; past it, what the rules read is read once for the
-        room and shared by every agent's decision."""
+        room and shared by every agent's decision.
+
+        A message they deliver to nobody is marked undecided, for the decision
+        service to be asked about once it has committed, when the room has
+        automatic routing on (`_asks_for_a_decision`)."""
         # Not stamped until written (`_Unwritten`); the database stamps it
         # with its own clock a moment from now.
-        conversation = self._conversation_of(
+        conversation = await self._conversation_of(
+            session,
             reads,
             recipients,
             ConversationMessage(
@@ -1187,6 +1576,7 @@ class MessageRouter:
         if conversation is None:
             return _Plan()
         deliveries: list[tuple[AgentRecipient, Delivery]] = []
+        routes: list[ConversationRoute] = []
         for recipient in recipients:
             decision = await conversation.decide(
                 session,
@@ -1196,10 +1586,37 @@ class MessageRouter:
             delivery = await recipient.decide_follow_up(session, event, decision)
             if delivery.own_event is not None:
                 deliveries.append((recipient, delivery))
+                if decision.route is not None:
+                    routes.append(decision.route)
+        if not deliveries and conversation.auto_route_on:
+            if await self._asks_for_a_decision(session, conversation):
+                count_untagged("decided")
+                return _Plan(undecided=True)
+            if await conversation.from_a_person(session):
+                count_untagged(
+                    "skipped_empty"
+                    if not conversation.message.body.strip()
+                    else "skipped_small_talk"
+                )
+        elif deliveries and routes:
+            count_untagged(_ROUTE_OUTCOMES[routes[0]])
+        elif (
+            not deliveries
+            and conversation.mode is RoutingMode.MENTIONS_ONLY
+            and await conversation.from_a_person(session)
+        ):
+            count_untagged("mentions_only")
+        elif (
+            not deliveries
+            and await self._gate_held_back(session, reads)
+            and await conversation.from_a_person(session)
+        ):
+            count_untagged("gate_closed")
         return _Plan(deliveries=deliveries)
 
-    def _conversation_of(
+    async def _conversation_of(
         self,
+        session: AsyncSession,
         reads: RoomReads,
         recipients: list[AgentRecipient],
         message: ConversationMessage,
@@ -1213,14 +1630,603 @@ class MessageRouter:
             rules.settings, channel_type=meta.channel_type, message=message
         ):
             return None
+        routing = self.routing_of(meta)
+        mode = routing.mode
+        if mode is RoutingMode.AUTO_ROUTE and not await self._auto_routes(
+            session, reads
+        ):
+            mode = RoutingMode.FOLLOW_UPS
         return rules.for_message(
             addressing=reads.addressing,
             room_id=reads.room_id,
             channel_type=meta.channel_type,
-            follow_ups_enabled=meta.follow_ups_enabled,
-            main_agent_id=meta.main_agent_id,
+            mode=mode,
+            agent_id=routing.agent_id,
             message=message,
         )
+
+    def routing_of(self, meta: RoomMeta) -> ResolvedRouting:
+        """The room's routing mode: its own choice, else its workspace's
+        default, else the server's (`decision/routing.py`)."""
+        return resolve_choice(
+            meta.routing_choice,
+            meta.workspace_default_routing,
+            self._conversation.settings.default_routing,
+        )
+
+    async def _auto_routes(self, session: AsyncSession, reads: RoomReads) -> bool:
+        """Whether auto-route can act in an Auto-route room: the server routes
+        by decision, the room's workspace has a decision backend
+        (`decision/settings.py`), and neither the operator's kill switch nor
+        the breaker has paused decisions (`decision/gate.py`). Where it
+        cannot, the room acts as Follow-ups, thread follow-ups included."""
+        return (
+            self._decisions is not None
+            and await self._decisions.available(session, reads.tenant_id)
+            and self._decision_gate.allows_decisions()
+        )
+
+    async def _gate_held_back(self, session: AsyncSession, reads: RoomReads) -> bool:
+        """Whether an Auto-route room would route by decision but for the
+        operator's kill switch or the breaker (`decision/gate.py`)."""
+        return (
+            self._decisions is not None
+            and self.routing_of(reads.meta).mode is RoutingMode.AUTO_ROUTE
+            and not self._decision_gate.allows_decisions()
+            and await self._decisions.available(session, reads.tenant_id)
+        )
+
+    @staticmethod
+    async def _asks_for_a_decision(
+        session: AsyncSession, conversation: RoomConversation
+    ) -> bool:
+        """Whether a message that has passed `may_follow` and that no rule
+        delivered, in a room routing by decision, is one to ask the decision
+        service about: a person's message with text that is not small talk."""
+        body = conversation.message.body
+        return (
+            bool(body.strip())
+            and not is_small_talk(body)
+            and await conversation.from_a_person(session)
+        )
+
+    # ── Deciding what no rule delivered (`delivery/decision.py`) ──────────────
+
+    def wake_decisions(self, tenant_id: str) -> None:
+        """Decide the tenant's waiting messages now, in the background: a
+        message marked undecided has just committed. A pass already running
+        for the tenant runs once more instead."""
+        if self._decisions is None:
+            return
+        if tenant_id in self._decision_runs:
+            self._decision_again.add(tenant_id)
+            return
+        self._decision_runs[tenant_id] = asyncio.get_running_loop().create_task(
+            self._decide_pending_logged(tenant_id), context=contextvars.Context()
+        )
+
+    async def _decide_pending_logged(self, tenant_id: str) -> None:
+        try:
+            while True:
+                self._decision_again.discard(tenant_id)
+                try:
+                    await self.decide_pending(tenant_id)
+                except Exception:
+                    metrics().increment(ROUTING_FAILURES, {"stage": "decision"})
+                    logger.error(
+                        "Could not decide the waiting messages of tenant %s; the "
+                        "next sweep tries again",
+                        tenant_id,
+                        exc_info=True,
+                    )
+                if tenant_id not in self._decision_again:
+                    return
+        finally:
+            self._decision_runs.pop(tenant_id, None)
+
+    async def decide_pending(self, tenant_id: str) -> int:
+        """Decide the tenant's messages waiting for the decision service, and
+        return how many were settled.
+
+        Every process runs this, woken when a message it wrote commits and on
+        a sweep (`DECISION_SWEEP_SECONDS`), so a message whose process stopped
+        is decided by another, or by the same after a restart. Rows older than
+        `DECISION_PENDING_MAX_AGE_SECONDS` are dropped first. Each pass claims
+        the oldest waiting message of up to `_DECISION_BATCH` rooms and decides
+        them side by side, a room's messages in order. A message that fails
+        to be decided for a reason other than the service keeps its claim
+        until the lease lapses, so it does not hold up the rest.
+        """
+        decisions = self._decisions
+        if decisions is None:
+            return 0
+        factory = self.services.session_factory
+        async with tenant_session(factory, tenant_id) as session:
+            expired = await self._pending.expire(
+                session,
+                tenant_id=tenant_id,
+                max_age_seconds=self._decision_max_age_seconds,
+            )
+            await session.commit()
+        for pending in expired:
+            with tenant_scope(tenant_id), log_context(room_id=pending.room_id):
+                self._record_settled(
+                    pending,
+                    outcome="expired",
+                    reason=(
+                        f"it waited more than {self._decision_max_age_seconds}s for "
+                        "a decision (the server was down or busy), so no agent "
+                        "receives it"
+                    ),
+                    decision_id=None,
+                    asked=None,
+                    agent=None,
+                )
+        settled = 0
+        # Long enough to cover one decision call (they run side by side), and
+        # no longer: after a crash, a claimed message waits out the lease
+        # before another worker takes it, and DECISION_PENDING_MAX_AGE_SECONDS
+        # counts from when it was posted.
+        lease = decision_lease_seconds(decisions.timeout_seconds)
+        while True:
+            async with tenant_session(factory, tenant_id) as session:
+                claimed = await self._pending.claim(
+                    session,
+                    tenant_id=tenant_id,
+                    lease_seconds=lease,
+                    limit=_DECISION_BATCH,
+                )
+                await session.commit()
+            if not claimed:
+                return settled
+            outcomes = await asyncio.gather(
+                *(self._decide_claimed(tenant_id, pending) for pending in claimed),
+                return_exceptions=True,
+            )
+            for pending, outcome in zip(claimed, outcomes, strict=True):
+                if isinstance(outcome, BaseException):
+                    metrics().increment(ROUTING_FAILURES, {"stage": "decision"})
+                    logger.error(
+                        "Could not decide message %s in room %s; it is tried "
+                        "again once its claim lapses, until it expires",
+                        pending.message_key,
+                        pending.room_id,
+                        exc_info=outcome,
+                    )
+                else:
+                    settled += 1
+
+    async def _decide_claimed(self, tenant_id: str, pending: Pending) -> None:
+        """Ask the decision service about one claimed message and settle it:
+        deliver it to the agent the service names, to the room's triage agent
+        when the service fails, or to nobody."""
+        decisions = self._decisions
+        assert decisions is not None
+        room_id = pending.room_id
+        decision_id = uuid.uuid4().hex
+        with (
+            tenant_scope(tenant_id),
+            log_context(room_id=room_id, decision_id=decision_id),
+        ):
+            async with self._decision_slots:
+                async with tenant_session(
+                    self.services.session_factory, tenant_id
+                ) as session:
+                    reads = await self._reads_now(session, tenant_id, room_id)
+                    message = await session.scalar(
+                        select(Message).where(
+                            Message.room_id == room_id, Message.seq == pending.room_seq
+                        )
+                    )
+                    room = await session.get(Room, room_id)
+                    row = (
+                        to_inbound(
+                            message,
+                            (
+                                await self._messages.attachments_for(
+                                    session, [message.id]
+                                )
+                            ).get(message.id, []),
+                            transport_room_id=reads.transport_room_id,
+                        )
+                        if reads is not None and message is not None
+                        else None
+                    )
+                    post = (
+                        await self._claimed_post(session, reads, pending, row)
+                        if reads is not None and isinstance(row, InboundMedia)
+                        else None
+                    )
+                    if (
+                        reads is None
+                        or room is None
+                        or not isinstance(row, InboundMessage)
+                    ):
+                        await self._settle(
+                            tenant_id,
+                            pending,
+                            "the room or message is gone",
+                            decision_id,
+                        )
+                        return
+                    if self.routing_of(reads.meta).mode is not RoutingMode.AUTO_ROUTE:
+                        await self._settle(
+                            tenant_id, pending, "auto-route was turned off", decision_id
+                        )
+                        return
+                    asked_about = (
+                        row if post is None else post_anchor(post.files, post.lead)
+                    )
+                    candidates = [
+                        recipient
+                        for recipient in self._others(reads, row)
+                        if await recipient.admits(session, asked_about)
+                    ]
+                    if not candidates:
+                        await self._settle(
+                            tenant_id,
+                            pending,
+                            "no agent here may answer the sender, so the decision "
+                            "service is not asked",
+                            decision_id,
+                        )
+                        return
+                    assert message is not None
+                    conversation = self._conversation.for_message(
+                        addressing=reads.addressing,
+                        room_id=room_id,
+                        channel_type=reads.meta.channel_type,
+                        mode=RoutingMode.AUTO_ROUTE,
+                        agent_id=None,
+                        message=(
+                            ConversationMessage(
+                                event_id=row.event_id,
+                                sender=row.sender,
+                                body=row.body or "",
+                                content=row.content,
+                                thread_root_id=row.thread_root_id,
+                                # A `DateTime` column, typed `str` on the model.
+                                sent_at=cast("datetime", message.sent_at),
+                            )
+                            if post is None
+                            else _post_as_message(post.files, lead=post.lead, live=None)
+                        ),
+                    )
+                    request = await decision_request(
+                        session,
+                        room=room,
+                        members=reads.members,
+                        roles=await reads.role_names(session),
+                        conversation=conversation,
+                        message=(
+                            row if post is None else post_anchor(post.files, post.lead)
+                        ),
+                        files=[] if post is None else post.files,
+                        candidates=candidates,
+                    )
+                    fallback_id = reads.meta.auto_route_fallback_agent_id
+                    transport_room_id = reads.transport_room_id
+            gate = self._decision_gate
+            if not gate.may_ask():
+                async with self._decision_slots:
+                    await self._settle(tenant_id, pending, gate.refusal(), decision_id)
+                return
+            outcome = await decisions.decide(
+                request, tenant_id=tenant_id, room_id=room_id, decision_id=decision_id
+            )
+            # The breaker is about the server's decision service; a workspace's
+            # own endpoint failing says nothing about it.
+            counts_for_gate = (
+                not isinstance(outcome, Unavailable) and outcome.backend != "endpoint"
+            )
+            if isinstance(outcome, Unavailable):
+                async with self._decision_slots:
+                    await self._settle(
+                        tenant_id,
+                        pending,
+                        "the workspace has no decision service now, so it is not asked",
+                        decision_id,
+                    )
+                return
+            asked = AskedBackend(
+                candidates=len(candidates),
+                outcome=outcome,
+                attachments=len(request.message.attachments),
+                attachments_in_context=sum(
+                    1
+                    for earlier in (*request.thread, *request.recent)
+                    if earlier.attachments
+                ),
+            )
+            if isinstance(outcome, Decided):
+                if counts_for_gate:
+                    gate.record_success()
+                chosen_name = outcome.answer.agent
+                await self._deliver_decided(
+                    tenant_id,
+                    pending,
+                    row,
+                    pick=(
+                        None
+                        if chosen_name is None
+                        else lambda recipient: recipient.agent.name == chosen_name
+                    ),
+                    reason="decided",
+                    transport_room_id=transport_room_id,
+                    notice=False,
+                    decision_id=decision_id,
+                    asked=asked,
+                    post=post,
+                )
+                return
+            if counts_for_gate:
+                gate.record_failure(outcome.reason)
+            await self._deliver_decided(
+                tenant_id,
+                pending,
+                row,
+                pick=(
+                    None
+                    if fallback_id is None
+                    else lambda recipient: recipient.agent.id == fallback_id
+                ),
+                reason="fallback",
+                transport_room_id=transport_room_id,
+                # No notice once the breaker is open: rooms follow the
+                # follow-up rules until it closes.
+                notice=gate.state != "open",
+                decision_id=decision_id,
+                asked=asked,
+                post=post,
+            )
+
+    async def _claimed_post(
+        self,
+        session: AsyncSession,
+        reads: RoomReads,
+        pending: Pending,
+        row: InboundMedia,
+    ) -> _ClaimedPost:
+        """The post a claimed row is the last file of: the file alone, or
+        its group's files counted from the row it was recorded with, up to
+        this one."""
+        if pending.group_id is None:
+            return _ClaimedPost(files=[row], lead=row, complete=True)
+        files, _ = await self._files_of(
+            session,
+            reads,
+            pending.group_id,
+            pending.from_seq if pending.from_seq is not None else row.seq,
+        )
+        files = [part for part in files if part.seq <= row.seq] or [row]
+        group = parse_attachment_group(row.content)
+        total = group[2] if group is not None else 1
+        return _ClaimedPost(
+            files=files,
+            lead=row,
+            complete=len({file_index(part) for part in files}) >= total,
+        )
+
+    async def _settle(
+        self, tenant_id: str, pending: Pending, why: str, decision_id: str
+    ) -> None:
+        """Settle a waiting message nobody was asked about, saying why."""
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            finished = await self._pending.finish(
+                session, tenant_id=tenant_id, pending=pending
+            )
+            await session.commit()
+        self._record_settled(
+            pending,
+            outcome="unavailable" if finished else "settled_elsewhere",
+            reason=why,
+            decision_id=decision_id,
+            asked=None,
+            agent=None,
+        )
+
+    def _record_settled(
+        self,
+        pending: Pending,
+        *,
+        outcome: SettledOutcome,
+        reason: str | None,
+        decision_id: str | None,
+        asked: AskedBackend | None,
+        agent: str | None,
+    ) -> None:
+        """The one place an undecided message's end is recorded: its decision
+        record, one log line with the fields as `decision.*`, and
+        `switch.decision.settled` and `switch.decision.wait`. The room and
+        tenant come from the log context the caller bound."""
+        fields = decision_record_fields(
+            pending,
+            outcome=outcome,
+            reason=reason,
+            decision_id=decision_id,
+            asked=asked,
+            agent=agent,
+        )
+        wait_ms = fields["wait_ms"]
+        assert isinstance(wait_ms, int)
+        registry = metrics()
+        registry.increment(DECISION_SETTLED, {"outcome": outcome})
+        registry.observe(DECISION_WAIT, {"outcome": outcome}, wait_ms)
+        text = " ".join(
+            f"{name}={value}"
+            for name, value in fields.items()
+            if value is not None and name != "reason"
+        )
+        if reason is not None:
+            text = f"{text} reason={reason}"
+        logger.log(
+            logging.WARNING if outcome == "expired" else logging.INFO,
+            "Decision routing: %s",
+            text,
+            extra={STRUCTURED_FIELDS: {"decision": fields}},
+        )
+
+    async def _deliver_decided(
+        self,
+        tenant_id: str,
+        pending: Pending,
+        row: InboundMessage,
+        *,
+        pick: Callable[[AgentRecipient], bool] | None,
+        reason: Literal["decided", "fallback"],
+        transport_room_id: str,
+        notice: bool,
+        decision_id: str,
+        asked: AskedBackend,
+        post: _ClaimedPost | None,
+    ) -> None:
+        """Settle a decided message: in one transaction, delete its pending
+        row and store the picked agent's own event, marked `routed_reason`,
+        once the agent is checked again (still in the room, its policy and
+        budget letting the sender through). A post of files (`post`) is
+        delivered whole, as one message carrying every file. With `notice`,
+        the backend failed, and the room is told at most once an hour
+        (`DECISION_NOTICE_AT_KEY`). Either way the message's decision record
+        is written.
+
+        A row another process settled already, after this one's claim lapsed,
+        is left alone: its delivery is that process's.
+        """
+        room_id = pending.room_id
+        chosen: AgentRecipient | None = None
+        delivery: Delivery | None = None
+        stored = False
+        tell_room = False
+        async with self._decision_slots:
+            async with tenant_session(
+                self.services.session_factory, tenant_id
+            ) as session:
+                if not await self._pending.finish(
+                    session, tenant_id=tenant_id, pending=pending
+                ):
+                    await session.rollback()
+                    self._record_settled(
+                        pending,
+                        outcome="settled_elsewhere",
+                        reason="another process settled it meanwhile; not delivered again",
+                        decision_id=decision_id,
+                        asked=asked,
+                        agent=None,
+                    )
+                    return
+                if pick is not None:
+                    reads = await self._reads_now(session, tenant_id, room_id)
+                    chosen = next(
+                        (
+                            recipient
+                            for recipient in (self._others(reads, row) if reads else [])
+                            if pick(recipient)
+                        ),
+                        None,
+                    )
+                    if chosen is not None:
+                        delivery = (
+                            await chosen.decide_routed(session, row, reason)
+                            if post is None
+                            else await chosen.decide_post(
+                                session,
+                                post.files,
+                                named=False,
+                                lead=post.lead,
+                                complete=post.complete,
+                                message_key=pending.message_key,
+                                follow=None,
+                                routed_reason=reason,
+                            )
+                        )
+                        if delivery.own_event is not None:
+                            own = delivery.own_event(row)
+                            stored = (
+                                await self.services.event_buffer.store(
+                                    session,
+                                    tenant_id=tenant_id,
+                                    agent_id=chosen.agent.id,
+                                    client_id=chosen.client_id,
+                                    room_id=room_id,
+                                    event=own.event,
+                                    room_seq=own.room_seq,
+                                    message_key=own.message_key,
+                                )
+                                is not None
+                            )
+                if notice:
+                    tell_room = await self.services.room_store.claim_decision_notice(
+                        session, room_id, every_seconds=DECISION_NOTICE_EVERY_SECONDS
+                    )
+                await session.commit()
+        outcome, why = _settled_outcome(
+            reason=reason,
+            asked=asked,
+            picked=pick is not None,
+            chosen=chosen,
+            delivery=delivery,
+            stored=stored,
+        )
+        self._record_settled(
+            pending,
+            outcome=outcome,
+            reason=why,
+            decision_id=decision_id,
+            asked=asked,
+            agent=chosen.agent.name if chosen is not None else None,
+        )
+        if stored:
+            assert chosen is not None and delivery is not None
+            self.services.event_buffer.ring(chosen.agent.id)
+            if delivery.after is not None:
+                await chosen.actor.connect()
+                await delivery.after(row)
+        if tell_room:
+            await self._tell_room(tenant_id, room_id, transport_room_id)
+
+    async def _tell_room(
+        self, tenant_id: str, room_id: str, transport_room_id: str
+    ) -> None:
+        """Post the "auto-route is unavailable" notice. Best effort: the
+        message is settled either way, and a notice that cannot be posted is
+        logged."""
+        if self._notices is None:
+            logger.warning(
+                "Decision routing: room=%s could not be told auto-route is "
+                "unavailable: no admin client posts notices in this process",
+                room_id,
+            )
+            return
+        try:
+            await self._notices(tenant_id, transport_room_id, DECISION_NOTICE)
+            metrics().increment(DECISION_NOTICES, {})
+        except Exception:
+            logger.warning(
+                "Decision routing: room=%s could not be told auto-route is unavailable",
+                room_id,
+                exc_info=True,
+            )
+
+    async def _reads_now(
+        self, session: AsyncSession, tenant_id: str, room_id: str
+    ) -> RoomReads | None:
+        """The room and its agent members as they are now."""
+        return await RoomReads.load(
+            session,
+            services=self.services,
+            client_store=self._client_store,
+            budget_store=self._budget_store,
+            tenant_id=tenant_id,
+            room_id=room_id,
+        )
+
+    def _others(self, reads: RoomReads, row: InboundMessage) -> list[AgentRecipient]:
+        """The room's agents, other than whoever wrote `row`."""
+        return [
+            self._recipient(reads, member)
+            for member in reads.members
+            if member.transport_user_id != row.sender
+        ]
 
     async def _decide_file(
         self,
@@ -1258,18 +2264,32 @@ class MessageRouter:
             if not complete:
                 return _Plan(group=step)
             key = group_id
+        deliveries, undecided = await self._decide_post(
+            session,
+            reads,
+            recipients,
+            files,
+            lead=event,
+            complete=True,
+            key=key,
+            live=event,
+        )
         return _Plan(
-            deliveries=await self._decide_post(
-                session,
-                reads,
-                recipients,
-                files,
-                lead=event,
-                complete=True,
-                key=key,
-                live=event,
-            ),
+            deliveries=deliveries,
             group=step,
+            undecided=undecided,
+            post=(
+                _UndecidedPost(
+                    message_key=key,
+                    group_id=None if step is None else step.group_id,
+                    from_seq=min(
+                        (part.seq for part in files if part is not event),
+                        default=None,
+                    ),
+                )
+                if undecided
+                else None
+            ),
         )
 
     async def _decide_post(
@@ -1283,15 +2303,19 @@ class MessageRouter:
         complete: bool,
         key: str,
         live: InboundMedia | None,
-    ) -> list[tuple[AgentRecipient, Delivery]]:
-        """Each agent's delivery of a post of one or more files.
+    ) -> tuple[list[tuple[AgentRecipient, Delivery]], bool]:
+        """Each agent's delivery of a post of one or more files, and whether
+        the post is undecided.
 
         When no file names any agent in the room, the post is the room's
         conversation, and following the conversation may still hand it to
         one, as it does a text message (`_follow_the_conversation`): the rules
         read the post as its anchor (`post_anchor`) has it, its caption and
         thread, and the agent is given the post with all its files
-        (CHOO-4067).
+        (CHOO-4067). A post they deliver to nobody, in a room routing by
+        decision, is undecided on the same terms as a text message, its
+        caption being its text (`_asks_for_a_decision`); one with no caption
+        is not, and is counted as skipped.
 
         `live` is the file being written now, when one is: the post is
         decided as that file is written. A post given up on by the sweep
@@ -1323,11 +2347,15 @@ class MessageRouter:
         conversation = (
             None
             if undecided or any(named.values())
-            else self._conversation_of(
-                reads, recipients, _post_as_message(files, lead=lead, live=live)
+            else await self._conversation_of(
+                session,
+                reads,
+                recipients,
+                _post_as_message(files, lead=lead, live=live),
             )
         )
         deliveries = []
+        routes: list[ConversationRoute] = []
         for recipient in recipients:
 
             async def decide(recipient: AgentRecipient = recipient) -> Delivery:
@@ -1340,7 +2368,7 @@ class MessageRouter:
                         agent_user_id=recipient.transport_user_id,
                     )
                 )
-                return await recipient.decide_post(
+                delivery = await recipient.decide_post(
                     session,
                     files,
                     named=named[recipient.agent.id],
@@ -1348,10 +2376,40 @@ class MessageRouter:
                     complete=complete,
                     message_key=key,
                     follow=follow,
+                    routed_reason=None,
                 )
+                if (
+                    delivery.own_event is not None
+                    and follow is not None
+                    and follow.route is not None
+                ):
+                    routes.append(follow.route)
+                return delivery
 
             deliveries.append((recipient, await _decided(recipient, lead, decide)))
-        return deliveries
+        if conversation is None:
+            return deliveries, False
+        if any(delivery.own_event is not None for _, delivery in deliveries):
+            if routes:
+                count_untagged(_ROUTE_OUTCOMES[routes[0]])
+            return deliveries, False
+        if not conversation.auto_route_on:
+            if await conversation.from_a_person(session):
+                if conversation.mode is RoutingMode.MENTIONS_ONLY:
+                    count_untagged("mentions_only")
+                elif await self._gate_held_back(session, reads):
+                    count_untagged("gate_closed")
+            return deliveries, False
+        if not conversation.message.body.strip():
+            if await conversation.from_a_person(session):
+                _count_untagged_skipped_file_without_text(reads.room_id, lead)
+            return deliveries, False
+        if await self._asks_for_a_decision(session, conversation):
+            count_untagged("decided")
+            return deliveries, True
+        if await conversation.from_a_person(session):
+            count_untagged("skipped_small_talk")
+        return deliveries, False
 
     async def _decide_arrival(
         self,
@@ -1425,6 +2483,62 @@ class MessageRouter:
             clients=reads,
             notices=reads,
             cloud_waking_notices=self._cloud_waking.setdefault(member.agent.id, set()),
+        )
+
+    async def post_as_agent(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        body: str,
+        *,
+        thread_root_id: str | None,
+        client_txn_id: str,
+    ) -> str | None:
+        """Post `body` into `room_id` as the agent, from anywhere in Core: a
+        notice Switch posts in the agent's name (not something it chose to
+        say), so it is flagged as an auto-reply and not metered. Keyed by
+        `client_txn_id` for the agent, so asking again posts nothing new.
+
+        None when the agent is not a member of the room, so nothing is said
+        there as itself."""
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            found = (
+                await session.execute(
+                    select(Agent, Client, Room.transport_room_id)
+                    .join(Client, Client.id == Agent.client_id)
+                    .join(
+                        room_agents,
+                        and_(
+                            room_agents.c.agent_id == Agent.id,
+                            room_agents.c.room_id == room_id,
+                        ),
+                    )
+                    .join(Room, Room.id == room_agents.c.room_id)
+                    .where(Agent.id == agent_id)
+                )
+            ).first()
+        if found is None:
+            return None
+        agent, client, transport_room_id = found
+        member = RoomMember(
+            agent=agent,
+            client_id=client.id,
+            transport_user_id=client.transport_user_id,
+            display_name=client.display_name or agent.name,
+            alias=None,
+            listening=False,
+            joined_at=datetime.now(UTC),
+        )
+        actor = self._poster(tenant_id, member)
+        await actor.connect()
+        return await actor.send_message(
+            transport_room_id,
+            body,
+            metered=False,
+            thread_root_id=thread_root_id,
+            extra_content={AUTO_REPLY_FLAG: True},
+            client_txn_id=client_txn_id,
         )
 
     def _poster(self, tenant_id: str, member: RoomMember) -> AgentActor:
@@ -1575,6 +2689,8 @@ class MessageRouter:
             if decided is not None:
                 return None
             plan.deliveries = []
+            plan.undecided = False
+            plan.post = None
             return await self._hold_group(session, reads, step, row.seq)
         if step.pending_from is not None:
             # Locks the pending row, so a sweep deciding it now is waited for
@@ -1654,14 +2770,21 @@ class MessageRouter:
 
     def flush_groups_after(self, tenant_id: str, delay: float) -> None:
         """Decide the tenant's posts whose wait is over, `delay` seconds from
-        now: the deadline of a post the caller just started."""
+        now: the deadline of a post the caller just started. One pass per
+        tenant at a time: a deadline that comes while it runs has it run once
+        more, so many posts started together do not each open a session when
+        their deadlines come."""
         loop = asyncio.get_running_loop()
 
         def due() -> None:
             self._timers.discard(timer)
+            if tenant_id in self._flush_runs:
+                self._flush_again.add(tenant_id)
+                return
             task = loop.create_task(
                 self._flush_logged(tenant_id), context=contextvars.Context()
             )
+            self._flush_runs[tenant_id] = task
             self._flushes.add(task)
             task.add_done_callback(self._flushes.discard)
 
@@ -1670,15 +2793,22 @@ class MessageRouter:
 
     async def _flush_logged(self, tenant_id: str) -> None:
         try:
-            await self.flush_due_groups(tenant_id)
-        except Exception:
-            metrics().increment(ROUTING_FAILURES, {"stage": "sweep"})
-            logger.error(
-                "Could not decide the multi-file posts of tenant %s whose wait "
-                "is over; the next sweep tries again",
-                tenant_id,
-                exc_info=True,
-            )
+            while True:
+                self._flush_again.discard(tenant_id)
+                try:
+                    await self.flush_due_groups(tenant_id)
+                except Exception:
+                    metrics().increment(ROUTING_FAILURES, {"stage": "sweep"})
+                    logger.error(
+                        "Could not decide the multi-file posts of tenant %s whose "
+                        "wait is over; the next sweep tries again",
+                        tenant_id,
+                        exc_info=True,
+                    )
+                if tenant_id not in self._flush_again:
+                    return
+        finally:
+            del self._flush_runs[tenant_id]
 
     async def flush_due_groups(self, tenant_id: str) -> int:
         """Decide every post of `tenant_id` whose wait is over with the files
@@ -1787,22 +2917,39 @@ class MessageRouter:
             if member.client_id != sender
             and int(member.joined_at.timestamp() * 1000) <= began
         ]
-        plan = _Plan(
-            deliveries=await self._decide_post(
-                session,
-                reads,
-                recipients,
-                files,
-                lead=lead,
-                complete=complete,
-                key=group_id,
-                live=None,
-            )
+        deliveries, undecided = await self._decide_post(
+            session,
+            reads,
+            recipients,
+            files,
+            lead=lead,
+            complete=complete,
+            key=group_id,
+            live=None,
         )
+        plan = _Plan(deliveries=deliveries, undecided=undecided)
+        if undecided:
+            await self._pending.add(
+                session,
+                tenant_id=tenant_id,
+                room_id=room_id,
+                room_seq=max(part.seq for part in files),
+                message_key=group_id,
+                group_id=group_id,
+                from_seq=from_seq,
+            )
         stored = await self._store_own_events(session, reads, plan.deliveries, lead)
         await session.commit()
+        # The files were posted, and counted, as they were written.
         return Routed(
-            self, reads, plan, lead, seq=lead.seq, stored=stored, deadline_in=None
+            self,
+            reads,
+            plan,
+            lead,
+            seq=lead.seq,
+            stored=stored,
+            deadline_in=None,
+            sent_by=None,
         )
 
     # ── After the commit ──────────────────────────────────────────────────────
@@ -1864,13 +3011,17 @@ class MessageRouter:
         return check
 
     async def idle(self) -> None:
-        """Wait for the replies already owed, and posts already being decided,
-        to be done."""
+        """Wait for the replies already owed, and posts and messages already
+        being decided, to be done."""
         while True:
             await self._after.idle()
-            if not self._flushes:
+            if not self._flushes and not self._decision_runs:
                 return
-            await asyncio.gather(*list(self._flushes), return_exceptions=True)
+            await asyncio.gather(
+                *list(self._flushes),
+                *list(self._decision_runs.values()),
+                return_exceptions=True,
+            )
 
     def close(self) -> None:
         """Stop the timers set for posts' deadlines. The sweep in every
@@ -1927,6 +3078,20 @@ def _unwritten(message: Message) -> _Unwritten:
 # What naming a post's files found for an agent no file named; distinct from
 # `NOTHING`, which `_decided` gives an agent it could not decide for.
 _NAMES_NOBODY = Delivery(own_event=None, after=None)
+
+
+def _count_untagged_skipped_file_without_text(room_id: str, post: InboundMedia) -> None:
+    """Count a person's untagged post of files with no caption, in a room
+    routing by decision, that no rule delivered: the decision service is not
+    asked about a post with no words, so it reaches nobody."""
+    count_untagged("skipped_file_without_text")
+    logger.info(
+        "Decision routing: room=%s message=%s outcome=skipped_file_without_text "
+        "reason=a post of files with no caption is not sent to the decision "
+        "service, and no rule delivered it",
+        room_id,
+        post.event_id,
+    )
 
 
 def _post_as_message(

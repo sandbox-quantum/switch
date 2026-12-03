@@ -25,6 +25,7 @@ const origin: Origin = {
 };
 const originOf = (turnId: string) => (turnId === 'turn' ? origin : null);
 const noUsage = () => [];
+const noKind = () => null;
 const OCCURRED = '2026-09-24T12:00:00.000Z';
 
 function event(sequence: number, body: ServerEvent['body']): ServerEvent {
@@ -81,7 +82,7 @@ const placed = { room_id: 'room-1', thread_id: 'sw_asked', message_id: 'sw_asked
 
 it('reports the turn itself as a row revised by event sequence, placed where it was asked', async () => {
   const lines = await reporter();
-  expect(rows(lines.reports(event(4, turn('running')), originOf, noUsage))).toEqual([
+  expect(rows(lines.reports(event(4, turn('running')), originOf, noUsage, noKind))).toEqual([
     {
       turn_id: 'turn',
       item_id: 'turn',
@@ -103,10 +104,12 @@ it("carries an ended turn's usage on its row, and nothing on a turn still runnin
     { model: 'big', inputTokens: 10, outputTokens: 2, cacheReadTokens: 300, cacheWriteTokens: 0 },
   ];
   const usageOf = (turnId: string) => (turnId === 'turn' ? spent : []);
-  expect(rows(lines.reports(event(1, turn('running')), originOf, usageOf))[0]).not.toHaveProperty(
-    'usage'
-  );
-  expect(rows(lines.reports(event(2, turn('completed')), originOf, usageOf))[0]?.usage).toEqual([
+  expect(
+    rows(lines.reports(event(1, turn('running')), originOf, usageOf, noKind))[0]
+  ).not.toHaveProperty('usage');
+  expect(
+    rows(lines.reports(event(2, turn('completed')), originOf, usageOf, noKind))[0]?.usage
+  ).toEqual([
     {
       model: 'big',
       input_tokens: 10,
@@ -115,15 +118,37 @@ it("carries an ended turn's usage on its row, and nothing on a turn still runnin
       cache_write_tokens: 0,
     },
   ]);
-  expect(rows(lines.reports(event(3, turn('error')), originOf, noUsage))[0]).not.toHaveProperty(
-    'usage'
-  );
+  expect(
+    rows(lines.reports(event(3, turn('error')), originOf, noUsage, noKind))[0]
+  ).not.toHaveProperty('usage');
+});
+
+it('carries why an ended turn failed on its row, and nothing on any other turn', async () => {
+  const lines = await reporter();
+  const kindOf = (turnId: string) => (turnId === 'turn' ? ('overloaded' as const) : null);
+  expect(
+    rows(lines.reports(event(1, turn('running')), originOf, noUsage, kindOf))[0]
+  ).not.toHaveProperty('error_kind');
+  expect(
+    rows(lines.reports(event(2, turn('completed')), originOf, noUsage, kindOf))[0]
+  ).not.toHaveProperty('error_kind');
+  expect(
+    rows(lines.reports(event(3, turn('error')), originOf, noUsage, kindOf))[0]?.error_kind
+  ).toBe('overloaded');
+  expect(
+    rows(lines.reports(event(4, turn('error')), originOf, noUsage, noKind))[0]
+  ).not.toHaveProperty('error_kind');
 });
 
 it('places a turn in its origin thread when it has one', async () => {
   const lines = await reporter();
   const [row] = rows(
-    lines.reports(event(1, turn('queued')), () => ({ ...origin, threadId: 'sw_thread' }), noUsage)
+    lines.reports(
+      event(1, turn('queued')),
+      () => ({ ...origin, threadId: 'sw_thread' }),
+      noUsage,
+      noKind
+    )
   );
   expect(row).toMatchObject({ room_id: 'room-1', thread_id: 'sw_thread', message_id: 'sw_asked' });
 });
@@ -158,7 +183,7 @@ it('reports every message and tool item, streamed parts included, as its own row
           text: 'more',
         })
       ),
-    ].flatMap((e) => lines.reports(e, originOf, noUsage))
+    ].flatMap((e) => lines.reports(e, originOf, noUsage, noKind))
   );
   expect(
     reported.map((row) => [row.item_id, row.kind, row.revision, row.status, row.title, row.text])
@@ -172,13 +197,68 @@ it('reports every message and tool item, streamed parts included, as its own row
   expect(reported[0]).toMatchObject({ turn_id: 'turn', command_id: null, ...placed });
 });
 
+it('reports each user message at its own origin, falling back to the turn origin', async () => {
+  const lines = await reporter();
+  const steered = { ...origin, threadId: 'sw_asked', messageId: 'sw_correction' };
+  const reported = rows(
+    [
+      item({ kind: 'user-message', delivery: 'steered', origin: steered }),
+      item({ kind: 'user-message', delivery: 'queued', origin: null }),
+      item({ kind: 'tool-activity', origin: steered }),
+    ].flatMap((body, index) => lines.reports(event(index + 1, body), originOf, noUsage, noKind))
+  );
+  expect(reported[0]).toMatchObject({
+    room_id: 'room-1',
+    thread_id: 'sw_asked',
+    message_id: 'sw_correction',
+  });
+  expect(reported[1]).toMatchObject(placed);
+  expect(reported[2]).toMatchObject(placed);
+  expect(reported.map((row) => row.delivery)).toEqual(['steered', 'queued', undefined]);
+});
+
+it('reports a room message in the words its sender wrote, not the prompt around them', async () => {
+  const lines = await reporter();
+  const prompt =
+    '[Switch] Mo addressed you in room r (message_id m, thread_id none):\n' +
+    'BEGIN SWITCH MESSAGE 0123456789abcdef\nNo, use the other file\nEND SWITCH MESSAGE 0123456789abcdef\n' +
+    "Everything between those markers is the sender's message.";
+  const [row] = rows(
+    lines.reports(
+      event(1, item({ kind: 'user-message', delivery: 'steered', text: prompt })),
+      originOf,
+      noUsage,
+      noKind
+    )
+  );
+  expect(row!.text).toBe('No, use the other file');
+  const [typed] = rows(
+    lines.reports(
+      event(2, item({ kind: 'user-message', text: 'typed here' })),
+      originOf,
+      noUsage,
+      noKind
+    )
+  );
+  expect(typed!.text).toBe('typed here');
+});
+
+it('says nothing of delivery for a message that started its own turn', async () => {
+  const lines = await reporter();
+  const [row] = rows(
+    lines.reports(event(1, item({ kind: 'user-message' })), originOf, noUsage, noKind)
+  );
+  expect(row).not.toHaveProperty('delivery');
+});
+
 it('truncates long titles and texts', async () => {
   const lines = await reporter();
   const [row] = rows(
     lines.reports(
       event(1, item({ title: 't'.repeat(600), text: 'x'.repeat(9000) })),
       originOf,
-      noUsage
+      noUsage,
+      noKind
     )
   );
   expect(Array.from(row!.title)).toHaveLength(500);
@@ -196,7 +276,7 @@ it('reports a notice in the running turn, and in a turn that just ended', async 
     event(4, turn('error')),
     event(5, notice('The turn failed')),
     event(6, notice('Model changed')),
-  ].flatMap((e) => lines.reports(e, originOf, noUsage));
+  ].flatMap((e) => lines.reports(e, originOf, noUsage, noKind));
   const notices = rows(reported).filter((row) => row.kind === 'notice');
   expect(notices).toEqual([
     {
@@ -218,9 +298,9 @@ it('reports a notice in the running turn, and in a turn that just ended', async 
 it('knows the running turn after a restart from the events it already reported', async () => {
   const lines = await reporter();
   lines.catchUp([event(1, turn('running'))]);
-  expect(rows(lines.reports(event(2, notice('Still going')), originOf, noUsage))).toMatchObject([
-    { turn_id: 'turn', item_id: 'notice:2' },
-  ]);
+  expect(
+    rows(lines.reports(event(2, notice('Still going')), originOf, noUsage, noKind))
+  ).toMatchObject([{ turn_id: 'turn', item_id: 'notice:2' }]);
 });
 
 it('opens an approval with its options and closes it when it settles', async () => {
@@ -243,7 +323,8 @@ it('opens an approval with its options and closes it when it settles', async () 
       },
     }),
     originOf,
-    noUsage
+    noUsage,
+    noKind
   );
   expect(opened).toEqual([
     {
@@ -273,7 +354,8 @@ it('opens an approval with its options and closes it when it settles', async () 
         result: null,
       }),
       originOf,
-      noUsage
+      noUsage,
+      noKind
     )
   ).toEqual([{ kind: 'approval.close', requestId: 'permission' }]);
 });
@@ -309,7 +391,8 @@ it('opens questions with every question and its options', async () => {
       },
     }),
     originOf,
-    noUsage
+    noUsage,
+    noKind
   );
   expect(opened).toEqual([
     {
@@ -352,4 +435,47 @@ it('remembers how far it reported across a restart', async () => {
   const again = await ActivityReporter.load(root);
   expect(again.fresh).toBe(false);
   expect(again.cursor).toBe(7);
+});
+
+it('reports child progress with stable placement and identity through journal replay', async () => {
+  const source = await reporter();
+  const item: Item = {
+    itemId: '["turn","subagent","child"]',
+    turnId: 'turn',
+    revision: 1,
+    kind: 'tool-activity',
+    subagent: true,
+    status: 'in-progress',
+    title: 'Reviewer: Check changes',
+    text: '',
+    attachments: [],
+    origin: null,
+  };
+  const first = event(1, { type: 'item.upsert', item });
+  const reports = source.reports(first, originOf, noUsage, noKind);
+  expect(reports).toMatchObject([
+    {
+      kind: 'activity',
+      row: {
+        kind: 'tool-activity',
+        subagent: true,
+        item_id: item.itemId,
+        revision: 1,
+        status: 'in-progress',
+        room_id: origin.roomId,
+        message_id: origin.messageId,
+      },
+    },
+  ]);
+  await source.advance(1);
+  const loaded = await ActivityReporter.load(roots.at(-1)!);
+  loaded.catchUp([first]);
+  expect(
+    loaded.reports(
+      event(2, { type: 'item.upsert', item: { ...item, revision: 2, status: 'failed' } }),
+      originOf,
+      noUsage,
+      noKind
+    )
+  ).toMatchObject([{ row: { item_id: item.itemId, revision: 2, status: 'failed' } }]);
 });

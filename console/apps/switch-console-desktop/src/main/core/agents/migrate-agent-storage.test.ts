@@ -84,6 +84,7 @@ const h = vi.hoisted(() => {
     importAgentConfig: vi.fn(async (_params: Record<string, unknown>) => false),
     completedGeneration: vi.fn(async () => 0),
     markComplete: vi.fn(async () => undefined),
+    ignored: vi.fn(async (_relPath: string) => 'outside-git'),
   };
 });
 
@@ -97,6 +98,7 @@ vi.mock('./agent-workdir-fs', () => ({
   resolveWorkdirFsFor: vi.fn(async () => ({
     fs: h.state.workdir,
     homeFs: h.state.workdir,
+    ignored: h.ignored,
     close: () => {},
   })),
 }));
@@ -107,7 +109,7 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({ fetchAgentDetail: v
 vi.mock('@main/core/switch-servers/servers-store', () => ({ getServer: vi.fn() }));
 vi.mock('@main/lib/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('./agent-storage-migration-marker', () => ({
-  AGENT_STORAGE_MIGRATION_GENERATION: 4,
+  AGENT_STORAGE_MIGRATION_GENERATION: 5,
   completedAgentStorageMigrationGeneration: h.completedGeneration,
   markAgentStorageMigrationComplete: h.markComplete,
 }));
@@ -120,7 +122,7 @@ const baseAgent = {
   providerId: 'claude',
   locationId: 'loc',
   // The agent's single identity — the creds/definition stem on disk (CHOO-1440).
-  name: 'cc-hoot-main',
+  name: 'cc-agent-main',
   switchAgentId: 'sw-1',
   serverId: 'srv-1',
 };
@@ -135,14 +137,14 @@ describe('migrateAgentStorage', () => {
   it('recovers creds from a stale id-keyed neutral file, writes the name-keyed file, and removes the stale one', async () => {
     const ws = fakeFs({
       '.switch/agents/agent-id-1.json': credsJson('sw-1'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.claude/agents/cc-agent-main.md': '# def',
     });
     h.state.workdir = ws;
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/cc-hoot-main.json')).toBe(true);
-    const written = JSON.parse((await ws.read('.switch/agents/cc-hoot-main.json')) as string);
+    expect(await ws.exists('.switch/agents/cc-agent-main.json')).toBe(true);
+    const written = JSON.parse((await ws.read('.switch/agents/cc-agent-main.json')) as string);
     expect(written.env.SWITCH_API_TOKEN).toBe('tok-123');
     expect(written.env.SWITCH_AGENT_ID).toBe('sw-1');
     expect(await ws.exists('.switch/agents/agent-id-1.json')).toBe(false);
@@ -152,7 +154,7 @@ describe('migrateAgentStorage', () => {
     // Codex has no repoAgents behavior; the pre-rework scheme keyed its neutral
     // creds file by agent id. The migration must still collapse it onto the
     // name-keyed key-space, or the agent silently loses its (unrecoverable) token.
-    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-hoot' }];
+    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-agent' }];
     h.state.repoAgents = null;
     const ws = fakeFs({ '.switch/agents/agent-id-1.json': credsJson('sw-1') });
     h.state.workdir = ws;
@@ -161,8 +163,8 @@ describe('migrateAgentStorage', () => {
 
     // Name-keyed file written via the unconditional neutral writer (not the
     // behavior hook, which does not exist for Codex), token preserved.
-    expect(await ws.exists('.switch/agents/codex-hoot.json')).toBe(true);
-    const written = JSON.parse((await ws.read('.switch/agents/codex-hoot.json')) as string);
+    expect(await ws.exists('.switch/agents/codex-agent.json')).toBe(true);
+    const written = JSON.parse((await ws.read('.switch/agents/codex-agent.json')) as string);
     expect(written.env.SWITCH_API_TOKEN).toBe('tok-123');
     expect(written.env.SWITCH_AGENT_ID).toBe('sw-1');
     // Stale id-keyed file removed; no definition written (no behavior).
@@ -173,13 +175,13 @@ describe('migrateAgentStorage', () => {
   it('falls back to .claude/settings.local.json when its identity matches the Claude row', async () => {
     const ws = fakeFs({
       '.claude/settings.local.json': credsJson('sw-1'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.claude/agents/cc-agent-main.md': '# def',
     });
     h.state.workdir = ws;
 
     await migrateAgentStorage();
 
-    const written = JSON.parse((await ws.read('.switch/agents/cc-hoot-main.json')) as string);
+    const written = JSON.parse((await ws.read('.switch/agents/cc-agent-main.json')) as string);
     expect(written.env.SWITCH_AGENT_ID).toBe('sw-1');
     expect(written.env.SWITCH_API_TOKEN).toBe('tok-123');
     expect(written.env.SWITCH_API_ENDPOINT).toBe('http://switch.example');
@@ -193,7 +195,7 @@ describe('migrateAgentStorage', () => {
     // make the session launch AS that agent — a silent success where launching
     // unidentified is a visible failure.
     h.state.agents = [
-      { ...baseAgent, providerId: 'codex', name: 'codex-hoot', switchAgentId: 'sw-codex' },
+      { ...baseAgent, providerId: 'codex', name: 'codex-agent', switchAgentId: 'sw-codex' },
     ];
     h.state.repoAgents = null;
     const ws = fakeFs({ '.claude/settings.local.json': credsJson('sw-CLAUDE-MAIN') });
@@ -205,7 +207,7 @@ describe('migrateAgentStorage', () => {
     // One read, by the step that protects a token it finds there; the
     // credential step, which would adopt it, never looks.
     expect(read.mock.calls.filter(([p]) => p === '.claude/settings.local.json')).toHaveLength(1);
-    expect(await ws.exists('.switch/agents/codex-hoot.json')).toBe(false);
+    expect(await ws.exists('.switch/agents/codex-agent.json')).toBe(false);
   });
 
   it('does not adopt .claude/settings.local.json for a provider without repo-agents when the row has no identity to compare', async () => {
@@ -213,7 +215,7 @@ describe('migrateAgentStorage', () => {
     // behavior gate — not the identity cross-check — is what keeps the Claude
     // main agent's credentials out of this agent's file.
     h.state.agents = [
-      { ...baseAgent, providerId: 'codex', name: 'codex-hoot', switchAgentId: null },
+      { ...baseAgent, providerId: 'codex', name: 'codex-agent', switchAgentId: null },
     ];
     h.state.repoAgents = null;
     const ws = fakeFs({ '.claude/settings.local.json': credsJson('sw-CLAUDE-MAIN') });
@@ -221,7 +223,7 @@ describe('migrateAgentStorage', () => {
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/codex-hoot.json')).toBe(false);
+    expect(await ws.exists('.switch/agents/codex-agent.json')).toBe(false);
   });
 
   it('skips visibly when .claude/settings.local.json names a different agent than the Claude row', async () => {
@@ -229,18 +231,18 @@ describe('migrateAgentStorage', () => {
     // shared settings file. Adopting a mismatched identity is never right.
     const ws = fakeFs({
       '.claude/settings.local.json': credsJson('sw-other'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.claude/agents/cc-agent-main.md': '# def',
     });
     h.state.workdir = ws;
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/cc-hoot-main.json')).toBe(false);
+    expect(await ws.exists('.switch/agents/cc-agent-main.json')).toBe(false);
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining('different Switch agent'),
       expect.objectContaining({
         agentId: 'agent-id-1',
-        agentName: 'cc-hoot-main',
+        agentName: 'cc-agent-main',
         expectedSwitchAgentId: 'sw-1',
         foundSwitchAgentId: 'sw-other',
       })
@@ -250,7 +252,7 @@ describe('migrateAgentStorage', () => {
   it('keeps a mismatched id-keyed neutral file instead of adopting or deleting it', async () => {
     // The token exists nowhere else, so a skip must not take the only copy with
     // it: without a name-keyed file the stale-file cleanup has to stay its hand.
-    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-hoot' }];
+    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-agent' }];
     h.state.repoAgents = null;
     const ws = fakeFs({ '.switch/agents/agent-id-1.json': credsJson('sw-other') });
     const protectSecret = vi.spyOn(ws, 'protectSecret');
@@ -258,7 +260,7 @@ describe('migrateAgentStorage', () => {
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/codex-hoot.json')).toBe(false);
+    expect(await ws.exists('.switch/agents/codex-agent.json')).toBe(false);
     expect(await ws.read('.switch/agents/agent-id-1.json')).toBe(credsJson('sw-other'));
     // Kept, so made private: the token in it is no less live for being refused.
     expect(protectSecret).toHaveBeenCalledWith('.switch/agents/agent-id-1.json', undefined);
@@ -273,8 +275,8 @@ describe('migrateAgentStorage', () => {
     // the real `writeNeutralAgentSettingsFs`, so a spy on the behavior hook
     // cannot see it re-derive and rewrite the token on every boot.
     const seed = {
-      '.switch/agents/cc-hoot-main.json': credsJson('sw-1'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+      '.claude/agents/cc-agent-main.md': '# def',
     };
     const ws = fakeFs({ ...seed });
     h.state.workdir = ws;
@@ -288,16 +290,16 @@ describe('migrateAgentStorage', () => {
   });
 
   it('writes no credentials when none exist anywhere (unrecoverable token)', async () => {
-    const ws = fakeFs({ '.claude/agents/cc-hoot-main.md': '# def' });
+    const ws = fakeFs({ '.claude/agents/cc-agent-main.md': '# def' });
     h.state.workdir = ws;
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/cc-hoot-main.json')).toBe(false);
+    expect(await ws.exists('.switch/agents/cc-agent-main.json')).toBe(false);
   });
 
   it('skips the whole pass (no workdir opened) once the current generation is latched', async () => {
-    h.completedGeneration.mockResolvedValueOnce(4);
+    h.completedGeneration.mockResolvedValueOnce(5);
     const resolveWorkdirFsFor = (await import('./agent-workdir-fs')).resolveWorkdirFsFor;
 
     await migrateAgentStorage();
@@ -313,7 +315,7 @@ describe('migrateAgentStorage', () => {
     await migrateAgentStorage();
 
     expect(h.readLaunchEnv).not.toHaveBeenCalled();
-    expect(await h.state.workdir.exists('.switch/agents/cc-hoot-main.json')).toBe(false);
+    expect(await h.state.workdir.exists('.switch/agents/cc-agent-main.json')).toBe(false);
     expect(h.importAgentConfig).toHaveBeenCalledTimes(1);
     expect(h.markComplete).toHaveBeenCalledTimes(1);
   });
@@ -326,48 +328,51 @@ describe('migrateAgentStorage', () => {
     await migrateAgentStorage();
 
     expect(h.importAgentConfig.mock.calls[0]?.[0]).toMatchObject({
-      name: 'cc-hoot-main',
+      name: 'cc-agent-main',
       repoAgents: h.defaultRepoAgents,
       providerConfig: null,
     });
 
     vi.clearAllMocks();
-    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-hoot', providerConfig }];
+    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-agent', providerConfig }];
     h.state.repoAgents = null;
 
     await migrateAgentStorage();
 
     expect(h.importAgentConfig.mock.calls[0]?.[0]).toMatchObject({
-      name: 'codex-hoot',
+      name: 'codex-agent',
       repoAgents: null,
       providerConfig,
     });
   });
 
   it('never writes a provider definition, even for an agent without one', async () => {
-    h.state.workdir = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    h.state.workdir = fakeFs({ '.switch/agents/cc-agent-main.json': credsJson('sw-1') });
 
     await migrateAgentStorage();
 
     expect(h.writeDefinition).not.toHaveBeenCalled();
-    expect(await h.state.workdir.exists('.claude/agents/cc-hoot-main.md')).toBe(false);
+    expect(await h.state.workdir.exists('.claude/agents/cc-agent-main.md')).toBe(false);
   });
 
   it('re-running for generation 2 still migrates a provider generation 1 skipped', async () => {
     h.completedGeneration.mockResolvedValueOnce(1);
-    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-hoot' }];
+    h.state.agents = [{ ...baseAgent, providerId: 'codex', name: 'codex-agent' }];
     h.state.repoAgents = null;
     const ws = fakeFs({ '.switch/agents/agent-id-1.json': credsJson('sw-1') });
     h.state.workdir = ws;
 
     await migrateAgentStorage();
 
-    expect(await ws.exists('.switch/agents/codex-hoot.json')).toBe(true);
+    expect(await ws.exists('.switch/agents/codex-agent.json')).toBe(true);
   });
 
   it('re-running after generation 3 protects existing credentials without rewriting them', async () => {
     h.completedGeneration.mockResolvedValueOnce(3);
-    const ws = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    const ws = fakeFs({
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+      '.switch/agents/.gitignore': '*\n',
+    });
     const protectSecret = vi.spyOn(ws, 'protectSecret');
     const write = vi.spyOn(ws, 'write');
     h.state.workdir = ws;
@@ -376,9 +381,9 @@ describe('migrateAgentStorage', () => {
 
     // A rewrite could undo a rename or endpoint change landing at the same
     // moment; changing permissions alone cannot.
-    expect(protectSecret.mock.calls).toEqual([['.switch/agents/cc-hoot-main.json', undefined]]);
+    expect(protectSecret.mock.calls).toEqual([['.switch/agents/cc-agent-main.json', undefined]]);
     expect(write).not.toHaveBeenCalled();
-    expect(await ws.read('.switch/agents/cc-hoot-main.json')).toBe(credsJson('sw-1'));
+    expect(await ws.read('.switch/agents/cc-agent-main.json')).toBe(credsJson('sw-1'));
     expect(h.readLaunchEnv).not.toHaveBeenCalled();
     expect(h.markComplete).toHaveBeenCalledTimes(1);
   });
@@ -386,7 +391,7 @@ describe('migrateAgentStorage', () => {
   it('protects every credential in the working directory, leaving .claude/ itself alone', async () => {
     h.completedGeneration.mockResolvedValueOnce(3);
     const ws = fakeFs({
-      '.switch/agents/cc-hoot-main.json': credsJson('sw-1'),
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
       // A stale id-keyed file the credential step refused, and another agent's.
       '.switch/agents/agent-id-1.json': credsJson('sw-other'),
       '.switch/agents/colleague.json': credsJson('sw-2'),
@@ -401,7 +406,7 @@ describe('migrateAgentStorage', () => {
 
     expect(protectSecret.mock.calls).toEqual(
       expect.arrayContaining([
-        ['.switch/agents/cc-hoot-main.json', undefined],
+        ['.switch/agents/cc-agent-main.json', undefined],
         ['.switch/agents/agent-id-1.json', undefined],
         ['.switch/agents/colleague.json', undefined],
         ['.claude/switch-subagents/legacy.settings.json', { fileOnly: true }],
@@ -423,7 +428,7 @@ describe('migrateAgentStorage', () => {
 
     await migrateAgentStorage();
 
-    expect(protectSecret.mock.calls).toEqual([['.switch/agents/cc-hoot-main.json', undefined]]);
+    expect(protectSecret.mock.calls).toEqual([['.switch/agents/cc-agent-main.json', undefined]]);
   });
 
   it('latches generation 4 for an agent with no credentials to protect', async () => {
@@ -443,7 +448,7 @@ describe('migrateAgentStorage', () => {
     // generation would re-open every working directory on every boot.
     h.completedGeneration.mockResolvedValueOnce(3);
     const ws = fakeFs({
-      '.switch/agents/cc-hoot-main.json': credsJson('sw-1'),
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
       '.switch/agents/colleague.json': credsJson('sw-2'),
     });
     const protectSecret = vi.spyOn(ws, 'protectSecret').mockImplementation(async (p) => {
@@ -455,7 +460,7 @@ describe('migrateAgentStorage', () => {
 
     await migrateAgentStorage();
 
-    expect(protectSecret).toHaveBeenCalledWith('.switch/agents/cc-hoot-main.json', undefined);
+    expect(protectSecret).toHaveBeenCalledWith('.switch/agents/cc-agent-main.json', undefined);
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining('cannot make a credentials file private'),
       expect.objectContaining({ path: '.switch/agents/colleague.json' })
@@ -465,7 +470,7 @@ describe('migrateAgentStorage', () => {
 
   it('counts a settings file it may not read as done too', async () => {
     h.completedGeneration.mockResolvedValueOnce(3);
-    const ws = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    const ws = fakeFs({ '.switch/agents/cc-agent-main.json': credsJson('sw-1') });
     const read = ws.read.bind(ws);
     vi.spyOn(ws, 'read').mockImplementation(async (p) => {
       if (p === '.claude/settings.local.json')
@@ -483,7 +488,7 @@ describe('migrateAgentStorage', () => {
     // A listing that failed must not read as an empty directory: the files in
     // it would go unprotected and the generation would latch over them.
     h.completedGeneration.mockResolvedValueOnce(3);
-    const ws = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    const ws = fakeFs({ '.switch/agents/cc-agent-main.json': credsJson('sw-1') });
     const list = vi.spyOn(ws, 'list');
     list.mockRejectedValueOnce(new Error('SSH connection is not available'));
     h.state.workdir = ws;
@@ -496,7 +501,7 @@ describe('migrateAgentStorage', () => {
 
   it('counts a credentials directory it may not list as done, still protecting the agent’s own file', async () => {
     h.completedGeneration.mockResolvedValueOnce(3);
-    const ws = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    const ws = fakeFs({ '.switch/agents/cc-agent-main.json': credsJson('sw-1') });
     vi.spyOn(ws, 'list').mockRejectedValueOnce(
       Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
     );
@@ -505,7 +510,7 @@ describe('migrateAgentStorage', () => {
 
     await migrateAgentStorage();
 
-    expect(protectSecret).toHaveBeenCalledWith('.switch/agents/cc-hoot-main.json', undefined);
+    expect(protectSecret).toHaveBeenCalledWith('.switch/agents/cc-agent-main.json', undefined);
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining('cannot make a credentials file private'),
       expect.objectContaining({ path: '.switch/agents' })
@@ -515,7 +520,7 @@ describe('migrateAgentStorage', () => {
 
   it('retries next boot when credentials cannot be protected for a reason that may pass', async () => {
     h.completedGeneration.mockResolvedValueOnce(3);
-    const ws = fakeFs({ '.switch/agents/cc-hoot-main.json': credsJson('sw-1') });
+    const ws = fakeFs({ '.switch/agents/cc-agent-main.json': credsJson('sw-1') });
     vi.spyOn(ws, 'protectSecret').mockRejectedValueOnce(
       new Error('SSH connection is not available')
     );
@@ -526,10 +531,113 @@ describe('migrateAgentStorage', () => {
     expect(h.markComplete).not.toHaveBeenCalled();
   });
 
+  describe('after generation 4: one copy of the token', () => {
+    const legacySubagent = '.claude/switch-subagents/cc-agent-main.settings.json';
+    const legacyShared = '.claude/settings.local.json';
+    const withHooks = (agentId: string) =>
+      JSON.stringify({ ...JSON.parse(credsJson(agentId)), hooks: { Stop: [] } });
+
+    beforeEach(() => {
+      h.completedGeneration.mockResolvedValueOnce(4);
+    });
+
+    it('takes the token out of the legacy copies of this agent’s credentials, keeping the rest', async () => {
+      const ws = fakeFs({
+        '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+        '.switch/agents/.gitignore': '*\n',
+        [legacySubagent]: withHooks('sw-1'),
+        [legacyShared]: withHooks('sw-1'),
+      });
+      h.state.workdir = ws;
+
+      await migrateAgentStorage();
+
+      for (const path of [legacySubagent, legacyShared]) {
+        expect(JSON.parse((await ws.read(path)) as string)).toEqual({
+          env: { SWITCH_API_ENDPOINT: 'http://switch.example', SWITCH_AGENT_ID: 'sw-1' },
+          hooks: { Stop: [] },
+        });
+      }
+      expect(await ws.read('.switch/agents/cc-agent-main.json')).toBe(credsJson('sw-1'));
+      expect(h.readLaunchEnv).not.toHaveBeenCalled();
+      expect(h.markComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a legacy file naming another agent, or none, as it is', async () => {
+      const noAgent = JSON.stringify({ env: { SWITCH_API_TOKEN: 'tok-other' } });
+      const ws = fakeFs({
+        '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+        [legacySubagent]: noAgent,
+        [legacyShared]: credsJson('sw-other'),
+      });
+      h.state.workdir = ws;
+
+      await migrateAgentStorage();
+
+      expect(await ws.read(legacySubagent)).toBe(noAgent);
+      expect(await ws.read(legacyShared)).toBe(credsJson('sw-other'));
+    });
+
+    it('keeps the legacy copies while the per-agent file does not hold this agent’s token', async () => {
+      const tokenless = JSON.stringify({
+        env: { SWITCH_API_ENDPOINT: 'http://switch.example', SWITCH_AGENT_ID: 'sw-1' },
+      });
+      for (const [i, own] of [tokenless, credsJson('sw-other'), null].entries()) {
+        const ws = fakeFs({
+          ...(own === null ? {} : { '.switch/agents/cc-agent-main.json': own }),
+          [legacySubagent]: credsJson('sw-1'),
+          [legacyShared]: credsJson('sw-1'),
+        });
+        h.state.workdir = ws;
+        if (i > 0) h.completedGeneration.mockResolvedValueOnce(4);
+
+        await migrateAgentStorage();
+
+        expect(await ws.read(legacySubagent)).toBe(credsJson('sw-1'));
+        expect(await ws.read(legacyShared)).toBe(credsJson('sw-1'));
+      }
+    });
+
+    it('makes a .gitignore a repository put in .switch/agents Console’s again', async () => {
+      const ws = fakeFs({
+        '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+        '.switch/agents/.gitignore': '# placeholder\n',
+      });
+      h.state.workdir = ws;
+
+      await migrateAgentStorage();
+
+      expect(await ws.read('.switch/agents/.gitignore')).toBe('*\n');
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('warns, deleting nothing, when git still would commit the credentials file', async () => {
+      const ws = fakeFs({
+        '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+        '.switch/agents/.gitignore': '*\n',
+      });
+      h.state.workdir = ws;
+      h.ignored.mockResolvedValueOnce('not-ignored');
+
+      await migrateAgentStorage();
+
+      expect(h.ignored).toHaveBeenCalledWith('.switch/agents/cc-agent-main.json');
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining('tracks an agent’s credentials file'),
+        expect.objectContaining({
+          agentId: 'agent-id-1',
+          path: '.switch/agents/cc-agent-main.json',
+        })
+      );
+      expect(await ws.read('.switch/agents/cc-agent-main.json')).toBe(credsJson('sw-1'));
+      expect(h.markComplete).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('latches the marker after a clean pass', async () => {
     h.state.workdir = fakeFs({
-      '.switch/agents/cc-hoot-main.json': credsJson('sw-1'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+      '.claude/agents/cc-agent-main.md': '# def',
     });
 
     await migrateAgentStorage();
@@ -539,8 +647,8 @@ describe('migrateAgentStorage', () => {
 
   it('does not latch the marker when an agent migration throws', async () => {
     h.state.workdir = fakeFs({
-      '.switch/agents/cc-hoot-main.json': credsJson('sw-1'),
-      '.claude/agents/cc-hoot-main.md': '# def',
+      '.switch/agents/cc-agent-main.json': credsJson('sw-1'),
+      '.claude/agents/cc-agent-main.md': '# def',
     });
     h.importAgentConfig.mockRejectedValueOnce(new Error('host unreachable'));
 

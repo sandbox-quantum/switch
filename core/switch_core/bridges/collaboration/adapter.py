@@ -4,7 +4,7 @@ import logging
 import math
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -27,24 +27,37 @@ from switch_core.agent_icon import (
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
 from switch_core.bridges.collaboration.models import (
+    BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
+    ChannelMembers,
     ChannelRetirement,
     ChannelType,
+    CreatedChannel,
+    DirectMessageUnavailable,
     DirectoryUser,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
+    InboundChannelRemoved,
     InboundCommand,
     InboundInteraction,
     InboundMessage,
+    InboundMessageDeleted,
+    InboundMessageEdited,
+    InboundReaction,
     InboundUserJoin,
+    InboundUserLeave,
+    KnownUserLabel,
     OutboundAttachment,
+    PrivateNoticeDelivery,
     RetireOutcome,
     WebhookDeliveryUnsupported,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     MARKDOWN,
+    RUNNING_CLOCK_SECONDS,
     Markup,
     RequestReference,
 )
@@ -65,11 +78,30 @@ from switch_core.sessions.contract import (
     SnapshotRequest,
     TurnUpsert,
 )
+from switch_core.ui_spec import UISpec
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
     from switch_core.db.models import Agent
 
 logger = logging.getLogger(__name__)
+
+# What a direct message to the app is answered with (`lobby_notice`). The
+# hello is for a platform where writing to the bot is how Switch comes to know
+# someone (Telegram's Start), where a reply to an agent's message is what
+# reaches it in a group.
+LOBBY_HELLO = (
+    "👋 Hello! Switch has seen your account. Go back to Switch Console to "
+    "finish linking it. Agents don't answer here: add one to a group and "
+    "reply to its messages there."
+)
+
+LOBBY_DEPRECATION_NOTICE = (
+    "👋 This isn't where you talk to agents — direct messages to the Switch "
+    "app aren't routed to anyone. Head to a channel and @-mention an agent "
+    "there to start collaborating."
+)
 
 
 @dataclass(frozen=True)
@@ -174,6 +206,12 @@ class TurnActivity:
     # yet redrawn still names A after B has started, so a press on it is refused
     # for naming an ended turn rather than silently stopping B.
     interrupt_turn_id: str | None = None
+    # What the turn is held up on, while it runs: "approval" when one of its
+    # permission requests is open, "answer" when one of its questions is. A
+    # call waiting on permission is still marked in progress by its host, so
+    # without this a status reads as running the very thing it is waiting to
+    # be allowed to run.
+    awaiting: Literal["approval", "answer"] | None = None
 
 
 @dataclass(frozen=True)
@@ -254,6 +292,60 @@ class RichContentFailed(Exception):
     def __init__(self, message: str, *, text: str) -> None:
         super().__init__(message)
         self.text = text
+
+
+class MessagePartlySent(Exception):
+    """A message split over several platform messages stopped part way.
+
+    Raised by `send_message` and `admin_message` once at least one part is on
+    the platform, never when none is: nothing posted is still a `None` ref.
+    The parts that went out stay, followed where the platform allowed it by a
+    notice in the channel saying the rest is missing.
+
+    `first_ref` names the first part, which is what a caller records the
+    message as, the same ref a complete send would have returned. A caller that
+    let the message be sent again instead would post the delivered parts a
+    second time.
+    """
+
+    def __init__(
+        self, *, platform: str, first_ref: str, delivered: int, total: int
+    ) -> None:
+        super().__init__(
+            f"Only {delivered} of {total} parts of a message reached {platform}; "
+            f"the first is {first_ref}."
+        )
+        self.first_ref = first_ref
+        self.delivered = delivered
+        self.total = total
+
+
+class PlatformThrottled(Exception):
+    """The platform went on refusing a post for its rate limit after the
+    adapter had waited it out as long as it waits inside a delivery, and none
+    of the post is on the platform.
+
+    The message is not lost: the bridge hands it back to the delivery loop to
+    be posted again after `retry_after` seconds, the wait the platform last
+    asked for, with the room's later messages held behind it.
+    """
+
+    def __init__(self, message: str, *, retry_after: float) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class PrivateNoticeRefused(Exception):
+    """The platform would not let the bot reach this person privately, as it
+    refuses for someone who never opened a chat with the bot, blocked it, or
+    takes no direct messages. Expected on those platforms, so the caller logs
+    it without a traceback and posts the notice in the channel instead."""
+
+
+class CardRejectedError(Exception):
+    """The platform refused a card, or it could not be drawn there, before
+    anything was posted: the caller posts the message's text instead. Any other
+    failure leaves it unknown whether the card landed."""
 
 
 class ChannelNotBindable(ValueError):
@@ -404,7 +496,21 @@ class ActivityMarkRefused(RuntimeError):
 #: agent holding it behind something else and not started, which is a different
 #: thing to be told and is why it is a mark of its own rather than a second
 #: meaning for the first.
-ActivityMark = Literal["working", "queued"]
+#:
+#: "done" and "stopped" are how a turn ended, left on the message for good on a
+#: platform that takes the turn's status down once it ends well
+#: (`removes_finished_status`): there the mark is the record.
+ActivityMark = Literal["working", "queued", "done", "stopped"]
+
+#: How a platform refused a send, for a caller deciding whether to send it again.
+#:
+#: "permanent": sending the same thing again is refused again (the request is
+#: too large, the method is not allowed). "bounded": a refusal that is usually
+#: final but can clear on its own, such as a bot not yet added to the channel
+#: or a post not yet visible, so worth a few more attempts and no more.
+#: "transient": a timeout, a dropped connection, a server error, a rate limit,
+#: an expired session, or anything the adapter cannot recognise.
+RefusalKind = Literal["permanent", "bounded", "transient"]
 
 
 @runtime_checkable
@@ -432,6 +538,30 @@ class SupportsSharedConnection(Protocol):
     def awaiting_shared_connection(self) -> bool:
         """Whether this bridge runs on the shared connection and has not been
         attached to it yet, so nothing that reaches the platform can run."""
+        ...
+
+
+@runtime_checkable
+class SupportsReadBack(Protocol):
+    """An adapter whose platform does not send again what was said while
+    nothing listened, or sends it only late, and that can read it back.
+
+    A bridge moves between switch-core processes, and the one taking it over
+    reads back each of its channels from shortly before the last one let go
+    (`CollaborationCore.read_back_from`). What it hands on was maybe handled
+    already: a post or a command read twice is written once
+    (`collaboration_core._post_source`)."""
+
+    def listening(self) -> bool:
+        """Whether the platform's live events reach the adapter now: what is
+        said from here on arrives without being read back."""
+        ...
+
+    async def read_back(self, since: datetime, channel_ids: Collection[str]) -> int:
+        """Hand on, oldest first and as if each had just arrived, what was
+        said in `channel_ids` after `since`. Returns how many were handed on.
+        Where a bridge just started here cannot yet tell its own posts from
+        other bots' and integrations', those are left out."""
         ...
 
 
@@ -488,6 +618,35 @@ class PlatformAdapter(ABC):
     #: them is a notification they already had.
     notifies_only_by_mention: ClassVar[bool] = False
 
+    #: Whether a reply posted in a thread can also be shown in the channel the
+    #: thread hangs under.
+    #:
+    #: True where one message can be in both at once, the way Slack's
+    #: `reply_broadcast` is: the thread keeps the conversation, and the
+    #: channel still sees the question, without a second post to answer.
+    #:
+    #: False everywhere else, and a request card for a turn that was asked at
+    #: the channel root goes to the root itself there. A card filed in a
+    #: thread nobody opened is a question nobody sees, and the answer it waits
+    #: for can only come from that thread — so whoever replies in the channel,
+    #: where they were asked, leaves the agent waiting on a thread they never
+    #: knew about.
+    broadcasts_thread_replies: ClassVar[bool] = False
+
+    #: Whether what Switch says in answer to a message at the channel root goes
+    #: in a thread under that message.
+    #:
+    #: True where a thread reply is the quiet place for it, as on Slack, which
+    #: shows it under the message without adding to the channel.
+    #:
+    #: False where every new thread is a conversation of its own that people are
+    #: subscribed to and shown in their sidebar, as on Discord. There a turn's
+    #: activity, a command's result and a notice Switch posts for an agent stay
+    #: in the channel beside the message they answer, and a thread is used only
+    #: when the person was already in one. Whatever an agent itself chooses to
+    #: thread is left where it put it.
+    threads_answers_to_root_messages: ClassVar[bool] = True
+
     #: The token that pages every member of a channel, for a room-wide mention.
     #:
     #: None where the platform has none a bot can send. A room-wide mention
@@ -509,6 +668,40 @@ class PlatformAdapter(ABC):
     #: rather than rewriting the post a reader is in the middle of, and the
     #: final update still shows what the turn actually took.
     redraws_for_elapsed_time: ClassVar[bool] = False
+
+    #: How often a running turn's clock moves, where `redraws_for_elapsed_time`.
+    #:
+    #: A minute where the status shows whole minutes (Slack); seconds would sit
+    #: still between redraws. Shorter where the status shows seconds and is
+    #: watched for them.
+    clock_redraw_seconds: ClassVar[float] = RUNNING_CLOCK_SECONDS
+
+    #: How long into a turn its clock alone still earns a redraw, or None for
+    #: as long as the turn runs.
+    #:
+    #: Set where the platform limits edits to older messages: past this the
+    #: status changes only when the turn does, and the adapter shows its time
+    #: some way that needs no edit.
+    clock_redraws_for_seconds: ClassVar[float | None] = None
+
+    #: Whether a turn's status is taken down once the turn ends well, leaving
+    #: a mark on the asking message saying how it ended ("done", "stopped").
+    #:
+    #: False keeps the status as the record of the turn. True where the status
+    #: is a line in the conversation itself and a finished one is only in the
+    #: way: the reply is there, the mark says the agent finished, and the turn's
+    #: activity is reached some other way the adapter offers. A turn that
+    #: failed keeps its status, since somebody has to act on it. The adapter
+    #: implements `remove_publication` and the two marks.
+    removes_finished_status: ClassVar[bool] = False
+
+    #: Whether an attention post is taken down once nobody has to act.
+    #:
+    #: False redraws it into the turn's plain state, which keeps the place it
+    #: was posted. True removes it, where a message left saying only that the
+    #: turn is running or done is a second status nobody needs; the adapter
+    #: implements `remove_publication`.
+    removes_cleared_attention: ClassVar[bool] = False
 
     supports_activity_reactions: ClassVar[bool] = False
 
@@ -552,6 +745,34 @@ class PlatformAdapter(ABC):
     #: `supports_channel_creation` — the answer is needed before a connection
     #: exists and while one is stopped.
     supports_directory_search: ClassVar[bool] = True
+
+    #: What the account search can find a person by here, as its field's
+    #: placeholder. Only what the search really matches: offering email where
+    #: it never matches sends people hunting for an address that finds
+    #: nobody. `account_search_hint` is what is shown, for an adapter whose
+    #: answer depends on what the connection was granted.
+    directory_search_hint: ClassVar[str] = "Your name or handle"
+
+    #: Whether this platform can make a private channel from Switch.
+    #:
+    #: Reported per connection so a room form offers "New private channel"
+    #: only where it can work, rather than each client keeping its own list.
+    #: Meaningless where `supports_channel_creation` is False.
+    supports_private_channels: ClassVar[bool] = True
+
+    #: Whether a private channel here has to be created with a person as its
+    #: owner. True on Teams, where Microsoft refuses a private channel an app
+    #: creates unless the request names a user to own it. Switch names the
+    #: person asking for the room, through the account they linked on this
+    #: platform, and refuses before asking the platform when they have none.
+    private_channel_needs_owner: ClassVar[bool] = False
+
+    #: Whether Switch puts the person a room is for into a new public channel
+    #: it makes for the room, through their confirmed linked account. False
+    #: where joining a public channel means more than the channel: on Teams a
+    #: standard channel's members are the whole team's, so adding someone
+    #: would add them to the team.
+    adds_creator_to_public_channel: ClassVar[bool] = True
 
     #: Whether this platform renders a link whose scheme is not http(s).
     #:
@@ -626,6 +847,27 @@ class PlatformAdapter(ABC):
     # listens wherever it runs, so its platform delivers to every process.
     keeps_quiet_unless_listening: ClassVar[bool] = False
 
+    # Whether a quiet copy provisions agents' platform identities too, as
+    # Mattermost does to learn each agent's bot. Off where the identities are
+    # only made and kept in line on the platform: the process holding the
+    # bridge does that once, rather than every process each time an agent
+    # changes, against the workspace's rate limit.
+    provisions_identities_when_quiet: ClassVar[bool] = True
+
+    # Whether the platform delivers events to the agents' own identities, as
+    # Mattermost does to each agent's bot over a socket of its own: the
+    # bridge listens once those are provisioned.
+    listens_through_agent_identities: ClassVar[bool] = False
+
+    # Whether the platform sends again, a while later, an event the bridge did
+    # not acknowledge: what a read-back misses then arrives late, not never.
+    sends_missed_events_again: ClassVar[bool] = False
+
+    # How long after `SupportsReadBack.listening` turns true the platform may
+    # still not deliver to the new connection: a bridge taken over reads back
+    # once more after that, for what was said in between.
+    listening_settles_seconds: ClassVar[float] = 0.0
+
     #: What `retire_channel` does to a deleted room's channel when it works.
     #:
     #: Console reads it, through room detail, to tell the person deleting a
@@ -633,6 +875,15 @@ class PlatformAdapter(ABC):
     #: say what this adapter's `retire_channel` actually does. `kept` here
     #: because the base leaves the channel alone.
     channel_on_delete: ClassVar[ChannelRetirement] = "kept"
+
+    #: How `notify_privately` reaches one person about their own message.
+    #:
+    #: A Switch Trust notice about what a person posted (blocked, redacted,
+    #: flagged, not fully checked) is theirs alone, and posting it in the
+    #: channel tells everyone there what they tried to say. `in_channel` here
+    #: because the base has no private route: the caller posts the notice in
+    #: the channel instead and logs a warning saying so.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
 
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
@@ -645,6 +896,17 @@ class PlatformAdapter(ABC):
         )
         self._on_user_joined: Callable[[InboundUserJoin], Awaitable[None]] | None = None
         self._on_app_joined: Callable[[InboundAppJoin], Awaitable[None]] | None = None
+        # Set by set_user_left_handler: called when a person leaves a bridged
+        # channel or is taken out of it. Unset on an adapter running without
+        # a bridge core behind it, where a departure is dropped.
+        self._on_user_left: Callable[[InboundUserLeave], Awaitable[None]] | None = None
+        # Set by set_member_sync_hooks: the channels this bridge has rooms for,
+        # and a way to ask for some of them to be lined up with their members
+        # again. For a platform whose membership changes arrive per guild
+        # rather than per channel (Discord), which must not act on channels
+        # nobody bridged.
+        self._bridged_channels: Callable[[], Collection[str]] | None = None
+        self._request_member_sync: Callable[[list[str]], None] | None = None
         # Set by set_interaction_handler. Called when someone operates a control
         # on a message this bridge posted. Left unset on a platform with no such
         # controls, and on an adapter running without a bridge core behind it.
@@ -659,6 +921,21 @@ class PlatformAdapter(ABC):
         self._resolve_activity: (
             Callable[[str, str], Awaitable[ActivitySnapshot | None]] | None
         ) = None
+        # Set by set_takeback_handlers. Called when a post is deleted or edited
+        # on the platform, or a channel deleted or archived there.
+        self._on_message_deleted: (
+            Callable[[InboundMessageDeleted], Awaitable[None]] | None
+        ) = None
+        self._on_message_edited: (
+            Callable[[InboundMessageEdited], Awaitable[None]] | None
+        ) = None
+        self._on_channel_removed: (
+            Callable[[InboundChannelRemoved], Awaitable[None]] | None
+        ) = None
+        # Set by set_reaction_handler. Called when someone adds a reaction to a
+        # post or takes one off, on a platform that tells a bot; unset, the
+        # reaction is dropped.
+        self._on_reaction: Callable[[InboundReaction], Awaitable[None]] | None = None
         # Set by set_channel_migration_handler. Called with (old_id, new_id)
         # when the platform reissues a channel's id.
         self._on_channel_migrated: Callable[[str, str], Awaitable[None]] | None = None
@@ -790,6 +1067,30 @@ class PlatformAdapter(ABC):
         return None
 
     @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Name the kind of error this platform's own SDK raised, for
+        `switch.bridge.errors`, or None to leave it to Switch.
+
+        Asked for each exception in the chain, outermost first, before the
+        shared rules in `error_kind.classify_bridge_error`, which already read
+        `BridgeCredentialError`, `RichContentThrottled`, an `httpx` or
+        `aiohttp` status and a transport failure. Answer only for exceptions
+        of this platform's SDK.
+        """
+        return None
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """How this platform refused a send: see `RefusalKind`.
+
+        The session activity publisher drops a "permanent" refusal at once,
+        gives a "bounded" one a few attempts, and retries a "transient" one for
+        as long as it takes. An adapter that cannot tell its platform's errors
+        apart answers "transient", which keeps every failure retried.
+        """
+        return "transient"
+
+    @classmethod
     async def prepare_config(
         cls, connection_config: dict[str, object]
     ) -> dict[str, object]:
@@ -877,6 +1178,34 @@ class PlatformAdapter(ABC):
         return None
 
     @classmethod
+    def channel_creation_blocker(
+        cls, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """Why a connection with this config cannot create a channel yet,
+        though the platform can and an admin allows it; None when nothing is
+        missing.
+
+        None — the default — for a platform whose new channels need nothing
+        from the connection. Asked of the stored config, so every process
+        answers alike, before anyone tries.
+        """
+        return None
+
+    @classmethod
+    def typed_command(
+        cls, name: str, argument: str, connection_config: Mapping[str, object]
+    ) -> str:
+        """The text a person pastes into a message to run command `name` here.
+
+        The one place a platform's command syntax is spelled, so Console, the
+        link-code instructions and the bridge's own notices cannot drift
+        apart. Only a form that works pasted whole as a message counts: a
+        slash command a platform only runs when picked from its own menu is
+        not one.
+        """
+        return f"!{name} {argument}"
+
+    @classmethod
     def link_code_instructions(
         cls, code: str, connection_config: Mapping[str, object]
     ) -> str:
@@ -890,6 +1219,21 @@ class PlatformAdapter(ABC):
         while showing the code, with or without a running adapter.
         """
         return f"Post `!link-account {code}` from that account in any channel Switch is in."
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        """How to unlink the Switch user `name` from a chat account here, as
+        the rest of "If that isn't you, …", in Markdown.
+
+        Told after a link is confirmed by tapping a number in a message from
+        the bot, where the account ran no command and the conversation may
+        not take one (Slack's is read only), so it names the platform's own
+        command form and somewhere it reaches Switch, as
+        `link_code_instructions` does for a code.
+        """
+        return f"post `!unlink-account {name}` from this account in any channel Switch is in"
 
     @classmethod
     def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
@@ -925,7 +1269,12 @@ class PlatformAdapter(ABC):
         )
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Prove the credentials work, before the bridge is persisted.
 
         Raise :class:`BridgeCredentialError` with a message fit for an operator
@@ -1060,6 +1409,49 @@ class PlatformAdapter(ABC):
         """
         ...
 
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """Post an agent's message that carries a card (`ui_spec`), drawn
+        natively where the platform can. `fallback_text` is what
+        `send_message` would have posted; a platform with no card rendering
+        posts just that, which is the default.
+
+        Raise `CardRejectedError` when the card was refused before anything
+        was posted; the caller then posts `fallback_text` alone. Any other
+        exception is handled as a send that may have landed, and is never
+        followed by the text.
+        """
+        return await self.send_message(
+            channel_id,
+            sender_name,
+            fallback_text,
+            thread_root_id=thread_root_id,
+            room_wide_mention=room_wide_mention,
+        )
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Show on the card that its button `label` was pressed and the press
+        delivered, so it is not pressed again. `author`, `spec` and `body` are
+        the card as its room message holds it, to redraw it from. Only a
+        platform that draws card buttons has anything to do."""
+        return None
+
     async def admin_message(
         self,
         channel_id: str,
@@ -1106,6 +1498,36 @@ class PlatformAdapter(ABC):
         """A rendered notice, and under it whatever the adapter already drew."""
         return rendered if drawn is None else f"{rendered}\n{drawn}"
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        """Where something Switch says in answer to the post `root_ref` goes:
+        the thread root to post it under, or None for the channel itself.
+
+        For Switch's own words only: a command's result, a notice, an
+        automatic reply. Whatever an agent wrote goes where it put it.
+
+        Under `root_ref` where answers to a channel message are threaded
+        (`threads_answers_to_root_messages`). Elsewhere under it only when a
+        thread already hangs from it, which is also how an answer to a post
+        made inside a thread stays in that thread; otherwise beside it in the
+        channel. No thread is ever opened for the answer there.
+        """
+        if self.threads_answers_to_root_messages:
+            return root_ref
+        if await self.thread_exists_under(channel_id, root_ref):
+            return root_ref
+        return None
+
+    async def thread_exists_under(self, channel_id: str, root_ref: str) -> bool:
+        """Whether a thread already hangs from the post `root_ref` in
+        `channel_id`.
+
+        Asked by `answer_thread` only where `threads_answers_to_root_messages`
+        is False. True here, so a platform that turns the flag off without
+        saying how to look keeps threading the way it always has, rather than
+        moving into the channel something that may belong in a thread.
+        """
+        return True
+
     def _bridge_display_name(self) -> str:
         return "Switch"
 
@@ -1126,6 +1548,64 @@ class PlatformAdapter(ABC):
         nothing to recognise and nothing to repair.
         """
         return False
+
+    async def sees_only_replies_and_commands(self, channel_id: str) -> bool:
+        """Whether this channel hands the bot only replies to its own messages,
+        mentions of it and commands, so a typed `!command` or a mention of an
+        agent never arrives. False by default: most platforms deliver every
+        message in a channel the bot is in."""
+        return False
+
+    async def agent_greeting(
+        self, channel_id: str, agent_name: str, greeting: str
+    ) -> str:
+        """What an agent's join greeting says in this channel. The room's line
+        ("tag @agent when you need me") by default; a platform where tagging
+        an agent does not reach it in this channel says what does."""
+        return greeting
+
+    def replies_and_commands_hint(self) -> str:
+        """How to get a message to an agent in a channel that hands the bot
+        only replies, mentions of it and commands
+        (`sees_only_replies_and_commands`), as the sentence that ends the
+        no-agents notice there. By default a reply to the agent's message,
+        which is what reaches a Telegram bot in a group with Group Privacy
+        on."""
+        return (
+            "This chat shows me only replies and commands, so once an agent is "
+            "in the room, reply to its messages to talk to it."
+        )
+
+    def lobby_notice(self, command: str | None) -> str:
+        """What a direct message to the app is answered with: the app's
+        direct chat is never a room. `command` is the in-room command the
+        message ran, or None for an ordinary message.
+
+        Where there is no directory (Telegram), writing to the bot is how
+        Switch comes to know someone and Start is how they first do, so it is
+        answered as the hello it is; elsewhere it is pointed at a channel."""
+        if command == "start" or not self.supports_directory_search:
+            return LOBBY_HELLO
+        return LOBBY_DEPRECATION_NOTICE
+
+    def take_further_refs(self, message_ref: str) -> list[str]:
+        """The platform's other posts for the message just posted as
+        `message_ref`, when it had to split it to fit: a reply to any of them
+        is a reply to that message. Asked once, right after the post; [] for a
+        platform that posts every message whole, which is this default."""
+        return []
+
+    def account_search_hint(self) -> str:
+        """The placeholder for this connection's account search."""
+        return self.directory_search_hint
+
+    def known_user_label(
+        self, external_user_id: str, external_username: str
+    ) -> KnownUserLabel:
+        """How a person Switch has seen is named in an account search that
+        falls back to those people. Default: the stored name, which is their
+        handle."""
+        return KnownUserLabel(display_name=external_username, has_handle=True)
 
     def render_app_mention(self, token: str) -> str:
         """Render a mention of the Switch app itself, given the platform's own
@@ -1529,6 +2009,14 @@ class PlatformAdapter(ABC):
             f"Link your {self.platform_name} account in Switch Console to be notified."
         )
 
+    @classmethod
+    def channel_name_for(cls, room_name: str) -> str:
+        """The channel name `create_channel` derives from a room's name, before
+        any suffix added because the name was taken. The platform's own form of
+        the name, as a rename reports it. A platform that takes the room's name
+        as it is leaves this alone."""
+        return room_name
+
     @abstractmethod
     async def create_channel(
         self,
@@ -1536,8 +2024,14 @@ class PlatformAdapter(ABC):
         topic: str,
         *,
         channel_type: ChannelType = "channel_public",
-    ) -> str:
-        """Provision a channel on the platform and return its external id.
+        owner_external_id: str | None = None,
+    ) -> CreatedChannel:
+        """Provision a channel on the platform and return its id and the name
+        the platform gave it.
+
+        ``owner_external_id`` is the platform account of the person the room is
+        for, passed only for a private channel on a platform that
+        `private_channel_needs_owner`; other platforms ignore it.
 
         When the platform *refuses* — a permission not consented, a name it
         will not take — raise :class:`BridgeOperationError` carrying what the
@@ -1602,6 +2096,14 @@ class PlatformAdapter(ABC):
         URL from the workspace id, Mattermost a ``mattermost://`` URL from the
         server + team + channel name."""
         return None
+
+    async def channel_web_url(self, external_channel_id: str) -> str | None:
+        """Web-safe ``https://`` link to this channel, suitable for chat
+        messages (unlike a desktop scheme such as ``slack://`` or
+        ``mattermost://``). Defaults to :meth:`channel_deeplink` when that is
+        already an ``https://`` URL, and None otherwise."""
+        url = await self.channel_deeplink(external_channel_id)
+        return url if url is not None and url.startswith("https://") else None
 
     async def home_deeplink(self) -> str | None:
         """Link that opens this bridge's *workspace* — the Slack workspace, the
@@ -1682,6 +2184,24 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    async def check_channel_usable(self, channel_id: str) -> None:
+        """Refuse an existing channel a room cannot use, before it is bound.
+
+        Asked whenever a room is bound to a channel named by id. Raise
+        `ChannelNotUsable` with the platform's reason when the channel does not
+        exist or the Switch app is not in it, so the person who typed the id
+        learns what to fix instead of a server error. Nothing to check by
+        default.
+        """
+        return None
+
+    def can_own_channel(self, external_user_id: str) -> bool:
+        """Whether this platform account can be named a private channel's
+        owner. Asked only where `private_channel_needs_owner`; a platform
+        that knows some of its ids cannot be used (Teams, where only a
+        directory id can) says so here."""
+        return True
+
     def channel_ids_refused(self) -> str | None:
         """Why this bridge binds no existing channel by id at all, or None.
 
@@ -1721,6 +2241,57 @@ class PlatformAdapter(ABC):
         """
         ...
 
+    async def remove_users_from_channel(
+        self, channel_id: str, user_external_ids: list[str]
+    ) -> list[str]:
+        """Take the given people out of a channel; return the ids that could
+        not be.
+
+        The base cannot remove anyone and says so for every id: a platform
+        whose bot may not take people out (Telegram, which cannot add them
+        either) keeps it. As with adding, one refusal does not stop the rest.
+        """
+        return list(user_external_ids)
+
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """Who is in a channel, for lining its room up with it, or None on a
+        platform that cannot list a channel's members (Telegram).
+
+        People only: bots, the app itself and Switch's agents are left out.
+        A listing cut short says so (`complete` False) rather than passing
+        for the whole channel, as the caller removes whoever is missing from
+        a complete one.
+
+        `known_people` are platform ids Switch already files as people on
+        this bridge: an adapter that has to ask the platform about each
+        member may skip them, and list them with an empty name.
+        """
+        return None
+
+    async def members_gone(
+        self, channel_id: str, external_user_ids: Collection[str]
+    ) -> set[str] | None:
+        """Of these people, the ones the platform says are no longer in the
+        channel, asked one by one: for a platform that cannot list a
+        channel's members (Telegram) but can say whether one person is in it.
+        None where the platform cannot answer either. Someone it would not
+        answer about is not counted as gone."""
+        return None
+
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        """Whether `list_channel_members` can give this channel's whole member
+        list, so its room counts everyone in the channel and not only those
+        who have posted. Asked before a room is made private, where anyone
+        the room does not count would lose sight of it, for many rooms at
+        once: so it calls no platform, and decides from what this process
+        knows and the room's recorded `channel_type`. The base cannot list
+        anyone (Telegram)."""
+        return False
+
     @abstractmethod
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
         """Give the agent its platform handle, or bring an existing one in
@@ -1752,6 +2323,15 @@ class PlatformAdapter(ABC):
     async def update_agent_identity(self, agent: AgentIdentity) -> None:
         """The agent's display name or description changed. Default: nothing,
         for platforms whose handle carries neither."""
+        return None
+
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Know the tenant's agents and the handles they already have, and
+        create, rename or retire none. What a quiet copy does on a platform
+        whose identities only the holder keeps
+        (`provisions_identities_when_quiet` false): a message can still be
+        handed to it, and it has to tell which agent a mention names.
+        Default: nothing to learn."""
         return None
 
     async def sync_agent_identities(
@@ -1874,6 +2454,22 @@ class PlatformAdapter(ABC):
         only Teams saves types it could not verify."""
         return None
 
+    def set_feature_flags(self, flags: Mapping[str, bool]) -> None:
+        """Install the deployment's feature flags, which decide the in-room
+        commands a platform's own command list offers
+        (`commands.commands_for`). Set by the lifecycle before the adapter
+        starts."""
+        self._feature_flags = flags
+
+    @property
+    def feature_flags(self) -> Mapping[str, bool]:
+        flags: Mapping[str, bool] | None = getattr(self, "_feature_flags", None)
+        if flags is None:
+            raise RuntimeError(
+                f"{type(self).__name__} read the feature flags before they were set"
+            )
+        return flags
+
     def set_outbound_policy(self, policy: OutboundPolicy) -> None:
         """Install the policy for anything this adapter fetches from a URL a
         tenant or agent chose. Set by the lifecycle before the adapter starts."""
@@ -1918,6 +2514,13 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    def set_session_factory(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Install a database session factory for adapters that access shared database stores
+        (such as cross-pod event deduplication receipts). Default is a no-op."""
+        return None
+
     def set_channel_team_persister(
         self, persist: Callable[[str, str], Awaitable[None]]
     ) -> None:
@@ -1929,6 +2532,20 @@ class PlatformAdapter(ABC):
         subscription is created against `teams/{team}/channels/{channel}`, and
         the team arrives only on an inbound activity. Losing it on restart
         silently kills capture in every channel outside the configured team."""
+        return None
+
+    def set_default_team_writer(
+        self, write: Callable[[str | None, str | None], Awaitable[bool]]
+    ) -> None:
+        """Install a callback the adapter uses to change the container new
+        channels go in as it joins and leaves containers: `write(expected,
+        team_id)` stores `team_id` (None to clear it) only if the stored one is
+        still `expected`, and answers whether it did, so an admin's choice made
+        meanwhile is kept.
+
+        Default is a no-op; Teams overrides it because a connection on the
+        distributed app is approved before Switch is in any team, so it has
+        no default team until it joins one, and keeps none it has left."""
         return None
 
     def set_callback_endpoint(self, endpoint: CallbackEndpoint) -> None:
@@ -1971,12 +2588,118 @@ class PlatformAdapter(ABC):
         the platform forwards them, while nothing inbound matches a room again."""
         self._on_channel_migrated = handler
 
+    def set_takeback_handlers(
+        self,
+        *,
+        on_message_deleted: Callable[[InboundMessageDeleted], Awaitable[None]],
+        on_message_edited: Callable[[InboundMessageEdited], Awaitable[None]],
+        on_channel_removed: Callable[[InboundChannelRemoved], Awaitable[None]],
+    ) -> None:
+        """Install the callbacks for what is taken back on the platform: a post
+        deleted or edited, a channel deleted or archived. The room's copy
+        follows (`retention/platform_deletes.py`).
+
+        An adapter reports these through `report_message_deleted`,
+        `report_message_edited` and `report_channel_removed`, for whichever its
+        platform delivers to a bot. One that delivers none (Telegram never
+        tells a bot a message was deleted) reports nothing, and says so in its
+        docstring."""
+        self._on_message_deleted = on_message_deleted
+        self._on_message_edited = on_message_edited
+        self._on_channel_removed = on_channel_removed
+
+    async def report_message_deleted(self, channel_id: str, message_ref: str) -> None:
+        """Tell the bridge a post was deleted on the platform. `message_ref` in
+        the form `InboundMessage.message_ref` carried when it came in."""
+        if self._on_message_deleted is None:
+            logger.debug(
+                "%s: no handler for the deletion of %s in %s",
+                type(self).__name__,
+                message_ref,
+                channel_id,
+            )
+            return
+        await self._on_message_deleted(
+            InboundMessageDeleted(channel_id=channel_id, message_ref=message_ref)
+        )
+
+    async def report_message_edited(
+        self, channel_id: str, message_ref: str, content: str
+    ) -> None:
+        """Tell the bridge a post now says `content`. Only for a change to its
+        words: a platform that reports a link preview or a reaction as an
+        edit is filtered by its adapter, not here."""
+        if self._on_message_edited is None:
+            logger.debug(
+                "%s: no handler for the edit of %s in %s",
+                type(self).__name__,
+                message_ref,
+                channel_id,
+            )
+            return
+        await self._on_message_edited(
+            InboundMessageEdited(
+                channel_id=channel_id, message_ref=message_ref, content=content
+            )
+        )
+
+    async def report_channel_removed(self, channel_id: str, *, deleted: bool) -> None:
+        """Tell the bridge a channel was deleted (`deleted`) or archived."""
+        if self._on_channel_removed is None:
+            logger.debug(
+                "%s: no handler for the removal of channel %s",
+                type(self).__name__,
+                channel_id,
+            )
+            return
+        await self._on_channel_removed(
+            InboundChannelRemoved(channel_id=channel_id, deleted=deleted)
+        )
+
+    def set_reaction_handler(
+        self, handler: Callable[[InboundReaction], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a reaction added to a post or taken off
+        it. Reactions are only counted (`message_reaction`): nothing in a room
+        follows them.
+
+        An adapter reports them through `report_reaction`, on a platform that
+        delivers them to a bot, leaving out the marks its own bot adds."""
+        self._on_reaction = handler
+
+    async def report_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        *,
+        sender_id: str,
+        reaction: str,
+        custom: bool,
+        added: bool,
+    ) -> None:
+        """Tell the bridge `sender_id` added (`added`) or took off `reaction`
+        on the post `message_ref`, in the form `InboundMessage.message_ref`
+        carries."""
+        if self._on_reaction is None:
+            return
+        await self._on_reaction(
+            InboundReaction(
+                channel_id=channel_id,
+                message_ref=message_ref,
+                sender_id=sender_id,
+                reaction=reaction,
+                custom=custom,
+                added=added,
+            )
+        )
+
     def set_channel_rename_handler(
         self, handler: Callable[[str, str, str], Awaitable[None]]
     ) -> None:
         """Install the callback an adapter calls with a channel's name when the
         platform reports a change to it, so the room linked to it can follow.
-        Used by the adapters whose platform reports it (Discord)."""
+        Called with an empty old name when the platform did not say, and with
+        both names the same when the bridge is only reporting what it sees."""
         self._on_channel_named = handler
 
     def set_channel_type_handler(
@@ -1995,6 +2718,47 @@ class PlatformAdapter(ABC):
         platforms with interactive message controls ever call it, and an adapter
         that never does needs no change to go on working."""
         self._on_interaction = handler
+
+    def set_user_left_handler(
+        self, handler: Callable[[InboundUserLeave], Awaitable[None]]
+    ) -> None:
+        """Install the callback for a person leaving a bridged channel.
+
+        A setter rather than another argument to `start`, as for
+        interactions: a platform that never reports departures needs no
+        change to go on working."""
+        self._on_user_left = handler
+
+    def set_member_sync_hooks(
+        self,
+        *,
+        bridged_channels: Callable[[], Collection[str]],
+        request_sync: Callable[[list[str]], None],
+    ) -> None:
+        """Install the bridge core's view of which channels have rooms, and
+        its way to line channels' rooms up with their members again.
+
+        A setter for the same reason as `set_user_left_handler`: only a
+        platform whose membership changes arrive per server rather than per
+        channel (Discord) needs them."""
+        self._bridged_channels = bridged_channels
+        self._request_member_sync = request_sync
+
+    def _bridged_channel_ids(self) -> set[str]:
+        """The channels this bridge has rooms for, or none when unknown."""
+        if self._bridged_channels is None:
+            return set()
+        return set(self._bridged_channels())
+
+    def _resync_members(self, channel_ids: list[str]) -> None:
+        """Ask the bridge core to line these channels' rooms up again."""
+        if self._request_member_sync is not None and channel_ids:
+            self._request_member_sync(channel_ids)
+
+    async def _user_left(self, leave: InboundUserLeave) -> None:
+        """Hand a departure to the bridge core, if one is listening."""
+        if self._on_user_left is not None:
+            await self._on_user_left(leave)
 
     def set_activity_resolver(
         self, resolver: Callable[[str, str], Awaitable[ActivitySnapshot | None]]
@@ -2040,6 +2804,115 @@ class PlatformAdapter(ABC):
             self.platform_name,
         )
         return False
+
+    async def answer_command(self, command: InboundCommand, text: str) -> None:
+        """Answer a command the bridge handles itself, without a room
+        (`chat_account_links.ACCOUNT_COMMANDS`).
+
+        `text` is Switch Markdown. It goes to the sender alone the way
+        `notify_privately` reaches them, and otherwise into the channel the
+        command came from, as the bridge, where `answer_thread` says. A direct
+        conversation is private already; a group DM is not. A platform with a
+        private reply to the command itself, carried in `command.reply_ref`,
+        overrides this to use it first.
+        """
+        if (
+            self.private_notice_delivery != "in_channel"
+            and command.channel_type != "direct"
+        ):
+            try:
+                await self.notify_privately(
+                    channel_id=command.channel_id,
+                    channel_name=command.channel_name,
+                    user_id=command.sender_id,
+                    content=text,
+                    thread_root_id=command.root_id,
+                )
+                return
+            except PrivateNoticeRefused as refused:
+                logger.warning(
+                    "%s would not let the bot reach %s privately (%s): "
+                    "answering %s in channel %s instead",
+                    self.platform_name,
+                    command.sender_name,
+                    refused,
+                    command.command,
+                    command.channel_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Could not answer %s privately on %s: answering in channel "
+                    "%s instead, where everyone in it sees it",
+                    command.command,
+                    self.platform_name,
+                    command.channel_id,
+                    exc_info=True,
+                )
+        root_ref = command.root_id or command.message_ref
+        await self.admin_message(
+            command.channel_id,
+            text,
+            None
+            if root_ref is None
+            else await self.answer_thread(command.channel_id, root_ref),
+        )
+
+    def direct_prompt_unavailable(self) -> str | None:
+        """Why this bridge can't send anyone a direct prompt right now, in words
+        for the Switch user, or None when it can.
+
+        Asked before an account's prompt allowance is spent, so a platform that
+        could never send one is not counted as having messaged anyone. A refusal
+        about one person (they have not started the bot, their DMs are closed)
+        is `send_direct_prompt`'s to raise. This base can't send one at all.
+        """
+        return (
+            f"Switch can't send direct messages on {self.display_name}, so use "
+            "the code instead."
+        )
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """Message `external_user_id` directly with `prompt`, and return the
+        message's ref in the form a press on it carries back
+        (`InboundInteraction.message_ref`).
+
+        Each button carries `prompt.token` and its position the way this
+        platform's card buttons carry theirs, so a press arrives on the
+        ordinary interaction path.
+
+        Raises `DirectMessageUnavailable`, saying why for the Switch user, when
+        this platform cannot reach the person directly. This base is such a
+        platform.
+        """
+        raise DirectMessageUnavailable(
+            f"Switch can't send direct messages on {self.display_name}, so use "
+            "the code instead."
+        )
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """A web link that opens the conversation holding a prompt sent by
+        `send_direct_prompt`, for Switch Console to offer beside the number to
+        tap, so nobody has to go looking for the message. None where the
+        platform has no such link.
+        """
+        return None
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        """Replace a prompt sent by `send_direct_prompt` with `text` (Switch
+        Markdown) and no buttons, once it has been answered.
+
+        Best effort, and must not raise: the answer has already been recorded,
+        and a message still showing buttons only invites a press that will be
+        told so.
+        """
+        logger.warning(
+            "%s cannot replace the direct prompt %s. It was answered: %s",
+            self.display_name,
+            message_ref,
+            text,
+        )
 
     async def tell_actor(
         self,
@@ -2105,6 +2978,36 @@ class PlatformAdapter(ABC):
                 e,
                 text,
             )
+
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """Say `content` to `user_id` alone, about a message they posted in
+        `channel_id`, the way `private_notice_delivery` declares.
+
+        `content` is Switch Markdown, rendered here as `admin_message` renders
+        its body. `thread_root_id` is where the message sits, for a notice
+        shown in the channel; `channel_name` names the channel in a notice
+        that arrives somewhere else, so the reader can tell which message it
+        is about.
+
+        Raises when the notice cannot be delivered privately, so the caller
+        can post it in the channel instead and say so: `PrivateNoticeRefused`
+        when the platform refuses to reach this person, which is expected,
+        anything else when it failed. A long `content` is split as
+        `admin_message` splits it, so its length never costs the private
+        route. The base has no private
+        route and is never called for one: `private_notice_delivery` is
+        `in_channel` here."""
+        raise NotImplementedError(
+            f"{self.platform_name} has no way to say something to one person privately"
+        )
 
     def set_agent_presentation_resolver(
         self, resolver: Callable[[str], Awaitable[AgentPresentation | None]]

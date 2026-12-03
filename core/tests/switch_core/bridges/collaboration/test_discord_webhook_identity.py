@@ -4,12 +4,23 @@ from unittest.mock import AsyncMock
 import discord
 import pytest
 
+from switch_core.bridges.collaboration.adapter import CardRejectedError
 from switch_core.bridges.collaboration.discord.adapter import _WebhookIdentity
 
 
-@pytest.mark.parametrize("name", ["discord-agent", "CLYDE", "", " ", "x" * 81])
-async def test_invalid_identifier_uses_disclosed_stable_name(
-    name: str, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("discord-agent", "agent"),
+        ("My Discord Helper", "My Helper"),
+        ("CLYDE", "Switch agent"),
+        ("", "Switch agent"),
+        (" ", "Switch agent"),
+        ("x" * 81, "x" * 79 + "…"),
+    ],
+)
+async def test_invalid_identifier_uses_disclosed_readable_name(
+    name: str, shown: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     webhook = SimpleNamespace(send=AsyncMock())
     payload = {"content": "x" * 2000, "suppress_embeds": True}
@@ -17,15 +28,31 @@ async def test_invalid_identifier_uses_disclosed_stable_name(
     await identity.send(webhook, payload)
     await _WebhookIdentity(name, name).send(webhook, payload)
     first, second = [call.kwargs for call in webhook.send.call_args_list]
-    assert first["username"] == second["username"]
-    assert first["username"].startswith("Switch agent ")
+    assert first["username"] == second["username"] == shown
     assert len(first["username"]) <= 80
     assert first["content"] == payload["content"]
     assert first["suppress_embeds"] is False
-    assert name in first["embeds"][0].footer.text
-    assert "different sender name" in first["embeds"][0].footer.text
+    footer = first["embeds"][0].footer.text
+    assert footer.startswith("From the agent ")
+    assert name in footer
+    assert footer.endswith(
+        f"Discord doesn't allow that name here, so it's shown as {shown}."
+    )
     assert "cannot use display name" in caplog.text
     assert "embeds" not in payload
+
+
+async def test_an_invalid_display_name_is_shown_readably_and_named_in_full() -> None:
+    webhook = SimpleNamespace(send=AsyncMock())
+    await _WebhookIdentity("Discord Scout", "discord-scout").send(
+        webhook, {"content": "hello"}
+    )
+    sent = webhook.send.call_args.kwargs
+    assert sent["username"] == "Scout"
+    assert sent["embeds"][0].footer.text == (
+        "From the agent Discord Scout. Discord doesn't allow that name here, so "
+        "it's shown as Scout."
+    )
 
 
 @pytest.mark.parametrize("name", ["Agent", "a", "x" * 80, "Bo*b"])
@@ -60,10 +87,10 @@ async def test_refused_display_name_retries_with_safe_identifier_once() -> None:
     await identity.send_rebuilding(webhook, build_payload)
     calls = [call.kwargs for call in webhook.send.call_args_list]
     assert calls[0]["username"] == "Worker"
-    assert calls[1]["username"] == calls[2]["username"]
-    assert calls[1]["username"].startswith("Switch agent ")
+    # "worker" differs from the refused name only in case, so it is passed over.
+    assert calls[1]["username"] == calls[2]["username"] == "Switch agent"
     assert len(calls[1]["embeds"]) == 1
-    assert "discord-worker" in calls[1]["embeds"][0].footer.text
+    assert "From the agent Worker." in calls[1]["embeds"][0].footer.text
     assert len(payloads) == 3
     assert payloads[0] is not payloads[1]
 
@@ -79,7 +106,7 @@ async def test_safe_fallback_names_distinguish_agents() -> None:
 async def test_disclosure_refuses_existing_embeds_before_sending(key: str) -> None:
     webhook = SimpleNamespace(send=AsyncMock())
     payload = {"content": "hello", key: [discord.Embed(description="x" * 6000)]}
-    with pytest.raises(ValueError, match="requires a payload without embeds"):
+    with pytest.raises(CardRejectedError, match="requires a payload without embeds"):
         await _WebhookIdentity("discord-worker", "discord-worker").send(
             webhook, payload
         )

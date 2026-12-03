@@ -15,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.announcer import Announcer
 from switch_core.bridges.agent.auth import get_agent_from_scope
 from switch_core.bridges.agent.dependencies import (
+    get_announcer,
     get_session_factory,
     get_session_start_limiter,
     get_telemetry,
@@ -48,6 +50,7 @@ from switch_core.telemetry.session_start import (
 
 router = APIRouter(prefix="/agent-sessions")
 Factory = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
+ProcessAnnouncer = Annotated[Announcer | None, Depends(get_announcer)]
 AuthenticatedAgent = Annotated[Agent, Depends(get_agent_from_scope)]
 Telemetry = Annotated[TelemetryService | None, Depends(get_telemetry)]
 Limiter = Annotated[SessionStartLimiter, Depends(get_session_start_limiter)]
@@ -80,8 +83,13 @@ class ActivityReport(BaseModel):
     turn_id: _Id
     item_id: _Id
     kind: Literal[
-        "turn", "user-message", "assistant-message", "tool-activity", "notice"
+        "turn",
+        "user-message",
+        "assistant-message",
+        "tool-activity",
+        "notice",
     ]
+    subagent: bool = Field(default=False, strict=True)
     revision: int = Field(ge=0)
     status: str = Field(min_length=1, max_length=40)
     title: str = Field(max_length=MAX_TITLE_CHARS)
@@ -91,10 +99,20 @@ class ActivityReport(BaseModel):
     thread_id: _Id | None
     message_id: _Id | None
     occurred_at: datetime
+    # On a user message sent while another turn ran: "steered" into that turn,
+    # or "queued" behind it. Hosts that predate steering do not send it.
+    delivery: Literal["steered", "queued"] | None = None
     # Hosts that predate usage reporting do not send it.
     usage: list[TokenUsageIn] = Field(
         default_factory=list, max_length=MAX_MODELS_PER_TURN
     )
+    # Why a turn ended in an error, on its own row: the host's reading of the
+    # provider's failure, never its message. Hosts that predate it do not
+    # send it, and such a turn counts as `other`.
+    error_kind: (
+        Literal["rate_limited", "auth", "overloaded", "too_large", "network", "other"]
+        | None
+    ) = None
 
 
 class OptionIn(BaseModel):
@@ -197,14 +215,22 @@ async def report_started(
 
 @router.post("/{session_id}/activity", response_model_by_alias=True)
 async def report_activity(
-    session_id: _Id, body: ActivityReport, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ActivityReport,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
+    announcer: ProcessAnnouncer,
 ) -> ActivityReceipt:
-    recorded = await AgentSessionActivityService(factory).report_item(
+    recorded = await AgentSessionActivityService(factory, telemetry).report_item(
         agent.id,
         session_id,
         turn_id=body.turn_id,
         item_id=body.item_id,
         kind=body.kind,
+        subagent=body.subagent,
+        delivery=body.delivery,
+        error_kind=body.error_kind,
         revision=body.revision,
         status=body.status,
         title=body.title,
@@ -224,15 +250,20 @@ async def report_activity(
             )
             for u in body.usage
         ],
+        announcer=announcer,
     )
     return ActivityReceipt(recorded=recorded)
 
 
 @router.post("/{session_id}/approvals", response_model_by_alias=True)
 async def open_approval(
-    session_id: _Id, body: ApprovalOpen, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    body: ApprovalOpen,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).open_approval(
+    row = await AgentSessionActivityService(factory, telemetry).open_approval(
         agent.id,
         session_id,
         request_id=body.request_id,
@@ -263,9 +294,13 @@ async def open_approval(
 
 @router.post("/{session_id}/approvals/{request_id}/close", response_model_by_alias=True)
 async def close_approval(
-    session_id: _Id, request_id: _Id, agent: AuthenticatedAgent, factory: Factory
+    session_id: _Id,
+    request_id: _Id,
+    agent: AuthenticatedAgent,
+    factory: Factory,
+    telemetry: Telemetry,
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).close_approval(
+    row = await AgentSessionActivityService(factory, telemetry).close_approval(
         agent.id, session_id, request_id
     )
     return ApprovalView.of(row)
@@ -277,7 +312,7 @@ async def close_approval(
 async def mark_delivered(
     session_id: _Id, request_id: _Id, agent: AuthenticatedAgent, factory: Factory
 ) -> ApprovalView:
-    row = await AgentSessionActivityService(factory).mark_delivered(
+    row = await AgentSessionActivityService(factory, None).mark_delivered(
         agent.id, session_id, request_id
     )
     return ApprovalView.of(row)
@@ -288,5 +323,7 @@ async def undelivered_outcomes(
     agent: AuthenticatedAgent, factory: Factory
 ) -> list[ApprovalView]:
     """Answers and expiries the agent has not acknowledged, oldest first."""
-    rows = await AgentSessionActivityService(factory).undelivered_outcomes(agent.id)
+    rows = await AgentSessionActivityService(factory, None).undelivered_outcomes(
+        agent.id
+    )
     return [ApprovalView.of(row) for row in rows]

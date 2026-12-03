@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 /**
  * An agent's Service access, in its settings: the grants with the repositories
  * they reach, a grant a cloud agent works without, the warning when anyone can
@@ -10,7 +11,6 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { ServiceGrants } from '@shared/core/switch-servers/service-grants';
 
 const agents = vi.hoisted(() => ({ getAgents: vi.fn() }));
@@ -202,6 +202,26 @@ it('grants GitHub on the repositories picked, for reading unless asked', async (
   );
 });
 
+it("offers GitHub for reading only where the server's App can't write, saying why", async () => {
+  const reason =
+    "Switch's GitHub App lets agents read only, so GitHub can't be granted for writing.";
+  workspaces.getServiceGrants.mockResolvedValue({ grants: [], addressing_open: false });
+  workspaces.getServiceConnections.mockResolvedValue([
+    onOff('connected', {
+      slug: 'github',
+      name: 'GitHub',
+      pass_through: false,
+      read_only_reason: reason,
+    }),
+  ]);
+  const el = await render();
+
+  const push = () => el.querySelector<HTMLButtonElement>('[aria-label="Read and push"]');
+  await vi.waitFor(() => expect(el.textContent).toContain(reason));
+  expect(push()?.disabled).toBe(true);
+  expect(el.querySelector<HTMLButtonElement>('[aria-label="Read"]')?.disabled).toBe(false);
+});
+
 it('draws nothing for someone who does not own the agent', async () => {
   workspaces.getServiceGrants.mockResolvedValue(null);
   const el = await render();
@@ -294,13 +314,25 @@ function onOff(
     status,
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
+    read_only_reason: null,
     pass_through: true,
     token_lifetime: 3600,
+    agent_access_note: null,
     loopback_ports: null,
     key: null,
+    sign_in_choices: null,
+    paste: [],
+    method: null,
+    access_note: null,
+    reconnect_code: null,
+    reconnect_reason: null,
     external_identity: null,
+    choices: null,
     consent: null,
     workspace_enabled: null,
+    organization_locked: false,
     ...overrides,
   };
 }
@@ -356,7 +388,9 @@ it('turns an on/off grant off, and says a longer-lived token outlasts it', async
   await vi.waitFor(() =>
     expect(el.textContent).toContain('helper reads and writes Example as you.')
   );
-  expect(el.textContent).toContain('stays valid at Example until it expires or you disconnect');
+  expect(el.textContent).toContain(
+    'may keep working at Example until it expires, up to 24 hours after it was handed out'
+  );
   // Its grant is the switch, not a card with Change and Remove.
   expect(button(el, 'Remove')).toBeUndefined();
   await act(async () => exampleSwitch(el)!.click());

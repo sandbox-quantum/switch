@@ -5,20 +5,27 @@ one changed and on a periodic re-check (`bridge_signals.py`). What it starts or
 restarts is decided by whether it has started the bridge from that version of
 the row already. So a bridge that crashed or failed to start stays down until
 it is edited or restarted, as it does with one process, rather than being
-tried again every re-check; and an edit made elsewhere is applied here.
+tried again every re-check; and an edit made elsewhere is applied here. A
+crash on a passing failure (the network, the database pool) is the exception:
+it is tried again after a wait.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import exc as sa_exc
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration import lifecycle_service as lifecycle_module
-from switch_core.db.models import CollaborationBridge
+from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import BridgeCredentialError
+from switch_core.db.models import CollaborationBridge, Room, Tenant
+from switch_core.db.stores.room_store import RoomStore
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
     _make_bridge,
     _make_tenant,
@@ -26,6 +33,7 @@ from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding impor
     _StubAdapter,
     _StubConfig,
 )
+from tests.switch_core.statement_counts import StatementCounts
 
 
 async def _bridge(session_factory: async_sessionmaker[AsyncSession]) -> str:
@@ -109,3 +117,370 @@ async def test_a_bridge_that_failed_to_start_is_tried_again_only_once_edited(
         assert attempts == [bridge_id, bridge_id]
     finally:
         await service.stop_all()
+
+
+async def test_a_crashed_bridge_is_forgotten_once_its_row_is_no_longer_active(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A bridge whose task died is out of the running set but still expected,
+    so it reads as crashed. Once its row is retired it has to stop reading so,
+    even in a process that no longer wants it, or the bridges check stays red
+    until the process restarts."""
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+
+    async def crash(started_id: str, *_: object) -> None:
+        # What `_run_bridge`'s handler does with a bridge that raised.
+        service._bridges.pop(started_id, None)
+
+    service._run_bridge = crash  # type: ignore[method-assign]
+    try:
+        await service.start(bridge_id)
+        await asyncio.sleep(0)
+        assert [name for _, name in service.crashed()] == ["MM"]
+        assert not service._owned.wants(bridge_id)
+
+        async with session_factory() as session:
+            await session.execute(
+                update(CollaborationBridge)
+                .where(CollaborationBridge.id == bridge_id)
+                .values(status="inactive")
+            )
+            await session.commit()
+        await service.reconcile_all()
+
+        assert service.crashed() == []
+        assert service.expected_count() == 0
+    finally:
+        await service.stop_all()
+
+
+async def _crashing_start(
+    monkeypatch: pytest.MonkeyPatch, failures: list[BaseException]
+) -> list[int]:
+    """`CollaborationCore.start` raises each of `failures` in turn, then runs
+    until stopped."""
+    calls: list[int] = []
+
+    async def start(self: object) -> None:
+        calls.append(len(calls))
+        if failures:
+            raise failures.pop(0)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifecycle_module.CollaborationCore, "start", start)
+    monkeypatch.setattr(lifecycle_module, "CRASH_RETRY_DELAYS", (0.01,))
+    return calls
+
+
+async def test_a_bridge_that_crashed_on_a_passing_failure_is_tried_again(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On pilot the database pool ran out for a minute while a bridge was
+    starting, and nothing tried it again until the next deploy."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    pool_ran_out = sa_exc.TimeoutError("QueuePool limit reached")
+    calls = await _crashing_start(monkeypatch, [pool_ran_out, pool_ran_out])
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    try:
+        await service.start(bridge_id)
+        for _ in range(100):
+            if service._running(bridge_id) is not None and len(calls) == 3:
+                break
+            await asyncio.sleep(0.01)
+
+        assert len(calls) == 3
+        assert service.crashed() == []
+    finally:
+        await service.stop_all()
+
+
+async def test_a_bridge_whose_credentials_were_rejected_is_not_tried_again(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = await _crashing_start(
+        monkeypatch, [BridgeCredentialError("account_inactive")]
+    )
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    try:
+        await service.start(bridge_id)
+        await asyncio.sleep(0.1)
+
+        assert len(calls) == 1
+        assert [name for _, name in service.crashed()] == ["MM"]
+        assert service._crash_retries == {}
+    finally:
+        await service.stop_all()
+
+
+async def _set_archived(
+    session_factory: async_sessionmaker[AsyncSession], bridge_id: str, *, archived: bool
+) -> None:
+    """Archive or restore the workspace `bridge_id` is in."""
+    async with session_factory() as session:
+        bridge = await session.get(CollaborationBridge, bridge_id)
+        assert bridge is not None
+        await session.execute(
+            update(Tenant)
+            .where(Tenant.id == bridge.tenant_id)
+            .values(archived_at=datetime.now(UTC) if archived else None)
+        )
+        await session.commit()
+
+
+async def test_a_bridge_stops_while_its_workspace_is_archived_and_starts_on_restore(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    starts: list[str] = []
+
+    async def run(bridge_id: str, *_: object) -> None:
+        starts.append(bridge_id)
+        await asyncio.Event().wait()
+
+    service._run_bridge = run  # type: ignore[method-assign]
+    try:
+        await service.reconcile_bridge(bridge_id)
+        await asyncio.sleep(0)
+        assert starts == [bridge_id]
+
+        await _set_archived(session_factory, bridge_id, archived=True)
+        await service.reconcile_bridge(bridge_id)
+        assert service._running(bridge_id) is None
+        assert not service._owned.wants(bridge_id)
+        assert bridge_id not in service._started_rows
+
+        # A re-check while it is archived does not start it again either.
+        await service.reconcile_all()
+        await asyncio.sleep(0)
+        assert starts == [bridge_id]
+
+        await _set_archived(session_factory, bridge_id, archived=False)
+        await service.reconcile_bridge(bridge_id)
+        await asyncio.sleep(0)
+        assert starts == [bridge_id, bridge_id]
+        assert service._running(bridge_id) is not None
+    finally:
+        await service.stop_all()
+
+
+async def test_start_all_wants_no_bridge_of_an_archived_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    live = await _bridge(session_factory)
+    archived = await _bridge(session_factory)
+    await _set_archived(session_factory, archived, archived=True)
+    service = _service(session_factory)
+
+    await service.start_all()
+
+    assert service._owned.wants(live)
+    assert not service._owned.wants(archived)
+
+
+async def test_an_archived_workspaces_bridge_is_refused_a_start_not_remembered(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Refused before the row is recorded as started from, so the same row
+    starts it once the workspace is restored."""
+    bridge_id = await _bridge(session_factory)
+    await _set_archived(session_factory, bridge_id, archived=True)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    try:
+        with pytest.raises(ValueError, match="archived workspace"):
+            await service.start(bridge_id)
+
+        assert bridge_id not in service._started_rows
+        assert service._running(bridge_id) is None
+    finally:
+        await service.stop_all()
+
+
+async def test_a_restart_in_an_archived_workspace_leaves_the_bridge_stopped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """An organization admin may still enter an archived workspace and edit
+    a bridge there, which restarts it: the edit is kept for the restore, not
+    answered with an error."""
+    bridge_id = await _bridge(session_factory)
+    await _set_archived(session_factory, bridge_id, archived=True)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    announced: list[str] = []
+
+    class _Signals:
+        def restarted(self, bridge_id: str) -> None:
+            announced.append(bridge_id)
+
+    service.use_signals(_Signals())  # type: ignore[arg-type]
+    try:
+        await service.restart(bridge_id)
+
+        assert service._running(bridge_id) is None
+        assert bridge_id not in service._started_rows
+        assert announced == []
+    finally:
+        await service.stop_all()
+
+
+async def test_reconcile_and_announce_tells_every_other_process_too(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Archiving changes the bridge's workspace and not its row, so nothing
+    else would announce it."""
+    monkeypatch.setattr(lifecycle_module, "STOP_GRACE_SECONDS", 0.01)
+    bridge_id = await _bridge(session_factory)
+    service = _service(session_factory)
+    service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+    announced: list[str] = []
+
+    class _Signals:
+        def changed(self, bridge_id: str) -> None:
+            announced.append(bridge_id)
+
+    async def run(bridge_id: str, *_: object) -> None:
+        await asyncio.Event().wait()
+
+    service._run_bridge = run  # type: ignore[method-assign]
+    service.use_signals(_Signals())  # type: ignore[arg-type]
+    try:
+        await service.reconcile_bridge(bridge_id)
+        await _set_archived(session_factory, bridge_id, archived=True)
+
+        await service.reconcile_and_announce(bridge_id)
+
+        assert service._running(bridge_id) is None
+        assert announced == [bridge_id]
+    finally:
+        await service.stop_all()
+
+
+def _mapping_bridge(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: str, bridge_id: str
+) -> CollaborationCore:
+    """A bridge with only what mapping its rooms to channels uses."""
+    bridge = object.__new__(CollaborationCore)
+    bridge._session_factory = session_factory
+    bridge._bridge_id = bridge_id
+    bridge._bridge_tenant_id = tenant_id
+    bridge._room_store = RoomStore()
+    bridge._room_to_channel = {}
+    bridge._channel_to_room = {}
+    bridge._room_tenants = {}
+    bridge._channel_map_fingerprint = None
+    return bridge
+
+
+async def test_a_room_recheck_with_nothing_changed_reads_no_room(
+    session_factory: async_sessionmaker[AsyncSession],
+    statement_counts: StatementCounts,
+) -> None:
+    """The bridge maps its rooms in full once; after that a re-check that
+    finds them as they were is one aggregate, however many rooms there are,
+    and a channel changed with no signal is mapped on the next one."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        rooms = [
+            Room(
+                tenant_id=tenant,
+                transport_room_id=f"!room-{i}-{uuid.uuid4().hex[:8]}:test",
+                name=f"room {i}",
+                description="",
+                bridge_id=bridge_id,
+                external_channel_id=f"C{i}",
+            )
+            for i in range(5)
+        ]
+        session.add_all(rooms)
+        await session.commit()
+        first = (rooms[0].id, rooms[0].transport_room_id)
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    await bridge.recheck_channel_map()
+    assert len(bridge._room_to_channel) == 5
+    with statement_counts.scope("quiet") as quiet:
+        await bridge.recheck_channel_map()
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room).where(Room.id == first[0]).values(external_channel_id="moved")
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+
+    reads = [s for s in quiet.statements if "set_config" not in s]
+    assert len(reads) == 1
+    assert "count(" in reads[0]
+    assert bridge._room_to_channel[first] == "moved"
+
+
+async def test_a_lookup_that_read_before_an_unlink_does_not_stay_mapped(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A lookup reads a room's row, the room is unlinked and the bridge maps
+    its rooms again, and only then does the lookup install what it read. The
+    next re-check reads the rooms in full and drops the stale mapping."""
+    tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        await _make_tenant(session, tenant)
+        bridge_id, _ = await _make_bridge(session, tenant_id=tenant)
+        room = Room(
+            tenant_id=tenant,
+            transport_room_id=f"!room-{uuid.uuid4().hex[:8]}:test",
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        session.add(room)
+        await session.commit()
+        read_before_the_unlink = Room(
+            id=room.id,
+            tenant_id=tenant,
+            transport_room_id=room.transport_room_id,
+            name="room",
+            description="",
+            bridge_id=bridge_id,
+            external_channel_id="C1",
+        )
+        transport_room_id = room.transport_room_id
+        room_id = room.id
+    bridge = _mapping_bridge(session_factory, tenant, bridge_id)
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(bridge_id=None, external_channel_id=None)
+        )
+        await session.commit()
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}
+
+    class _ReadEarlier(RoomStore):
+        async def get_by_transport_room_id(
+            self, session: AsyncSession, transport_room_id: str
+        ) -> Room | None:
+            return read_before_the_unlink
+
+    bridge._room_store = _ReadEarlier()
+    assert await bridge._channel_for_room(transport_room_id) == "C1"
+    bridge._room_store = RoomStore()
+
+    await bridge.recheck_channel_map()
+    assert bridge._room_to_channel == {}

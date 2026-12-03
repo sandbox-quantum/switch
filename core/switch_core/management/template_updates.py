@@ -26,6 +26,7 @@ every revision of it released.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import AsyncIterator, Sequence
@@ -123,14 +124,12 @@ class TemplateUpdates:
         session_factory: async_sessionmaker[AsyncSession],
         management: ManagementService,
         protocol: AgentCore,
-        agent_management: bool,
         switch_buddy: bool,
     ) -> None:
         self._engine = engine
         self._session_factory = session_factory
         self._management = management
         self._protocol = protocol
-        self._agent_management = agent_management
         self._switch_buddy = switch_buddy
         self._store = TemplateInstallStore()
 
@@ -155,10 +154,9 @@ class TemplateUpdates:
                         )
                         continue
                     await self.record_existing_buddies(tenant_id)
-                    for template in official_templates(
-                        self._agent_management, self._switch_buddy
-                    ):
-                        await self.update_installs(tenant_id, template)
+                    for template in official_templates(self._switch_buddy):
+                        if template.kind == "agent":
+                            await self.update_installs(tenant_id, template)
             except Exception:
                 logger.error(
                     "Could not update the agents of official templates in tenant %s",
@@ -200,7 +198,7 @@ class TemplateUpdates:
         ``switch-buddy-…``), and still carrying the buddy's icon or
         description from some revision. A name alone is anyone's to take.
         """
-        buddy = official_template(BUDDY_ID, self._agent_management, self._switch_buddy)
+        buddy = official_template(BUDDY_ID, self._switch_buddy)
         if buddy is None:
             return 0
         released = [
@@ -380,7 +378,9 @@ class TemplateUpdates:
                 continue
             if current[name] == new[name]:
                 fingerprints[name] = fingerprint(new[name])
-            elif fingerprints.get(name) == fingerprint(current[name]):
+            elif fingerprints.get(name) == fingerprint(current[name]) or (
+                name == "skills" and name not in fingerprints and current[name] is None
+            ):
                 changes[name] = new[name]
                 fingerprints[name] = fingerprint(new[name])
             else:
@@ -407,7 +407,9 @@ class TemplateUpdates:
     ) -> None:
         """Write `changes`, each only while the agent still has the value it
         was read with; `LostRace` when it no longer does."""
-        profile = {k: v for k, v in changes.items() if k != "instructions"}
+        profile = {
+            k: v for k, v in changes.items() if k not in {"instructions", "skills"}
+        }
         if profile:
             async with tenant_session(self._session_factory, tenant_id) as session:
                 written = await session.execute(
@@ -432,13 +434,14 @@ class TemplateUpdates:
                     await self._protocol.update_bridge_identities(agent.id)
                 if {"icon_url", "display_name"} & profile.keys():
                     await self._protocol.agent_profile_changed(agent.id)
-        if "instructions" in changes and row is not None:
-            definition = DefinitionV1.model_validate(
-                {
-                    **stored_definition(row.definition),
-                    "instructions": changes["instructions"],
-                }
-            )
+        if ({"instructions", "skills"} & changes.keys()) and row is not None:
+            patched = dict(stored_definition(row.definition))
+            if "instructions" in changes:
+                patched["instructions"] = changes["instructions"]
+            if "skills" in changes:
+                raw_skills = changes["skills"]
+                patched["skills"] = json.loads(raw_skills) if raw_skills else []
+            definition = DefinitionV1.model_validate(patched)
             try:
                 async with tenant_session(self._session_factory, tenant_id) as session:
                     await self._management.patch_managed_agent(

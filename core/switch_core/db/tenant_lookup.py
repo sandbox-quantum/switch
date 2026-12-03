@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as eighteen functions.
+"""The whole exemption from row-level security, written out as twenty-four functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -64,8 +64,8 @@ them about *metadata* rather than rows:
 
 So the property this design actually holds is: **the exemption discloses the
 shape of the deployment — which tenants exist, and which tenant a given user,
-credential, room, bridge, connector, invitation or installed workspace belongs
-to — and no row of any tenant-scoped table.** The same holds for organizations:
+credential, room, bridge, invitation or installed workspace belongs to — and
+no row of any tenant-scoped table.** The same holds for organizations:
 `all_organization_ids()` discloses which exist, and no row of an
 organization-scoped table. It is a boundary on data, not on
 metadata. Narrowing
@@ -79,13 +79,13 @@ not are now one of three shapes, and the shape is the interesting part:
    client id, the registration token. Resolve the *tenant* here, bind it,
    then read the row itself through the ordinary scoped store. The row never
    arrives from an exempt path.
-2. **Cross-tenant enumeration** — the boot passes over every client, bridge,
-   connector and room, and the runtime-state sweep. `all_tenant_ids()` and
+2. **Cross-tenant enumeration** — the boot passes over every client, bridge
+   and room, and the runtime-state sweep. `all_tenant_ids()` and
    then one scoped pass per tenant. These sites already fanned out per row
    and bound that row's tenant; the loop simply moved one level up, and the
    read inside it is now subject to the policies like any other.
-3. **Per-item work that can derive its tenant** — a bridge or connector being
-   started by id, a room reached by id. One lookup by the globally unique
+3. **Per-item work that can derive its tenant** — a bridge being started by id,
+   a room reached by id. One lookup by the globally unique
    identifier the caller already has, and everything after it is scoped.
 
 **A lookup whose caller already knows the answer does not belong here.** There
@@ -99,7 +99,7 @@ test that keeps the list honest is the one that would have let this stand: a
 function nobody needs is still a function every role could call, so the shorter
 list is the whole point of noticing.
 
-**`tenant_of_invitation` is the eighth, and it is the same shape as
+**`tenant_of_invitation` is the seventh, and it is the same shape as
 `tenant_of_api_key`.** Accepting an invitation is credential resolution: the
 request carries a token and nothing else, no tenant is bound yet, and the
 table it would have to read (`invitations`) is tenant-scoped like everything
@@ -111,7 +111,7 @@ gates are actually enforced. Nothing about *that* row crosses the exemption;
 only the tenant id does, which is the property every lookup in this module
 rests on.
 
-**`tenant_of_messaging_install` is the ninth, and the only one whose caller is
+**`tenant_of_messaging_install` is the eighth, and the only one whose caller is
 not a person.** An event from the Switch app installed in a customer's Slack
 arrives over a public endpoint that no one has authenticated to: what it
 carries is a workspace id, and the tenant is precisely what has to be worked out before
@@ -131,7 +131,7 @@ this would otherwise answer twice — refusing a customer's live traffic on the
 strength of an install they themselves ended. The predicate here and the one
 on the index are the same predicate, and have to stay that way.
 
-**`tenants_inviting_email` is the tenth, and the only one keyed on a
+**`tenants_inviting_email` is the ninth, and the only one keyed on a
 person's address rather than on something they hold.** An invitation
 addressed to someone is theirs to accept whichever workspace they are signed
 in to, or with none selected at all; listing those means reading
@@ -145,7 +145,7 @@ metadata above is which workspaces have invited a given address, to anyone
 holding the runtime role's credentials; the endpoint that calls it only ever
 passes the signed-in caller's own address.
 
-**`tenants_open_to_domain` is the eleventh**, and the same shape one step
+**`tenants_open_to_domain` is the tenth**, and the same shape one step
 wider: keyed on the domain of a person's address rather than on the address.
 A workspace can let anyone at a domain join it without an invitation, and
 offering those workspaces means reading `tenant_join_domains` across every
@@ -153,7 +153,7 @@ tenant before any is bound. It discloses which workspaces are open to a
 domain; the endpoint that calls it only ever passes the domain of the
 signed-in caller's own address.
 
-**`tenants_of_cloud_machine` is the twelfth.** A user's cloud machine is
+**`tenants_of_cloud_machine` is the eleventh.** A user's cloud machine is
 global (`cloud_machines`, one VM per person), and the cloud controller that
 drives it acts for no tenant; what the machine runs in each workspace is that
 workspace's scoped `machine_workspaces` row. The lookup says which workspaces
@@ -161,7 +161,7 @@ those are, so each row is read with its own tenant bound. It discloses which
 workspaces a machine, and so its owner, belongs to: what `tenants_of_user`
 already discloses about the same person.
 
-**`tenants_bindable_by_user` is the fourteenth**, and `tenants_of_user`
+**`tenants_bindable_by_user` is the thirteenth**, and `tenants_of_user`
 widened to the organization above the workspace. An organization's
 `org_admin` administers every workspace in it, and may bind one without
 holding a membership row there, so resolving a request's workspace has to
@@ -171,13 +171,13 @@ two. It discloses which workspaces a person belongs to or administers
 through an organization; the gateway asks it only about the signed-in
 caller.
 
-**`all_organization_ids` is the fifteenth**, and `all_tenant_ids` one level
+**`all_organization_ids` is the fourteenth**, and `all_tenant_ids` one level
 up. A few tables belong to an organization rather than a workspace, and a
 boot pass over them (rewriting an organization's connector-app secrets under
 the current key) has to visit every organization, including one with no
 workspace to reach it through. It discloses which organizations exist.
 
-**`directory_organizations_of_user` is the sixteenth**, and the one that
+**`directory_organizations_of_user` is the fifteenth**, and the one that
 answers with organizations rather than workspaces. Under the WorkOS directory
 (`workos_directory.py`) a sign-in names the WorkOS organizations the person
 belongs to; which Switch organizations follow those, and which ones the
@@ -189,19 +189,58 @@ organization, and which linked organizations a person belongs to; the
 gateway asks it only about the signed-in person and the organizations WorkOS
 says they belong to.
 
-**`directory_organizations` is the seventeenth**: every organization that
+**`directory_organizations` is the sixteenth**: every organization that
 follows one in the WorkOS directory. The directory mirror acts for no tenant
 and no person: it reads the directory's changes and has to know which
 organizations they may reach before it binds any of them. It discloses which
 organizations are linked; the mirror is its only caller.
 
-**`tenants_of_organization` is the eighteenth**: the workspaces of one
+**`tenants_of_organization` is the seventeenth**: the workspaces of one
 organization. The platform operator may bind any workspace and holds no
 membership to narrow by, so listing an organization's workspaces for them, or
 reading what needs attention in each, would otherwise mean binding every
 tenant on the server in turn to find the few that belong to it. It discloses
 which workspaces an organization has, what `all_tenant_ids` already
-discloses, narrowed; the gateway asks it only for the platform operator.
+discloses, narrowed. The gateway asks it for the platform operator and for
+linked organizations (`ensure_default_workspace`,
+`ensure_workspace_memberships`).
+
+**`tenants_with_pending_decisions` is the eighteenth**: the workspaces with
+a message waiting for the decision service (`pending_decisions`). Every
+process sweeps those messages every few seconds so that one whose process
+stopped is still decided; binding every tenant in turn to find the few with
+any cost each tenant several sessions per sweep whether or not auto-route was
+on anywhere in it. It discloses which workspaces have a decision waiting at
+that moment, which says that auto-route is on and in use there; the sweep is
+its only caller.
+
+**The nineteenth to the twenty-fourth are the same question for the other
+background sweeps**: which workspaces have something due right now. Each
+sweep used to bind every tenant in turn, every few seconds and on every
+process, to find the few with work, so an idle server's database load grew
+with tenants times processes. Each one now asks first and binds only those:
+
+- `tenants_with_due_attachment_groups`: a multi-file post whose wait is
+  over (`pending_attachment_groups`), on the database's clock as the sweep
+  reads it.
+- `tenants_with_active_runtime_states`: an agent's runtime state in a room
+  that is not idle (`agent_runtime_states`), the rows the runtime-state
+  sweep checks.
+- `tenants_with_open_erasures`: a queued or running erasure
+  (`person_erasures`). Every running one is named, not only the stale ones
+  the claim would take, so the answer can be wider than the claim but never
+  narrower.
+- `tenants_with_agent_events_before`: an agent event or position ticket
+  older than a cutoff the caller passes, the retention window's edge.
+- `tenants_with_approvals_due`: an open approval request past its expiry at
+  the time the caller passes.
+- `tenants_with_room_schedules_due`: an unpaused room schedule whose next
+  run is at or before the time the caller passes.
+
+They disclose which workspaces have that work at that moment: that a
+multi-file post is in flight, an agent is working, a person's erasure is
+under way, agents received events, an approval went unanswered, or a schedule
+is set. The sweeps are their only callers.
 
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
@@ -227,8 +266,10 @@ is written out rather than inferred from the connection.
 paths where that would be per request or per message it is already behind a
 cache that predates this change (`ApiKeyCache`, the transport's room map, the
 bridge's room→tenant map), so the steady-state cost is one extra round trip
-per *new* credential, room or bridge rather than per use. `all_tenant_ids()`
-on the runtime-state sweep is one extra round trip every five seconds.
+per *new* credential, room or bridge rather than per use. On a background
+sweep the lookup is one round trip per pass, and it replaces a session per
+tenant: a pass with nothing due costs that one round trip however many
+tenants there are.
 """
 
 from __future__ import annotations
@@ -236,6 +277,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import DDL, MetaData, TextClause, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -296,7 +338,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The eighteen of them. Ordered as the three shapes above: enumeration, then
+# The twenty-four of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -337,7 +379,10 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         name="tenants_bindable_by_user",
         arguments=("user_id",),
         query=(
-            "SELECT tenant_id FROM tenant_members WHERE user_id = p_user_id "
+            "SELECT tenant_members.tenant_id FROM tenant_members "
+            "JOIN tenants ON tenants.id = tenant_members.tenant_id "
+            "WHERE tenant_members.user_id = p_user_id "
+            "AND tenants.archived_at IS NULL "
             "UNION SELECT tenants.id FROM tenants "
             "JOIN organization_members "
             "ON organization_members.organization_id = tenants.organization_id "
@@ -346,9 +391,10 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
         purpose=(
             "Which tenants a gateway login may bind: those it holds a "
-            "membership row in, and those it administers as its "
-            "organization's `org_admin`. Read before a tenant is bound, for "
-            "the same reason as `tenants_of_user`, and once per request."
+            "membership row in, unless the workspace is archived, and those it "
+            "administers as its organization's `org_admin`, archived or not. "
+            "Read before a tenant is bound, for the same reason as "
+            "`tenants_of_user`, and once per request."
         ),
     ),
     TenantLookup(
@@ -390,15 +436,6 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
             "Which tenant a bridge belongs to. Asked from boot, with nothing "
             "bound, and from an HTTP request that restarted it, where what is "
             "bound is the operator's tenant and not necessarily the bridge's."
-        ),
-    ),
-    TenantLookup(
-        name="tenant_of_server_connector",
-        arguments=("connector_id",),
-        query="SELECT tenant_id FROM server_connectors WHERE id = p_connector_id",
-        purpose=(
-            "Same as the bridge, for a server-side connector. Nothing calls it "
-            "any more; it goes with `server_connectors`, a release later."
         ),
     ),
     TenantLookup(
@@ -513,7 +550,94 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
         purpose=(
             "The workspaces of one organization, for the platform operator, "
-            "who may bind any workspace and holds no membership to narrow by."
+            "who may bind any workspace and holds no membership to narrow by. "
+            "Also used to add a linked organization's members to its workspaces."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_pending_decisions",
+        arguments=(),
+        query="SELECT DISTINCT tenant_id FROM pending_decisions ORDER BY tenant_id",
+        purpose=(
+            "The workspaces with a message waiting for the decision service, "
+            "so the decision sweep binds only those rather than every tenant "
+            "on the server."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_due_attachment_groups",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM pending_attachment_groups "
+            "WHERE deadline <= now() ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a multi-file post whose wait is over, so the "
+            "attachment group sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_active_runtime_states",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM agent_runtime_states "
+            "WHERE state <> 'idle' ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an agent runtime state that is not idle, so "
+            "the runtime-state sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_open_erasures",
+        arguments=(),
+        query=(
+            "SELECT DISTINCT tenant_id FROM person_erasures "
+            "WHERE state IN ('queued', 'running') ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an erasure queued or running, so the erasure "
+            "loop binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_agent_events_before",
+        arguments=("cutoff",),
+        query=(
+            "SELECT tenant_id FROM agent_events "
+            "WHERE created_at < p_cutoff::timestamptz "
+            "UNION SELECT tenant_id FROM agent_position_tickets "
+            "WHERE created_at < p_cutoff::timestamptz ORDER BY 1"
+        ),
+        purpose=(
+            "The workspaces with an agent event or position ticket older than "
+            "the cutoff, so agent-event retention binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_approvals_due",
+        arguments=("now",),
+        query=(
+            "SELECT DISTINCT tenant_id FROM approval_requests "
+            "WHERE state = 'open' AND expires_at IS NOT NULL "
+            "AND expires_at <= p_now::timestamptz ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with an open approval request past its expiry, so "
+            "the session-activity sweep binds only those."
+        ),
+    ),
+    TenantLookup(
+        name="tenants_with_room_schedules_due",
+        arguments=("now",),
+        query=(
+            "SELECT DISTINCT tenant_id FROM room_schedules "
+            "WHERE paused IS false AND next_run_at IS NOT NULL "
+            "AND next_run_at <= p_now::timestamptz ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a room schedule due to run, so the scheduler "
+            "binds only those."
         ),
     ),
     TenantLookup(
@@ -589,12 +713,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the eighteen names are fixed and known here, so there is nothing
+# at call time: the twenty-four names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a nineteenth lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-fifth lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -619,9 +743,6 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenant_of_collaboration_bridge": text(
         "SELECT tenant_id FROM tenant_of_collaboration_bridge(:bridge_id) AS tenant_id"
-    ),
-    "tenant_of_server_connector": text(
-        "SELECT tenant_id FROM tenant_of_server_connector(:connector_id) AS tenant_id"
     ),
     "tenant_of_invitation": text(
         "SELECT tenant_id FROM tenant_of_invitation(:token_hash) AS tenant_id"
@@ -651,6 +772,27 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenants_of_organization": text(
         "SELECT tenant_id FROM tenants_of_organization(:organization_id) AS tenant_id"
+    ),
+    "tenants_with_pending_decisions": text(
+        "SELECT tenant_id FROM tenants_with_pending_decisions() AS tenant_id"
+    ),
+    "tenants_with_due_attachment_groups": text(
+        "SELECT tenant_id FROM tenants_with_due_attachment_groups() AS tenant_id"
+    ),
+    "tenants_with_active_runtime_states": text(
+        "SELECT tenant_id FROM tenants_with_active_runtime_states() AS tenant_id"
+    ),
+    "tenants_with_open_erasures": text(
+        "SELECT tenant_id FROM tenants_with_open_erasures() AS tenant_id"
+    ),
+    "tenants_with_agent_events_before": text(
+        "SELECT tenant_id FROM tenants_with_agent_events_before(:cutoff) AS tenant_id"
+    ),
+    "tenants_with_approvals_due": text(
+        "SELECT tenant_id FROM tenants_with_approvals_due(:now) AS tenant_id"
+    ),
+    "tenants_with_room_schedules_due": text(
+        "SELECT tenant_id FROM tenants_with_room_schedules_due(:now) AS tenant_id"
     ),
 }
 
@@ -703,10 +845,99 @@ async def all_tenant_ids(
     return await _call(session_factory, TENANT_LOOKUPS_BY_NAME["all_tenant_ids"])
 
 
+async def tenants_with_pending_decisions(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_pending_decisions"]
+    )
+
+
+def _instant(moment: datetime) -> str:
+    """A moment as the text a lookup casts to `timestamptz`. A naive one is
+    refused: Postgres would read it in the session's time zone, which is a
+    guess about what the caller meant."""
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"{moment!r} has no time zone")
+    return moment.isoformat()
+
+
+async def tenants_with_due_attachment_groups(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_due_attachment_groups"]
+    )
+
+
+async def tenants_with_active_runtime_states(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_active_runtime_states"]
+    )
+
+
+async def tenants_with_open_erasures(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[str]:
+    return await _call(
+        session_factory, TENANT_LOOKUPS_BY_NAME["tenants_with_open_erasures"]
+    )
+
+
+async def tenants_with_agent_events_before(
+    session_factory: async_sessionmaker[AsyncSession], cutoff: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_agent_events_before"],
+        _instant(cutoff),
+    )
+
+
+async def tenants_with_approvals_due(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_approvals_due"],
+        _instant(now),
+    )
+
+
+async def tenants_with_room_schedules_due(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_room_schedules_due"],
+        _instant(now),
+    )
+
+
 async def all_organization_ids(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> list[str]:
     return await _call(session_factory, TENANT_LOOKUPS_BY_NAME["all_organization_ids"])
+
+
+# `all_organization_ids`, cut to two rows: enough to tell one organization
+# from several without reading every id of a deployment that has many.
+_FIRST_TWO_ORGANIZATIONS = text(
+    "SELECT organization_id FROM all_organization_ids() AS organization_id LIMIT 2"
+)
+
+
+async def only_organization_id(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> str | None:
+    """The deployment's organization when it has exactly one, else None.
+    Discloses no more than `all_organization_ids`, which it reads."""
+    with no_tenant():
+        async with session_factory() as session:
+            found = list((await session.execute(_FIRST_TWO_ORGANIZATIONS)).scalars())
+    return found[0] if len(found) == 1 else None
 
 
 async def tenants_of_user(
@@ -751,13 +982,6 @@ async def tenant_of_collaboration_bridge(
 ) -> str | None:
     lookup = TENANT_LOOKUPS_BY_NAME["tenant_of_collaboration_bridge"]
     return _at_most_one(lookup, await _call(session_factory, lookup, bridge_id))
-
-
-async def tenant_of_server_connector(
-    session_factory: async_sessionmaker[AsyncSession], connector_id: str
-) -> str | None:
-    lookup = TENANT_LOOKUPS_BY_NAME["tenant_of_server_connector"]
-    return _at_most_one(lookup, await _call(session_factory, lookup, connector_id))
 
 
 async def tenant_of_invitation(

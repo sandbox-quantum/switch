@@ -8,7 +8,7 @@ import re
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -24,6 +24,7 @@ from pydantic.json_schema import SkipJsonSchema
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
+    CardRejectedError,
     ChannelNotBindable,
     ConfigEditRefused,
     PlatformAdapter,
@@ -37,8 +38,11 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
+    ChannelMembers,
     ChannelType,
+    CreatedChannel,
     DirectoryUser,
     InboundAgentJoin,
     InboundAppJoin,
@@ -46,6 +50,9 @@ from switch_core.bridges.collaboration.models import (
     InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
+    PrivateNoticeDelivery,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_QUEUED_NOTE,
@@ -70,18 +77,24 @@ from switch_core.bridges.collaboration.teams.auth import (
 )
 from switch_core.bridges.collaboration.teams.cards import (
     activity_detail,
+    agent_card,
     agent_message_card,
     answer_actions,
     card_attachment,
     interrupt_action,
     read_press,
+    settle_card,
+    ui_spec_elements,
 )
 from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorClient,
     BotConnectorConflict,
+    BotConnectorError,
     BotConnectorGone,
     BotConnectorRefused,
     BotConnectorThrottled,
+    BotConnectorUnavailable,
+    checked_payload,
 )
 from switch_core.bridges.collaboration.teams.crypto import (
     ResourceDataError,
@@ -89,7 +102,11 @@ from switch_core.bridges.collaboration.teams.crypto import (
     load_certificate_der_b64,
     load_private_key,
 )
-from switch_core.bridges.collaboration.teams.graph import GraphClient, GraphError
+from switch_core.bridges.collaboration.teams.graph import (
+    SUBSCRIPTION_CHANGE_TYPES,
+    GraphClient,
+    GraphError,
+)
 from switch_core.bridges.collaboration.teams.identity import (
     NotificationKey,
     NotificationKeyring,
@@ -100,11 +117,19 @@ from switch_core.bridges.collaboration.teams.withdrawal import (
     delete_own_subscriptions,
     leave_every_team,
 )
+from switch_core.clients.mentions import sub_outside_inline_code
+from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
 )
 from switch_core.sessions.contract import TURN_ENDED
+from switch_core.ui_spec import (
+    ANSWERER_NAME_MAX,
+    UI_ACTION_PREFIX,
+    UISpec,
+    card_buttons,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.teams.shared_app import TeamsSharedApp
@@ -114,6 +139,9 @@ logger = logging.getLogger(__name__)
 _MENTION_TAG = re.compile(r"<at\b[^>]*>(.*?)</at>", re.IGNORECASE | re.DOTALL)
 _HTML_TAG = re.compile(r"<[^>]+>")
 _BR_TAG = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# One `channels('…')` or `channels/…` step of a Graph notification's resource
+# path, which names the channel and message it is about.
+_RESOURCE_STEP = re.compile(r"(channels|messages|replies)(?:\('([^']*)'\)|/([^/(]+))")
 # The whole of a name, if every character of it can be part of an `@mention`.
 _HANDLE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 # What may follow a name for it to have ended there, rather than the name
@@ -194,6 +222,23 @@ context rather than a field: two people pressing at once are two tasks with a
 context each, and the same person pressing twice is two presses rather than one
 notice overwriting another.
 """
+
+_PRESS_CONVERSATION: ContextVar[tuple[str, str] | None] = ContextVar(
+    "switch_teams_press_conversation", default=None
+)
+"""The (service URL, conversation) the press being handled came from, as the
+authenticated invoke names them: where its card is redrawn. After a restart
+`_locate` can only guess, and guesses wrong for a card posted in a thread."""
+
+
+def _settled(activity: dict[str, Any], line: str) -> dict[str, Any]:
+    """A card's activity as answered: its buttons replaced by `line`."""
+    return {
+        **activity,
+        "attachments": [
+            card_attachment(settle_card(activity["attachments"][0]["content"], line))
+        ],
+    }
 
 
 def _invoke_error(status: int, code: str, message: str) -> dict[str, Any]:
@@ -359,6 +404,12 @@ _TEAMS_ID = re.compile(
     r"^(?:\d+:\S+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
     re.IGNORECASE,
 )
+# An Entra (Azure AD) object id: the only kind of Teams account Graph will
+# make a channel's owner. A channel account (`29:…`) cannot be.
+_ENTRA_OBJECT_ID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
 # A newline with no newline either side of it.
 _LONE_NEWLINE = re.compile(r"(?<!\n)\n(?!\n)")
 # Both prefixes reach the same dispatcher. `!` is Switch's own; `/` is what a
@@ -455,6 +506,20 @@ _LEADING_MENTION_TAG = re.compile(
 )
 
 
+def _teams_reaction(kind: str) -> str:
+    """A Teams reaction type as `reaction_of` reads it. The six classic ones
+    are words (`like`, `heart`, `laugh`, `surprised`, `sad`, `angry`); the
+    rest come as the emoji's code points and a name (`1f525_fire`), which are
+    turned back into the emoji."""
+    head, _, name = kind.partition("_")
+    if not name:
+        return kind
+    try:
+        return "".join(chr(int(part, 16)) for part in head.split("-"))
+    except ValueError:
+        return kind
+
+
 def _strip_leading_mention(text: str) -> str:
     """Drop a single leading ``<at>…</at>`` mention (optionally inside one wrapper
     tag) from Teams message markup.
@@ -464,6 +529,15 @@ def _strip_leading_mention(text: str) -> str:
     ``@Bot !command``. Removing the leading bot mention lets the shared
     ``!``-command detection in ``_deliver`` see the ``!`` marker."""
     return _LEADING_MENTION_TAG.sub("", text, count=1)
+
+
+def _opens_with_mention(markup: str, self_mention_token: str | None) -> bool:
+    """Whether a message that @mentions the bot opens with a mention.
+
+    Teams delivers a channel message to the bot only when it is mentioned, so
+    the leading mention is the bot's in practice; the same assumption lets
+    ``_strip_leading_mention`` expose a ``!`` after it."""
+    return self_mention_token is not None and bool(_LEADING_MENTION_TAG.match(markup))
 
 
 def _aad_failure_message(exc: Exception) -> str:
@@ -516,6 +590,14 @@ _REPAIR_MAX_INTERVAL_SECONDS = 5 * 60
 # How long an answer to "is Switch in this team" stands before it is asked
 # again: Teams says when the app joins or leaves a team, but not reliably.
 _TEAM_RECHECK_SECONDS = 15 * 60
+
+# Why a channel cannot be created on a connection with no default team.
+_NO_DEFAULT_TEAM = (
+    "No default team is set for this Teams messaging app, so Switch does not "
+    "know which team to create the channel in. Choose one in the messaging "
+    "app's Microsoft Teams settings, or add Switch to a team there: a team it "
+    "joins with no default set becomes the default."
+)
 # The least time between readings of Graph's subscriptions prompted by a
 # notification for one the bridge does not know.
 _ADOPT_ON_DEMAND_COOLDOWN_SECONDS = 10
@@ -728,7 +810,7 @@ class TeamsConnectionConfig(BridgeConnectionConfig):
             raise ValueError(
                 f"{', '.join(foreign)} must not be set on a bridge on the "
                 "distributed Teams app; its credentials, keys and listener are "
-                "the deployment's, not this connection's."
+                "the deployment's, not this messaging app's."
             )
         return self
 
@@ -766,9 +848,34 @@ class TeamsAdapter(PlatformAdapter):
     """
 
     display_name: ClassVar[str] = "Microsoft Teams"
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Bot Connector and Graph errors carry the status Teams answered
+        with. A Bot Connector call Teams never answered has none: the cause
+        it was raised from, when there is one, says why."""
+        if isinstance(exc, BotConnectorThrottled):
+            return "rate_limited"
+        if isinstance(exc, BotConnectorGone):
+            return "not_found"
+        if isinstance(exc, BotConnectorError | GraphError) and exc.status is not None:
+            return error_kind_for_status(exc.status)
+        if isinstance(exc, BotConnectorUnavailable) and exc.__cause__ is None:
+            return "network"
+        return None
+
+    # Graph's people search matches a name, a handle or an address.
+    directory_search_hint: ClassVar[str] = "Your name, handle or email"
     # Switch is not granted Channel.Delete.All, so a deleted room's channel
     # stays for someone to remove in Teams.
     channel_on_delete = "kept"
+    #: A Teams bot cannot show a channel message to one member alone, and
+    #: opening a 1:1 chat needs the app installed for that person, which
+    #: Switch does not arrange, so a notice about someone's message is posted
+    #: in the channel where everyone sees it.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
+    private_channel_needs_owner: ClassVar[bool] = True
+    adds_creator_to_public_channel: ClassVar[bool] = False
     docs_slug: ClassVar[str | None] = "microsoft-teams"
     # Graph delivers a channel's messages to every subscription made for it,
     # so only the process holding the bridge makes, adopts and renews them.
@@ -888,7 +995,30 @@ class TeamsAdapter(PlatformAdapter):
         return None
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    def channel_creation_blocker(
+        cls, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """A new channel is made in the default team, which a connection on the
+        distributed app has none of until Switch joins a team. A bring-your-own
+        connection names its team at registration."""
+        if connection_config.get("team_id"):
+            return None
+        return _NO_DEFAULT_TEAM
+
+    @classmethod
+    def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
+        service_url = connection_config.get("service_url")
+        if isinstance(service_url, str) and service_url:
+            return [service_url]
+        return []
+
+    @classmethod
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Ask Azure AD for both tokens the bridge will need.
 
         This is the call that fails on a wrong client secret, and Microsoft's
@@ -974,6 +1104,9 @@ class TeamsAdapter(PlatformAdapter):
         # channel id -> its display name; "" records that Graph was asked and
         # could not say, so it is not asked again on every message.
         self._channel_names: dict[str, str] = {}
+        # team thread id -> the team's name as activities last gave it, which
+        # is the old name a `teamRenamed` activity does not carry.
+        self._team_names: dict[str, str] = {}
         # channel id -> when a Graph read of it last failed (monotonic), so the
         # retry is throttled without being abandoned. See `_read_channel`.
         self._channel_read_failed_at: dict[str, float] = {}
@@ -989,6 +1122,10 @@ class TeamsAdapter(PlatformAdapter):
         # both deliver the same channel message, keyed on the Teams message id.
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._seen_max = 2000
+        # Teams message id -> the words last reported as its edit, so an edit
+        # heard on both paths, or a reaction to an edited message, is reported
+        # once.
+        self._edits_reported: OrderedDict[str, str] = OrderedDict()
 
         # channel id -> Graph subscription id, for channels we capture.
         self._subscriptions: dict[str, str] = {}
@@ -1022,6 +1159,14 @@ class TeamsAdapter(PlatformAdapter):
         self._team_of_channel: dict[str, str] = dict(config.channel_teams)
         # Installed by the bridge to persist a newly-learned channel/team pair.
         self._persist_channel_team: Callable[[str, str], Awaitable[None]] | None = None
+        # Installed by the bridge to store the default team as Switch joins
+        # and leaves teams; see `_adopt_first_team` and `_release_default_team`.
+        self._default_team_writer: (
+            Callable[[str | None, str | None], Awaitable[bool]] | None
+        ) = None
+        # One change to the default team at a time, each deciding from what the
+        # one before it left.
+        self._default_team_lock = asyncio.Lock()
         self._sub_lock = asyncio.Lock()
         # Whether the subscriptions Graph already holds for this bridge have
         # been read since it started; see `_adopt_existing_subscriptions`.
@@ -1238,11 +1383,17 @@ class TeamsAdapter(PlatformAdapter):
             if not channel_id:
                 continue
             if sub.get("notificationUrl") == notification_url:
-                self._subscriptions[channel_id] = str(sub.get("id", ""))
                 team_id = self._team_from_resource(resource)
                 if team_id:
                     self._subscription_team[channel_id] = team_id
                 self._capture_wanted.add(channel_id)
+                current = await self._with_current_change_types(
+                    sub, resource, channel_id
+                )
+                if current is None:
+                    continue
+                sub = current
+                self._subscriptions[channel_id] = str(sub.get("id", ""))
                 expiry = _parse_graph_time(sub.get("expirationDateTime"))
                 if expiry is not None:
                     self._subscription_expiry[channel_id] = expiry
@@ -1266,6 +1417,86 @@ class TeamsAdapter(PlatformAdapter):
                 "Re-attached to %d existing Teams subscriptions",
                 len(self._subscriptions),
             )
+
+    async def _with_current_change_types(
+        self, sub: dict[str, Any], resource: str, channel_id: str
+    ) -> dict[str, Any] | None:
+        """The subscription to keep for a channel: `sub`, or a new one made in
+        its place when `sub` is not notified of everything this bridge follows;
+        None when the old one is gone and no new one could be made.
+
+        Graph cannot change a subscription's change types, and one that is
+        renewed never runs out, so a subscription made before deleted posts
+        were followed would never report one. Graph allows one channel-message
+        subscription per app and channel, so the old one is deleted before the
+        new one is made. Nothing catches up on what the channel says between
+        the two: the Teams bridge has no backfill of channel messages, so a
+        post written, edited or deleted in that moment (a round trip to Graph)
+        reaches the room only if it mentions the bot, which Bot Framework
+        delivers on its own.
+
+        When the new one can't be made, the channel is left wanted and
+        without a subscription, logged as a capture failure: the repair loop
+        makes one as it does for any channel without capture. When the old
+        one can't be deleted, it is kept, notified of new and edited posts but
+        not deleted ones, and the next start tries again.
+
+        A quiet copy keeps what it finds: the subscriptions are the holder's.
+        """
+        wanted = set(SUBSCRIPTION_CHANGE_TYPES.split(","))
+        if not self._listening or wanted <= set(
+            str(sub.get("changeType", "")).split(",")
+        ):
+            return sub
+        old_id = str(sub.get("id", ""))
+        keyring = self._me.keyring
+        if self._graph is None or keyring is None:
+            logger.warning(
+                "Teams subscription %s for channel %s is not notified of deleted "
+                "posts and cannot be replaced without the encryption certificate; "
+                "posts deleted there stay in the room",
+                old_id,
+                channel_id,
+            )
+            return sub
+        try:
+            await self._graph.delete_subscription(subscription_id=old_id)
+        except Exception as error:
+            logger.warning(
+                "Could not delete Teams subscription %s for channel %s to replace "
+                "it with one notified of deleted posts (%s); it is kept, and posts "
+                "deleted there stay in the room until the bridge next starts and "
+                "tries again",
+                old_id,
+                channel_id,
+                error,
+            )
+            return sub
+        try:
+            replacement = await self._graph.create_subscription(
+                resource=resource,
+                notification_url=self._me.notification_url,
+                lifecycle_notification_url=self._me.notification_url,
+                client_state=self._me.client_state,
+                expiration_iso=self._expiration_iso(),
+                encryption_certificate=keyring.certificate_der_b64,
+                encryption_certificate_id=keyring.certificate_id,
+            )
+        except Exception as error:
+            self._note_capture_failure(
+                channel_id,
+                f"deleted subscription {old_id} to replace it, then could not "
+                f"make the new one: {type(error).__name__}: {error}",
+            )
+            return None
+        logger.info(
+            "Replaced Teams subscription %s for channel %s with %s, which is "
+            "notified of deleted posts",
+            old_id,
+            channel_id,
+            replacement.get("id"),
+        )
+        return replacement
 
     async def ensure_channel_subscriptions(
         self, channels: list[tuple[str, str]]
@@ -1507,7 +1738,7 @@ class TeamsAdapter(PlatformAdapter):
 
         if left_behind:
             raise BridgeOperationError(
-                "Removing the Teams connection left behind: "
+                "Removing the Teams messaging app left behind: "
                 + "; ".join(left_behind)
                 + ". Subscriptions run out on their own within the hour."
             )
@@ -1574,6 +1805,11 @@ class TeamsAdapter(PlatformAdapter):
         self, persist: Callable[[str, str], Awaitable[None]]
     ) -> None:
         self._persist_channel_team = persist
+
+    def set_default_team_writer(
+        self, write: Callable[[str | None, str | None], Awaitable[bool]]
+    ) -> None:
+        self._default_team_writer = write
 
     async def _learn_channel_team(self, channel_id: str, team_id: str) -> None:
         """Record which team a channel belongs to, and persist it.
@@ -1838,6 +2074,127 @@ class TeamsAdapter(PlatformAdapter):
         activity = await self._message_activity(sender_name, content, [])
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
         return await self._relay(self._connector, channel_id, thread_root_id, activity)
+
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card under the agent's header in place of the body. The body
+        carries the card's key facts, so it is not drawn again; it is the
+        notification preview and what a surface that cannot draw the card
+        shows. Card text mentions nobody: it gets no mention entities.
+
+        A card Teams refuses, or that is over the activity size limit, raises
+        `CardRejectedError` before anything was posted, so the caller posts the
+        body instead. An
+        unknown outcome is not raised, since the card may be in the channel.
+        """
+        if self._connector is None:
+            raise RuntimeError("Cannot send card: Teams adapter not started")
+        activity = await self._ui_activity(sender_name, spec, fallback_text)
+        labels = [b.label for b in card_buttons(spec)]
+        if labels:
+            # Refused now, as an over-size card is, if the redraw naming who
+            # answered could not be sent.
+            try:
+                checked_payload(
+                    "A card",
+                    _settled(
+                        activity,
+                        self._settled_line(
+                            "@" * ANSWERER_NAME_MAX,
+                            max(labels, key=lambda label: len(self._card_text(label))),
+                        ),
+                    ),
+                )
+            except BotConnectorRefused as error:
+                raise CardRejectedError(str(error)) from error
+        thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
+        try:
+            msg_id = await self._relay(
+                self._connector, channel_id, thread_root_id, activity
+            )
+        except BotConnectorRefused as error:
+            raise CardRejectedError(str(error)) from error
+        except BotConnectorError:
+            logger.error(
+                "Teams did not confirm the card in %s; it may have been posted, so "
+                "it is not sent again as text",
+                channel_id,
+                exc_info=True,
+            )
+            return None
+        return msg_id
+
+    async def _ui_activity(
+        self, sender_name: str, spec: UISpec, body: str
+    ) -> dict[str, Any]:
+        agent = await self.agent_rendering(sender_name)
+        return {
+            "type": "message",
+            "summary": f"{agent.field_label}: {body}",
+            "attachments": [
+                card_attachment(
+                    agent_card(agent, body, [], ui_spec_elements(spec, self._card_text))
+                )
+            ],
+        }
+
+    def _settled_line(self, name: str, label: str) -> str:
+        return f"✅ {self.escape_label_for_body(name)} chose {self._card_text(label)}"
+
+    def _card_text(self, text: str) -> str:
+        """Card text with any `<at>` tag broken, so it renders as text."""
+        return self.defuse_mass_mentions(text.replace("<", "<" + _ZERO_WIDTH_SPACE))
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Redraw the card from its room message with who chose what in place
+        of its buttons; a card takes one answer, so only link buttons stay."""
+        ref = interaction.message_ref
+        if ref is None or self._connector is None:
+            logger.warning(
+                "Cannot mark the card press on %s in %s as done: no message or "
+                "adapter not started, so its buttons stay pressable",
+                ref,
+                interaction.channel_id,
+            )
+            return
+        activity = _settled(
+            await self._ui_activity(author, spec, body),
+            self._settled_line(interaction.sender_display_name, label),
+        )
+        service_url, conversation_id = _PRESS_CONVERSATION.get() or self._locate(
+            interaction.channel_id, ref
+        )
+        try:
+            async with self._writes_to(conversation_id):
+                await self._connector.update_activity(
+                    service_url=service_url,
+                    conversation_id=conversation_id,
+                    activity_id=ref,
+                    activity=activity,
+                )
+        except BotConnectorError:
+            logger.warning(
+                "Could not mark the card press on %s as done; its buttons stay "
+                "pressable",
+                ref,
+                exc_info=True,
+            )
 
     async def _relay(
         self,
@@ -2597,11 +2954,11 @@ class TeamsAdapter(PlatformAdapter):
 
     # ── Channels ─────────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _sanitize_channel_name(name: str) -> str:
+    @classmethod
+    def channel_name_for(cls, room_name: str) -> str:
         """Teams channel display names disallow several characters and cap at
         50 chars. Replace the reserved set and trim."""
-        cleaned = re.sub(r'[~#%&*{}+/\\:<>?|\'"]', "-", name).strip(" .-")
+        cleaned = re.sub(r'[~#%&*{}+/\\:<>?|\'"]', "-", room_name).strip(" .-")
         return (cleaned or "switch")[:50]
 
     async def create_channel(
@@ -2610,7 +2967,8 @@ class TeamsAdapter(PlatformAdapter):
         topic: str,
         *,
         channel_type: ChannelType = "channel_public",
-    ) -> str:
+        owner_external_id: str | None = None,
+    ) -> CreatedChannel:
         if self._graph is None:
             raise RuntimeError("Teams adapter not started")
         if channel_type in ("group", "direct"):
@@ -2621,17 +2979,24 @@ class TeamsAdapter(PlatformAdapter):
 
         team_id = self._config.team_id
         if not team_id:
-            raise BridgeOperationError(
-                "No default team is set for this Teams connection, so Switch "
-                "does not know which team to create the channel in. Choose one "
-                "in the connection's Microsoft Teams settings."
+            raise BridgeOperationError(_NO_DEFAULT_TEAM)
+        is_private = channel_type == "channel_private"
+        if is_private and (
+            owner_external_id is None or not self.can_own_channel(owner_external_id)
+        ):
+            # Room creation resolves the owner before it gets here; this is the
+            # backstop for a caller that did not, so Microsoft's refusal is not
+            # the first anyone hears of it.
+            raise ValueError(
+                "A private Teams channel needs an owner, and no linked Teams "
+                "account was given to make its owner."
             )
-        membership_type = "private" if channel_type == "channel_private" else "standard"
         channel = await self._graph.create_channel(
             team_id=team_id,
-            display_name=self._sanitize_channel_name(name),
+            display_name=self.channel_name_for(name),
             description=topic,
-            membership_type=membership_type,
+            membership_type="private" if is_private else "standard",
+            owner_aad_id=owner_external_id if is_private else None,
         )
         channel_id = str(channel.get("id", ""))
         if not channel_id:
@@ -2639,11 +3004,18 @@ class TeamsAdapter(PlatformAdapter):
 
         self._channel_type[channel_id] = channel_type
         await self._learn_channel_team(channel_id, team_id)
-        self._channel_names[channel_id] = str(channel.get("displayName") or "")
+        created_name = str(channel.get("displayName") or self.channel_name_for(name))
+        self._channel_names[channel_id] = created_name
         self._channel_layouts[channel_id] = str(channel.get("layoutType") or "")
         # Capture the new channel's messages right away.
         await self._ensure_channel_subscription(channel_id)
-        return channel_id
+        return CreatedChannel(id=channel_id, name=created_name)
+
+    def can_own_channel(self, external_user_id: str) -> bool:
+        """Only a directory (Entra) account can own a channel. Switch records a
+        Teams sender by its directory id where Teams gives one, and by its
+        channel account (`29:…`) otherwise, which Graph cannot make an owner."""
+        return bool(_ENTRA_OBJECT_ID.match(external_user_id))
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         known = self._channel_type.get(channel_id)
@@ -2782,6 +3154,104 @@ class TeamsAdapter(PlatformAdapter):
                 failed.append(user_id)
         return failed
 
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        """A channel of a team Switch knows, as `list_channel_members` reads
+        one; not a chat, whose members Graph is not asked for. Decided by the
+        recorded type, so one of unrecorded type is not counted as listable."""
+        if not (self._team_of_channel.get(channel_id) or self._config.team_id):
+            return False
+        return channel_type in ("channel_public", "channel_private")
+
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """The people in a channel, from Graph, by Entra object id: a standard
+        channel's are its team's. None for a chat, whose membership its
+        platform fixes, and for a channel whose team Switch does not know.
+        A failed read raises nothing and lists nobody, marked incomplete."""
+        if self._graph is None:
+            raise RuntimeError("Teams adapter not started")
+        team_id = self._team_of_channel.get(channel_id) or self._config.team_id
+        if not team_id:
+            return None
+        try:
+            channel_type = await self.get_channel_type(channel_id)
+        except Exception:
+            logger.warning("Could not read Teams channel %s's type", channel_id)
+            return ChannelMembers(members={}, complete=False)
+        if channel_type not in ("channel_public", "channel_private"):
+            return None
+        try:
+            entries = await self._graph.list_channel_members(
+                team_id=team_id, channel_id=channel_id
+            )
+        except Exception:
+            logger.warning(
+                "Could not list the members of Teams channel %s",
+                channel_id,
+                exc_info=True,
+            )
+            return ChannelMembers(members={}, complete=False)
+        members: dict[str, str] = {}
+        for entry in entries:
+            user_id = str(entry.get("userId") or "")
+            if user_id:
+                members[user_id] = await self._sender_handle(
+                    user_id, str(entry.get("displayName") or "")
+                )
+        return ChannelMembers(members=members, complete=True)
+
+    async def remove_users_from_channel(
+        self, channel_id: str, user_external_ids: list[str]
+    ) -> list[str]:
+        """Take people out of a private or shared channel.
+
+        A standard channel's members are its team's, and taking someone out
+        of the team would take them out of every channel in it, so nobody is
+        removed from one: they come back failed, as on a chat, for the caller
+        to say so.
+        """
+        if self._graph is None:
+            raise RuntimeError("Teams adapter not started")
+        team_id = self._team_of_channel.get(channel_id) or self._config.team_id
+        try:
+            channel_type = await self.get_channel_type(channel_id)
+        except Exception:
+            logger.exception("Could not read Teams channel %s's type", channel_id)
+            return list(user_external_ids)
+        if not team_id or channel_type != "channel_private":
+            return list(user_external_ids)
+        try:
+            entries = await self._graph.list_channel_members(
+                team_id=team_id, channel_id=channel_id
+            )
+        except Exception:
+            logger.exception("Could not list Teams channel %s's members", channel_id)
+            return list(user_external_ids)
+        membership = {
+            str(entry.get("userId") or ""): str(entry.get("id") or "")
+            for entry in entries
+        }
+        failed: list[str] = []
+        for user_id in user_external_ids:
+            membership_id = membership.get(user_id)
+            if not membership_id:
+                continue
+            try:
+                await self._graph.remove_channel_member(
+                    team_id=team_id, channel_id=channel_id, membership_id=membership_id
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to remove user %s from Teams channel %s",
+                    user_id,
+                    channel_id,
+                )
+                failed.append(user_id)
+        return failed
+
     # ── Agent identity ───────────────────────────────────────────────────────
 
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
@@ -2880,7 +3350,7 @@ class TeamsAdapter(PlatformAdapter):
                 return match.group(0)
             return f"<at>{html.escape(name)}</at>"
 
-        return pattern.sub(_replace, content)
+        return sub_outside_inline_code(pattern, _replace, content)
 
     def _mention_entities(self, text: str) -> list[dict[str, Any]]:
         """Bot Framework mention entities for the ``<at>`` markup in ``text``.
@@ -2983,10 +3453,19 @@ class TeamsAdapter(PlatformAdapter):
         cls, code: str, connection_config: Mapping[str, object]
     ) -> str:
         # Teams hands the bot a channel message only when it is mentioned, and
-        # a bare command name counts once it is.
+        # a bare command name straight after that mention counts.
         return (
             "From that account, @mention the Switch app in a channel or chat it "
             f"is in and add `link-account {code}`."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        return (
+            "@mention the Switch app in a channel or chat it is in and add "
+            f"`unlink-account {name}`"
         )
 
     def is_placeholder_username(self, username: str) -> bool:
@@ -3112,7 +3591,14 @@ class TeamsAdapter(PlatformAdapter):
             if chat_type is not None:
                 self._channel_type[channel_id] = chat_type
 
-        team = (activity.get("channelData") or {}).get("team") or {}
+        channel_data = activity.get("channelData") or {}
+        team = channel_data.get("team") or {}
+        if (
+            team.get("id")
+            and team.get("name")
+            and channel_data.get("eventType") != "teamRenamed"
+        ):
+            self._team_names[str(team["id"])] = str(team["name"])
         # Graph channel subscriptions key on the team's AAD group GUID, which
         # Teams sends as ``aadGroupId`` — on some activities only. ``team.id``
         # is the non-GUID channel thread id and Graph rejects it ("TeamGroupId
@@ -3135,6 +3621,12 @@ class TeamsAdapter(PlatformAdapter):
         if activity_type == "message":
             channel_type = await self._inbound_channel_type(channel_id, chat_type)
             await self._dispatch_message(activity, channel_id, channel_type)
+        elif activity_type == "messageDelete":
+            await self._dispatch_message_delete(activity, channel_id)
+        elif activity_type == "messageUpdate":
+            await self._dispatch_message_update(activity, channel_id)
+        elif activity_type == "messageReaction":
+            await self._dispatch_reaction(activity, channel_id)
         elif activity_type == "conversationUpdate":
             await self._dispatch_conversation_update(activity, channel_id, chat_type)
         elif activity_type == "installationUpdate":
@@ -3172,7 +3664,7 @@ class TeamsAdapter(PlatformAdapter):
             "known channels",
             team_id,
         )
-        await self._switch_left_team(team_id)
+        await self._switch_left_team(team_id, release_default=True)
 
     async def _switch_in_team(self, team_id: str) -> bool | None:
         """On the distributed app, whether Switch is in a team; None if unknown.
@@ -3228,20 +3720,85 @@ class TeamsAdapter(PlatformAdapter):
             )
 
     async def _switch_joined_team(self, team_id: str) -> None:
-        """Switch is in a team now: capture the channels waiting on that."""
+        """Switch is in a team now: capture the channels waiting on that, and
+        make it the default team if there is none."""
         if not self._listening:
             self._hand_to_holder({"action": "team_joined", "team_id": team_id})
             return
         self._team_has_switch[team_id] = (True, time.monotonic())
+        await self._adopt_first_team(team_id)
         waiting = [c for c, t in self._capture_parked.items() if t == team_id]
         for channel_id in waiting:
             del self._capture_parked[channel_id]
             await self._ensure_channel_subscription(channel_id)
 
-    async def _switch_left_team(self, team_id: str) -> None:
-        """Switch is out of a team: stop capturing it, ready to resume on return."""
+    async def _adopt_first_team(self, team_id: str) -> None:
+        """Make a team Switch just joined the default team, if none is set.
+
+        A connection on the distributed app is approved before Switch is in
+        any team, so it starts with no default team, and every channel Switch
+        is asked to create fails until an admin picks one. The first team it
+        joins is the one an admin just put it in, from Switch or from Teams.
+        A default team already set is never replaced. Joins that arrive
+        together are taken in turn, so when the first cannot be stored the
+        next one is tried, and a later join tries again.
+        """
+        await self._write_default_team(expected=None, team_id=team_id)
+
+    async def _release_default_team(self, team_id: str) -> None:
+        """Clear the default team when Switch has been taken out of it.
+
+        A channel created in a team Switch is not in is one it can neither post
+        in nor capture, and a default left pointing there would keep the next
+        team Switch joins from becoming the default. Channel creation is left
+        as it is: the next team Switch joins becomes the default.
+        """
+        await self._write_default_team(expected=team_id, team_id=None)
+
+    async def _write_default_team(
+        self, *, expected: str | None, team_id: str | None
+    ) -> None:
+        if not self.serves_shared_app or self._default_team_writer is None:
+            return
+        async with self._default_team_lock:
+            if (self._config.team_id or None) != expected:
+                return
+            try:
+                written = await self._default_team_writer(expected, team_id)
+            except Exception:
+                # Not raised: Switch did join or leave the team, and failing
+                # that would report an add or removal that happened as one that
+                # did not. The default is left as it was, which room creation
+                # and the Teams panel both show, and the next join or removal
+                # tries again.
+                logger.error(
+                    "Failed to change the Teams default team from %s to %s",
+                    expected,
+                    team_id,
+                    exc_info=True,
+                )
+                return
+            if written:
+                self._config = self._config.model_copy(update={"team_id": team_id})
+
+    async def _switch_left_team(self, team_id: str, *, release_default: bool) -> None:
+        """Switch is out of a team: stop capturing it, ready to resume on
+        return, and, when `release_default`, clear it as the default team if
+        it was that.
+
+        Only an explicit removal releases the default team: one Switch was
+        told of, by Teams or by an admin in Switch. A removal noticed only by
+        the recheck may be Graph answering wrongly once, and clearing the
+        default on it would lose the team an admin chose, to be replaced by
+        whichever team Switch is next seen in."""
         if not self._listening:
-            self._hand_to_holder({"action": "team_left", "team_id": team_id})
+            self._hand_to_holder(
+                {
+                    "action": "team_left",
+                    "team_id": team_id,
+                    "release_default": "1" if release_default else "",
+                }
+            )
             return
         self._team_has_switch[team_id] = (False, time.monotonic())
         known = (
@@ -3254,6 +3811,15 @@ class TeamsAdapter(PlatformAdapter):
             await self._stop_capture(channel_id)
             if captured:
                 self._capture_parked[channel_id] = team_id
+        if release_default:
+            await self._release_default_team(team_id)
+        elif self.serves_shared_app and self._config.team_id == team_id:
+            logger.warning(
+                "Switch no longer appears to be in Teams team %s, the default "
+                "team; new channels made there cannot be captured until it is "
+                "added back or another default team is chosen",
+                team_id,
+            )
 
     async def _recheck_teams(self) -> None:
         """Ask again whether Switch is in each team whose answer is old.
@@ -3279,7 +3845,15 @@ class TeamsAdapter(PlatformAdapter):
             elif current and not previous:
                 await self._switch_joined_team(team_id)
             elif previous and not current:
-                await self._switch_left_team(team_id)
+                await self._switch_left_team(team_id, release_default=False)
+
+    async def _release_capture(self, channel_id: str) -> None:
+        """Stop capturing a channel that no longer exists, so the repair loop
+        does not keep trying to subscribe to it."""
+        if not self._listening:
+            self._hand_to_holder({"action": "release", "channel_id": channel_id})
+            return
+        await self._stop_capture(channel_id)
 
     async def _stop_capture(self, channel_id: str) -> None:
         self._capture_wanted.discard(channel_id)
@@ -3303,7 +3877,7 @@ class TeamsAdapter(PlatformAdapter):
     def _require_shared(self) -> GraphClient:
         if not self._me.shared:
             raise BridgeOperationError(
-                "Only a connection on the distributed Teams app places itself "
+                "Only a messaging app on the distributed Teams app places itself "
                 "in teams from Switch; a bring-your-own app is added in Teams."
             )
         if self._graph is None:
@@ -3389,7 +3963,7 @@ class TeamsAdapter(PlatformAdapter):
             await graph.uninstall_app(
                 team_id=team_id, installation_id=installation.installation_id
             )
-        await self._switch_left_team(team_id)
+        await self._switch_left_team(team_id, release_default=True)
 
     async def check_config_edit(self, connection_config: Mapping[str, object]) -> None:
         """On the distributed app, a default team must be one Switch is in.
@@ -3522,10 +4096,7 @@ class TeamsAdapter(PlatformAdapter):
         )
 
         raw_text = str(activity.get("text", ""))
-        text = self._clean_text(raw_text)
-        text += self._disclosed_attachment_note(
-            self._activity_attachment_descriptors(activity)
-        )
+        text = self._activity_text(activity)
         self_mention_token = self._self_mention_token(activity)
         command_text = (
             self._clean_text(_strip_leading_mention(raw_text))
@@ -3554,8 +4125,101 @@ class TeamsAdapter(PlatformAdapter):
             channel_name=channel_name,
             self_mention_token=self_mention_token,
             command_text=command_text,
-            is_targeted=bool((activity.get("recipient") or {}).get("isTargeted")),
+            addressed=bool((activity.get("recipient") or {}).get("isTargeted"))
+            or _opens_with_mention(raw_text, self_mention_token),
         )
+
+    def _activity_text(self, activity: dict[str, Any]) -> str:
+        """An activity's words as a message is bridged: mentions as `@name`,
+        with a note naming any attachment that was not relayed."""
+        text = self._clean_text(str(activity.get("text", "")))
+        return text + self._disclosed_attachment_note(
+            self._activity_attachment_descriptors(activity)
+        )
+
+    async def _dispatch_message_delete(
+        self, activity: dict[str, Any], channel_id: str
+    ) -> None:
+        """A message deleted in a conversation the bot hears, which in a chat
+        is the only word of it: chats have no Graph subscription. The
+        activity's id is the deleted message's, the id it came in under."""
+        message_id = str(activity.get("id", ""))
+        if not message_id or not channel_id:
+            logger.warning(
+                "Teams reported a deleted message without saying which "
+                "(id %r, conversation %r); not followed",
+                message_id,
+                channel_id,
+            )
+            return
+        await self.report_message_deleted(channel_id, message_id)
+
+    async def _dispatch_reaction(
+        self, activity: dict[str, Any], channel_id: str
+    ) -> None:
+        """Reactions added to a message or taken off it. Teams sends them only
+        for the bot's own messages, so on Teams they are reactions to what an
+        agent or Switch posted. `replyToId` is the message's id, the one it
+        went out under."""
+        activity_id = str(activity.get("id", ""))
+        if self._seen_activity(activity_id):
+            return
+        message_id = str(activity.get("replyToId", ""))
+        sender = activity.get("from") or {}
+        sender_id = str(sender.get("aadObjectId") or sender.get("id") or "")
+        if not message_id or not channel_id or not sender_id:
+            return
+        if str(sender.get("id", "")) == f"28:{self._me.app_id}":
+            return
+        for key, added in (("reactionsAdded", True), ("reactionsRemoved", False)):
+            for reaction in activity.get(key) or []:
+                kind = str((reaction or {}).get("type") or "")
+                if kind:
+                    await self.report_reaction(
+                        channel_id,
+                        message_id,
+                        sender_id=sender_id,
+                        reaction=_teams_reaction(kind),
+                        custom=False,
+                        added=added,
+                    )
+
+    async def _dispatch_message_update(
+        self, activity: dict[str, Any], channel_id: str
+    ) -> None:
+        """A message edited in a conversation the bot hears; the activity's id
+        is the edited message's and its text the whole new text. A message
+        brought back after being deleted is not followed: its room message is
+        already gone."""
+        event_type = (activity.get("channelData") or {}).get("eventType")
+        message_id = str(activity.get("id", ""))
+        if event_type != "editMessage":
+            logger.info(
+                "Not following Teams %s of message %s in %s",
+                event_type or "messageUpdate",
+                message_id,
+                channel_id,
+            )
+            return
+        if not message_id or not channel_id:
+            logger.warning(
+                "Teams reported an edited message without saying which "
+                "(id %r, conversation %r); not followed",
+                message_id,
+                channel_id,
+            )
+            return
+        await self._report_edit(channel_id, message_id, self._activity_text(activity))
+
+    async def _report_edit(self, channel_id: str, message_id: str, text: str) -> None:
+        """Report an edit unless these words were the last reported for it."""
+        if self._edits_reported.get(message_id) == text:
+            return
+        self._edits_reported[message_id] = text
+        self._edits_reported.move_to_end(message_id)
+        if len(self._edits_reported) > self._seen_max:
+            self._edits_reported.popitem(last=False)
+        await self.report_message_edited(channel_id, message_id, text)
 
     async def _dispatch_card_action(
         self, activity: dict[str, Any], channel_id: str
@@ -3621,7 +4285,13 @@ class TeamsAdapter(PlatformAdapter):
             )
 
         action_id, value = press
-        card = self._pressed_card(activity)
+        # A card press names the bare message id: the ref `send_ui_message`
+        # returned, under which core finds the room message.
+        card = (
+            str(activity.get("replyToId") or "") or None
+            if action_id.startswith(UI_ACTION_PREFIX)
+            else self._pressed_card(activity)
+        )
         if card is None:
             logger.warning(
                 "Ignoring a press in channel %s: Teams named no message for it, "
@@ -3640,12 +4310,18 @@ class TeamsAdapter(PlatformAdapter):
 
         notices: list[str] = []
         held = _PRESS_NOTICE.set(notices)
+        conversation_id = str((activity.get("conversation") or {}).get("id", ""))
+        service_url = str(activity.get("serviceUrl", "")).strip()
+        located = _PRESS_CONVERSATION.set(
+            (service_url, conversation_id) if service_url and conversation_id else None
+        )
         try:
             await self._on_interaction(
                 InboundInteraction(
                     channel_id=channel_id,
                     sender_id=sender_id,
                     sender_name=sender_name,
+                    sender_display_name=str(sender.get("name") or "") or sender_name,
                     action_id=action_id,
                     value=value,
                     message_ref=card,
@@ -3658,6 +4334,7 @@ class TeamsAdapter(PlatformAdapter):
             )
         finally:
             _PRESS_NOTICE.reset(held)
+            _PRESS_CONVERSATION.reset(located)
         if notices:
             return {"statusCode": 200, "type": _MESSAGE_RESPONSE, "value": notices[0]}
         return None
@@ -3706,7 +4383,7 @@ class TeamsAdapter(PlatformAdapter):
             return
         await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
 
-    def _command_in(self, probe: str, *, is_targeted: bool) -> str | None:
+    def _command_in(self, probe: str, *, addressed: bool) -> str | None:
         """The command this message runs, or None if it is ordinary text.
 
         Two ways a command arrives, and both need a name Switch knows.
@@ -3716,12 +4393,15 @@ class TeamsAdapter(PlatformAdapter):
         path and you got "unknown command" instead of your message. Telegram
         already guards against that; this is the same guard.
 
-        **Bare, on a targeted message** — Teams' `/` picker prepends the slash
-        itself and inserts the command's bare name, so `activity.text` is
-        `help`, not `/help`. That is why the slash-triggered list in the shipped
-        manifest declares titles without one, matching Microsoft's own samples.
-        A bare name is only read as a command when the message was targeted at
-        this bot: outside that, "help" in a channel is somebody talking.
+        **Bare, on a message addressed to this bot** — Teams' `/` picker
+        prepends the slash itself and inserts the command's bare name, so
+        `activity.text` is `help`, not `/help`, on a message Teams marks as
+        targeted. That is why the slash-triggered list in the shipped manifest
+        declares titles without one, matching Microsoft's own samples. A message
+        that opens by @mentioning the app is addressed to it just as plainly,
+        and it is how the link instructions tell people to send
+        `link-account CODE`. Outside those two, "help" in a channel is somebody
+        talking.
         """
         if not probe:
             return None
@@ -3730,7 +4410,7 @@ class TeamsAdapter(PlatformAdapter):
         if name in COMMANDS_BY_NAME:
             # Known, however it was written: `!help`, `/help`, or the bare
             # `help` the picker inserts.
-            return name if first[:1] in _COMMAND_PREFIXES or is_targeted else None
+            return name if first[:1] in _COMMAND_PREFIXES or addressed else None
         # Unknown. Whether that is worth answering depends on which prefix was
         # used, because the two mean different things to a person.
         #
@@ -3757,7 +4437,7 @@ class TeamsAdapter(PlatformAdapter):
         channel_name: str | None,
         self_mention_token: str | None = None,
         command_text: str | None = None,
-        is_targeted: bool = False,
+        addressed: bool,
     ) -> None:
         """Route a parsed inbound message to the command or message callback.
 
@@ -3767,7 +4447,10 @@ class TeamsAdapter(PlatformAdapter):
         ``command_text`` is the message with a leading bot @mention removed; it is
         used only to detect and parse ``!``-commands (a channel command arrives as
         ``@Bot !cmd``), while ``text`` — mention intact — is what a plain message
-        is bridged as. Defaults to ``text`` when the caller has nothing to strip."""
+        is bridged as. Defaults to ``text`` when the caller has nothing to strip.
+
+        ``addressed`` says the message was aimed at this bot, so a bare command
+        name in it is a command; see ``_command_in``."""
         # The post this message sits in — itself, when it opened the post.
         # Remembered so an untied reply lands under the question rather than
         # starting a conversation of its own; see _post_to_answer_in.
@@ -3778,7 +4461,7 @@ class TeamsAdapter(PlatformAdapter):
             is_channel=channel_type in ("channel_public", "channel_private"),
         )
         command_probe = (command_text if command_text is not None else text).strip()
-        command = self._command_in(command_probe, is_targeted=is_targeted)
+        command = self._command_in(command_probe, addressed=addressed)
         if command is not None and self._on_command is not None:
             parts = command_probe.split(None, 1)
             await self._on_command(
@@ -3814,9 +4497,22 @@ class TeamsAdapter(PlatformAdapter):
     async def _dispatch_conversation_update(
         self, activity: dict[str, Any], channel_id: str, chat_type: ChannelType | None
     ) -> None:
+        await self._report_rename(activity, channel_id, chat_type)
+        channel_data = activity.get("channelData") or {}
+        if channel_data.get("eventType") == "channelDeleted":
+            deleted_id = str((channel_data.get("channel") or {}).get("id") or "")
+            if not deleted_id:
+                logger.warning("Teams channelDeleted without a channel id, skipping")
+                return
+            await self._release_capture(deleted_id)
+            await self.report_channel_removed(deleted_id, deleted=True)
+            return
+        members_removed = activity.get("membersRemoved") or []
+        if members_removed:
+            await self._dispatch_members_removed(activity, channel_id, members_removed)
         members_added = activity.get("membersAdded") or []
         if not members_added:
-            # Deletions, renames and departures don't need the type; skip the read.
+            # Deletions and renames don't need the type; skip the read.
             return
         channel_type = await self._inbound_channel_type(channel_id, chat_type)
         recipient = activity.get("recipient") or {}
@@ -3835,11 +4531,16 @@ class TeamsAdapter(PlatformAdapter):
                 if channel_type in ("channel_public", "channel_private"):
                     await self._ensure_channel_subscription(channel_id)
                 if self._on_app_joined is not None:
+                    # Who added the bot, keyed as Teams people are elsewhere
+                    # (their Entra object id).
+                    actor = activity.get("from") or {}
+                    added_by = str(actor.get("aadObjectId") or "") or None
                     await self._on_app_joined(
                         InboundAppJoin(
                             channel_id=channel_id,
                             channel_type=channel_type,
                             channel_name=channel_name,
+                            added_by_external_user_id=added_by,
                         )
                     )
             elif self._on_user_joined is not None:
@@ -3853,6 +4554,105 @@ class TeamsAdapter(PlatformAdapter):
                             joiner_id, str(member.get("name") or "")
                         ),
                         channel_name=channel_name,
+                    )
+                )
+
+    async def _report_rename(
+        self, activity: dict[str, Any], channel_id: str, chat_type: ChannelType | None
+    ) -> None:
+        """Hand a renamed channel, team or group chat to the bridge.
+
+        A team's rename is reported as its General channel's, whose id is the
+        team's: that channel is the one a room named after the team belongs
+        to. It is reported only once the team's old name is known, since a
+        room that knows its General channel by another name was not named
+        after the team. A group chat's new name is its topic."""
+        channel_data = activity.get("channelData") or {}
+        event_type = channel_data.get("eventType")
+        if event_type == "channelRenamed":
+            channel = channel_data.get("channel") or {}
+            renamed_id = str(channel.get("id") or channel_id)
+            new_name = str(channel.get("name") or "")
+            old_name = self._channel_names.get(renamed_id, "")
+        elif event_type == "teamRenamed":
+            team = channel_data.get("team") or {}
+            renamed_id = str(team.get("id") or "")
+            new_name = str(team.get("name") or "")
+            old_name = self._team_names.get(renamed_id, "")
+            if renamed_id and new_name:
+                self._team_names[renamed_id] = new_name
+            if not old_name:
+                logger.warning(
+                    "Teams team %s was renamed to %r before Switch learned its "
+                    "old name, so a room named after the team keeps its name",
+                    renamed_id,
+                    new_name,
+                )
+                return
+        elif chat_type == "group" and activity.get("topicName"):
+            renamed_id = channel_id
+            new_name = str(activity.get("topicName") or "")
+            old_name = self._channel_names.get(renamed_id, "")
+        else:
+            return
+        if not renamed_id or not new_name:
+            logger.warning(
+                "Teams %s without a conversation or a new name, skipping",
+                event_type or "group chat rename",
+            )
+            return
+        self._channel_names[renamed_id] = new_name
+        if self._on_channel_named is not None:
+            await self._on_channel_named(renamed_id, old_name, new_name)
+
+    async def _dispatch_members_removed(
+        self,
+        activity: dict[str, Any],
+        channel_id: str,
+        members_removed: list[dict[str, Any]],
+    ) -> None:
+        """People left a chat, a channel or a team, or were taken out of it.
+
+        A chat or a private or shared channel names its own conversation.
+        Leaving a team (`teamMemberRemoved`) takes someone out of every
+        channel in it, while the activity names only the team's own
+        conversation, so each channel known to be in that team is told too;
+        one the person was never in is nothing to the core.
+
+        The bot itself being removed is the app leaving, handled as an
+        installation change, not a person leaving. `from` is whoever did it,
+        named as the remover only when it is someone else.
+        """
+        recipient = activity.get("recipient") or {}
+        bot_id = str(recipient.get("id", ""))
+        channel_data = activity.get("channelData") or {}
+        channels = [channel_id]
+        if channel_data.get("eventType") == "teamMemberRemoved":
+            team_id = self._known_team(channel_id)
+            if team_id:
+                channels.extend(
+                    other
+                    for other, team in self._team_of_channel.items()
+                    if team == team_id and other != channel_id
+                )
+        actor = activity.get("from") or {}
+        actor_id = str(actor.get("aadObjectId") or actor.get("id") or "")
+        for member in members_removed:
+            member_id = str(member.get("id", ""))
+            if not member_id or member_id == bot_id:
+                continue
+            person_id = str(member.get("aadObjectId") or member_id)
+            removed_by = (
+                str(actor.get("name") or "") or None
+                if actor_id and actor_id not in (person_id, member_id)
+                else None
+            )
+            for channel in channels:
+                await self._user_left(
+                    InboundUserLeave(
+                        channel_id=channel,
+                        external_user_id=person_id,
+                        removed_by_name=removed_by,
                     )
                 )
 
@@ -4285,6 +5085,18 @@ class TeamsAdapter(PlatformAdapter):
             await self._handle_lifecycle_event(item)
             return
 
+        change_type = item.get("changeType")
+        if change_type == "deleted":
+            await self._deliver_graph_deletion(item)
+            return
+        if change_type not in ("created", "updated"):
+            logger.warning(
+                "Ignoring a Graph notification of change type %r for %s",
+                change_type,
+                item.get("resource"),
+            )
+            return
+
         encrypted = item.get("encryptedContent")
         if not encrypted:
             return
@@ -4296,7 +5108,10 @@ class TeamsAdapter(PlatformAdapter):
             return
 
         chat_message = identity.keyring.decrypt(encrypted)
-        await self._deliver_graph_message(chat_message)
+        if change_type == "created":
+            await self._deliver_graph_message(chat_message)
+        else:
+            await self._deliver_graph_update(chat_message)
 
     def _owns_subscription(self, subscription_id: str) -> bool:
         return bool(subscription_id) and subscription_id in self._subscriptions.values()
@@ -4369,10 +5184,15 @@ class TeamsAdapter(PlatformAdapter):
             if team_id:
                 await self._learn_channel_team(channel_id, team_id)
             await self._ensure_channel_subscription(channel_id)
+        elif action == "release":
+            await self._release_capture(request["channel_id"])
         elif action == "team_joined":
             await self._switch_joined_team(request["team_id"])
         elif action == "team_left":
-            await self._switch_left_team(request["team_id"])
+            await self._switch_left_team(
+                request["team_id"],
+                release_default=request.get("release_default") == "1",
+            )
         elif action == "lifecycle":
             await self._handle_lifecycle_event(
                 {
@@ -4437,10 +5257,7 @@ class TeamsAdapter(PlatformAdapter):
         body = chat_message.get("body") or {}
         raw_content = str(body.get("content", ""))
         is_html = str(body.get("contentType", "")).lower() == "html"
-        content = self._graph_text(raw_content) if is_html else raw_content
-        content += self._disclosed_attachment_note(
-            self._graph_attachment_descriptors(chat_message)
-        )
+        content = self._graph_content(chat_message)
 
         self_mention_token = self._graph_self_mention_token(chat_message)
         if self_mention_token is not None:
@@ -4463,6 +5280,83 @@ class TeamsAdapter(PlatformAdapter):
             channel_name=None,
             self_mention_token=self_mention_token,
             command_text=command_text,
+            addressed=_opens_with_mention(raw_content, self_mention_token),
+        )
+
+    async def _deliver_graph_update(self, chat_message: dict[str, Any]) -> None:
+        """A message Graph reports changed. Never a new room message: only a
+        `created` notification is one, however long ago the message was seen.
+
+        A soft delete is a change that sets `deletedDateTime`. An edit to its
+        words sets `lastEditedDateTime`; a change without it (a reaction, a
+        reply under it) is not followed."""
+        if chat_message.get("messageType", "message") != "message":
+            return
+        if self._from_this_app(chat_message):
+            return
+        message_id = str(chat_message.get("id", ""))
+        channel_id = str(
+            (chat_message.get("channelIdentity") or {}).get("channelId", "")
+        )
+        if not message_id or not channel_id:
+            logger.warning(
+                "Graph reported a changed Teams message without saying which "
+                "(id %r, channel %r); not followed",
+                message_id,
+                channel_id,
+            )
+            return
+        if chat_message.get("deletedDateTime"):
+            await self.report_message_deleted(channel_id, message_id)
+            return
+        if not chat_message.get("lastEditedDateTime"):
+            return
+        await self._report_edit(
+            channel_id, message_id, self._graph_content(chat_message)
+        )
+
+    async def _deliver_graph_deletion(self, item: dict[str, Any]) -> None:
+        """A message Graph reports deleted. The notification carries no message,
+        only its resource path, which names the channel and the message (a
+        reply's own id, not its post's)."""
+        resource = str(item.get("resource", ""))
+        channel_id, message_id = self._message_from_resource(resource)
+        if not message_id:
+            message_id = str((item.get("resourceData") or {}).get("id") or "")
+        if not channel_id or not message_id:
+            logger.warning(
+                "Graph reported a deleted Teams message without saying which "
+                "(resource %r); not followed",
+                resource,
+            )
+            return
+        await self.report_message_deleted(channel_id, message_id)
+
+    @staticmethod
+    def _message_from_resource(resource: str) -> tuple[str, str]:
+        """The channel and message ids a notification's resource path names,
+        e.g. `teams('…')/channels('19:…')/messages('…')/replies('…')`; empty
+        where it names none."""
+        steps: dict[str, str] = {}
+        for match in _RESOURCE_STEP.finditer(resource):
+            steps[match.group(1)] = unquote(match.group(2) or match.group(3) or "")
+        return steps.get("channels", ""), steps.get("replies") or steps.get(
+            "messages", ""
+        )
+
+    def _from_this_app(self, chat_message: dict[str, Any]) -> bool:
+        application = (chat_message.get("from") or {}).get("application") or {}
+        return str(application.get("id", "")) == self._me.app_id
+
+    def _graph_content(self, chat_message: dict[str, Any]) -> str:
+        """A Graph message's words as a message is bridged, with a note naming
+        any attachment that was not relayed."""
+        body = chat_message.get("body") or {}
+        raw_content = str(body.get("content", ""))
+        is_html = str(body.get("contentType", "")).lower() == "html"
+        content = self._graph_text(raw_content) if is_html else raw_content
+        return content + self._disclosed_attachment_note(
+            self._graph_attachment_descriptors(chat_message)
         )
 
     def _graph_self_mention_token(self, chat_message: dict[str, Any]) -> str | None:

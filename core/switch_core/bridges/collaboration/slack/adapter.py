@@ -5,9 +5,10 @@ import logging
 import math
 import re
 import time
+import traceback
 import uuid
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, ClassVar, Literal, NoReturn
@@ -27,7 +28,10 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     AgentIdentity,
     AgentIdentityConflict,
+    MessagePartlySent,
     PlatformAdapter,
+    PlatformThrottled,
+    RefusalKind,
     RemovalFailed,
     RequestCard,
     RichContent,
@@ -38,14 +42,22 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentWedged,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.cooldown import Cooldown
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
+    BridgeOperationError,
+    ChannelMembers,
+    ChannelNotUsable,
     ChannelType,
+    CreatedChannel,
+    DirectMessageUnavailable,
     DirectoryUser,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
@@ -53,9 +65,13 @@ from switch_core.bridges.collaboration.models import (
     InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
     OutboundAttachment,
+    PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
+from switch_core.bridges.collaboration.session.renderers import position_action
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
@@ -74,12 +90,20 @@ from switch_core.bridges.collaboration.slack.avatar import (
     on_slack_background,
     slack_icon_argument,
 )
-from switch_core.bridges.collaboration.slack.mrkdwn import escape_mrkdwn
+from switch_core.bridges.collaboration.slack.mrkdwn import (
+    escape_body_markup,
+    escape_mrkdwn,
+)
+from switch_core.bridges.collaboration.slack.ui_blocks import ui_spec_to_blocks
+from switch_core.chat_account_links import ACCOUNT_COMMANDS
+from switch_core.clients.mentions import sub_outside_inline_code
+from switch_core.outbound import OutboundPolicy
 from switch_core.room_wide_mention import (
     CODE_AND_URLS,
     defuse_mass_mention_words_in_prose,
 )
 from switch_core.sessions.contract import TURN_ENDED
+from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +120,13 @@ _SLACK_MASS_MENTION_WORD = re.compile(
     r"<!(channel|here|everyone|group)(?:\|[^>]*)?>", re.IGNORECASE
 )
 
+# A channel link, `<#C123|general>`. The label may be empty (`<#C123|>`).
+_SLACK_CHANNEL_LINK = re.compile(r"<#([A-Z0-9]+)(?:\|([^>]*))?>")
+
+# The only three characters Slack escapes in the text it delivers.
+_SLACK_ENTITY = re.compile(r"&(amp|lt|gt);")
+_SLACK_ENTITY_CHARS = {"amp": "&", "lt": "<", "gt": ">"}
+
 # Stamped on the description of every user group we mint for an agent, so a
 # reload can tell ours apart from the workspace's own groups.
 _AGENT_GROUP_MARKER = "Switch agent — "
@@ -105,14 +136,38 @@ _AGENT_GROUP_MARKER = "Switch agent — "
 # within three seconds; the rest is left for the acknowledgement to arrive.
 SOCKET_ACK_WITHIN_SECONDS = 2.0
 
+# A read-back reads a channel this many posts a page, newest first, and reads
+# channels for this long in all (`SlackAdapter.read_back`).
+_READ_BACK_PAGE = 200
+_READ_BACK_SECONDS = 10.0
+
 # User group calls are rate-limited at roughly 20/minute, and the Slack client
 # retries connection errors but not throttling.
 _RATE_LIMIT_MAX_ATTEMPTS = 5
 _RATE_LIMIT_DEFAULT_DELAY = 30
 
+# A message is posted as many messages of at most this much text: Slack
+# refuses longer text (`msg_too_long`). Slack may count a part longer than
+# Python does, so a part it still calls too long is split again at the 4,000
+# characters Slack recommends a message keep to.
+_MESSAGE_TEXT_MAX = 40_000
+_MESSAGE_TEXT_RECOMMENDED = 4_000
+
+# Every attempt at one post, the first included, while Slack answers
+# `ratelimited`. Each waits the `Retry-After` Slack names, and the room's
+# delivery waits with it, so the bound is small: past it the post is handed
+# back to be posted later (`SlackStillRateLimited`).
+_SEND_ATTEMPTS = 3
+
 # These responses confirm that Slack rejected the format before publication.
 # Never retry an uncertain delivery as another message merely to change format.
 _BLOCK_FORMAT_ERRORS = {"invalid_blocks", "invalid_blocks_format", "block_mismatch"}
+_SLACK_UNCERTAIN_POST_ERRORS = {
+    "internal_error",
+    "fatal_error",
+    "request_timeout",
+    "service_unavailable",
+}
 
 
 def _publication_metadata(blocks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -225,6 +280,40 @@ _REACTION: dict[ActivityMark, str] = {
 }
 
 
+def _granted_scopes(headers: Any) -> frozenset[str] | None:
+    """A token's scopes from the `x-oauth-scopes` header Slack sends with a
+    Web API answer, or None when it sent none."""
+    if not headers:
+        return None
+    for key, value in dict(headers).items():
+        if str(key).lower() == "x-oauth-scopes":
+            raw = value[0] if isinstance(value, list) and value else value
+            return frozenset(s.strip() for s in str(raw).split(",") if s.strip())
+    return None
+
+
+def _spaceless(text: str) -> str:
+    """`text` for matching a name: case folded, with every space dropped."""
+    return "".join(text.casefold().split())
+
+
+def _ts_value(ts: object) -> float:
+    """A Slack timestamp as a number, so two compare in time order; none is 0."""
+    try:
+        return float(str(ts or 0))
+    except ValueError:
+        return 0.0
+
+
+def _rate_limit(error: SlackApiError) -> bool:
+    """Whether Slack refused for the rate limit, in either shape it uses: the
+    name on a Web API error body, or the status where the HTTP layer refused."""
+    return (
+        error.response.get("error") == "ratelimited"
+        or getattr(error.response, "status_code", None) == 429
+    )
+
+
 def _retry_after_seconds(error: SlackApiError) -> int:
     """Seconds Slack asked us to wait, falling back to a safe default."""
     headers = getattr(error.response, "headers", None) or {}
@@ -232,6 +321,23 @@ def _retry_after_seconds(error: SlackApiError) -> int:
         return max(1, int(headers.get("Retry-After", _RATE_LIMIT_DEFAULT_DELAY)))
     except (TypeError, ValueError):
         return _RATE_LIMIT_DEFAULT_DELAY
+
+
+class SlackStillRateLimited(SlackApiError, PlatformThrottled):
+    """Slack answered `ratelimited` to every attempt at a post.
+
+    A `SlackApiError` still, so whatever handles Slack's refusals handles this
+    one as before (a later part of a split message is still `MessagePartlySent`);
+    a `PlatformThrottled` as well, so a post nothing of which went out is
+    posted again later instead of dropped.
+    """
+
+    def __init__(self, error: SlackApiError, *, retry_after: float) -> None:
+        # Not through `SlackApiError.__init__`, whose `super()` call would
+        # reach `PlatformThrottled` without the wait. Its message is the one
+        # `error` already carries; its response is set here as it would be.
+        PlatformThrottled.__init__(self, str(error), retry_after=retry_after)
+        self.response = error.response
 
 
 class SlackReactionsRateLimited(RuntimeError):
@@ -311,12 +417,12 @@ class SlackConnectionConfig(BridgeConnectionConfig):
         return self
 
 
-# A turn whose end never arrives — the agent died, the session was dropped —
-# leaves its stream open with nothing to close it. Far more than this many at
-# once is a bridge holding turns nobody is waiting on, so the oldest goes.
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
 
+# A turn whose end never arrives — the agent died, the session was dropped —
+# leaves its stream open with nothing to close it. Far more than this many at
+# once is a bridge holding turns nobody is waiting on, so the oldest goes.
 _MAX_OPEN_STREAMS = 100
 
 # Slack's own cap on a stream: it closes ten minutes after `chat.startStream`,
@@ -432,6 +538,63 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
+# Slack's error codes for a send that sending again will not change: the
+# channel is gone or closed to the app, the message itself is refused, or the
+# app may not post. https://api.slack.com/methods/chat.postMessage#errors
+_SLACK_REFUSED_FOR_GOOD = _SLACK_AUTH_ERROR_CODES | frozenset(
+    {
+        "channel_not_found",
+        "is_archived",
+        "msg_too_long",
+        "no_text",
+        "invalid_blocks",
+        "invalid_blocks_format",
+        "invalid_attachments",
+        "too_many_attachments",
+        "invalid_arguments",
+        "restricted_action",
+        "restricted_action_read_only_channel",
+        "restricted_action_thread_only_channel",
+        "restricted_action_non_threadable_channel",
+        "cannot_reply_to_message",
+        "missing_scope",
+        "ekm_access_denied",
+        "team_access_not_granted",
+        "method_deprecated",
+        "deprecated_endpoint",
+    }
+)
+# Codes for a refusal that clears by itself or by someone else's hand
+# (Slack's own trouble, a rate limit), worth sending again for as long as the
+# caller is willing. A code in neither set is worth a few attempts.
+_SLACK_REFUSED_FOR_NOW = frozenset(
+    {
+        "ratelimited",
+        "rate_limited",
+        "internal_error",
+        "fatal_error",
+        "service_unavailable",
+        "request_timeout",
+        "timeout",
+    }
+)
+
+
+def _slack_refusal_kind(exc: SlackApiError) -> RefusalKind:
+    """How Slack refused a send, read from its error code: see `RefusalKind`.
+    A refusal with no readable code (an empty 502, a proxy's error page) or
+    an HTTP 429 or 5xx is "transient"."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and (status == 429 or status >= 500):
+        return "transient"
+    code = _slack_response_field(exc, "error")
+    if not isinstance(code, str) or code in _SLACK_REFUSED_FOR_NOW:
+        return "transient"
+    if code in _SLACK_REFUSED_FOR_GOOD:
+        return "permanent"
+    return "bounded"
+
+
 def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     """`auth_failed` for a rejected token, `platform_error` for everything else
     Slack refuses a call for (rate limits, a missing scope, an outage). Both
@@ -442,6 +605,47 @@ def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     field, and reporting it as `platform_error` would send an operator to
     Slack's status page instead of their own token.
     """
+    if _slack_response_field(exc, "error") in _SLACK_AUTH_ERROR_CODES:
+        return "auth_failed"
+    return "platform_error"
+
+
+# Slack's error codes for each kind `switch.bridge.errors` counts. A code in
+# none of them falls back to the HTTP status Slack answered with.
+_SLACK_RATE_LIMIT_CODES = frozenset({"ratelimited", "rate_limited"})
+# The token is fine; this channel, or this action, is closed to it. A missing
+# scope is here rather than with the credential codes: reinstalling the app
+# with the scope fixes it, and every other call the token makes still works.
+_SLACK_FORBIDDEN_CODES = frozenset(
+    {"not_in_channel", "missing_scope", "restricted_action", "access_denied"}
+)
+_SLACK_GONE_CODES = frozenset({"channel_not_found", "is_archived"})
+_SLACK_OUTAGE_CODES = frozenset(
+    {"internal_error", "fatal_error", "service_unavailable"}
+)
+
+
+def _slack_error_kind(exc: SlackApiError) -> BridgeErrorKind | None:
+    """The kind of Slack's refusal, read from its error code and else from
+    the status; None when neither says (a bad block)."""
+    code = _slack_response_field(exc, "error")
+    if code in _SLACK_AUTH_ERROR_CODES:
+        return "auth"
+    if code in _SLACK_FORBIDDEN_CODES:
+        return "forbidden"
+    if code in _SLACK_RATE_LIMIT_CODES:
+        return "rate_limited"
+    if code in _SLACK_GONE_CODES:
+        return "not_found"
+    if code in _SLACK_OUTAGE_CODES:
+        return "platform_error"
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return error_kind_for_status(status) if isinstance(status, int) else None
+
+
+def _slack_response_field(exc: SlackApiError, key: str) -> Any:
+    """`key` from the body of Slack's refusal, or None when it has no such
+    field or no readable body."""
     # `.response` is not always a mapping. On the async client slack_sdk
     # raises `SlackApiError(message, res)` with the raw `aiohttp.ClientResponse`
     # whenever the body it was handed is not the JSON the content type claimed
@@ -454,12 +658,99 @@ def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     response = getattr(exc, "response", None)
     reader = getattr(response, "get", None)
     try:
-        code = reader("error") if callable(reader) else None
+        return reader(key) if callable(reader) else None
     except Exception:
-        code = None
+        return None
+
+
+def _channel_creation_refused(
+    exc: SlackApiError, channel_name: str, *, named_by_caller: bool
+) -> BridgeOperationError | ValueError:
+    """What to raise for a `conversations.create` that Slack refused and a
+    fresh name will not fix: Slack's error code, and what would fix it.
+
+    A name Slack rejects is the caller's to fix only when `named_by_caller`
+    (a room's own name); a name Switch derived is reported as Slack's refusal.
+    """
+    code = _slack_response_field(exc, "error") or str(exc)
+    prefix = f"Slack would not create channel #{channel_name} ({code})"
+    if named_by_caller and isinstance(code, str) and code.startswith("invalid_name"):
+        return ValueError(
+            f"{prefix}: Slack does not accept that as a channel name. Use a room "
+            "name with lowercase letters, digits, hyphens or underscores."
+        )
+    if code == "missing_scope":
+        needed = _slack_response_field(exc, "needed")
+        scope = f"the {needed} scope" if needed else "a scope it needs"
+        return BridgeOperationError(
+            f"{prefix}: the Switch Slack app lacks {scope}. Add it to the app's "
+            "bot token scopes and reinstall the app in the workspace."
+        )
     if code in _SLACK_AUTH_ERROR_CODES:
-        return "auth_failed"
-    return "platform_error"
+        return BridgeOperationError(
+            f"{prefix}: Slack no longer accepts the bridge's token. Reconnect "
+            "the Slack bridge (reinstall the app, or update its bot token)."
+        )
+    if code == "restricted_action":
+        return BridgeOperationError(
+            f"{prefix}: this workspace does not let the Switch app create "
+            "channels. A Slack admin can allow it under the workspace's "
+            "channel management settings, or bind the room to an existing "
+            "channel instead."
+        )
+    if code == "not_allowed_token_type":
+        return BridgeOperationError(
+            f"{prefix}: the bridge is configured with a token Slack does not "
+            "accept for this. Configure it with the app's bot token (xoxb-)."
+        )
+    if code == "ratelimited":
+        return BridgeOperationError(
+            f"{prefix}: Slack is rate limiting channel creation. Try again in "
+            f"{_retry_after_seconds(exc)} seconds."
+        )
+    return BridgeOperationError(f"{prefix}.")
+
+
+# Where Slack sends a slash command's answers, on its commercial and its
+# government cloud. Nothing else is posted to.
+_RESPONSE_URL_HOSTS = frozenset({"hooks.slack.com", "hooks.slack-gov.com"})
+
+
+def _prompt_button(prompt: DirectPrompt, position: int, label: str) -> dict[str, Any]:
+    button: dict[str, Any] = {
+        "type": "button",
+        "action_id": position_action(position),
+        "value": prompt.token,
+        "text": {"type": "plain_text", "text": label},
+    }
+    if position == len(prompt.labels):
+        button["style"] = "danger"
+    return button
+
+
+# Said, to the person alone, when a button press or a slash command reached
+# this app but could not be acted on. It says nothing of why: what went wrong
+# is in the server's log, and a reason shown here could carry what it must not.
+COULD_NOT_PROCESS = (
+    "Switch couldn't process that. Try again in a moment. If you were linking "
+    "your account, type `/link-account` with the code Switch Console shows you."
+)
+
+
+def _failure_without_message(error: BaseException) -> str:
+    """An exception's type and where it was raised, without its message.
+
+    Logged for a press or an account command that failed. Its message is left
+    out because it can carry what the person sent: a link code, a prompt's
+    token, or a database error quoting either as a bound parameter.
+    """
+    # Where each frame is, not its source line, which a test (or a line that
+    # builds a message) could quote the value in.
+    frames = " <- ".join(
+        f"{frame.filename}:{frame.lineno} in {frame.name}"
+        for frame in reversed(traceback.extract_tb(error.__traceback__))
+    )
+    return f"{type(error).__name__} at {frames}"
 
 
 # The ids Slack gives an app's bot, under which an app's posts with no user are
@@ -476,6 +767,14 @@ class SlackAdapter(PlatformAdapter):
     # A quiet Slack bridge opens no Socket Mode connection. One over the
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    # Agents' user groups are made and kept in line by the process holding
+    # the bridge; a quiet copy only reads them (`learn_agent_identities`).
+    provisions_identities_when_quiet: ClassVar[bool] = False
+    # Slack sends an event nobody acknowledged again, a minute later.
+    sends_missed_events_again: ClassVar[bool] = True
+    # Slack routes events to a new Socket Mode connection about a second
+    # after it opens; a post in that second would otherwise come a minute late.
+    listening_settles_seconds: ClassVar[float] = 5.0
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -483,9 +782,35 @@ class SlackAdapter(PlatformAdapter):
             return _slack_failure_reason(exc)
         return None
 
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        if isinstance(exc, SlackApiError):
+            return _slack_error_kind(exc)
+        return None
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """Read Slack's refusal out of the chain: `RichContentFailed` carries
+        it as its cause. A throttle is "transient"; a `SlackApiError` is
+        judged by its code (`_slack_refusal_kind`); anything else, such as a
+        dropped connection, is "transient"."""
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, RichContentThrottled):
+                return "transient"
+            if isinstance(seen, SlackApiError):
+                return _slack_refusal_kind(seen)
+            seen = seen.__cause__
+        return "transient"
+
     draws_session_activity: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
+    #: `reply_broadcast`: the same message in the thread and in the channel,
+    #: so a card threaded under a channel-root message is still seen there.
+    broadcasts_thread_replies: ClassVar[bool] = True
     channel_mention: ClassVar[str | None] = "<!channel>"
+    #: `chat.postEphemeral`: in the channel, to one member alone.
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
@@ -522,7 +847,12 @@ class SlackAdapter(PlatformAdapter):
         return f"Slack workspace {connection_config['workspace_id']}"
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         """Check the bot token works and belongs to the configured workspace.
 
         `workspace_id` is what a workspace is claimed by, so it has to be the
@@ -557,16 +887,29 @@ class SlackAdapter(PlatformAdapter):
         self._config = config
         self._web_client: AsyncWebClient | None = None
         self._socket_client: SocketModeClient | None = None
+        # Set once the Socket Mode connection is open, from when posts reach
+        # this adapter live (`listening`).
+        self._socket_connected = False
         self._bot_user_id: str = ""
         self._bot_id: str = ""
         self._team_id: str = ""
+        # The bot token's scopes as Slack listed them when the adapter
+        # started, or None when Slack did not say.
+        self._granted_scopes: frozenset[str] | None = None
         self._tenant_id: str | None = None
         self._user_cache: dict[str, SlackUser] = {}
+        # Whether each Slack user seen in a channel's member list is a bot (an
+        # app's bot user, Slackbot) or a deactivated account, so lining a room
+        # up with its channel asks Slack once per person, not on every pass.
+        self._not_a_person: dict[str, bool] = {}
         self._channel_name_cache: dict[str, str] = {}
         self._seen_ts: OrderedDict[str, None] = OrderedDict()
         self._seen_ts_max = 1000
         self._channel_type_cache: dict[str, str] = {}
         self._last_user_message_ts: dict[str, str] = {}
+        # The message a card button was pressed on, by message ref, as each
+        # press in flight carried it, held while the press is handled.
+        self._pressed_cards: dict[str, list[dict[str, Any]]] = {}
         # Thread root (thread_ts, else message ts) of the last inbound user
         # message per channel — used to thread the "thinking" indicator into the
         # conversation the agent is responding to.
@@ -666,6 +1009,7 @@ class SlackAdapter(PlatformAdapter):
         # workspace id on an Enterprise Grid org. Agent group lookup uses
         # the authenticated team identity rather than the configured org.
         self._team_id = str(auth.get("team_id", ""))
+        self._granted_scopes = _granted_scopes(auth.headers)
         logger.info(
             "Slack adapter authenticated as %s (workspace %s)",
             auth.get("user", ""),
@@ -700,6 +1044,7 @@ class SlackAdapter(PlatformAdapter):
                 self._handle_socket_event  # type: ignore[arg-type]
             )
             await self._socket_client.connect()
+            self._socket_connected = True
             logger.info("Slack Socket Mode connected")
 
     def set_tenant_id(self, tenant_id: str) -> None:
@@ -714,6 +1059,7 @@ class SlackAdapter(PlatformAdapter):
         return self._tenant_id
 
     async def stop(self) -> None:
+        self._socket_connected = False
         if self._socket_client:
             try:
                 await self._socket_client.close()
@@ -737,44 +1083,246 @@ class SlackAdapter(PlatformAdapter):
         room_wide_mention: bool = False,
     ) -> str | None:
         if not self._web_client:
-            logger.error("Cannot send message: Slack client not connected")
-            return None
+            raise BridgeOperationError(
+                "Cannot send a message: the Slack client is not connected"
+            )
 
+        agent = await self.agent_rendering(sender_name)
+        return await self._post_parts(
+            channel_id,
+            content,
+            {
+                "username": agent.field_label,
+                "icon_url": slack_icon_argument(agent.icon_url, sender_name),
+                "thread_ts": self._reply_thread_ts(
+                    channel_id, thread_root_id, room_wide_mention
+                ),
+                "unfurl_links": False,
+                "unfurl_media": False,
+            },
+        )
+
+    async def _post_parts(
+        self, channel_id: str, text: str, arguments: dict[str, Any]
+    ) -> str | None:
+        """Post `text` as however many messages Slack's length limit needs.
+
+        `arguments` is the rest of every part's `chat.postMessage`: who it is
+        posted as and the thread it goes in. Returns the FIRST part's ref, the
+        one the bridge maps the room event to. When Slack takes no part at all,
+        its `SlackApiError` is logged and raised, as `post_blocks` does, so the
+        caller can tell an archived channel from an outage.
+
+        A refused later part ends the run, as on every platform that splits:
+        the channel is told how much of the message it has, and
+        `MessagePartlySent` is raised so the parts already posted are not
+        posted again.
+        """
+        pending = split_markdown(text, _MESSAGE_TEXT_MAX)
+        first_ref: str | None = None
+        delivered = 0
+        while pending:
+            part = pending.pop(0)
+            try:
+                ts = await self._post_part(channel_id, part, arguments)
+            except SlackApiError as error:
+                refusal = error.response.get("error")
+                if refusal == "msg_too_long" and len(part) > _MESSAGE_TEXT_RECOMMENDED:
+                    pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
+                    continue
+                if first_ref is None:
+                    logger.error(
+                        "Slack refused a message for channel %s (%s), so none of "
+                        "it was posted",
+                        channel_id,
+                        refusal or error,
+                    )
+                    raise
+                total = delivered + 1 + len(pending)
+                await self._say_partly_sent(
+                    channel_id, arguments, delivered, total, refusal or str(error)
+                )
+                raise MessagePartlySent(
+                    platform="Slack",
+                    first_ref=first_ref,
+                    delivered=delivered,
+                    total=total,
+                ) from error
+            if first_ref is None:
+                if not ts:
+                    raise RuntimeError(
+                        f"Slack accepted a message in channel {channel_id} "
+                        "without returning its message reference."
+                    )
+                first_ref = f"{channel_id}:{ts}"
+            delivered += 1
+        return first_ref
+
+    async def _post_part(
+        self, channel_id: str, text: str, arguments: dict[str, Any]
+    ) -> str:
+        """One `chat.postMessage`, waiting out a rate limit; its `ts`."""
+        client = self._require_web_client()
+        result = await self._waiting_out_rate_limits(
+            lambda: client.chat_postMessage(channel=channel_id, text=text, **arguments),
+            what=f"post to channel {channel_id}",
+        )
+        return str(result.get("ts", ""))
+
+    async def _say_partly_sent(
+        self,
+        channel_id: str,
+        arguments: dict[str, Any],
+        delivered: int,
+        total: int,
+        refusal: str,
+    ) -> None:
+        logger.error(
+            "Only %d of %d parts of a message reached Slack channel %s: %s",
+            delivered,
+            total,
+            channel_id,
+            refusal,
+        )
+        notice = (
+            f"_Only {delivered} of {total} parts of this message could be "
+            "delivered; Slack refused the rest._"
+        )
+        try:
+            await self._post_part(channel_id, notice, arguments)
+        except SlackApiError as error:
+            logger.error(
+                "Could not tell Slack channel %s that a message is missing its "
+                "last %d parts; nothing there says it is cut short: %s",
+                channel_id,
+                total - delivered,
+                error,
+            )
+
+    async def _waiting_out_rate_limits(
+        self, call: Callable[[], Awaitable[Any]], *, what: str
+    ) -> Any:
+        """Make one Slack call that posts, waiting out a rate limit rather
+        than losing what it posts.
+
+        Slack names the wait in `Retry-After`. After `_SEND_ATTEMPTS` the last
+        refusal is raised as `SlackStillRateLimited`, still a `SlackApiError`,
+        so a caller handles a workspace that stays throttled the way it
+        handles every refusal, and the relay can post it again later."""
+        for attempt in range(1, _SEND_ATTEMPTS + 1):
+            try:
+                return await call()
+            except SlackApiError as error:
+                if not _rate_limit(error):
+                    raise
+                if attempt == _SEND_ATTEMPTS:
+                    raise SlackStillRateLimited(
+                        error, retry_after=self._retry_after(error)
+                    ) from error
+                delay = self._retry_after(error)
+                logger.warning(
+                    "Slack rate-limited the attempt to %s; trying again in %.0fs "
+                    "(attempt %d of %d)",
+                    what,
+                    delay,
+                    attempt,
+                    _SEND_ATTEMPTS,
+                )
+                await asyncio.sleep(delay)
+        raise AssertionError(f"Unreachable: no attempt was made to {what}")
+
+    def _reply_thread_ts(
+        self, channel_id: str, thread_root_id: str | None, room_wide_mention: bool
+    ) -> str | None:
         # An explicit thread root (a bridged reply) wins; otherwise DM "lobby"
         # channels keep their auto-threading under the last user message.
-        thread_ts: str | None = None
         if thread_root_id:
-            thread_ts = (
+            return (
                 self._parse_message_ref(thread_root_id)[1]
                 if ":" in thread_root_id
                 else thread_root_id
             )
-        elif (
+        if (
             self._channel_type_cache.get(channel_id) in ("im", "mpim")
             and not room_wide_mention
         ):
             # Not for a room-wide mention: Slack sends no channel-wide alert
             # from a thread.
-            thread_ts = self._last_user_message_ts.get(channel_id)
+            return self._last_user_message_ts.get(channel_id)
+        return None
 
-        agent = await self.agent_rendering(sender_name)
-        try:
-            result = await self._web_client.chat_postMessage(
-                channel=channel_id,
-                text=content,
-                username=agent.field_label,
-                icon_url=slack_icon_argument(agent.icon_url, sender_name),
-                thread_ts=thread_ts,
-                unfurl_links=False,
-                unfurl_media=False,
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card as Block Kit, with `fallback_text` as the message text a
+        notification and a client that cannot draw blocks show. A card Slack
+        rejects as malformed is posted as that text (`post_blocks`)."""
+        return await self.post_blocks(
+            channel_id,
+            sender_name,
+            fallback_text,
+            ui_spec_to_blocks(spec, self._card_mrkdwn),
+            self._reply_thread_ts(channel_id, thread_root_id, room_wide_mention),
+            reply_broadcast=False,
+        )
+
+    def _card_mrkdwn(self, text: str) -> str:
+        """Card text as mrkdwn: Slack's own markup in it is escaped first, so
+        only what the Markdown translation writes can mention or link."""
+        return self.translate_outbound(escape_mrkdwn(text))
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Take every answering button off the card and say under it who chose
+        what; a card takes one answer, so only link buttons stay. Edits the
+        message as the press saw it (`_pressed_cards`), leaving the rest of the
+        card as it was."""
+        ref = interaction.message_ref
+        pressed = self._pressed_cards.get(ref) if ref is not None else None
+        message = pressed[-1] if pressed else None
+        if ref is None or message is None:
+            logger.warning(
+                "Cannot mark the card press in %s as done: Slack sent no message "
+                "with it, so its buttons stay pressable",
+                interaction.channel_id,
             )
-            ts = result.get("ts", "")
-            return f"{channel_id}:{ts}" if ts else None
-        except SlackApiError as e:
-            logger.error(
-                "Failed to send message to Slack channel %s: %s", channel_id, e
-            )
-            return None
+            return
+        chosen = {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"✅ {escape_mrkdwn(interaction.sender_display_name)} chose "
+                    f"{escape_mrkdwn(label)}",
+                }
+            ],
+        }
+        blocks: list[dict[str, Any]] = []
+        for block in message.get("blocks") or []:
+            if block.get("type") == "actions":
+                links = [e for e in block.get("elements") or [] if e.get("url")]
+                if not links:
+                    continue
+                block = {**block, "elements": links}
+            blocks.append(block)
+        blocks.append(chosen)
+        await self._write_blocks(
+            interaction.channel_id, ref, message.get("text") or "", blocks, {}
+        )
 
     async def post_blocks(
         self,
@@ -785,23 +1333,37 @@ class SlackAdapter(PlatformAdapter):
         thread_root_id: str | None,
         *,
         reply_broadcast: bool,
-    ) -> str | None:
+    ) -> str:
         """Post a Block Kit message, for what plain text cannot carry.
 
         Slack-only and deliberately not on `PlatformAdapter`: blocks are
         Slack's own shape, and the platforms that need something like them need
         something different. `text` is what a notification and a client that
         will not render the blocks are left with, so it has to stand alone.
+
+        A refusal raises Slack's `SlackApiError`, as `send_message` does, so
+        the caller can tell an archived channel from an outage.
         """
         if not self._web_client:
-            logger.error("Cannot post blocks: Slack client not connected")
-            return None
+            raise BridgeOperationError(
+                "Cannot post blocks: the Slack client is not connected"
+            )
 
         thread_ts = (
             self._parse_message_ref(thread_root_id)[1]
             if thread_root_id and ":" in thread_root_id
             else thread_root_id
         )
+        if len(text) > _MESSAGE_TEXT_MAX:
+            logger.warning(
+                "The text under a card for Slack channel %s is %d characters, over "
+                "the %d Slack takes; it is cut short, with an ellipsis, in the "
+                "notification and wherever the card cannot be drawn",
+                channel_id,
+                len(text),
+                _MESSAGE_TEXT_MAX,
+            )
+            text = text[: _MESSAGE_TEXT_MAX - 1] + "…"
         agent = await self.agent_rendering(sender_name)
         arguments: dict[str, Any] = dict(
             channel=channel_id,
@@ -816,9 +1378,13 @@ class SlackAdapter(PlatformAdapter):
         )
         if reply_broadcast and thread_ts:
             arguments["reply_broadcast"] = True
+        client = self._web_client
+        what = f"post a card to channel {channel_id}"
         try:
             try:
-                result = await self._web_client.chat_postMessage(**arguments)
+                result = await self._waiting_out_rate_limits(
+                    lambda: client.chat_postMessage(**arguments), what=what
+                )
             except SlackApiError as exc:
                 if exc.response.get("error") not in _BLOCK_FORMAT_ERRORS:
                     raise
@@ -828,7 +1394,9 @@ class SlackAdapter(PlatformAdapter):
                     exc.response.get("error"),
                 )
                 arguments.pop("blocks")
-                result = await self._web_client.chat_postMessage(**arguments)
+                result = await self._waiting_out_rate_limits(
+                    lambda: client.chat_postMessage(**arguments), what=what
+                )
             ts = result.get("ts", "")
             if not ts:
                 raise RuntimeError(
@@ -837,14 +1405,7 @@ class SlackAdapter(PlatformAdapter):
             return f"{channel_id}:{ts}"
         except SlackApiError as e:
             logger.error("Failed to post blocks to Slack channel %s: %s", channel_id, e)
-            if e.response.get("error") in {
-                "internal_error",
-                "fatal_error",
-                "request_timeout",
-                "service_unavailable",
-            }:
-                raise
-            return None
+            raise
 
     async def find_request_card(
         self,
@@ -992,23 +1553,29 @@ class SlackAdapter(PlatformAdapter):
             if ref is not None:
                 return ref
         message = self._render_rich(content)
-        ref = await self.post_blocks(
-            channel_id,
-            agent_name,
-            message.text,
-            message.blocks,
-            thread_root_id,
-            # A question threaded under a channel-root message would otherwise
-            # be seen only by whoever opens the thread: show it in the channel
-            # too. Same message, so its buttons and later edits still work.
-            reply_broadcast=isinstance(content, RequestCard) and content.asked_at_root,
-        )
-        if ref is None:
-            raise RichContentFailed(
-                f"Slack did not accept the message in channel {channel_id}.",
-                text=message.text,
+        try:
+            return await self.post_blocks(
+                channel_id,
+                agent_name,
+                message.text,
+                message.blocks,
+                thread_root_id,
+                # A question threaded under a channel-root message would otherwise
+                # be seen only by whoever opens the thread: show it in the channel
+                # too. Same message, so its buttons and later edits still work.
+                reply_broadcast=isinstance(content, RequestCard)
+                and content.asked_at_root,
             )
-        return ref
+        except SlackApiError as e:
+            # Slack's own failures may have posted the message after all, so
+            # they reach the caller as they are rather than as a refusal.
+            if _slack_response_field(e, "error") in _SLACK_UNCERTAIN_POST_ERRORS:
+                raise
+            raise RichContentFailed(
+                f"Slack did not accept the message in channel {channel_id} "
+                f"({_slack_response_field(e, 'error') or 'no error code'}).",
+                text=message.text,
+            ) from e
 
     async def update_rich(
         self,
@@ -1287,10 +1854,7 @@ class SlackAdapter(PlatformAdapter):
         None where the refusal is something else, leaving the caller to make of
         it whatever it was going to.
         """
-        if (
-            error.response.get("error") != "ratelimited"
-            and getattr(error.response, "status_code", None) != 429
-        ):
+        if not _rate_limit(error):
             return None
         delay = self._retry_after(error)
         self._rich_update_cooldown.start(delay)
@@ -1367,7 +1931,7 @@ class SlackAdapter(PlatformAdapter):
         )
         if missing is None:
             return True
-        logger.warning(
+        logger.info(
             "Not streaming the activity for turn %s (%s); drawing it as an "
             "ordinary message, which collapses an expanded plan on each redraw.",
             content.turn.turn_id,
@@ -1658,7 +2222,7 @@ class SlackAdapter(PlatformAdapter):
         code = error.response.get("error")
         if code in _STREAM_CLOSED_ERRORS:
             self._streams.pop(message_ref, None)
-            logger.warning(
+            logger.info(
                 "The activity stream %s is no longer accepting appends (%s); "
                 "the turn is drawn as an ordinary message from here.",
                 message_ref,
@@ -1824,6 +2388,206 @@ class SlackAdapter(PlatformAdapter):
                 text,
             )
 
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """An ephemeral message: shown in the channel, in the message's
+        thread, to the person who posted it and to nobody else."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        await self._web_client.chat_postEphemeral(
+            channel=channel_id,
+            user=user_id,
+            text=self.translate_outbound(content),
+            thread_ts=self._thread_ts_of(thread_root_id),
+        )
+
+    async def answer_command(self, command: InboundCommand, text: str) -> None:
+        """Answer an account command where only its sender sees it.
+
+        A slash command carries a `response_url` (`reply_ref`), which answers
+        it ephemerally in whatever conversation it was run, including one this
+        app is not in and a person's message to themselves. A command typed
+        with `!` has none, and goes the base's way: an ephemeral post, which
+        reaches its sender in a channel the app is in, the only place a typed
+        command reaches it from.
+        """
+        if command.reply_ref is not None and await self._answer_by_response_url(
+            command.reply_ref, text
+        ):
+            return
+        await super().answer_command(command, text)
+
+    async def _answer_by_response_url(self, url: str, text: str) -> bool:
+        """Post an ephemeral answer to a slash command's `response_url`, and
+        say whether Slack took it.
+
+        The URL comes from the slash command's verified payload, and is still
+        checked to be Slack's before anything is posted to it.
+        """
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.scheme != "https" or host not in _RESPONSE_URL_HOSTS:
+            logger.error(
+                "A Slack slash command carried a response_url that is not "
+                "Slack's (%s), so it was not answered there.",
+                parts.hostname,
+            )
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.post(
+                    url,
+                    json={
+                        "response_type": "ephemeral",
+                        "text": self._render_outbound(text),
+                    },
+                )
+            response.raise_for_status()
+        except httpx.HTTPError as e:
+            logger.warning("Slack did not take a slash command's answer: %s", e)
+            return False
+        return True
+
+    def direct_prompt_unavailable(self) -> str | None:
+        if self._web_client is None:
+            return (
+                "Switch's Slack app isn't connected right now, so use the code instead."
+            )
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """Message one person in this app's own direct conversation with them.
+
+        Needs the app's Messages tab, which the manifest turns on read-only
+        (`own_app_setup.py`): people can read what the app sends and press its
+        buttons, but cannot write to it. Each button's id names its position
+        and its value carries the prompt's token, the shape a card's position
+        buttons have elsewhere, so `_handle_interactive` passes a press on
+        untouched.
+        """
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        try:
+            opened = await self._web_client.conversations_open(users=external_user_id)
+            channel = str((opened.get("channel") or {}).get("id", ""))
+            if not channel:
+                raise DirectMessageUnavailable(
+                    "Slack didn't open a conversation with this account, so use "
+                    "the code instead."
+                )
+            body = self._render_outbound(prompt.text)
+            posted = await self._web_client.chat_postMessage(
+                channel=channel,
+                text=body,
+                blocks=[
+                    {"type": "section", "text": {"type": "mrkdwn", "text": body}},
+                    {
+                        "type": "actions",
+                        "elements": [
+                            _prompt_button(prompt, position, label)
+                            for position, label in enumerate(prompt.labels, start=1)
+                        ],
+                    },
+                ],
+            )
+        except SlackApiError as e:
+            raise DirectMessageUnavailable(
+                f"Slack wouldn't let Switch message this account "
+                f"({e.response.get('error', 'unknown error')}), so use the code "
+                "instead. If the Switch app's Messages tab is off, an admin can "
+                "turn it on by re-applying the app manifest."
+            ) from e
+        ts = str(posted.get("ts", ""))
+        return f"{channel}:{ts}"
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        """Slack's `app_redirect`, which opens the app's conversation with them
+        in the desktop app, the browser or on mobile. The team is the one the
+        bot authenticated in, which on an Enterprise Grid org is the workspace
+        and not the org."""
+        channel, _, _ = message_ref.partition(":")
+        if not self._team_id:
+            return f"https://slack.com/app_redirect?channel={channel}"
+        return f"https://slack.com/app_redirect?channel={channel}&team={self._team_id}"
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        if not self._web_client:
+            logger.warning(
+                "Cannot replace Slack prompt %s: client not connected. It was "
+                "answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        channel, _, ts = message_ref.partition(":")
+        body = self._render_outbound(text)
+        try:
+            await self._web_client.chat_update(
+                channel=channel,
+                ts=ts,
+                text=body,
+                blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not replace Slack prompt %s: %s. It was answered: %s",
+                message_ref,
+                e,
+                text,
+            )
+
+    @classmethod
+    def typed_command(
+        cls, name: str, argument: str, connection_config: Mapping[str, object]
+    ) -> str:
+        # Slack runs a slash command typed or pasted as the whole message, and
+        # passes its tail through as free text.
+        return f"/{name} {argument}"
+
+    @classmethod
+    def link_code_instructions(
+        cls, code: str, connection_config: Mapping[str, object]
+    ) -> str:
+        # A slash command reaches the app from any conversation, including a
+        # person's message to themselves, and is answered only to them. The
+        # typed form is for a workspace whose app predates the command.
+        instructions = (
+            f"Type `/link-account {code}` from that account anywhere in Slack: "
+            "a message to yourself works, and only you see the reply. If Slack "
+            f"doesn't know the command, post `!link-account {code}` in a "
+            "channel Switch is in."
+        )
+        # An app the workspace made itself is only as complete as it was made,
+        # and only one server should hold its token. Either can leave a tap
+        # reaching nobody here, so both are named as possibilities.
+        if connection_config.get("event_delivery", "socket_mode") != "webhook":
+            instructions += (
+                " If tapping a number in Switch's message does nothing, one "
+                "possible cause is the Slack app's Interactivity being off: "
+                "whoever set up the app can turn it on by pasting this "
+                "connection's manifest on the app's App Manifest page. Another "
+                "is a second Switch server using the same app token."
+            )
+        return instructions
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        return (
+            f"type `/unlink-account {name}` anywhere in Slack (a message to "
+            "yourself works)"
+        )
+
     def adapt_icon_url(self, icon_url: str) -> str:
         # Overridden for Slack alone: it flattens a transparent avatar onto
         # white. Adjusting here rather than at each call site keeps every place
@@ -1897,21 +2661,11 @@ class SlackAdapter(PlatformAdapter):
                 else thread_root_id
             )
 
-        try:
-            result = await self._web_client.chat_postMessage(
-                channel=channel_id,
-                text=self._admin_body(self.translate_outbound(content), drawn),
-                thread_ts=thread_ts,
-                unfurl_links=False,
-                unfurl_media=False,
-            )
-            ts = result.get("ts", "")
-            return f"{channel_id}:{ts}" if ts else None
-        except SlackApiError as e:
-            logger.error(
-                "Failed to post admin message to Slack channel %s: %s", channel_id, e
-            )
-            return None
+        return await self._post_parts(
+            channel_id,
+            self._admin_body(self.translate_outbound(content), drawn),
+            {"thread_ts": thread_ts, "unfurl_links": False, "unfurl_media": False},
+        )
 
     async def send_attachment(
         self,
@@ -1952,14 +2706,22 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent `{filename}`"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file=data,
-                filename=filename,
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file=data,
+                    filename=filename,
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload a file",
             )
+        except SlackStillRateLimited:
+            # The file is shared by the last call of an upload, so nothing of
+            # it is in the channel: it is uploaded again later, whole.
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
@@ -2023,15 +2785,21 @@ class SlackAdapter(PlatformAdapter):
             else f"*{label}* sent {names}"
         )
 
+        web_client = self._web_client
         try:
-            result = await self._web_client.files_upload_v2(
-                channel=channel_id,
-                file_uploads=[
-                    {"file": file.data, "filename": file.filename} for file in files
-                ],
-                initial_comment=comment,
-                thread_ts=thread_ts,
+            result = await self._waiting_out_rate_limits(
+                lambda: web_client.files_upload_v2(
+                    channel=channel_id,
+                    file_uploads=[
+                        {"file": file.data, "filename": file.filename} for file in files
+                    ],
+                    initial_comment=comment,
+                    thread_ts=thread_ts,
+                ),
+                what="upload files",
             )
+        except SlackStillRateLimited:
+            raise
         except SlackApiError as e:
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
@@ -2077,9 +2845,11 @@ class SlackAdapter(PlatformAdapter):
             logger.error("Cannot update message: invalid message ref %s", message_ref)
             return
 
+        client = self._web_client
         try:
-            await self._web_client.chat_update(
-                channel=channel_id, ts=ts, text=new_content
+            await self._waiting_out_rate_limits(
+                lambda: client.chat_update(channel=channel_id, ts=ts, text=new_content),
+                what=f"edit message {message_ref}",
             )
         except SlackApiError as e:
             logger.error("Failed to update Slack message %s: %s", message_ref, e)
@@ -2332,7 +3102,8 @@ class SlackAdapter(PlatformAdapter):
         topic: str,
         *,
         channel_type: ChannelType = "channel_public",
-    ) -> str:
+        owner_external_id: str | None = None,
+    ) -> CreatedChannel:
         if not self._web_client:
             raise RuntimeError("Slack client not connected")
 
@@ -2342,30 +3113,56 @@ class SlackAdapter(PlatformAdapter):
             )
 
         is_private = channel_type == "channel_private"
-        channel_name = re.sub(r"[^a-z0-9_-]", "-", name.lower()).strip("-")[:80]
+        created = await self._create_conversation(
+            self.channel_name_for(name), is_private=is_private, named_by_caller=True
+        )
+        self._channel_name_cache[created.id] = created.name
 
+        try:
+            await self._web_client.conversations_setTopic(
+                channel=created.id, topic=topic
+            )
+        except SlackApiError as e:
+            logger.warning(
+                "Failed to set topic for Slack channel %s: %s", created.name, e
+            )
+
+        return created
+
+    async def _create_conversation(
+        self, channel_name: str, *, is_private: bool, named_by_caller: bool
+    ) -> CreatedChannel:
+        """Create a channel named `channel_name`, or that name with a random
+        suffix if Slack says it is taken. Any other refusal raises what
+        `_channel_creation_refused` makes of it."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
         try:
             result = await self._web_client.conversations_create(
                 name=channel_name, is_private=is_private
             )
-            channel_id: str = result["channel"]["id"]
-        except SlackApiError:
-            unique_name = f"{channel_name[:71]}-{uuid.uuid4().hex[:8]}"
-            result = await self._web_client.conversations_create(
-                name=unique_name, is_private=is_private
-            )
-            channel_id = result["channel"]["id"]
+        except SlackApiError as error:
+            if _slack_response_field(error, "error") != "name_taken":
+                raise _channel_creation_refused(
+                    error, channel_name, named_by_caller=named_by_caller
+                ) from error
+            channel_name = f"{channel_name[:71]}-{uuid.uuid4().hex[:8]}"
+            try:
+                result = await self._web_client.conversations_create(
+                    name=channel_name, is_private=is_private
+                )
+            except SlackApiError as retry_error:
+                raise _channel_creation_refused(
+                    retry_error, channel_name, named_by_caller=named_by_caller
+                ) from retry_error
+        return CreatedChannel(
+            id=result["channel"]["id"],
+            name=result["channel"].get("name") or channel_name,
+        )
 
-        try:
-            await self._web_client.conversations_setTopic(
-                channel=channel_id, topic=topic
-            )
-        except SlackApiError as e:
-            logger.warning(
-                "Failed to set topic for Slack channel %s: %s", channel_name, e
-            )
-
-        return channel_id
+    @classmethod
+    def channel_name_for(cls, room_name: str) -> str:
+        return re.sub(r"[^a-z0-9_-]", "-", room_name.lower()).strip("-")[:80]
 
     async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
         if not self._web_client:
@@ -2397,18 +3194,14 @@ class SlackAdapter(PlatformAdapter):
             raise RuntimeError("Slack client not connected")
 
         raw_name = f"{agent_name}-{user_name}"
-        channel_name = re.sub(r"[^a-z0-9_-]+", "-", raw_name.lower()).strip("-")[:80]
-        try:
-            result = await self._web_client.conversations_create(
-                name=channel_name, is_private=True
+        channel_name = (
+            re.sub(r"[^a-z0-9_-]+", "-", raw_name.lower()).strip("-")[:80] or "dm"
+        )
+        channel_id = (
+            await self._create_conversation(
+                channel_name, is_private=True, named_by_caller=False
             )
-            channel_id: str = result["channel"]["id"]
-        except SlackApiError:
-            unique_name = f"{channel_name[:71]}-{uuid.uuid4().hex[:8]}"
-            result = await self._web_client.conversations_create(
-                name=unique_name, is_private=True
-            )
-            channel_id = result["channel"]["id"]
+        ).id
 
         try:
             await self._web_client.conversations_invite(
@@ -2430,12 +3223,55 @@ class SlackAdapter(PlatformAdapter):
             f"slack://channel?team={self._config.workspace_id}&id={external_channel_id}"
         )
 
+    async def channel_web_url(self, external_channel_id: str) -> str | None:
+        """`https://app.slack.com/client/<workspace>/<channel>` — web-safe link
+        that opens the channel in Slack (web or desktop app)."""
+        if not external_channel_id or not self._config.workspace_id:
+            return None
+        return f"https://app.slack.com/client/{self._config.workspace_id}/{external_channel_id}"
+
     async def home_deeplink(self) -> str | None:
         """`slack://open?team=<workspace>` — opens this workspace in the Slack
         desktop app, matching the scheme `channel_deeplink` already uses."""
         if not self._config.workspace_id:
             return None
         return f"slack://open?team={self._config.workspace_id}"
+
+    async def check_channel_usable(self, channel_id: str) -> None:
+        """The channel exists, Slack lets the app see it, and the app is in it.
+
+        Slack reports a private channel the app is not in as not found, so
+        the two are said together.
+
+        A public channel the app is not in is refused too, not joined: the
+        app has neither `channels:join` nor `chat:write.public`, so in such a
+        channel it could not post and Slack would send it no events. Binding
+        it would make a room that looks set up and never works."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        try:
+            result = await self._web_client.conversations_info(channel=channel_id)
+        except SlackApiError as error:
+            reason = str(error.response.get("error") or error)
+            if reason == "channel_not_found":
+                raise ChannelNotUsable(
+                    f"Slack cannot find channel {channel_id} (channel_not_found). "
+                    "Check the id, and for a private channel add the Switch app "
+                    "to it first."
+                ) from error
+            raise BridgeOperationError(
+                f"Slack would not describe channel {channel_id}: {reason}."
+            ) from error
+        channel = result["channel"]
+        if channel.get("is_im") or channel.get("is_mpim"):
+            return
+        if not channel.get("is_member"):
+            raise ChannelNotUsable(
+                f"The Switch app is not in Slack channel {channel_id} "
+                "(not_in_channel), so it could not post or read there. Add it "
+                "to the channel (/invite @Switch, public or private), then "
+                "try again."
+            )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         if not self._web_client:
@@ -2480,6 +3316,170 @@ class SlackAdapter(PlatformAdapter):
                     )
                     failed.append(user_id)
         return failed
+
+    async def remove_users_from_channel(
+        self, channel_id: str, user_external_ids: list[str]
+    ) -> list[str]:
+        """Take people out of a channel with `conversations.kick`.
+
+        Someone already gone is success. Slack refuses to remove anyone from
+        #general and anyone the app may not remove (a workspace owner, for
+        one); those come back as failed, for the caller to say so.
+        """
+        if not self._web_client:
+            raise RuntimeError(
+                "Cannot remove users from channel: Slack client not connected"
+            )
+        failed: list[str] = []
+        for user_id in user_external_ids:
+            try:
+                await self._web_client.conversations_kick(
+                    channel=channel_id, user=user_id
+                )
+            except SlackApiError as e:
+                if e.response.get("error") != "not_in_channel":
+                    logger.error(
+                        "Failed to remove Slack user %s from channel %s: %s",
+                        user_id,
+                        channel_id,
+                        e,
+                    )
+                    failed.append(user_id)
+        return failed
+
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        """Slack lists the members of every conversation the app is in."""
+        return True
+
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """The people in a channel, from `conversations.members`, page by page.
+
+        Bots (Slackbot, every app's bot user, this app's own) and deactivated
+        accounts are left out. Telling them apart takes a look at each member
+        Switch does not already know as a person (`known_people`), done once
+        per person per run (`_describe_users`). Anyone Slack would not
+        describe is left out, and the listing is then marked incomplete, as is
+        one whose pages stopped short: a person missing from it is not proof
+        they left.
+        """
+        if not self._web_client:
+            raise RuntimeError(
+                "Cannot list channel members: Slack client not connected"
+            )
+        ids: list[str] = []
+        complete = True
+        cursor: str | None = None
+        try:
+            while True:
+                page = await self._web_client.conversations_members(
+                    channel=channel_id, limit=200, cursor=cursor
+                )
+                ids.extend(str(member) for member in page.get("members") or [])
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not cursor:
+                    break
+        except SlackApiError as e:
+            logger.warning(
+                "Could not list every member of Slack channel %s: %s", channel_id, e
+            )
+            complete = False
+
+        known = set(known_people)
+        members: dict[str, str] = {}
+        unknown: list[str] = []
+        for user_id in ids:
+            if user_id == self._bot_user_id:
+                continue
+            if user_id in known:
+                # A person already: asking Slack again is what made a start
+                # over a big workspace cost thousands of calls.
+                members[user_id] = ""
+            elif user_id not in self._not_a_person:
+                unknown.append(user_id)
+        if unknown and not await self._describe_users(unknown):
+            complete = False
+        for user_id in ids:
+            if user_id in members or user_id == self._bot_user_id:
+                continue
+            excluded = self._not_a_person.get(user_id)
+            if excluded is None:
+                complete = False
+                continue
+            if not excluded:
+                members[user_id] = self._user_cache[user_id].name
+        return ChannelMembers(members=members, complete=complete)
+
+    #: Up to this many members to look up one at a time; more than that and
+    #: the whole workspace's user list is read instead, a page per 200.
+    _DESCRIBE_ONE_BY_ONE = 40
+    #: Pause between one-at-a-time lookups: `users.info` allows about 100 a
+    #: minute, shared with everything else the bot does.
+    _DESCRIBE_PAUSE = 0.7
+
+    async def _describe_users(self, user_ids: list[str]) -> bool:
+        """Learn whether each of these Slack users is a person, into
+        `_not_a_person` and `_user_cache`. Returns False if any lookup failed.
+
+        A few are looked up one by one, paced; many are found in one paged
+        read of the workspace's users, which is far fewer calls than one per
+        member of a big channel.
+        """
+        assert self._web_client is not None
+
+        def learn(user: dict[str, Any]) -> None:
+            user_id = str(user.get("id", ""))
+            if not user_id:
+                return
+            excluded = bool(
+                user.get("is_bot") or user.get("deleted") or user_id == "USLACKBOT"
+            )
+            self._not_a_person[user_id] = excluded
+            if not excluded and user_id not in self._user_cache:
+                name = user.get("name", user_id)
+                self._user_cache[user_id] = SlackUser(
+                    name=name,
+                    display_name=(
+                        user.get("profile", {}).get("display_name", "")
+                        or user.get("real_name", "")
+                        or name
+                    ),
+                )
+                self._remember_mention_target(name, user_id)
+
+        ok = True
+        if len(user_ids) <= self._DESCRIBE_ONE_BY_ONE:
+            for index, user_id in enumerate(user_ids):
+                if index:
+                    await asyncio.sleep(self._DESCRIBE_PAUSE)
+                try:
+                    result = await self._web_client.users_info(user=user_id)
+                except SlackApiError as e:
+                    logger.warning("Could not describe Slack user %s: %s", user_id, e)
+                    ok = False
+                    continue
+                learn({"id": user_id, **result["user"]})
+            return ok
+        cursor: str | None = None
+        try:
+            while True:
+                page = await self._web_client.users_list(limit=200, cursor=cursor)
+                for user in page.get("members") or []:
+                    learn(user)
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not cursor:
+                    break
+        except SlackApiError as e:
+            logger.warning("Could not read every Slack user in the workspace: %s", e)
+            ok = False
+        return ok
 
     # ── Agent identity ───────────────────────────────────────────────────────
 
@@ -2581,6 +3581,17 @@ class SlackAdapter(PlatformAdapter):
         and description follow it."""
         await self.create_agent_identity(agent)
 
+    async def learn_agent_identities(self, agents: Sequence[AgentIdentity]) -> None:
+        """Read the workspace's user groups and tie ours to these agents, and
+        change nothing in Slack. With events delivered over HTTP a message
+        reaches whichever process the request lands on, quiet copies included,
+        and `_translate_usergroup_mentions` resolves a group mention from what
+        this read fills in."""
+        if not self._agent_usergroups_available() or not self._web_client:
+            return
+        self._known_agents = {agent.agent_id: agent for agent in agents}
+        await self._load_agent_usergroups()
+
     async def sync_agent_identities(
         self, agents: Sequence[AgentIdentity]
     ) -> list[tuple[str, BaseException]]:
@@ -2630,7 +3641,7 @@ class SlackAdapter(PlatformAdapter):
             label, handle = group.name, group.handle
             try:
                 await self._retire_agent_group(group.group_id, label)
-                logger.warning(
+                logger.info(
                     "Retired Slack user group @%s (%s): its agent no longer exists",
                     handle,
                     group.group_id,
@@ -2644,11 +3655,16 @@ class SlackAdapter(PlatformAdapter):
             if group.ours and not group.disabled and group.agent_id is None
         ]
         if unclaimed:
-            logger.warning(
+            # Said on every bridge start, and the list grows with every agent
+            # ever deleted elsewhere: the count at info, the handles at debug.
+            logger.info(
                 "%d Slack user group(s) marked as Switch agents belong to no agent "
                 "here and were left alone, as they may belong to another Switch "
-                "installation: %s. Disable them in Slack if they are not needed.",
+                "installation. Disable them in Slack if they are not needed.",
                 len(unclaimed),
+            )
+            logger.debug(
+                "Slack user groups belonging to no agent here: %s",
                 ", ".join(f"@{group.handle}" for group in unclaimed),
             )
         return failures
@@ -3162,7 +4178,23 @@ class SlackAdapter(PlatformAdapter):
     # ── Translation ──────────────────────────────────────────────────────────
 
     def _render_outbound(self, content: str) -> str:
-        return self._markdown_to_mrkdwn(self._translate_mentions_to_slack(content))
+        """Switch Markdown as mrkdwn, where only this bridge's markup is live.
+
+        Slack's own syntax already in the body is escaped before anything is
+        translated, the order `_card_mrkdwn` keeps for a card: a `<@U…>` or
+        `<!subteam^…>` an agent echoed from a web page or a pasted message
+        would otherwise reach whoever it names. What the translation writes
+        after that — the `<@U…>` for a name it resolved, a link from Markdown
+        — is the only markup Slack reads.
+
+        The app's own mention is put back: it is how a notice from the bridge
+        core names the app (`render_app_mention`), and it pages nobody."""
+        escaped = escape_body_markup(content)
+        if self._bot_user_id:
+            escaped = escaped.replace(
+                f"&lt;@{self._bot_user_id}&gt;", f"<@{self._bot_user_id}>"
+            )
+        return self._markdown_to_mrkdwn(self._translate_mentions_to_slack(escaped))
 
     def defuse_mass_mentions(self, text: str) -> str:
         """Escape Slack's own channel-wide syntax; defuse the words as prose.
@@ -3198,11 +4230,51 @@ class SlackAdapter(PlatformAdapter):
         return escape_mrkdwn(super().escape_label_for_body(label))
 
     def translate_inbound(self, raw_message: str) -> str:
+        return self._unescape_entities(self._translate_markup(raw_message))
+
+    def _translate_markup(self, raw_message: str) -> str:
+        """Rewrite Slack's `<…>` sequences, leaving its entity escaping alone.
+
+        Running this twice changes nothing, which is why a command's arguments
+        get only this from the adapter: `CollaborationCore` runs every
+        command's arguments through `translate_inbound` again, and the entities
+        must be decoded exactly once, or a person's literal `&amp;lt;` would
+        reach the agent as `<`.
+        """
         return self._translate_links_to_markdown(
-            self._translate_mass_mentions_to_markdown(
-                self._translate_mentions_to_markdown(raw_message)
+            self._translate_channel_links(
+                self._translate_mass_mentions_to_markdown(
+                    self._translate_mentions_to_markdown(raw_message)
+                )
             )
         )
+
+    @staticmethod
+    def _unescape_entities(message: str) -> str:
+        """Decode `&amp;`, `&lt;` and `&gt;` back to what the person typed.
+
+        Must run after every `<…>` sequence is translated: until then a `<`
+        can only be Slack's own markup, because Slack escapes the ones people
+        type. Decoding is one pass, so `&amp;lt;` becomes the `&lt;` that was
+        typed rather than `<`.
+        """
+        return _SLACK_ENTITY.sub(
+            lambda match: _SLACK_ENTITY_CHARS[match.group(1)], message
+        )
+
+    def _translate_channel_links(self, message: str) -> str:
+        """Show a channel link `<#C123|general>` as `#general`.
+
+        A link without a label falls back to the channel's cached name, and to
+        its id when the name is not known yet.
+        """
+
+        def _replace(match: re.Match[str]) -> str:
+            channel_id = match.group(1)
+            name = match.group(2) or self._channel_name_cache.get(channel_id)
+            return f"#{name or channel_id}"
+
+        return _SLACK_CHANNEL_LINK.sub(_replace, message)
 
     @staticmethod
     def _translate_mass_mentions_to_markdown(message: str) -> str:
@@ -3279,7 +4351,9 @@ class SlackAdapter(PlatformAdapter):
             group_id = self._agent_group_ids.get(username.casefold())
             return f"<!subteam^{group_id}>" if group_id else match.group(0)
 
-        return re.sub(r"@([A-Za-z0-9][A-Za-z0-9._-]*)", _replace, content)
+        return sub_outside_inline_code(
+            r"@([A-Za-z0-9][A-Za-z0-9._-]*)", _replace, content
+        )
 
     # ── Event handling ───────────────────────────────────────────────────────
 
@@ -3360,12 +4434,28 @@ class SlackAdapter(PlatformAdapter):
         if event_type == "message":
             if event_subtype == "channel_join":
                 await self._handle_member_joined_channel(event)
+            elif event_subtype in self._RENAME_SUBTYPES:
+                await self._handle_channel_renamed(event)
+            elif event_subtype in ("channel_leave", "group_leave"):
+                await self._handle_member_left_channel(event)
+            elif event_subtype == "message_deleted":
+                await self._handle_message_deleted(event)
+            elif event_subtype == "message_changed":
+                await self._handle_message_changed(event)
             else:
                 await self._handle_message_event(event)
+        elif event_type in self._CHANNEL_REMOVED_EVENTS:
+            await self._handle_channel_removed(
+                event, deleted=self._CHANNEL_REMOVED_EVENTS[event_type]
+            )
         elif event_type == "member_joined_channel":
             await self._handle_member_joined_channel(event)
+        elif event_type == "member_left_channel":
+            await self._handle_member_left_channel(event)
         elif event_type == "subteam_updated":
             await self._handle_subteam_updated(event.get("subteam") or {})
+        elif event_type in ("reaction_added", "reaction_removed"):
+            await self._handle_reaction(event, added=event_type == "reaction_added")
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         """Someone operated a Block Kit control on one of our messages.
@@ -3411,22 +4501,48 @@ class SlackAdapter(PlatformAdapter):
             return
 
         user = await self._resolve_user_name(user_id)
+        message_ref = f"{channel_id}:{message_ts}" if message_ts else None
         for action in payload.get("actions") or []:
             action_id = str(action.get("action_id", ""))
             value = str(action.get("value") or "")
             if not action_id or not value:
                 continue
-            await self._on_interaction(
-                InboundInteraction(
-                    channel_id=channel_id,
-                    sender_id=user_id,
-                    sender_name=user.name,
-                    action_id=action_id,
-                    value=value,
-                    message_ref=f"{channel_id}:{message_ts}" if message_ts else None,
-                    thread_ref=f"{channel_id}:{thread_ts}" if thread_ts else None,
+            card_ref = message_ref if action_id.startswith(UI_ACTION_PREFIX) else None
+            message = payload.get("message") or {}
+            if card_ref is not None:
+                self._pressed_cards.setdefault(card_ref, []).append(message)
+            thread_ref = f"{channel_id}:{thread_ts}" if thread_ts else None
+            try:
+                await self._on_interaction(
+                    InboundInteraction(
+                        channel_id=channel_id,
+                        sender_id=user_id,
+                        sender_name=user.name,
+                        sender_display_name=user.display_name,
+                        action_id=action_id,
+                        value=value,
+                        message_ref=message_ref,
+                        thread_ref=thread_ref,
+                    )
                 )
-            )
+            except Exception as error:
+                # Slack never sends a press again, so a press that fails here
+                # is otherwise lost without a word to whoever made it.
+                logger.error(
+                    "Could not act on a button press by %s in %s: %s",
+                    user_id,
+                    channel_id,
+                    _failure_without_message(error),
+                )
+                await self.tell_actor(
+                    channel_id, user_id, user.name, thread_ref, COULD_NOT_PROCESS
+                )
+            finally:
+                if card_ref is not None:
+                    in_flight = self._pressed_cards[card_ref]
+                    in_flight.remove(message)
+                    if not in_flight:
+                        del self._pressed_cards[card_ref]
 
     async def _handle_member_joined_channel(self, event: dict[str, object]) -> None:
         user_id = str(event.get("user", ""))
@@ -3442,11 +4558,13 @@ class SlackAdapter(PlatformAdapter):
                 return
             channel_type = await self.get_channel_type(channel_id)
             channel_name = await self._resolve_channel_name(channel_id)
+            inviter = str(event.get("inviter") or "") or None
             await self._on_app_joined(
                 InboundAppJoin(
                     channel_id=channel_id,
                     channel_type=channel_type,
                     channel_name=channel_name,
+                    added_by_external_user_id=inviter,
                 )
             )
             return
@@ -3468,22 +4586,323 @@ class SlackAdapter(PlatformAdapter):
             )
         )
 
+    async def _handle_member_left_channel(self, event: dict[str, object]) -> None:
+        """Someone left the channel or was taken out of it.
+
+        Slack says so with the channel's own "X has left the channel" post
+        (subtype `channel_leave`, or `group_leave` on an older private
+        channel), which arrives over the message subscription every install
+        already has, and with `member_left_channel` where that event is
+        subscribed. Either may come, or both: taking someone out twice is
+        nothing the second time. Neither names who removed them.
+
+        The app itself leaving is not a person leaving, and is left alone.
+        """
+        user_id = str(event.get("user", ""))
+        channel_id = str(event.get("channel", ""))
+        if not user_id or not channel_id or user_id == self._bot_user_id:
+            return
+        await self._user_left(
+            InboundUserLeave(channel_id=channel_id, external_user_id=user_id)
+        )
+
     # Message subtypes we still treat as real posts. file_share carries uploaded
     # attachments; thread_broadcast is a thread reply also sent to the channel;
     # bot_message is a post from a third-party Slack app (e.g. Datadog alerts).
-    # Everything else (edits, deletes, channel-join system messages, …) is skipped.
+    # Every other subtype (system lines such as a channel's purpose changing) is
+    # skipped; edits and deletions are routed before they reach this.
     _ALLOWED_SUBTYPES = frozenset({"file_share", "thread_broadcast", "bot_message"})
 
-    async def _handle_message_event(self, event: dict[str, object]) -> None:
-        # Skip only our own posts (loop prevention). Messages from third-party
-        # apps/bots carry a bot_id too, but we still bridge those — only the
-        # bridge's own bot (matched on user id or bot_id) is dropped.
-        if event.get("user") == self._bot_user_id or (
-            self._bot_id and event.get("bot_id") == self._bot_id
-        ):
+    # The system line Slack posts into a channel when someone renames it,
+    # carrying `old_name` and `name`: "channel_name" for a channel, public or
+    # private, and "group_name" for a private channel from before Slack made
+    # them channels. Read off the message subscriptions the app already has,
+    # where the `channel_rename` event would need one more and a reinstall.
+    _RENAME_SUBTYPES = frozenset({"channel_name", "group_name"})
+
+    # A channel deleted (True) or archived (False). "group_*" is a private
+    # channel from before Slack made them channels.
+    _CHANNEL_REMOVED_EVENTS: ClassVar[dict[str, bool]] = {
+        "channel_deleted": True,
+        "group_deleted": True,
+        "channel_archive": False,
+        "group_archive": False,
+    }
+
+    async def _handle_channel_removed(
+        self, event: dict[str, object], *, deleted: bool
+    ) -> None:
+        channel_id = event.get("channel")
+        if not isinstance(channel_id, str) or not channel_id:
+            logger.warning(
+                "Slack %s event without a channel, skipping", event.get("type")
+            )
             return
+        await self.report_channel_removed(channel_id, deleted=deleted)
+
+    async def _handle_message_deleted(self, event: dict[str, object]) -> None:
+        """A post deleted in Slack. A deleted file is reported by Slack only
+        as `file_deleted`, naming a file id Switch does not keep, so it is
+        followed only when Slack also changes or deletes the post it was in."""
+        channel_id = str(event.get("channel") or "")
+        deleted_ts = str(event.get("deleted_ts") or "")
+        if not channel_id or not deleted_ts:
+            logger.warning(
+                "Slack message_deleted event without a channel or deleted_ts, skipping"
+            )
+            return
+        await self.report_message_deleted(channel_id, f"{channel_id}:{deleted_ts}")
+
+    async def _handle_reaction(self, event: dict[str, object], *, added: bool) -> None:
+        """A reaction added to a message, or taken off one. Slack names it by
+        its short name (`thumbsup`, `+1::skin-tone-2`) and does not say
+        whether it is one of the workspace's own emoji, so a name the
+        telemetry table does not know is counted as `other`. Only reactions
+        on messages, and never the bridge bot's own marks."""
+        item = event.get("item")
+        user_id = str(event.get("user") or "")
+        reaction = str(event.get("reaction") or "")
+        if not isinstance(item, dict) or item.get("type") != "message":
+            return
+        channel_id = str(item.get("channel") or "")
+        ts = str(item.get("ts") or "")
+        if not channel_id or not ts or not user_id or not reaction:
+            return
+        if user_id == self._bot_user_id:
+            return
+        await self.report_reaction(
+            channel_id,
+            f"{channel_id}:{ts}",
+            sender_id=user_id,
+            reaction=reaction,
+            custom=False,
+            added=added,
+        )
+
+    def _is_own_post(self, message: dict[str, object]) -> bool:
+        """Whether the bridge's own bot wrote `message` (loop prevention).
+        Third-party apps' posts carry a `bot_id` too and are still bridged:
+        only this bridge's bot, matched on user id or `bot_id`, is its own."""
+        return bool(
+            (self._bot_user_id and message.get("user") == self._bot_user_id)
+            or (self._bot_id and message.get("bot_id") == self._bot_id)
+        )
+
+    async def _handle_message_changed(self, event: dict[str, object]) -> None:
+        """A post changed in Slack. Slack reports a link unfurling, a file or a
+        thread reply being added as a change too; only a change to its words is
+        reported. A thread root deleted while it has replies stays as a
+        `tombstone` and is reported as deleted."""
+        channel_id = str(event.get("channel") or "")
+        message = event.get("message")
+        if not channel_id or not isinstance(message, dict) or not message.get("ts"):
+            logger.warning(
+                "Slack message_changed event without a channel or message, skipping"
+            )
+            return
+        message_ref = f"{channel_id}:{message['ts']}"
+        if message.get("subtype") == "tombstone":
+            await self.report_message_deleted(channel_id, message_ref)
+            return
+        if self._is_own_post(message):
+            return
+        text = self._post_text(message)
+        previous = event.get("previous_message")
+        if isinstance(previous, dict) and self._post_text(previous) == text:
+            return
+        await self.report_message_edited(channel_id, message_ref, text)
+
+    async def _handle_channel_renamed(self, event: dict[str, object]) -> None:
+        channel_id = str(event.get("channel") or "")
+        name = str(event.get("name") or "")
+        if not channel_id or not name:
+            logger.warning(
+                "Slack rename event without a channel or a new name, skipping: %s",
+                {key: event.get(key) for key in ("channel", "subtype", "ts")},
+            )
+            return
+        self._channel_name_cache[channel_id] = name
+        if self._on_channel_named is not None:
+            await self._on_channel_named(
+                channel_id, str(event.get("old_name") or ""), name
+            )
+
+    def listening(self) -> bool:
+        """Whether Slack's events reach this adapter (`SupportsReadBack`): over
+        its Socket Mode connection once that is open, or over HTTP, which a
+        move between processes does not interrupt."""
+        return self._config.event_delivery == "webhook" or self._socket_connected
+
+    async def read_back(self, since: datetime, channel_ids: Collection[str]) -> int:
+        """Hand on, in order, what was posted in these channels after `since`
+        (`SupportsReadBack`). Slack sends an event nobody acknowledged again,
+        but a minute later, so a post made while the bridge moved between
+        processes would reach its room that late. Read back, it arrives now,
+        and the copy Slack sends after is skipped as seen.
+
+        What this does not reach still comes, with that copy: reading and
+        handing on stop after `_READ_BACK_SECONDS` or when Slack rate-limits the
+        reading, and replies are read only in threads whose root is among the
+        posts read. Over HTTP a move interrupts nothing, so nothing is read.
+
+        Posts the live path leaves out are left out here too (`_bridged`).
+        What was handed on already is handed on again rather than skipped: it
+        may be a live post waiting for this read-back, and a reply read back
+        before it would lose its thread. A post or a command handed on twice is
+        written once."""
+        if self._config.event_delivery == "webhook":
+            return 0
+        client = self._require_web_client()
+        oldest = since.timestamp()
+        loop = asyncio.get_running_loop()
+        reading_until = loop.time() + _READ_BACK_SECONDS
+        handed = 0
+        for channel_id in channel_ids:
+            try:
+                async with asyncio.timeout_at(reading_until):
+                    said = await self._said_since(client, channel_id, oldest)
+                    channel_type = (
+                        await self._slack_channel_type(channel_id) if said else ""
+                    )
+            except TimeoutError:
+                self._read_back_out_of_time()
+                break
+            except SlackApiError as e:
+                if _rate_limit(e):
+                    logger.warning(
+                        "Slack rate-limited reading back channel %s; what was "
+                        "posted in it and the channels after it comes when "
+                        "Slack sends it again",
+                        channel_id,
+                    )
+                    break
+                logger.warning(
+                    "Could not read back Slack channel %s: %s", channel_id, e
+                )
+                continue
+            except Exception as e:
+                logger.warning(
+                    "Could not read back Slack channel %s: %s", channel_id, e
+                )
+                continue
+            for message in said:
+                if loop.time() >= reading_until:
+                    self._read_back_out_of_time()
+                    return handed
+                event = {**message, "channel": channel_id, "channel_type": channel_type}
+                if not self._bridged(event):
+                    continue
+                message_ts = str(event.get("ts", ""))
+                try:
+                    await self._deliver_message_event(
+                        event, channel_id, message_ts, read_back=True
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not hand on Slack post %s read back from channel "
+                        "%s; it comes when Slack sends it again",
+                        message_ts,
+                        channel_id,
+                    )
+                    continue
+                # Seen once handed on and not before, so Slack's copy arriving
+                # meanwhile is handed on as well, in case this fails.
+                self._remember_seen(message_ts)
+                handed += 1
+        return handed
+
+    def _read_back_out_of_time(self) -> None:
+        logger.warning(
+            "Stopped reading back Slack channels after %.0fs; what was posted "
+            "and not handed on yet comes when Slack sends it again",
+            _READ_BACK_SECONDS,
+        )
+
+    async def _said_since(
+        self, client: AsyncWebClient, channel_id: str, oldest: float
+    ) -> list[dict[str, Any]]:
+        """A channel's posts after `oldest`, oldest first: its own, read newest
+        first until older, and the replies in each thread those pages show was
+        replied to since."""
+        posts: dict[str, dict[str, Any]] = {}
+        replied: list[str] = []
+        cursor: str | None = None
+        while True:
+            page = await client.conversations_history(
+                channel=channel_id, limit=_READ_BACK_PAGE, cursor=cursor
+            )
+            messages = page.get("messages") or []
+            for message in messages:
+                if _ts_value(message.get("ts")) > oldest:
+                    posts[str(message["ts"])] = message
+                if _ts_value(message.get("latest_reply")) > oldest:
+                    replied.append(str(message["ts"]))
+            cursor = (page.get("response_metadata") or {}).get("next_cursor") or None
+            if (
+                not messages
+                or _ts_value(messages[-1].get("ts")) <= oldest
+                or not page.get("has_more")
+                or cursor is None
+            ):
+                break
+        for root in replied:
+            cursor = None
+            while True:
+                page = await client.conversations_replies(
+                    channel=channel_id,
+                    ts=root,
+                    oldest=f"{oldest:.6f}",
+                    limit=_READ_BACK_PAGE,
+                    cursor=cursor,
+                )
+                for message in page.get("messages") or []:
+                    if _ts_value(message.get("ts")) > oldest:
+                        posts.setdefault(str(message["ts"]), message)
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not page.get("has_more") or cursor is None:
+                    break
+        return sorted(posts.values(), key=lambda message: _ts_value(message.get("ts")))
+
+    async def _slack_channel_type(self, channel_id: str) -> str:
+        """The channel's type as Slack's events name it (`_to_channel_type`),
+        which a post read back does not carry. Its name comes with it."""
+        known = self._channel_type_cache.get(channel_id)
+        if known:
+            return known
+        result = await self._require_web_client().conversations_info(channel=channel_id)
+        channel = result["channel"]
+        name = channel.get("name") or channel.get("name_normalized")
+        if name:
+            self._channel_name_cache[channel_id] = name
+        if channel.get("is_im"):
+            kind = "im"
+        elif channel.get("is_mpim"):
+            kind = "mpim"
+        elif channel.get("is_private") or channel.get("is_group"):
+            kind = "group"
+        else:
+            kind = "channel"
+        self._channel_type_cache[channel_id] = kind
+        return kind
+
+    def _bridged(self, event: dict[str, object]) -> bool:
+        """Whether the bridge carries this post: not one of its own
+        (`_is_own_post`), and of a kind it handles."""
+        if self._is_own_post(event):
+            return False
         subtype = event.get("subtype")
-        if subtype and subtype not in self._ALLOWED_SUBTYPES:
+        return not subtype or subtype in self._ALLOWED_SUBTYPES
+
+    def _remember_seen(self, message_ts: str) -> None:
+        self._seen_ts[message_ts] = None
+        self._seen_ts.move_to_end(message_ts)
+        if len(self._seen_ts) > self._seen_ts_max:
+            self._seen_ts.popitem(last=False)
+
+    async def _handle_message_event(self, event: dict[str, object]) -> None:
+        if not self._bridged(event):
             return
 
         channel_id = str(event.get("channel", ""))
@@ -3494,9 +4913,7 @@ class SlackAdapter(PlatformAdapter):
 
         if message_ts in self._seen_ts:
             return
-        self._seen_ts[message_ts] = None
-        if len(self._seen_ts) > self._seen_ts_max:
-            self._seen_ts.popitem(last=False)
+        self._remember_seen(message_ts)
         try:
             await self._deliver_message_event(event, channel_id, message_ts)
         except BaseException:
@@ -3511,16 +4928,17 @@ class SlackAdapter(PlatformAdapter):
             raise
 
     async def _deliver_message_event(
-        self, event: dict[str, object], channel_id: str, message_ts: str
+        self,
+        event: dict[str, object],
+        channel_id: str,
+        message_ts: str,
+        *,
+        read_back: bool = False,
     ) -> None:
-        """Route a post `_handle_message_event` let through to the command or
-        message callback."""
+        """Route a post `_handle_message_event` or `read_back` let through to
+        the command or message callback."""
         user_id = str(event.get("user", ""))
-        text = str(event.get("text", ""))
-        if not text.strip():
-            # App posts (e.g. Datadog) often carry no top-level text — the body
-            # lives in Block Kit blocks or legacy attachments.
-            text = self._extract_rich_text(event)
+        text = self._post_text(event)
         slack_channel_type = str(event.get("channel_type", ""))
         channel_type = self._to_channel_type(slack_channel_type)
 
@@ -3530,7 +4948,13 @@ class SlackAdapter(PlatformAdapter):
             logger.warning(
                 "Slack message event missing channel_type for %s", channel_id
             )
-        self._last_user_message_ts[channel_id] = message_ts
+        # A post read back can be older than one that has arrived live since,
+        # and the channel's latest post is the one a reply threads under.
+        latest = not read_back or _ts_value(message_ts) > _ts_value(
+            self._last_user_message_ts.get(channel_id)
+        )
+        if latest:
+            self._last_user_message_ts[channel_id] = message_ts
 
         # App/bot posts (e.g. Datadog) carry no `user`; their identity lives in
         # bot_id + bot_profile/username. Key the human actor on the stable bot_id and
@@ -3558,8 +4982,9 @@ class SlackAdapter(PlatformAdapter):
             root_id = f"{channel_id}:{thread_ts}"
         # Remember the thread this message belongs to so the "thinking"
         # indicator can be posted into the same conversation.
-        self._last_thread_ts[channel_id] = thread_ts or message_ts
-        self._note_requester(channel_id, message_ts, thread_ts, user_id, bot_id)
+        if latest:
+            self._last_thread_ts[channel_id] = thread_ts or message_ts
+            self._note_requester(channel_id, message_ts, thread_ts, user_id, bot_id)
         message_ref = f"{channel_id}:{message_ts}"
         stripped = text.strip()
         if user_id and not bot_id:
@@ -3567,7 +4992,7 @@ class SlackAdapter(PlatformAdapter):
         if stripped.startswith("!") and self._on_command:
             parts = stripped.split(None, 1)
             command = parts[0].lstrip("!")
-            args = self.translate_inbound(parts[1].strip()) if len(parts) > 1 else ""
+            args = self._translate_markup(parts[1].strip()) if len(parts) > 1 else ""
             await self._on_command(
                 InboundCommand(
                     channel_id=channel_id,
@@ -3634,7 +5059,7 @@ class SlackAdapter(PlatformAdapter):
         # Slack encodes @mentions in command arguments as `<@U…>`; normalise
         # them to `@name` so the command dispatcher's first `@` token resolves
         # to the target agent or role.
-        args = self.translate_inbound(text)
+        args = self._translate_markup(text)
 
         try:
             channel_type = await self.get_channel_type(channel_id)
@@ -3645,6 +5070,36 @@ class SlackAdapter(PlatformAdapter):
                 e,
             )
             channel_type = "channel_public"
+
+        if command in ACCOUNT_COMMANDS:
+            # Answered to the sender alone through `response_url`, wherever it
+            # was run. A visible "Running" post would show a link code to the
+            # channel, and fails outright where the app is not a member.
+            if self._on_command:
+                inbound = InboundCommand(
+                    channel_id=channel_id,
+                    channel_type=channel_type,
+                    sender_id=user_id,
+                    sender_name=user.name,
+                    command=command,
+                    args=args,
+                    channel_name=channel_name,
+                    reply_ref=str(payload.get("response_url", "")) or None,
+                )
+                try:
+                    await self._on_command(inbound)
+                except Exception as error:
+                    # Slack never sends a slash command again, so one that
+                    # fails here is otherwise answered with nothing at all.
+                    logger.error(
+                        "Could not act on /%s from %s in %s: %s",
+                        command,
+                        user_id,
+                        channel_id,
+                        _failure_without_message(error),
+                    )
+                    await self.answer_command(inbound, COULD_NOT_PROCESS)
+            return
 
         # Post the visible "Running …" message as the app and use it as the
         # thread root for the command's result. If it fails to post, fall back
@@ -3713,35 +5168,31 @@ class SlackAdapter(PlatformAdapter):
                 continue
             size = file.get("size")
             if isinstance(size, int) and size > self._max_attachment_bytes:
-                logger.warning(
+                logger.info(
                     "Slack attachment %s is %d bytes, over the %d cap",
                     filename,
                     size,
                     self._max_attachment_bytes,
                 )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             try:
                 data = await self._download_file(url)
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Slack attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Slack"))
                 continue
             if len(data) > self._max_attachment_bytes:
+                logger.info(
+                    "Slack attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    self._max_attachment_bytes,
+                )
                 failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {self._max_attachment_bytes} byte limit",
-                    )
+                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
                 )
                 continue
             attachments.append(
@@ -3756,9 +5207,9 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
+        host = (parts.hostname or "").lower().rstrip(".")
         if parts.scheme != "https" or not any(
-            host == domain or host.endswith(f".{domain}")
+            host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
             for domain in _SLACK_FILE_DOMAINS
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
@@ -3771,6 +5222,15 @@ class SlackAdapter(PlatformAdapter):
             return resp.content
 
     # ── User resolution ──────────────────────────────────────────────────────
+
+    def _post_text(self, message: dict[str, object]) -> str:
+        """A post's words as `InboundMessage.content` carries them."""
+        text = str(message.get("text", ""))
+        if not text.strip():
+            # App posts (e.g. Datadog) often carry no top-level text — the body
+            # lives in Block Kit blocks or legacy attachments.
+            text = self._extract_rich_text(message)
+        return text
 
     def _extract_rich_text(self, event: dict[str, object]) -> str:
         """Recover the readable body of an app post that has no top-level text.
@@ -3835,19 +5295,29 @@ class SlackAdapter(PlatformAdapter):
 
         return "\n".join(p.strip() for p in parts if str(p).strip())
 
+    def account_search_hint(self) -> str:
+        """Email matches only when the app may read addresses, which an app
+        made from Switch's manifest may not."""
+        if self._granted_scopes is not None and "users:read.email" in (
+            self._granted_scopes
+        ):
+            return "Your name, handle or email"
+        return "Your name or handle"
+
     async def search_directory_users(self, query: str) -> list[DirectoryUser]:
         """Find workspace members by handle, real name or email.
 
         Slack has no server-side user search, so this pages `users.list` and
-        filters locally. Deactivated accounts and bots are dropped — a bot is
-        not a person who can own an agent. `email` is only present when the
-        app holds the `users:read.email` scope; without it the field is simply
-        absent rather than the search failing.
+        filters locally, with spaces ignored on both sides so "M M" finds
+        "MM" and the other way round. Deactivated accounts and bots are
+        dropped — a bot is not a person who can own an agent. `email` is only
+        present when the app holds the `users:read.email` scope; without it
+        the field is simply absent rather than the search failing.
         """
         if not self._web_client:
             raise RuntimeError("Slack adapter is not started")
 
-        needle = query.strip().lower()
+        needle = _spaceless(query)
         if not needle:
             return []
 
@@ -3872,12 +5342,11 @@ class SlackAdapter(PlatformAdapter):
                 real_name = profile.get("real_name", "") or member.get("real_name", "")
                 display_name = profile.get("display_name", "") or real_name or handle
                 email = profile.get("email") or None
-                haystack = " ".join(
-                    part.lower()
+                if not any(
+                    needle in _spaceless(part)
                     for part in (handle, real_name, display_name, email or "")
                     if part
-                )
-                if needle not in haystack:
+                ):
                     continue
                 matches.append(
                     DirectoryUser(

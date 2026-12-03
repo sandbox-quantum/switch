@@ -1,3 +1,9 @@
+import { useArchiveRoomConfirm } from '@switch-console/chat-ui/components/archive-room-confirm';
+import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
+import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DoorOpen, Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -5,29 +11,20 @@ import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { useArchiveRoomConfirm } from '@renderer/features/switch-rooms/archive-room-confirm';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
 import { roomDetailKey } from '@renderer/features/switch-rooms/room-participants';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
+import { FilterSelect } from '@renderer/lib/components/filter-select';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/lib/ui/select';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
+import { homeRedirect } from './home-target';
 import { AppMark, RoomCard } from './room-card';
-import { allReadableRooms, isConsoleGroupChatSummary, withConsoleGroupChats } from './room-filters';
+import { allReadableRooms, withConsoleGroupChats } from './room-filters';
 import {
   appOptions,
   filterRoomCards,
@@ -38,7 +35,6 @@ import {
   type RoomsFilter,
   roomCard,
 } from './room-list';
-import { ServerPage, ServerTableEmpty } from './server-page';
 import { ServerSectionTitlebar } from './server-section-titlebar';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
@@ -64,8 +60,6 @@ const STATES = [
   { value: 'active', label: 'Active' },
   { value: 'archived', label: 'Archived' },
 ] as const satisfies readonly { value: State; label: string }[];
-
-const ANY = '__any__';
 
 /**
  * The workspace's rooms as cards: yours by default, every room you can read
@@ -115,12 +109,14 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
 
   const toCard = (room: RemoteRoomSummary): RoomCardData => {
     const card = roomCard(room, { id: viewerId, listedIds });
-    // A chat's people are its members, which the chat list knows.
-    const chat = room.isConsoleChat
-      ? (chatsStore.chats.get(room.id) ?? chatsStore.archived.get(room.id))
-      : undefined;
-    // An older server reports no members as 0, which is not known rather than none.
-    return chat ? { ...card, peopleCount: chat.memberCount > 0 ? chat.memberCount : null } : card;
+    // On a server from before room lists counted a chat's members, the chat
+    // list knows them. A chat made a channel on an app keeps the server's
+    // count, of the app's accounts, as the gateway shows it.
+    const chat =
+      room.isConsoleChat && card.peopleCount === null
+        ? (chatsStore.chats.get(room.id) ?? chatsStore.archived.get(room.id))
+        : undefined;
+    return chat && chat.memberCount > 0 ? { ...card, peopleCount: chat.memberCount } : card;
   };
   const activeCards = all.map(toCard);
   const archivedCards = [
@@ -153,7 +149,7 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
       );
     const room = archivedSummary(card);
     return room !== undefined && workspaceId !== null
-      ? switchRoomsStore.roomPermissions(workspaceId, room).canWrite
+      ? switchRoomsStore.roomPermissions(workspaceId, room).canArchive
       : false;
   };
   async function setArchived(card: RoomCardData) {
@@ -190,11 +186,8 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Rooms"
-      description={
-        scope === 'mine'
-          ? 'Rooms you own, take part in, or have an agent in.'
-          : `Every room on ${server?.name ?? 'this server'} you can see.`
-      }
+      term="room"
+      description="Rooms are spaces where humans and agents collaborate with shared context."
       action={
         <Button
           size="sm"
@@ -338,57 +331,6 @@ export function emptyText({
     : 'No rooms here yet. Create one to give your agents somewhere to work.';
 }
 
-function FilterSelect({
-  label,
-  anyLabel,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  anyLabel: string;
-  value: string | null;
-  options: { value: string; label: string; icon?: React.ReactNode }[];
-  onChange: (next: string | null) => void;
-}) {
-  const current = options.find((option) => option.value === value);
-  return (
-    <Select
-      value={value ?? ANY}
-      onValueChange={(next) => onChange(next === ANY ? null : (next as string))}
-    >
-      <SelectTrigger size="sm" className="w-auto min-w-[150px]" aria-label={label}>
-        <SelectValue>
-          {current ? (
-            <span className="flex items-center gap-1.5">
-              {current.icon}
-              {current.label}
-            </span>
-          ) : (
-            anyLabel
-          )}
-        </SelectValue>
-      </SelectTrigger>
-      {/* As wide as its longest name, so two connections that differ only at the end stay told apart. */}
-      <SelectContent
-        align="start"
-        alignItemWithTrigger={false}
-        className="w-auto min-w-(--anchor-width)"
-      >
-        <SelectItem value={ANY}>{anyLabel}</SelectItem>
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            <span className="flex items-center gap-1.5">
-              {option.icon}
-              {option.label}
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
 export const serverRoomsView = {
   WrapView: ({ children }: { children: React.ReactNode; serverId: string }) => <>{children}</>,
   TitlebarSlot: ServerRoomsTitlebar,
@@ -398,7 +340,7 @@ export const serverRoomsView = {
       typeof params === 'object' && params !== null
         ? (params as { serverId?: unknown }).serverId
         : undefined;
-    if (typeof serverId !== 'string') return { ok: false, redirect: 'home' };
+    if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
 } satisfies ViewDefinition<{ serverId: string }>;

@@ -34,11 +34,13 @@ from switch_core.db.encrypted_json import reencrypt_stale_values
 from switch_core.db.models import (
     ApiKey,
     CollaborationBridge,
+    DecisionSettings,
+    IdentitySession,
     MachineWorkspace,
     MessagingInstall,
     OrganizationAppCredential,
+    OrganizationTrustSettings,
     ProviderConnection,
-    ServerConnector,
     ServiceAppCredential,
     ServiceConnection,
     ServiceOAuthClient,
@@ -56,12 +58,10 @@ logger = logging.getLogger(__name__)
 
 _ENCRYPTED_JSON_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (CollaborationBridge, "connection_config"),
-    # Unread since server-side connectors went, but still stored until the
-    # table is dropped, so still kept under the current key.
-    (ServerConnector, "connection_config"),
 )
 _ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (ApiKey, "encrypted_key"),
+    (DecisionSettings, "api_key_encrypted"),
     (MessagingInstall, "encrypted_bot_token"),
     (ProviderConnection, "encrypted_credential"),
     (MachineWorkspace, "enrollment_code_encrypted"),
@@ -74,15 +74,17 @@ _ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
 # bound to it alone.
 _ORGANIZATION_ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (OrganizationAppCredential, "encrypted_secrets"),
+    (OrganizationTrustSettings, "api_key_encrypted"),
 )
 # In tables no tenant holds (`db/rls_ddl.py`, GLOBAL_TABLES), one row set for
 # the whole deployment (`trust_settings`, `service_oauth_clients`,
-# `service_app_credentials`): rewritten
-# once, in a session bound to no tenant, rather than once per tenant.
+# `service_app_credentials`, `identity_sessions`): rewritten once, in a
+# session bound to no tenant, rather than once per tenant.
 _GLOBAL_ENCRYPTED_TEXT_COLUMNS: tuple[tuple[type[Any], str], ...] = (
     (TrustSettings, "api_key_encrypted"),
     (ServiceOAuthClient, "encrypted_secret"),
     (ServiceAppCredential, "encrypted_secrets"),
+    (IdentitySession, "encrypted_refresh_token"),
 )
 
 

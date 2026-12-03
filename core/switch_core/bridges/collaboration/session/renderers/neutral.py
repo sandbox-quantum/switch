@@ -56,14 +56,18 @@ from switch_core.sessions.contract import (
 from . import (
     CLOSED,
     NO_OPTIONS,
+    STEERED_MARKER,
     Drawn,
     Markup,
     RequestReference,
     example_value,
+    is_steered,
+    offered_controls,
     surface_label,
     turn_state,
     unanswerable,
 )
+from .subagents import is_tool_call, subagent_lines
 
 _CONSOLE = "Open in Switch Console"
 
@@ -77,6 +81,10 @@ _CUT = "…{left} more not shown."
 # question left out. Answering by number means answering the numbers on the
 # screen, so a form that is not all on the screen stops asking to be answered
 # there and names the place it can be.
+# The least room worth spending on a prompt. Below this a cut prompt is a word
+# and an ellipsis, which says nothing the title did not; it is left out.
+_PROMPT_FLOOR = 40
+
 _TOO_BIG = (
     "Too long to show in full here, so it cannot be answered from this "
     f"message. {_CONSOLE} to read and answer it."
@@ -168,6 +176,24 @@ ACTIVITY_FAILED = (
     "the session in Switch Console."
 )
 
+# The one-line status, state by state. Words a reader can act on, in the order
+# a conversation reads them: what is happening, then for how long.
+_THINKING_LINE = "Thinking…"
+_QUEUED_LINE = "Queued: waiting for the agent to start"
+_QUEUED_BEHIND_LINE = "Queued: starts when the current turn ends"
+_AWAITING_LINE = {
+    "approval": "Waiting for approval",
+    "answer": "Waiting for an answer",
+}
+_ENDED_LINE = {
+    "completed": "Done",
+    "interrupted": "Stopped",
+    "error": "Failed",
+}
+# How much of the running call's title the line shows: enough to recognise a
+# command, short enough to stay one line on a phone.
+_LINE_TITLE = 60
+
 _OUTCOME_WORDS = {
     "in-progress": "running",
     "completed": "done",
@@ -239,6 +265,13 @@ def turn_summary(
     still going.
     """
     state = turn_state(items, turn, tool_detail=True)
+    children = subagent_lines(
+        items, fit=lambda text, size: _fit(text, size, escape=escape)
+    )
+    for line in children:
+        if len(state) + len(line) + 1 > limit:
+            break
+        state += f"\n{line}"
     said = [item for item in items if item.kind == "assistant-message"]
     if not said:
         return _truncate(state, limit)
@@ -267,6 +300,7 @@ def turn_status(
     mention: str | None = None,
     error_summary: str | None = None,
     tool_detail: bool,
+    current_step: bool = False,
 ) -> str:
     """A turn's progress, compact enough to live in one message that is edited.
 
@@ -297,6 +331,14 @@ def turn_status(
     makes it reach them. It stands in for the state line, which under it would
     only be reporting a turn that is, by definition, not getting anywhere.
 
+    `current_step` adds the "Now: …" line on a platform that declines the rest
+    of the tool detail, for a running turn whose card otherwise only says it is
+    working: the step of the moment is the live part of the card there.
+
+    The time is exact while the turn runs: every platform drawing this redraws
+    a card when the turn changes and never on a timer, so whole minutes would
+    leave it reading the same through every change of the first minute.
+
     `mention` is already in the platform's own syntax and is not escaped: it is
     the adapter's, resolved from an id Switch holds, never host text.
     """
@@ -305,15 +347,39 @@ def turn_status(
         return _mentioned(mention, _truncate(f"⚠️ {error_summary}", budget))
 
     state = turn_state(
-        items, turn, tool_detail=tool_detail, elapsed_seconds=elapsed_seconds
+        items,
+        turn,
+        tool_detail=tool_detail,
+        elapsed_seconds=elapsed_seconds,
+        running_clock="exact",
     )
     head = markup.bold(state)
 
     lines = [head]
     spent = len(head)
-    did = [item for item in items if item.kind == "tool-activity"]
+    for item in items:
+        if item.kind != "user-message" or not in_activity_log(item):
+            continue
+        line = _log_line(item, escape=escape)
+        if spent + len(line) + 1 > budget:
+            break
+        lines.append(line)
+        spent += len(line) + 1
+    for line in subagent_lines(
+        items, fit=lambda text, size: _fit(text, size, escape=escape)
+    ):
+        if spent + len(line) + 1 > budget:
+            break
+        lines.append(line)
+        spent += len(line) + 1
+    did = [item for item in items if is_tool_call(item)]
     for line in _doing(
-        did, turn, escape=escape, budget=budget, tool_detail=tool_detail
+        did,
+        turn,
+        escape=escape,
+        budget=budget,
+        tool_detail=tool_detail,
+        current_step=current_step,
     ):
         if spent + len(line) + 1 > budget:
             break
@@ -329,6 +395,7 @@ def _doing(
     escape: Callable[[str], str],
     budget: int,
     tool_detail: bool,
+    current_step: bool,
 ) -> list[str]:
     """The optional lines under the state: what is running, and how it is going.
 
@@ -347,7 +414,7 @@ def _doing(
         return []
     lines: list[str] = []
     ended = turn.status in TURN_ENDED
-    if tool_detail and not ended:
+    if (tool_detail or current_step) and not ended:
         current = next(
             (item for item in reversed(did) if item.status == "in-progress"), None
         )
@@ -376,6 +443,77 @@ def _doing(
     return lines
 
 
+def turn_line(
+    items: list[Item],
+    turn: TurnUpsert,
+    *,
+    markup: Markup,
+    escape: Callable[[str], str],
+    limit: int,
+    clock: str | None,
+    awaiting: str | None,
+) -> str:
+    """A turn's progress as one short line: what it is doing and for how long.
+
+    For a platform where the status sits in the conversation itself, between
+    the messages people are reading, rather than in a thread of its own. There
+    every extra line is a line of the conversation, so this says only the
+    moment's state — thinking, the call running now, waiting its turn, how it
+    ended — and leaves the steps behind it to the activity log.
+
+    Words carry the meaning and nothing hangs on a symbol: a screen reader
+    reads "x-shaped bullet" for ✗ and skips ⌗, so "Failed" says it instead.
+
+    `clock` is the elapsed time already spelled the platform's way, which may
+    be markup of its own (a timestamp the client keeps current), or None where
+    nothing measures it. A queued turn has not started and shows none.
+
+    `awaiting` is what a running turn is held up on ("approval" or "answer"),
+    which comes first: the call waiting on permission is still marked in
+    progress, and the line must not say it is running what nobody allowed yet.
+    """
+    if turn.status == "queued":
+        queued_behind = any(
+            item.kind == "user-message" and item.delivery == "queued" for item in items
+        )
+        return _truncate(_QUEUED_BEHIND_LINE if queued_behind else _QUEUED_LINE, limit)
+    timed = f" ({clock})" if clock else ""
+    if turn.status in TURN_ENDED:
+        calls = [item for item in items if is_tool_call(item)]
+        outcomes = [
+            _calls(sum(1 for item in calls if item.status == status), word)
+            for status, word in (("failed", "failed"), ("declined", "declined"))
+            if any(item.status == status for item in calls)
+        ]
+        tail = "".join(f" · {outcome}" for outcome in outcomes)
+        return _truncate(f"{_ENDED_LINE[turn.status]}{timed}{tail}", limit)
+    if awaiting is not None:
+        return _truncate(f"{_AWAITING_LINE[awaiting]}{timed}", limit)
+    running = next(
+        (
+            item
+            for item in reversed(items)
+            if item.kind == "tool-activity" and item.status == "in-progress"
+        ),
+        None,
+    )
+    if running is None:
+        return _truncate(f"{_THINKING_LINE}{timed}", limit)
+    title = " ".join(running.title.split()) or "a tool"
+    room = max(1, min(_LINE_TITLE, limit - len(timed) - len("Running subagent: ") - 4))
+    if running.subagent:
+        what = f"Running subagent: {_fit(title, room, escape=escape)}"
+    else:
+        what = (
+            f"Running {markup.code(_fit(title, room, escape=markup.literal(escape)))}"
+        )
+    return f"{what}{timed}"
+
+
+def _calls(count: int, outcome: str) -> str:
+    return f"{count} tool {'call' if count == 1 else 'calls'} {outcome}"
+
+
 def in_activity_log(item: Item) -> bool:
     """Whether this item is one of the turn's own lines in the log.
 
@@ -384,6 +522,8 @@ def in_activity_log(item: Item) -> bool:
     nothing after it is a line that tells a reader less than no line at all.
     """
     if item.kind == "tool-activity":
+        return True
+    if is_steered(item):
         return True
     return item.kind == "assistant-message" and bool(item.text)
 
@@ -395,11 +535,17 @@ def _log_line(item: Item, *, escape: Callable[[str], str]) -> str:
     its own paragraph breaks removed: a sentence spread over four lines is
     indistinguishable from four things having happened.
     """
+    if item.kind == "user-message":
+        text = _fit(" ".join(item.text.split()), _LOG_SAID_TEXT, escape=escape)
+        return f"{STEERED_MARKER}: {text or '(attachment)'}"
     if item.kind == "assistant-message":
         said = _fit(" ".join(item.text.split()), _LOG_SAID_TEXT, escape=escape)
         return f"{SAID_MARKER} {said}"
     title = _fit(item.title, _LOG_TITLE, escape=escape) if item.title else _LOG_UNTITLED
-    line = f"{_TOOL_MARKER} {_OUTCOME[item.status]} {title}"
+    marker = (
+        "Subagent" if item.kind == "tool-activity" and item.subagent else _TOOL_MARKER
+    )
+    line = f"{marker} {_OUTCOME[item.status]} {title}"
     if item.text:
         line += f" — {_fit(item.text, _LOG_DETAIL, escape=escape)}"
     return line
@@ -562,6 +708,7 @@ def render_request(
     cannot come to a different answer than the words under its own buttons.
     """
     content = request.content
+    buttons = control_label_limit is not None and bool(offered_controls(request))
     if isinstance(content, ApprovalContent):
         head, body, footer, invites_answer = _approval_form(
             request,
@@ -572,6 +719,7 @@ def render_request(
             markup=markup,
             responder=responder,
             control_label_limit=control_label_limit,
+            buttons=buttons,
         )
     else:
         head, body, footer, invites_answer = _questions_form(
@@ -582,6 +730,7 @@ def render_request(
             limit=limit,
             markup=markup,
             responder=responder,
+            buttons=buttons,
         )
     if unavailable_reason and request.state in {"open", "submitting"}:
         body = []
@@ -592,9 +741,121 @@ def render_request(
         body,
         footer,
         limit=limit,
-        if_cut=_TOO_BIG if invites_answer else footer,
+        if_cut=_too_big(request, reference, escape=escape, limit=limit, markup=markup)
+        if invites_answer
+        else footer,
     )
     return Drawn(text=text, answerable=invites_answer and not cut)
+
+
+def request_record(
+    request: SnapshotRequest,
+    reference: RequestReference,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    markup: Markup,
+    responder: str | None,
+) -> str:
+    """A settled request as one line: what became of it, who decided, and which
+    card it was.
+
+    For a platform that edits a card down once nothing on it can be pressed,
+    instead of keeping the whole form or taking the message away. The question
+    and its options have done their work by then; what a reader scrolling past
+    needs is the outcome, and an empty space where a card was tells them
+    nothing. Words lead, so the line says the same thing wherever an emoji
+    would not.
+
+    `responder` is the platform handle of whoever answered, as for
+    `render_request`. It exists only for an answer given on this very
+    platform, so it stands alone here: "from Discord" on Discord adds nothing.
+    An answer given anywhere else names the Switch identity and where it came
+    from, so a card answered in Console still reads as answered by somebody.
+
+    The handle stays on the line because the notices about a card name it, and
+    a reader told that their answer to `A3` did not land should be able to find
+    what became of `A3`.
+    """
+    if request.state not in ("resolved", "closed"):
+        raise ValueError(
+            f"Request {request.request_id} is {request.state}, so it has no "
+            "outcome to record."
+        )
+    settled = request.result
+    outcome = settled.outcome if settled else None
+    if outcome is not None and outcome in CLOSED:
+        said = CLOSED[outcome].rstrip(".")
+    elif request.state == "closed":
+        said = (
+            "Closed without being answered"
+            if outcome is None
+            else f"Closed, though the host called it {outcome}"
+        )
+    else:
+        said = _decision(request, escape=escape, limit=limit, responder=responder)
+    handle = markup.code(markup.literal(escape)(reference.handle))
+    return _truncate(f"{said} · request {handle}", limit)
+
+
+# What a resolved approval did, by the decision of the option chosen. `cancel`
+# stops the operation rather than answering it, so it is not called a refusal.
+_DECIDED = {
+    "accept": "Approved",
+    "acceptForSession": "Approved",
+    "decline": "Declined",
+    "cancel": "Stopped",
+}
+
+
+def _decision(
+    request: SnapshotRequest,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    responder: str | None,
+) -> str:
+    """`request_record`'s words for an answered request."""
+    by = ""
+    if request.decided_by is not None:
+        who = responder or _actor(
+            request.decided_by, responder=None, limit=limit, escape=escape
+        )
+        by = f" by {who}"
+    settled = request.result
+    result = settled.result if settled else None
+    content = request.content
+    if isinstance(content, ApprovalContent):
+        outcome = _chosen(request, content, escape=escape, limit=limit)
+        if outcome is None:
+            return f"Answered{by}"
+        chosen = next(
+            (
+                option
+                for option in content.options
+                if isinstance(result, ApprovalResult)
+                and option.option_id == result.option_id
+            ),
+            None,
+        )
+        verb = _DECIDED[chosen.decision] if chosen else "Answered"
+        return f"{verb}{by} · {outcome.label}{outcome.scope}"
+    if (
+        isinstance(result, QuestionsResult)
+        and len(content.questions) == 1
+        and len(result.answers) == 1
+    ):
+        answer = result.answers[0]
+        labels = {
+            option.option_id: option.label for option in content.questions[0].options
+        }
+        chosen_labels = [labels.get(x, x) for x in answer.selected_option_ids]
+        if answer.custom_text:
+            chosen_labels.append(f"“{answer.custom_text}”")
+        if chosen_labels:
+            said = " ".join(", ".join(chosen_labels).split())
+            return f"Answered{by} · {_fit(said, _share(limit, 150, 8), escape=escape)}"
+    return f"Answered{by}"
 
 
 def _approval_form(
@@ -607,6 +868,7 @@ def _approval_form(
     markup: Markup,
     responder: str | None,
     control_label_limit: int | None,
+    buttons: bool,
 ) -> tuple[list[str], list[str], str, bool]:
     fit = _Faithful(escape)
     literal = markup.literal(escape)
@@ -659,6 +921,7 @@ def _approval_form(
             limit=limit,
             markup=markup,
             responder=responder,
+            buttons=buttons,
         ),
         invites_answer,
     )
@@ -674,10 +937,13 @@ def _approval_footer(
     limit: int,
     markup: Markup,
     responder: str | None,
+    buttons: bool,
 ) -> str:
     if request.state == "open":
         if not content.options:
             return NO_OPTIONS
+        if buttons:
+            return _press_or_reply(handle, f"{handle} 1", markup)
         # Code spans, because the reader is meant to copy these and quote marks
         # around them are not part of the answer: `"R42 1"` parses as a handle
         # of `"R42`, which resolves to nothing and changes nothing on the card.
@@ -687,7 +953,7 @@ def _approval_footer(
         # reads as one fixed string to type, and the number in it is the whole
         # decision.
         return (
-            f"Reply with {markup.code(handle)} and your choice, "
+            f"{markup.reply_with(markup.code(handle))} and your choice, "
             f"e.g. {markup.code(f'{handle} 1')}."
         )
     if request.state == "submitting":
@@ -767,6 +1033,7 @@ def _questions_form(
     limit: int,
     markup: Markup,
     responder: str | None,
+    buttons: bool,
 ) -> tuple[list[str], list[str], str, bool]:
     fit = _Faithful(escape)
     handle = markup.literal(escape)(reference.handle)
@@ -776,7 +1043,9 @@ def _questions_form(
         fit(content.title, _share(limit, 1500, 3)),
     ]
 
-    body: list[str] = []
+    # A prompt is held as its index into `content.questions` until the rest of
+    # the form has been measured, because it is sized from what is left over.
+    body: list[str | int] = []
     if request.state == "open":
         budget = _label_budget(limit)
         for position, question in enumerate(content.questions, start=1):
@@ -785,26 +1054,128 @@ def _questions_form(
                 markup.bold(f"{position}. {title}" if title else f"{position}.")
             )
             if question.prompt:
-                body.append(fit(question.prompt, _share(limit, 800, 4)))
+                body.append(position - 1)
             for index, option in enumerate(question.options, start=1):
                 body.append(_option_line(index, option, fit=fit, limit=limit))
     invites_answer = request.state == "open" and unanswerable(content.questions) is None
     if invites_answer and not fit.whole:
-        return (head, body, _TOO_BIG, False)
+        too_big = _too_big(
+            request, reference, escape=escape, limit=limit, markup=markup
+        )
+        return (head, _prompts_dropped(body), too_big, False)
+    footer = _questions_footer(
+        request,
+        content,
+        handle,
+        escape=escape,
+        limit=limit,
+        markup=markup,
+        responder=responder,
+        buttons=buttons,
+    )
+    too_big = _too_big(request, reference, escape=escape, limit=limit, markup=markup)
+    reserved = max(len(footer), len(too_big) if invites_answer else 0)
     return (
         head,
-        body,
-        _questions_footer(
-            request,
-            content,
-            handle,
-            escape=escape,
+        _with_prompts(
+            body,
+            content.questions,
+            room=limit - min(reserved, limit) - _spent(head) - _spent(body),
             limit=limit,
-            markup=markup,
-            responder=responder,
+            escape=escape,
         ),
+        footer,
         invites_answer,
     )
+
+
+# How much of each option's label a typed-answer list prints, and the most
+# options it lists: past either, the list is no shorter than the card it
+# stands in for.
+_LISTED_LABEL = 40
+_LISTED_OPTIONS = 6
+
+
+def _too_big(
+    request: SnapshotRequest,
+    reference: RequestReference,
+    *,
+    escape: Callable[[str], str],
+    limit: int,
+    markup: Markup,
+) -> str:
+    """What a form that does not fit says instead of asking for a number.
+
+    For one single-choice question, the typed answers themselves, each with
+    the start of its label: a short confirm card whose explanation ran long
+    can still be answered right here, by someone who can see which number is
+    which. Anything else (several questions, a long list, labels that look
+    alike once shortened) names Console instead.
+    """
+    content = request.content
+    if not isinstance(content, QuestionsContent) or len(content.questions) != 1:
+        return _TOO_BIG
+    question = content.questions[0]
+    options = question.options
+    if question.multi_select or not options or len(options) > _LISTED_OPTIONS:
+        return _TOO_BIG
+    labels = [_fit(option.label, _LISTED_LABEL, escape=escape) for option in options]
+    if len(set(labels)) != len(labels):
+        return _TOO_BIG
+    handle = markup.literal(escape)(reference.handle)
+    answers = " · ".join(
+        f"{markup.code(f'{handle} {index}')} {label}"
+        for index, label in enumerate(labels, start=1)
+    )
+    listed = (
+        f"Too long to show in full here. Reply with one of: {answers}. "
+        f"Or {_CONSOLE[0].lower()}{_CONSOLE[1:]} to read it all."
+    )
+    return listed if len(listed) <= limit // 2 else _TOO_BIG
+
+
+def _spent(lines: list[str] | list[str | int]) -> int:
+    """What the fixed lines of a form cost, each with its newline."""
+    return sum(len(line) + 1 for line in lines if isinstance(line, str))
+
+
+def _prompts_dropped(body: list[str | int]) -> list[str]:
+    return [line for line in body if isinstance(line, str)]
+
+
+def _with_prompts(
+    body: list[str | int],
+    questions: list[Question],
+    *,
+    room: int,
+    limit: int,
+    escape: Callable[[str], str],
+) -> list[str]:
+    """The body with each question's prompt in its place, sized to what is left.
+
+    A prompt is explanation, not a choice: the title says what is asked and
+    the options are what a reader picks between, and those are held whole or
+    the form stops asking for an answer. A prompt is cut to the room left over
+    once everything else is measured instead, the way Slack's card cuts it, so
+    a long explanation costs some of its own words rather than the buttons and
+    the typed answer under it. The room is shared out in order, so a short
+    prompt keeps all of itself and hands what it did not need to the next.
+    """
+    prompts = [line for line in body if isinstance(line, int)]
+    left = len(prompts)
+    shown: list[str] = []
+    for line in body:
+        if isinstance(line, str):
+            shown.append(line)
+            continue
+        share = min(_share(limit, 800, 1), (room - left) // left) if room > left else 0
+        left -= 1
+        if share < _PROMPT_FLOOR:
+            continue
+        prompt = _fit(questions[line].prompt, share, escape=escape)
+        shown.append(prompt)
+        room -= len(prompt) + 1
+    return shown
 
 
 def _option_line(
@@ -836,13 +1207,16 @@ def _questions_footer(
     limit: int,
     markup: Markup,
     responder: str | None,
+    buttons: bool,
 ) -> str:
     if request.state == "open":
         stuck = unanswerable(content.questions)
         if stuck is not None:
             return stuck
+        if buttons:
+            return _press_or_reply(handle, _example(handle, content.questions), markup)
         example = markup.code(_example(handle, content.questions))
-        start = f"Reply with {markup.code(handle)}"
+        start = markup.reply_with(markup.code(handle))
         if len(content.questions) > 1:
             return (
                 f"{start} and your answers, e.g. {example} "
@@ -856,6 +1230,22 @@ def _questions_footer(
             request, content, escape=escape, limit=limit, responder=responder
         )
     return _closed(request, escape=escape, limit=limit, responder=responder)
+
+
+def _press_or_reply(handle: str, example: str, markup: Markup) -> str:
+    """The instruction under a card whose options are on its buttons.
+
+    Pressing comes first because the buttons are what the reader is looking
+    at, and the options they carry are no longer printed as numbered lines. The
+    typed form is for a client that does not draw them, so it is said in terms
+    of what is on the screen: every platform that draws these buttons puts the
+    option's number on each one.
+    """
+    reply = markup.reply_with(markup.code(handle))
+    return (
+        f"Press a button, or {reply[:1].lower()}{reply[1:]} and the button's "
+        f"number, e.g. {markup.code(example)}."
+    )
 
 
 def _example(handle: str, questions: list[Question]) -> str:

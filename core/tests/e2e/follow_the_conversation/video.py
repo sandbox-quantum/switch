@@ -707,7 +707,9 @@ async def main() -> None:
                 await hold(0.5)
                 t0 = await say("#post_textbox", "!follow-ups off")
                 command = await latest_from(fu["channel_id"], "!follow-ups off", t0 - 1)
-                await latest_from(fu["channel_id"], "Follow-ups are **off**", t0)
+                await latest_from(
+                    fu["channel_id"], "Routing here is now **Mentions only**", t0
+                )
                 await open_thread(fu, command["id"])
                 await rec.set_caption(
                     cap(

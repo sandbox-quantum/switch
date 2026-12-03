@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from switch_core.announcer import Announcer
 from switch_core.bridges.agent.api.activity_routes import router as activity_router
 from switch_core.bridges.agent.api.handlers import router as api_router
 from switch_core.bridges.agent.api.operations import router as operations_router
@@ -39,16 +40,19 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
-from switch_core.observability.http import MetricsMiddleware
+from switch_core.observability.http import MetricsMiddleware, route_label
 from switch_core.open_gate import OpenGate
 from switch_core.refusal_breaker import RefusalBreaker
+from switch_core.request_body_limit import RequestBodyLimit
 from switch_core.request_context import RequestContextMiddleware
 from switch_core.request_validation import public_errors
 from switch_core.room_service import RoomService
+from switch_core.runtime_errors import UnhandledExceptionMiddleware
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
 
 logger = logging.getLogger(__name__)
@@ -58,21 +62,22 @@ def http_error_level(status_code: int) -> int:
     """How loudly to log a refused request.
 
     A 4xx is the caller's mistake (an argument the tool does not take, a room
-    it is not in): the server worked, so it is a warning. A 5xx is the
-    server's own failure and an error.
+    it is not in): the server worked and the agent was told why, so it is
+    info. A 5xx is the server's own failure and an error.
     """
-    return logging.ERROR if status_code >= 500 else logging.WARNING
+    return logging.ERROR if status_code >= 500 else logging.INFO
 
 
 async def log_http_exceptions(request: Request, exc: HTTPException) -> JSONResponse:
     if exc.status_code >= 400:
+        # The route template and the status only: the raw path carries
+        # ids and whatever the caller typed, and the detail can carry text.
         logger.log(
             http_error_level(exc.status_code),
-            "%s %s → %d: %s",
+            "%s %s → %d",
             request.method,
-            request.url.path,
+            route_label(request.scope),
             exc.status_code,
-            exc.detail,
         )
     return JSONResponse(
         status_code=exc.status_code,
@@ -86,10 +91,11 @@ async def log_validation_errors(
     # The log gets what the response gets and no more: the body that was sent,
     # or an error's `input`, would put message text and secrets in the logs.
     errors = public_errors(exc)
-    logger.warning(
+    logger.log(
+        http_error_level(422),
         "%s %s → 422 validation: errors=%s",
         request.method,
-        request.url.path,
+        route_label(request.scope),
         errors,
     )
     return JSONResponse(status_code=422, content={"detail": errors})
@@ -117,6 +123,7 @@ def create_agent_bridge_app(
     connections: AgentConnectionRegistry | None = None,
     room_access: RoomAccessCache | None = None,
     telemetry: TelemetryService | None = None,
+    announcer: Announcer | None = None,
 ) -> tuple[FastAPI, AgentCore]:
     # One registry for the whole process: the live connection set is the source
     # of truth for reachability, so every service must see the same one. The
@@ -153,6 +160,7 @@ def create_agent_bridge_app(
         trust_client=trust_client,
         room_access=room_access,
         telemetry=telemetry,
+        announcer=announcer,
     )
 
     # The one `init_dependencies` just built, not a second of its own. Every
@@ -206,13 +214,27 @@ def create_agent_bridge_app(
     # a cookie and no agent key; inside the metrics, so page loads are counted.
     if gateway_ui is not None:
         app.add_middleware(GatewayUiMiddleware, ui=gateway_ui, router=app.router)
+    # Outside everything that reads a body, so none of them reads more than the
+    # limit; inside the exception middleware, which would otherwise count the
+    # disconnect an oversized body raises as an unhandled error.
+    app.add_middleware(
+        RequestBodyLimit,
+        max_bytes=config.request_body_max_bytes,
+        upload_max_bytes=config.attachment_upload_max_bytes,
+    )
     # Outside the bearer middleware, so a request rejected for bad credentials
     # is still counted and timed — an authentication failure is traffic, and a
     # spike of it is the thing you most want a dashboard to show.
+    # Inside the metrics, so a request that raises is still counted as a 5xx
+    # there; this counts the exception itself and lets it go on.
+    app.add_middleware(UnhandledExceptionMiddleware)
     app.add_middleware(MetricsMiddleware)
     # Tags every log line of an agent request as the agent bridge's, as a
     # field. Only agent paths: the gateway is mounted on this same app.
     app.add_middleware(AgentBridgeLogContextMiddleware)
+    # Outside the bearer middleware, which attributes an agent's requests to
+    # the agent in its place.
+    app.add_middleware(TelemetryAttributionMiddleware)
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)

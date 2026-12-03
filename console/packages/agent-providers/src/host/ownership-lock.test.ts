@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
+import { removeTestRoot } from '../testing/remove-test-root';
 import {
   releaseOwner,
   replaceOwner,
@@ -16,7 +17,7 @@ if (process.platform === 'win32') vi.setConfig({ testTimeout: 60_000 });
 
 const roots: string[] = [];
 afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) await removeTestRoot(root);
 });
 const moduleUrl = pathToFileURL(join(import.meta.dirname, 'ownership-lock.ts')).href;
 async function rootDirectory() {
@@ -27,7 +28,11 @@ async function rootDirectory() {
 async function child(root: string, stage: string): Promise<number | null> {
   const script = `
     import fs from 'node:fs/promises';
-    import { syncBuiltinESMExports } from 'node:module';
+    import { registerHooks, syncBuiltinESMExports } from 'node:module';
+    registerHooks({
+      resolve: (specifier, context, next) =>
+        next(/^\\.\\.?\\/(.*\\/)?[^./]+$/.test(specifier) ? specifier + '.ts' : specifier, context),
+    });
     const root = ${JSON.stringify(root)};
     const stage = ${JSON.stringify(stage)};
     for (const operation of ['link', 'rename']) {

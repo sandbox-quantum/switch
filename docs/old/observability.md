@@ -21,8 +21,12 @@ OTLP_LOGS_ENABLED=true                                # optional
 In Helm the same settings are `switchCore.observability.*`, with one
 exception: `OTLP_HEADERS` is `secrets.otlpHeaders`, because the documented use
 for it is a collector's API key and every other credential in that chart comes
-from the Secret rather than the pod spec. Dashboards and alerts are checked in
-under [`deploy/observability/`](../../deploy/observability/).
+from the Secret rather than the pod spec.
+
+Monitors and dashboards are not kept in this repository. They are maintained
+with the deployment's infrastructure, outside it. A new metric is added to the
+catalogue here (see "The three things it emits"), and its monitors and panels
+there.
 
 ## Checking it actually works
 
@@ -157,9 +161,10 @@ carries `console_id` and `console_name`: on a server a Console runs for its
 user, everyone with access to the host signs in as the one seeded account, so
 `user_id` cannot tell them apart and these can. They are attribution the caller
 supplies, not authentication. Set `LOG_FORMAT=json` to get them as
-fields rather than inside the message text; the default is `text`, which is for
-reading in a terminal, so anywhere the logs are actually collected wants the
-JSON form. With `OTLP_LOGS_ENABLED` the same records are *also* posted to the
+fields rather than inside the message text; the server's default is `text`,
+which is for reading in a terminal, so anywhere the logs are actually
+collected wants the JSON form. The Helm chart defaults to `json`
+(`switchCore.logging.format`). With `OTLP_LOGS_ENABLED` the same records are *also* posted to the
 collector. The stderr copy is never replaced: `kubectl logs` keeps working, and
 a collector outage costs a copy rather than the record.
 
@@ -168,6 +173,11 @@ a collector outage costs a copy rather than the record.
 which is the reference for what exists. Nothing not declared there can be
 recorded — the registry rejects an unknown name and an attribute the spec does
 not list.
+
+Nothing in this repository checks the monitors and dashboards against the
+catalogue any more: they live with the deployment's infrastructure. Renaming
+or removing a metric here leaves a panel that draws nothing and a monitor that
+never fires, so change the queries that read it there at the same time.
 
 **Traces** are not implemented. See "What is missing" below.
 
@@ -204,6 +214,98 @@ beneath it. Two listeners sit outside it — the Teams bridge and the
 collaboration callback ingress each run their own `aiohttp` server on their own
 port — so their traffic appears in no request metric. Read the HTTP panels as
 "the main API", not "everything this process serves".
+
+## The security event stream
+
+Every audit write (`core/switch_core/db/audit.py`: the workspace,
+organization and server audit tables) is mirrored as one INFO line on the
+`switch_core.security` logger, so a log pipeline can alert on it; the tables
+themselves are only in Postgres. The line is written after the transaction
+holding the audit row commits, from the session's own transaction events
+(`core/switch_core/security_events.py`), so a change that rolls back, or a
+savepoint around it that rolls back, leaves no line, just as it leaves no row.
+
+In the JSON format the line carries:
+
+| Field | What it holds |
+| --- | --- |
+| `switch.event` | `security.<action>`, e.g. `security.agent.deleted` |
+| `switch.action` | the audit action itself |
+| `switch.scope` | `tenant`, `organization` or `server`: which table holds the row; `log` for an event with no row (below) |
+| `switch.tenant_id` / `switch.organization_id` | whose event it is, where it has one |
+| `switch.actor_user_id` | who acted; empty when no signed-in person did |
+| `switch.target_type` / `switch.target_id` | what was acted on |
+| `switch.agent_id` / `switch.room_id` | the agent and room concerned, where the event names them |
+| `switch.audit_event_id` | the row's id, to find it in the audit log |
+| `security_details.*` | the audit event's `details`, one level deep: a list or mapping is its JSON text |
+
+`details` holds identifiers, names and field names — never secrets or message
+text. A detail whose key names an email address (an invitation's) is left out
+of the line; the audit row still has it. The usual
+context fields (`tenant_id`, `request_id`, `user_id`, ...) ride alongside as on
+any line and describe the request that made the change.
+
+A few events are written to the log only, at once, with `switch.scope` =
+`log`, because they have no transaction to ride on or come too often for a row
+each:
+
+- `security.auth.sign_in_failed`: a password, OIDC or WorkOS organization
+  sign-in refused, with `method`, `reason` and `client_ip`, and the account's
+  id when the attempt named a real one (never the email typed). A row per
+  attempt would let anyone grow an append-only table.
+- `security.budget.exceeded`: an agent stopped by a usage budget, once per
+  budget period per process rather than once per refused message.
+- `security.refusal_breaker.tripped`: a caller answered 429 for repeating a
+  refused request; the caller is a short prefix of its hashed credential.
+- `security.trust.verdict`: a Switch Trust verdict of `alerted` or `errored`,
+  with the policy, the outcome and each finding's category, detector and
+  severity — never the text it found. Nothing reaching the room changed, and
+  while Switch Trust is down every message is `errored`. A `blocked` or
+  `redacted` verdict is a workspace audit row instead (`trust.message_blocked`,
+  `trust.message_redacted`, with the same details), written on a short
+  session of its own before anything is delivered: if it cannot be written,
+  the send fails rather than going ahead unrecorded.
+
+And a few more record access, so that one actor's volume can be alerted on
+(by detection rules kept with the deployment's infrastructure). They carry
+ids and counts only, never message text, file names or tokens, and write
+nothing to the database:
+
+- `security.agent.message_sent`: a message an agent posted, once its row
+  commits (`delivery/router.py`), with the message id and `kind` (`text` or
+  `file`). A person's message is not one. This is the busiest of them: one
+  line per agent message, which is bounded by the agents' own turns (the load
+  tests' busiest realistic step is one message per agent every 3 minutes, so
+  a thousand busy agents are about 5 lines a second). Metrics can't carry the
+  agent id and no access line names it (per-agent routes are kept out of the
+  access log), so this line is the only per-agent count there is.
+- `security.agent.room_read`: an agent reading a room's history
+  (`read_context`), with `connected` false for a room read without connecting
+  to it. One line per call, fewer than messages: an agent reads to catch up,
+  not for every event.
+- `security.agent.rooms_listed`: an agent listing rooms (`list_all_rooms`),
+  with how many rooms the page held. Never their names.
+- `security.attachment.uploaded` / `security.attachment.downloaded`: a file an
+  agent posted or fetched, or a person uploaded or fetched in Switch Console,
+  with the media handle and its size.
+- `security.service_token.issued`: a service token issued to an agent
+  (`connections/broker.py`), with the service and who asked (the agent's own
+  key or a controller). Tokens are cached for up to an hour, so this is rare.
+
+`client_ip`, like the address in the access log, is the request's client
+as uvicorn resolves it. switch-core believes `X-Forwarded-For` only from the
+addresses in `FORWARDED_ALLOW_IPS` (the Helm value
+`switchCore.forwardedAllowIps`), which defaults to `127.0.0.1`. Behind a load
+balancer or ingress, set it to that proxy's source address range (IPs or
+CIDRs, comma-separated); left at the default, every request reports the
+proxy's own address. Never `*`: then any caller can name any address. The
+chart refuses it, and the server warns at startup if it is set.
+
+The logger is held at INFO whatever `SWITCH_LOG_LEVEL` says, so turning
+switch-core's own lines down does not silence it. Filter on the logger name
+or on `switch.event:security.*`. None of these ids are metric attributes, for
+the reasons under "Why there is a catalogue"; per-actor detection is done on
+these lines.
 
 ## Why there is a catalogue
 
@@ -261,7 +363,31 @@ handled in a way that leaves no trace.
   perfectly flat while that happens as fast as it can.
 - **`switch.bridge.errors`** — an inbound bridge failure is a message a person
   sent that nobody received; from the platform it is indistinguishable from
-  being ignored.
+  being ignored. `kind` says what went wrong, from a fixed set: `auth` (the
+  credentials themselves invalid or revoked: a 401, a revoked Slack token, a
+  token Telegram or Discord rejects; an operator reconnects the app),
+  `forbidden` (the credentials work but this chat or action was refused: a
+  403, a Telegram bot removed from a group or blocked by the person, a Discord
+  channel permission missing, Slack's `not_in_channel` or `missing_scope`; one
+  conversation, or one capability, rather than the whole bridge),
+  `rate_limited` (a 429 or the platform's throttling),
+  `not_found` (the channel or chat gone), `network` (a timeout or connection
+  failure), `platform_error` (a 5xx) and `other`. Each adapter reads its own
+  SDK's exceptions (`PlatformAdapter.classify_error`: Slack's error code,
+  Discord's status, Telegram's and the Mattermost driver's classes, Teams'
+  Bot Connector and Graph statuses), and shared rules read the rest
+  (`bridges/collaboration/error_kind.py`): an `httpx` or `aiohttp` status, a
+  transport failure, a throttle Switch raised. The causes an error was raised
+  from are read too, outermost first, and the outermost answer wins — except
+  that `auth` gives way to a cause beneath it that is `network`,
+  `rate_limited` or `platform_error`: a credential error raised because the
+  token endpoint was unreachable or answered 503 (Google Chat's token exchange
+  raises one for both) is counted as that failure. Anything else, including most inbound
+  handler failures, which are Switch's own, is `other`, never a new value.
+- **`switch.retention.failures`** — the retention and erasure sweeps log a
+  failure and carry on, so one workspace cannot stop the others; a sweep that
+  fails every pass would otherwise look like one with nothing to do. See
+  below.
 - **`switch.bridge.throttle.held`** — how long a platform rate limit held a
   publication back. On a shared app bot one tenant's burst holds back every
   tenant, so a rising `delivery=shared` reading is the signal that per-tenant
@@ -270,9 +396,101 @@ handled in a way that leaves no trace.
   on a platform where the app routinely sits in them (a shared Telegram bot
   with Group Privacy off). Counted instead of logged, so the drops that are
   real losses — a bridge down, a migration's window — keep their own errors.
+- **`switch.messages.refused`** — a message or room command refused before
+  it was written, for being longer than `MAX_MESSAGE_CHARS` or for coming
+  faster than one sender's allowance (`MESSAGE_RATE_BURST`,
+  `MESSAGE_RATE_PER_SECOND`), which is one per sender across every room. The
+  sender is told; nobody else is, and a sender stuck at the limit looks from
+  the room like one who went quiet.
+- **`switch.trust.check_failures`** — a Switch Trust check that did not
+  complete lets its message or file through, with only a quiet "could not
+  check" note in the room. `reason:timeout` is counted apart from the rest:
+  a run of timeouts means messages are going through unchecked, whether
+  Switch Trust is slow or someone is trying to make it give up.
 
 If you add another place that catches an exception to keep something alive,
 this is the list it belongs on.
+
+## Decision routing
+
+Auto-route (`docs/old/decision-routing.md`) has a group of its own,
+`switch.decision.*`. Each decision asked of a backend is counted by `backend`,
+`model` and `outcome`, failures by `reason`, and what the backend said went
+wrong behind it by `kind` (`backend_errors`). `model` is the model that
+answered, as the server's decision service names it; a decision with no answer
+is `unknown`, a workspace's own endpoint `workspace_endpoint` (the name it
+sends is its owner's, so it is not kept), and a name that isn't plain, or past
+the first eight a process sees, `other`. Its latency is timed around the whole
+request (`duration`) beside the model time the backend reports
+(`model_time`), so the gap — network and the backend's queue — can be read.
+Confidence is a histogram for setting the threshold. Every undecided message's
+end is counted once in `settled` by `outcome`, with `wait`, the time from the
+person's message to that end.
+
+The latency histograms use bounds of their own, from 25 ms to two minutes,
+dense around the one-second target; `wait` reaches 120 s because that is when a
+waiting message expires.
+
+**The waiting queue** is `switch.decision.pending` and
+`switch.decision.pending.oldest_age`. A gauge cannot query the database, so the
+decision sweep samples it every five seconds: it already lists the workspaces
+with a message waiting, and reads each one's count and oldest age under that
+workspace's row-level security. Every replica samples the same rows, so every
+replica reports the same server-wide number: **read these with max, not sum**.
+A sample nobody has refreshed for four sweeps reports nothing rather than a
+stale number.
+
+**What holds auto-route back** is `switch.decision.killswitch_off` (the
+operator's `switch-auto-route off`, re-read by every replica every ten
+seconds, so read with max) and `switch.decision.breaker_open` (each process's
+own breaker, open or half-open after repeated failures; read with max to see
+whether any replica's is open). `switch.decision.untagged{outcome}` counts each
+person's untagged message once by what happened to it, and
+`switch.rooms.routing{mode, source}` counts rooms by routing mode and whether
+each chose it (`own`) or follows a default: sampled every minute from every
+workspace's rooms, the same on every replica, so read with max.
+
+Each message's decision record — one log line, with its fields as `decision.*`
+— is described in `docs/old/decision-routing.md`.
+
+## The WorkOS directory mirror
+
+With `ORGANIZATION_DIRECTORY=workos`, the process holding the mirror
+(`workos_mirror.py`) reports `switch.workos.cursor_age`,
+`switch.workos.recheck.oldest_age` and `switch.workos.full_check.age`, each in
+seconds and with no attributes. They are ages rather than timestamps because a
+Datadog monitor can't subtract a timestamp from now, and they are computed when
+the metrics are collected, so a pass stuck waiting on WorkOS keeps the cursor
+age growing instead of freezing it. No other process reports them, so their
+absence means nobody runs the mirror; read them with max, which also covers
+the moment the hold changes hands. It also counts
+`switch.workos.organization_deleted`, a WorkOS organization deleted while a
+Switch organization follows it. `switch.workos.workspace_setup_failed`
+counts linked organizations whose workspace setup failed, by `stage`:
+`sign_in` from any process that signs people in, `daily_check` from the
+mirror's full check. `switch.workos.link_failed` counts WorkOS organizations
+that sign-in could not read or link. What each means is in `docs/old/workos-directory.md`.
+
+## Data retention and erasure
+
+Each process runs the retention pass (hourly) and the erasure queue (every few
+seconds), described in `docs/design/data-retention.md`. While those loops run,
+it reports `switch.retention.last_success_age`, in seconds, with one `job`
+attribute: `messages`, `media` and `leftovers` (the three steps over every
+workspace), `audit_history` (the purge of deleted workspaces' audit history)
+and `erasure`. It is the time since the job last completed a pass with no
+failure in any workspace, or since the loop started if none has yet, and like
+the WorkOS ages it is computed when the metrics are collected, so a pass stuck
+mid-way keeps it growing. A process not running the sweeps reports nothing.
+Every replica runs them, so **read it with max**: the worst replica is the one
+that says a job keeps failing. Anything well past the job's interval (an hour
+for retention, a minute for erasure) is worth a look.
+
+`switch.retention.failures` counts the passes that failed, by `job`: once per
+pass however many workspaces failed in it. An erasure pass fails when a
+request in it ends failed, or when the workspaces cannot be listed; a
+retention pass that cannot list them fails all three per-workspace jobs. The
+tracebacks are in the log.
 
 ## Health: two routes, on purpose
 
@@ -294,6 +512,14 @@ without it every request is an error anyway.
 Everything else is reported and alertable but never fatal. A crashed Slack
 adapter is a real fault; taking Switch off the air over it would turn one
 broken bridge into every broken bridge.
+
+The **`decision`** check is one of those. It is there only when the server has
+a default decision service (`DECISION_ENDPOINT_URL`, with the
+`decision_routing` flag on), and asks that service's `/health` with a three
+second timeout. A decision service that is down costs untagged messages in
+auto-route rooms their answer, not the room, so it never gates. A workspace's
+own endpoint is not probed: it is that workspace's, possibly one of many, and
+its failures already show in `switch.decision.failures`.
 
 The checks run on a timer rather than per request, and the kubelet and the
 metrics exporter read the same cached answer. The cache carries its own age,
@@ -339,7 +565,7 @@ naming nothing.
 
 **Kubernetes state.** Pod phase, restart counts, evictions, pending pods that
 never scheduled, node pressure, PersistentVolume usage. The last matters more
-than it sounds: Postgres and Mattermost hold this deployment's data on
+than it sounds: Postgres holds this deployment's data on
 volumes, and nothing currently reports how full they are.
 
 **The database from the database's side.** Switch reports its own connection

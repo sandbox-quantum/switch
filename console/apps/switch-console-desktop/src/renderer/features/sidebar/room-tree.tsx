@@ -1,6 +1,6 @@
+import { UnreadBadge } from '@switch-console/chat-ui/components/unread-badge';
 import { observer } from 'mobx-react-lite';
 import { Fragment } from 'react';
-import { UnreadBadge } from '@renderer/features/chats/components/unread-badge';
 import type { SessionStore } from '@renderer/features/sessions/stores/session-store';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
@@ -16,6 +16,7 @@ import {
   isRoomNameKnown,
   isRoomViewActive,
   deleteRoomAction,
+  mayInviteAgents,
   openRoomInMessagingApp,
   openRoomView,
   RoomRow,
@@ -166,7 +167,11 @@ export const RoomTree = observer(function RoomTree() {
                     ? () => openRoomInMessagingApp(roomKey)
                     : null
                 }
-                onAddAgent={() => showAddAgentsToRoomModal({ roomId: roomKey })}
+                onAddAgent={
+                  mayInviteAgents(roomKey)
+                    ? () => showAddAgentsToRoomModal({ roomId: roomKey })
+                    : null
+                }
                 onDelete={deleteRoomAction(roomKey, showDeleteRoomModal)}
               />
             }

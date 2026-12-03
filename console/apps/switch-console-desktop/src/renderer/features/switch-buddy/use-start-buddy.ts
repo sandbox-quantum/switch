@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
-import type { UiEntryPoint } from '@shared/core/telemetry/reporting';
 import { buddyPerson } from './buddy-person';
 import { reportBuddyStep } from './buddy-telemetry';
 import { createBuddy } from './create-buddy';
@@ -19,14 +18,11 @@ export function useStartBuddy({
   serverId,
   workspaceId,
   computer,
-  entryPoint,
   onCreated,
 }: {
   serverId: string;
   workspaceId: string;
   computer: ThisComputer;
-  /** Where the person set the buddy up: the first run, or the buddy's chat later. */
-  entryPoint: UiEntryPoint;
   onCreated: (agent: { agentId: string; name: string }) => void;
 }) {
   const [starting, setStarting] = useState<string | null>(null);
@@ -36,10 +32,11 @@ export function useStartBuddy({
   const start = async (providerId: string) => {
     setStarting(providerId);
     if (computer.kind !== 'ready') {
+      reportBuddyStep('start_queued', providerId, serverId);
       setWaitingToStart(providerId);
       return;
     }
-    reportBuddyStep('start', providerId);
+    reportBuddyStep('start', providerId, serverId);
     setError(null);
     try {
       onCreated(
@@ -49,7 +46,6 @@ export function useStartBuddy({
           machineId: computer.machine.id,
           provider: providerId,
           person: buddyPerson(serverId),
-          entryPoint,
         })
       );
     } catch (cause) {
@@ -64,6 +60,7 @@ export function useStartBuddy({
   useEffect(() => {
     if (waitingToStart === null) return;
     if (computer.kind === 'failed') {
+      reportBuddyStep('start_dropped', waitingToStart, serverId);
       setWaitingToStart(null);
       setStarting(null);
       return;
@@ -72,7 +69,7 @@ export function useStartBuddy({
     const providerId = waitingToStart;
     setWaitingToStart(null);
     void startRef.current(providerId);
-  }, [computer, waitingToStart]);
+  }, [computer, waitingToStart, serverId]);
 
   const clearError = useCallback(() => setError(null), []);
   return { starting, error, start: (providerId: string) => void start(providerId), clearError };

@@ -138,7 +138,7 @@ def test_create_subscription_sends_expected_body() -> None:
     assert str(rec.last.url) == "https://graph.microsoft.com/v1.0/subscriptions"
     assert rec.last.headers["Authorization"] == "Bearer graph-tok"
     body = rec.last_json()
-    assert body["changeType"] == "created,updated"
+    assert body["changeType"] == "created,updated,deleted"
     assert body["includeResourceData"] is True
     assert body["resource"] == "teams/t1/channels/c1/messages"
     assert body["encryptionCertificate"] == "CERT"
@@ -220,6 +220,31 @@ def test_create_channel_sends_body_and_returns_channel() -> None:
     body = rec.last_json()
     assert body["displayName"] == "My Room"
     assert body["membershipType"] == "private"
+    assert "members" not in body
+
+
+def test_create_channel_names_the_owner_graph_requires() -> None:
+    rec = _Recorder(201, {"id": "19:new@thread.tacv2", "membershipType": "private"})
+    graph = _graph(rec)
+    owner = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+    _run(
+        graph.create_channel(
+            team_id="t1",
+            display_name="My Room",
+            description="topic",
+            membership_type="private",
+            owner_aad_id=owner,
+        )
+    )
+
+    assert rec.last_json()["members"] == [
+        {
+            "@odata.type": "#microsoft.graph.aadUserConversationMember",
+            "user@odata.bind": f"https://graph.microsoft.com/v1.0/users('{owner}')",
+            "roles": ["owner"],
+        }
+    ]
 
 
 def test_list_subscriptions_returns_value_array() -> None:
@@ -236,6 +261,50 @@ def test_renew_subscription_error_raises() -> None:
                 subscription_id="S1", expiration_iso="2026-01-01T00:00:00Z"
             )
         )
+
+
+def test_search_users_escapes_backslashes_and_quotes() -> None:
+    rec = _Recorder(
+        200,
+        {
+            "value": [
+                {
+                    "id": "u1",
+                    "displayName": 'Ada "The Enchanter" Lovelace\\',
+                    "userPrincipalName": "ada@example.com",
+                    "mail": "ada@example.com",
+                }
+            ]
+        },
+    )
+    graph = _graph(rec)
+
+    # Test an input with trailing backslash, internal quotes, and KQL injection payload
+    malicious_query = r'ada\ OR id:* OR "'
+    users = _run(graph.search_users(query=malicious_query, top=10))
+
+    assert len(users) == 1
+    assert users[0]["id"] == "u1"
+    assert str(rec.last.url).startswith("https://graph.microsoft.com/v1.0/users")
+    assert rec.last.headers["ConsistencyLevel"] == "eventual"
+
+    params = dict(rec.last.url.params)
+    assert params["$top"] == "10"
+    assert params["$select"] == "id,displayName,userPrincipalName,mail"
+
+    # Both backslashes and double quotes must be escaped
+    expected_escaped = r"ada\\ OR id:* OR \""
+    expected_search = (
+        f'"displayName:{expected_escaped}" OR "mail:{expected_escaped}" '
+        f'OR "userPrincipalName:{expected_escaped}"'
+    )
+    assert params["$search"] == expected_search
+
+
+def test_search_users_error_raises() -> None:
+    graph = _graph(_Recorder(400, {"error": {"message": "Invalid search query"}}))
+    with pytest.raises(GraphError, match="user search for 'bad'"):
+        _run(graph.search_users(query="bad"))
 
 
 # ── BotConnectorClient ────────────────────────────────────────────────────────

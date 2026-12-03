@@ -424,6 +424,22 @@ def test_inbound_resolves_to_the_agent_name_not_the_handle() -> None:
     assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
 
 
+def test_a_copy_that_only_learned_the_agents_resolves_a_group_mention() -> None:
+    """A quiet copy changes nothing in Slack, but a message can be handed to
+    it (events over HTTP reach whichever process the request lands on), so it
+    reads the groups and ties them to the agents."""
+    adapter, client = _adapter(
+        groups=[_tagged_group("S001", "flint-tracker")], bridge_id=BRIDGE_ID
+    )
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "<!subteam^S001> hi"
+
+    _run(adapter.learn_agent_identities([_identity("Flint.Tracker")]))
+
+    assert adapter.translate_inbound("<!subteam^S001> hi") == "@Flint.Tracker hi"
+    assert client.created == []
+
+
 def test_unknown_group_mention_falls_back_to_its_label() -> None:
     adapter, _ = _adapter()
 
@@ -455,6 +471,19 @@ def test_outbound_prefers_a_real_person_over_an_agent_group() -> None:
     adapter.prime_mention_targets({"ambiguous": "U123"})
 
     assert adapter._translate_mentions_to_slack("@ambiguous") == "<@U123>"
+
+
+def test_outbound_leaves_inline_code_mentions_literal() -> None:
+    adapter, _ = _adapter(groups=[_agent_group("S001", "flint-tracker")])
+    _run(adapter._load_agent_usergroups())
+    adapter.prime_mention_targets({"alice": "U123"})
+
+    assert (
+        adapter._translate_mentions_to_slack(
+            "Hi @alice, try `@flint-tracker what's waiting on me?`"
+        )
+        == "Hi <@U123>, try `@flint-tracker what's waiting on me?`"
+    )
 
 
 # ── Two workspaces in one org ────────────────────────────────────────────────
@@ -989,11 +1018,19 @@ def test_sync_leaves_unclaimed_legacy_groups_alone_and_says_so(
         bridge_id=BRIDGE_ID, groups=[_agent_group("S003", "old-agent")]
     )
 
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("DEBUG"):
         _run(adapter.sync_agent_identities([]))
 
     assert client.disabled == []
-    assert "@old-agent" in caplog.text
+    # The count at info; the handles, which grow with every agent deleted
+    # elsewhere and repeat on each bridge start, only at debug.
+    summary = [r for r in caplog.records if "belong to no agent here" in r.getMessage()]
+    assert [r.levelname for r in summary] == ["INFO"]
+    assert "@old-agent" not in summary[0].getMessage()
+    assert any(
+        r.levelname == "DEBUG" and "@old-agent" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_sync_reports_a_failed_retirement() -> None:

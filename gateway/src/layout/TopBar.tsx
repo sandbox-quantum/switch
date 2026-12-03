@@ -1,30 +1,221 @@
-import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
-import { Box, Button, Stack, Tooltip, Typography } from "@mui/material";
-import { useLocation } from "react-router";
+import { BookOpen, ChevronDown, ChevronLeft, CircleHelp } from "lucide-react";
+import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip } from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router";
+import ContactSupportDialog, { DOCS_URL } from "../components/ContactSupportDialog";
+import { FreeBetaButton } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
+import { SWITCH_CLOUD } from "../data/featureFlags";
+import { useOrganizationRenamed } from "../data/organizationEvents";
+import {
+  type OrganizationName,
+  goesByOrganization,
+  loadOrganizationNames,
+  organizationName,
+  switcherWorkspaces,
+} from "../data/workspaceSwitcher";
+import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
+import { areaOf, outsideWorkspace } from "../routes/routeTable";
+import { DevRoleSlot } from "./DevRoleSlot";
+import ProductSwitcher from "./ProductSwitcher";
+import { useWayBackToWorkspace } from "./wayBack";
+import WorkspaceMenu from "./WorkspaceMenu";
 
-const SECTION_LABELS: [prefix: string, label: string][] = [
-  ["/ecosystem", "Ecosystem"],
-  ["/rooms", "Rooms"],
-  ["/resources", "Resources"],
-  ["/agents", "Agents"],
-  ["/collaborations", "Messaging Apps"],
-  ["/registration-keys", "API Keys"],
-  ["/users", "Users"],
-  ["/workspace", "Workspace"],
-  ["/organization", "Organization"],
-  ["/operator/workspaces", "All workspaces"],
-];
+const HELP_URL = "https://docs.switchagents.ai/switch-rooms/resources/troubleshooting";
 
-const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/getting-started";
+const CRUMB_TEXT = { fontSize: "0.9375rem", fontWeight: 500, letterSpacing: "-0.02em" };
+
+function Separator() {
+  return (
+    <Box component="span" sx={{ opacity: 0.4, mx: 1 }}>
+      /
+    </Box>
+  );
+}
+
+/** The breadcrumb: "Organization / Workspace", or the organization alone
+ * where the workspace goes by its name (`goesByOrganization`), which opens
+ * the workspace switcher. In organization settings, an area
+ * outside the workspace, the way back to it instead: back to the page it was
+ * entered from, or, when it was opened directly, to workspace settings. */
+function WorkspaceCrumbs({
+  outside,
+  wayBack,
+  fallback,
+}: {
+  outside: boolean;
+  wayBack: { href: string; delta: number } | null;
+  fallback: string;
+}) {
+  const { session, switchTo } = useAuth();
+  const navigate = useNavigate();
+  const [organizations, setOrganizations] = useState<OrganizationName[]>([]);
+  const [organizationsError, setOrganizationsError] = useState<string | null>(null);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  const tenant = session?.tenant ?? null;
+  const currentOrganizationId = tenant?.organization_id ?? null;
+  // Bumped when the organization is renamed, so its name is read again.
+  const [renames, setRenames] = useState(0);
+  useOrganizationRenamed(useCallback(() => setRenames((n) => n + 1), []));
+  useEffect(() => {
+    let cancelled = false;
+    loadOrganizationNames(currentOrganizationId).then(
+      (rows) => {
+        if (!cancelled) setOrganizations(rows);
+      },
+      (err: unknown) => {
+        if (!cancelled) {
+          setOrganizationsError(err instanceof Error ? err.message : "Could not load them");
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [currentOrganizationId, renames]);
+
+  const switchWorkspace = async (tenantId: string) => {
+    setAnchor(null);
+    try {
+      await switchTo(tenantId);
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : "Could not switch workspace");
+    }
+  };
+
+  const organization = organizationName(currentOrganizationId, organizations);
+  const alone =
+    tenant !== null &&
+    goesByOrganization(tenant, organization, switcherWorkspaces(tenant, session?.tenants ?? []));
+
+  let crumbs: ReactNode;
+  if (outside) {
+    crumbs = (
+      <Button
+        component={RouterLink}
+        to={wayBack?.href ?? fallback}
+        onClick={(e: MouseEvent<HTMLElement>) => {
+          if (wayBack === null || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+            return;
+          }
+          e.preventDefault();
+          void navigate(wayBack.delta);
+        }}
+        color="inherit"
+        startIcon={<ChevronLeft size={18} />}
+        sx={{ ...CRUMB_TEXT, px: 1 }}
+      >
+        Back to workspace
+      </Button>
+    );
+  } else {
+    crumbs = (
+      <Button
+        color="inherit"
+        aria-haspopup="menu"
+        aria-expanded={anchor !== null}
+        data-testid="workspace-switcher"
+        onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
+        endIcon={<ChevronDown size={18} />}
+        sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}
+      >
+        {organization !== null && !alone && (
+          <>
+            {organization}
+            <Separator />
+          </>
+        )}
+        <Box component="span" sx={{ fontWeight: 700 }}>
+          {alone ? organization : tenant?.name}
+        </Box>
+      </Button>
+    );
+  }
+
+  return (
+    <Stack direction="row" sx={{ alignItems: "center", px: 1, minWidth: 0 }}>
+      {crumbs}
+
+      <WorkspaceMenu
+        anchor={anchor}
+        onClose={() => setAnchor(null)}
+        organizations={organizations}
+        organizationsError={organizationsError}
+        onSwitch={switchWorkspace}
+        onInvite={() => {
+          setAnchor(null);
+          setInviteOpen(true);
+        }}
+      />
+      {tenant !== null && (
+        <CreateInvitationDialog
+          open={inviteOpen}
+          tenantId={tenant.id}
+          fromOrganization={false}
+          workspaceName={tenant.name}
+          emailEnabled={session?.invite_email_enabled ?? false}
+          onClose={() => setInviteOpen(false)}
+        />
+      )}
+      <Snackbar
+        open={switchError !== null}
+        onClose={() => setSwitchError(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
+      >
+        <Alert severity="error" onClose={() => setSwitchError(null)}>
+          {switchError}
+        </Alert>
+      </Snackbar>
+    </Stack>
+  );
+}
+
+function LinkButton({ href, icon, label }: { href: string; icon: ReactNode; label: string }) {
+  return (
+    <Tooltip title={label}>
+      <IconButton color="inherit" href={href} target="_blank" rel="noreferrer" aria-label={label}>
+        {icon}
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+/** "?": on Switch Cloud it opens Contact support, which e-mails the Switch
+ * team; anywhere else the server has no one to send it to, so it opens the
+ * troubleshooting guide. */
+function HelpButton() {
+  const { capabilities } = useAuth();
+  const [open, setOpen] = useState(false);
+  if (capabilities.features[SWITCH_CLOUD] !== true) {
+    return <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />;
+  }
+  return (
+    <>
+      <Tooltip title="Contact support">
+        <IconButton
+          color="inherit"
+          aria-label="Contact support"
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+        >
+          <CircleHelp size={20} />
+        </IconButton>
+      </Tooltip>
+      <ContactSupportDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
 
 export default function TopBar() {
   const { pathname } = useLocation();
-  const { session } = useAuth();
-  const section = SECTION_LABELS.find(([prefix]) => pathname.startsWith(prefix))?.[1];
-  const crumbs = [session?.tenant?.name, section].filter(
-    (crumb): crumb is string => Boolean(crumb),
-  );
+  const { capabilities } = useAuth();
+  const outside = outsideWorkspace(pathname, capabilities);
+  const fallback = areaOf(pathname) === "organization" ? "/settings" : "/";
+  const wayBack = useWayBackToWorkspace();
 
   return (
     <Stack
@@ -33,50 +224,28 @@ export default function TopBar() {
         height: "var(--top-bar-height)",
         alignItems: "center",
         justifyContent: "space-between",
+        flexShrink: 0,
         color: "text.primary",
-        pr: 1,
+        // The badge's mark sits on the rail's centre line, above the nav icons:
+        // half the rail, less the badge's 10px padding and half its 24px slot.
+        pl: "calc(var(--nav-rail-width) / 2 - 22px)",
+        pr: "calc(var(--surface-gutter) + 8px)",
       }}
     >
-      <Typography sx={{ fontSize: "0.9375rem", fontWeight: 500, letterSpacing: "-0.02em", px: 2 }}>
-        Switch
-        {crumbs.map((crumb, i) => (
-          <Box component="span" key={i}>
-            <Box component="span" sx={{ opacity: 0.4, mx: 1 }}>
-              /
-            </Box>
-            <Box component="span" sx={{ fontWeight: i === crumbs.length - 1 ? 700 : 500 }}>
-              {crumb}
-            </Box>
-          </Box>
-        ))}
-      </Typography>
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0 }}>
+        <ProductSwitcher />
+        <WorkspaceCrumbs outside={outside} wayBack={wayBack} fallback={fallback} />
+      </Stack>
 
       <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
-        <Tooltip title="All Switch services are reachable">
-          <Stack direction="row" sx={{ alignItems: "center", gap: 0.75, px: 1 }}>
-            <Box
-              sx={{
-                width: 6,
-                height: 6,
-                borderRadius: "50%",
-                backgroundColor: "var(--hoot-success)",
-              }}
-            />
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              System healthy
-            </Typography>
-          </Stack>
-        </Tooltip>
-        <Button
-          color="inherit"
+        <DevRoleSlot />
+        <FreeBetaButton />
+        <HelpButton />
+        <LinkButton
           href={DOCS_URL}
-          target="_blank"
-          rel="noreferrer"
-          startIcon={<MenuBookOutlined sx={{ fontSize: 18 }} />}
-          sx={{ fontWeight: 500 }}
-        >
-          Docs
-        </Button>
+          icon={<BookOpen size={20} />}
+          label="Documentation"
+        />
       </Stack>
     </Stack>
   );

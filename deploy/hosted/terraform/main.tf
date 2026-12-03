@@ -13,6 +13,11 @@ resource "aws_security_group" "worker" {
   name_prefix = "${local.prefix}-"
   description = "Isolated hosted workers: no inbound access; HTTP(S) egress"
   vpc_id      = aws_vpc.worker.id
+  # No inline `egress` here: egress is managed by the standalone
+  # aws_vpc_security_group_egress_rule resources, and setting it inline (even
+  # to []) makes this resource strip those rules on every other apply.
+  # The provider already removes AWS's default allow-all egress on create.
+  # egress      = []
   tags        = local.tags
 }
 resource "aws_vpc_security_group_egress_rule" "worker" {
@@ -22,6 +27,17 @@ resource "aws_vpc_security_group_egress_rule" "worker" {
   from_port         = tonumber(each.value)
   to_port           = tonumber(each.value)
   ip_protocol       = "tcp"
+}
+# An operator moves a machine's instance onto this group to cut it off. The
+# controller leaves an instance with any other group than `worker` alone, and
+# has no permission to change an instance's groups.
+resource "aws_security_group" "isolation" {
+  name_prefix = "${local.prefix}-isolation-"
+  description = "Isolated hosted worker: no inbound or outbound traffic"
+  vpc_id      = aws_vpc.worker.id
+  ingress     = []
+  egress      = []
+  tags        = local.tags
 }
 resource "aws_iam_role" "machine" {
   name = "${local.prefix}-machine"

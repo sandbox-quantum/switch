@@ -104,18 +104,44 @@ async def test_the_refusal_lists_what_is_left_by_kind_and_count(
         await _member(session, tenant_id, other, "member")
         await session.commit()
 
-        reason = await refusal(session, tenant_id, owner_id)
+        reason = await refusal(
+            session, tenant_id, owner_id, members_block_deletion=True
+        )
     assert reason is not None
     assert "2 rooms (1 archived)" in reason
     assert "1 agent" in reason
-    assert "1 other member" in reason
+    assert "1 other user" in reason
+
+
+async def test_other_members_go_with_it_when_they_do_not_count(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    tenant_id, owner_id = await _workspace(session_factory)
+    async with tenant_session(session_factory, tenant_id) as session:
+        other = await _user(session, "other")
+        await _member(session, tenant_id, other, "member")
+        await session.commit()
+
+        assert (
+            await refusal(session, tenant_id, owner_id, members_block_deletion=False)
+            is None
+        )
+        await delete_workspace(
+            session, tenant_id, owner_id, owner_id, members_block_deletion=False
+        )
+        await session.commit()
+
+    async with tenant_session(session_factory, tenant_id) as session:
+        assert await session.scalar(select(TenantMember.user_id)) is None
 
 
 async def test_the_default_workspace_is_refused(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-        reason = await refusal(session, TENANT_ZERO_ID, "anyone")
+        reason = await refusal(
+            session, TENANT_ZERO_ID, "anyone", members_block_deletion=True
+        )
     assert reason is not None and "default workspace" in reason
 
 
@@ -152,7 +178,9 @@ async def test_an_emptied_workspace_goes_and_its_history_stays(
         )
         await session.commit()
 
-        hashes = await delete_workspace(session, tenant_id, owner_id, owner_id)
+        hashes = await delete_workspace(
+            session, tenant_id, owner_id, owner_id, members_block_deletion=True
+        )
         await session.commit()
 
     assert hashes == [key.key_hash]
@@ -187,7 +215,9 @@ async def test_a_workspace_with_something_left_is_not_touched(
         )
         await session.commit()
         with pytest.raises(WorkspaceDeletionRefused):
-            await delete_workspace(session, tenant_id, owner_id, owner_id)
+            await delete_workspace(
+                session, tenant_id, owner_id, owner_id, members_block_deletion=True
+            )
         await session.rollback()
     async with session_factory() as session:
         assert await session.get(Tenant, tenant_id) is not None
@@ -237,8 +267,13 @@ async def test_records_of_what_has_ended_neither_block_nor_survive(
     async with tenant_session(session_factory, tenant_id) as session:
         await _ended_and_live(session, tenant_id, owner_id, live=False)
 
-        assert await refusal(session, tenant_id, owner_id) is None
-        await delete_workspace(session, tenant_id, owner_id, owner_id)
+        assert (
+            await refusal(session, tenant_id, owner_id, members_block_deletion=True)
+            is None
+        )
+        await delete_workspace(
+            session, tenant_id, owner_id, owner_id, members_block_deletion=True
+        )
         await session.commit()
 
     async with session_factory() as session:
@@ -254,11 +289,13 @@ async def test_what_is_still_in_use_blocks_beside_what_has_ended(
     tenant_id, owner_id = await _workspace(session_factory)
     async with tenant_session(session_factory, tenant_id) as session:
         await _ended_and_live(session, tenant_id, owner_id, live=True)
-        reason = await refusal(session, tenant_id, owner_id)
+        reason = await refusal(
+            session, tenant_id, owner_id, members_block_deletion=True
+        )
     assert reason is not None
-    assert "1 machine" in reason
-    assert "1 messaging app connection" in reason
-    assert "1 cloud machine" in reason
+    assert "1 device" in reason
+    assert "1 installed app" in reason
+    assert "1 cloud device" in reason
 
 
 async def test_a_workspace_deleted_meanwhile_is_not_found(
@@ -275,7 +312,9 @@ async def test_a_workspace_deleted_meanwhile_is_not_found(
     ) -> str | None:
         role = await tenant_role(store, session, tenant_id, user_id)
         async with tenant_session(session_factory, tenant_id) as other:
-            await delete_workspace(other, tenant_id, user_id, user_id)
+            await delete_workspace(
+                other, tenant_id, user_id, user_id, members_block_deletion=True
+            )
             await other.commit()
         return role
 
@@ -353,4 +392,4 @@ async def test_a_workspace_with_others_in_it_is_refused_with_what_is_left(
             "DELETE", f"/tenants/{TENANT}", json={"name": TENANT}
         )
     assert response.status_code == 409, response.text
-    assert "1 other member" in response.json()["detail"]
+    assert "1 other user" in response.json()["detail"]

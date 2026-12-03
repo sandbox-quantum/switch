@@ -1,10 +1,14 @@
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { observer } from 'mobx-react-lite';
 import { AgentStatusIndicator } from '@renderer/features/sessions/components/agent-status-indicator';
 import { sessionAgentStatus } from '@renderer/features/sessions/stores/session-selectors';
 import { type SessionStore } from '@renderer/features/sessions/stores/session-store';
 import { useDelayedBoolean } from '@renderer/lib/hooks/use-delay-boolean';
-import { Spinner } from '@renderer/lib/ui/spinner';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 
 /**
  * Sidebar trailing slot: a spinner while the session is being created, the
@@ -29,11 +33,17 @@ export const SessionSidebarTrailingSlot = observer(function SessionSidebarTraili
     return (
       <Slot>
         <Tooltip>
-          <TooltipTrigger>
-            <span className="flex size-6 items-center justify-center">
-              <Spinner className="size-3.5 text-foreground-muted" />
-            </span>
-          </TooltipTrigger>
+          <TooltipTrigger
+            render={
+              <span
+                role="img"
+                aria-label="Creating session…"
+                className="flex size-6 items-center justify-center"
+              >
+                <Spinner className="size-3.5 text-foreground-muted" />
+              </span>
+            }
+          />
           <TooltipContent>Creating session…</TooltipContent>
         </Tooltip>
       </Slot>

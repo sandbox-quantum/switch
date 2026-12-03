@@ -14,12 +14,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+if TYPE_CHECKING:
+    from switch_core.telemetry import TelemetryService
+
 from switch_core.addressing import allows_on_behalf_of, parse_policy
+from switch_core.announcer import Announcer
+from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import (
     APPROVAL_REQUEST_KINDS,
     SESSION_ACTIVITY_KINDS,
@@ -28,6 +34,11 @@ from switch_core.db.models import (
     ApprovalRequest,
     UsageMetric,
     require_tenant_id,
+)
+from switch_core.db.notify_ddl import SET_WRITER_ANNOUNCES
+from switch_core.db.session_activity_notify_ddl import (
+    SESSION_ACTIVITY_CHANNEL,
+    session_activity_item_announcement,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
@@ -44,13 +55,27 @@ from switch_core.db.stores.session_activity_store import (
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.process_lease import LEASE_TTL
+from switch_core.session_activity.turn_telemetry import (
+    TURN_ERROR_KINDS,
+    Settled,
+    is_reporting,
+    report_approval_answered,
+    report_approval_requested,
+    report_turn_ended,
+)
 from switch_core.sessions.contract import (
+    ORPHANED_SUBAGENT_TEXT,
     TURN_ENDED,
     ApprovalResult,
     QuestionsResult,
     RequestResult,
 )
 from switch_core.sessions.errors import SessionError
+from switch_core.telemetry.attribution import current_attribution
+
+# The trigger then leaves the steps this transaction writes to the caller,
+# which announces them after its commit (`WRITER_ANNOUNCES_SETTING`).
+_WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
 
 MAX_TITLE_CHARS = 500
 MAX_TEXT_CHARS = 8000
@@ -162,8 +187,13 @@ Answerer = PlatformPerson | SwitchUser
 
 
 class AgentSessionActivityService:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        telemetry: TelemetryService | None,
+    ) -> None:
         self._sessions = session_factory
+        self._telemetry = telemetry
         self._approvals = ApprovalRequestStore()
         self._activity = AgentSessionActivityStore()
         self._usage = UsageStore()
@@ -199,14 +229,35 @@ class AgentSessionActivityService:
         message_id: str | None,
         occurred_at: datetime,
         usage: list[TokenSpend],
+        subagent: bool = False,
+        delivery: str | None = None,
+        error_kind: str | None = None,
+        announcer: Announcer | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
 
         `usage` is what the turn spent, and only a turn's own row, reported as
-        ended, carries it.
+        ended, carries it. `error_kind` is why a turn ended in an error, as
+        its host read the provider's failure, and only that row carries it.
+        The first report of a turn's end is counted (`turn_ended`).
+
+        With an `announcer`, the step is announced through it once its
+        transaction has committed, and the trigger sends nothing from inside
+        it (`announcer.py`); without one, the trigger announces it.
         """
         if kind not in SESSION_ACTIVITY_KINDS:
             raise SessionError("INVALID_EVENT", f"Unknown activity kind: {kind}")
+        if subagent and kind != "tool-activity":
+            raise SessionError(
+                "INVALID_EVENT", "Only tool activity can describe a subagent."
+            )
+        if delivery is not None and (
+            kind != "user-message" or delivery not in ("steered", "queued")
+        ):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only a person's message says how it was delivered: steered or queued.",
+            )
         if status not in ITEM_STATUSES[kind]:
             raise SessionError(
                 "INVALID_EVENT", f"{status!r} is not a status of a {kind} row."
@@ -230,6 +281,14 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT", "Only an ended turn's own row carries its usage."
             )
+        if error_kind is not None and not (
+            kind == "turn" and status == "error" and error_kind in TURN_ERROR_KINDS
+        ):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only a failed turn's own row says why it failed, as one of "
+                f"{', '.join(TURN_ERROR_KINDS)}.",
+            )
         if len(title) > MAX_TITLE_CHARS or len(text) > MAX_TEXT_CHARS:
             raise SessionError(
                 "INVALID_EVENT",
@@ -238,6 +297,8 @@ class AgentSessionActivityService:
             )
         tenant_id = require_tenant_id()
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+            if announcer is not None:
+                await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
             prior_status = (
@@ -247,32 +308,85 @@ class AgentSessionActivityService:
                 if kind == "turn"
                 else None
             )
-            moved = await self._activity.upsert(
-                db,
-                AgentSessionActivityItem(
-                    tenant_id=tenant_id,
-                    agent_id=agent_id,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    item_id=item_id,
-                    kind=kind,
-                    revision=revision,
-                    status=status,
-                    title=title,
-                    text=text,
-                    command_id=command_id,
-                    room_id=room_id,
-                    thread_id=thread_id,
-                    message_id=message_id,
-                    occurred_at=occurred_at,
-                ),
+            if (
+                kind == "turn"
+                and prior_status in TURN_ENDED
+                and status not in TURN_ENDED
+                and box_cluster_on()
+            ):
+                # An ended turn stays ended: Core may have closed it for a box
+                # that went away (session_activity/restart_sweep.py), and that
+                # box's late report of the turn still running must not reopen
+                # its card. That sweep runs only with a box cluster, so without
+                # one a turn's report is taken as before boxes.
+                return False
+            try:
+                moved = await self._activity.upsert(
+                    db,
+                    AgentSessionActivityItem(
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        item_id=item_id,
+                        kind=kind,
+                        subagent=subagent,
+                        delivery=delivery,
+                        revision=revision,
+                        status=status,
+                        title=title,
+                        text=text,
+                        command_id=command_id,
+                        room_id=room_id,
+                        thread_id=thread_id,
+                        message_id=message_id,
+                        occurred_at=occurred_at,
+                    ),
+                )
+            except IntegrityError:
+                if room_id is None:
+                    raise
+                # The room was deleted between the membership check and the insert.
+                raise SessionError("NOT_FOUND", f"Room not found: {room_id}") from None
+            ended = (
+                moved
+                and kind == "turn"
+                and status in TURN_ENDED
+                and prior_status not in TURN_ENDED
             )
             if moved and kind == "turn":
                 if prior_status is None:
                     await self._meter_turn(db, tenant_id, agent_id)
-                if status in TURN_ENDED and prior_status not in TURN_ENDED:
+                if ended:
                     await self._meter_tokens(db, tenant_id, agent_id, usage)
-            return moved
+        if moved and announcer is not None:
+            announcer.announce(
+                SESSION_ACTIVITY_CHANNEL,
+                session_activity_item_announcement(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    room_id=room_id,
+                    turn_id=turn_id,
+                    item_id=item_id,
+                    revision=revision,
+                ),
+            )
+        if ended:
+            await report_turn_ended(
+                self._telemetry,
+                self._sessions,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                status=status,
+                models=[spend.model for spend in usage],
+                error_kind=error_kind,
+                ended_at=occurred_at,
+                source=current_attribution().source,
+            )
+        return moved
 
     async def _meter_turn(
         self, db: AsyncSession, tenant_id: str, agent_id: str
@@ -460,7 +574,15 @@ class AgentSessionActivityService:
                     f"Request {request_id} of session {session_id} was already "
                     "opened with different content.",
                 )
-            return row
+        if created:
+            await report_approval_requested(
+                self._telemetry,
+                self._sessions,
+                tenant_id=tenant_id,
+                row=row,
+                source=current_attribution().source,
+            )
+        return row
 
     async def answer_approval(
         self,
@@ -496,7 +618,8 @@ class AgentSessionActivityService:
             await self._require_may_address(
                 db, row.agent_id, row.room_id, answerer, doing="answer it"
             )
-            if row.state == "open" and _past(row.expires_at):
+            expired_now = row.state == "open" and _past(row.expires_at)
+            if expired_now:
                 # Kept even though the answer is refused: the agent is owed the expiry.
                 row.state = "expired"
             if row.state != "open":
@@ -510,9 +633,19 @@ class AgentSessionActivityService:
                 row.answered_by = answered_by
                 row.answered_at = datetime.now(UTC)
         if closed_as is not None:
+            if expired_now:
+                await self._report_expired(tenant_id, row)
             raise SessionError(
                 "REQUEST_CLOSED", f"Request {request_id} is {closed_as}."
             )
+        await report_approval_answered(
+            self._telemetry,
+            self._sessions,
+            tenant_id=tenant_id,
+            row=row,
+            settled=_answered_by(answerer),
+            linked_person=self._linked_person,
+        )
         return row
 
     async def authorize_room_control(
@@ -533,9 +666,26 @@ class AgentSessionActivityService:
         tenant_id = require_tenant_id()
         async with tenant_session(self._sessions, tenant_id) as db, db.begin():
             row = await self._require_request(db, agent_id, session_id, request_id)
-            if row.state == "open":
+            closed = row.state == "open"
+            if closed:
                 row.state = "closed"
-            return row
+        if closed:
+            # Taken back by the session: someone answered it in Switch
+            # Console's own view of the session, or the turn moved on.
+            await report_approval_answered(
+                self._telemetry,
+                self._sessions,
+                tenant_id=tenant_id,
+                row=row,
+                settled=Settled(
+                    answered_via="console_session",
+                    source=current_attribution().source,
+                    person=None,
+                    platform_mxid=None,
+                ),
+                linked_person=None,
+            )
+        return row
 
     async def open_for_owner(self, owner_id: str) -> list[ApprovalRequest]:
         async with tenant_session(self._sessions, require_tenant_id()) as db:
@@ -563,8 +713,9 @@ class AgentSessionActivityService:
             return row
 
     async def end_orphaned_turns(self) -> list[tuple[str, str, str]]:
-        """End the bound tenant's turns whose session is gone
-        (`end_orphaned_turns` on the store). Run on a timer."""
+        """End the bound tenant's turns whose session is gone, and settle the
+        subagents still running in it (`end_orphaned_turns` on the store). Run
+        on a timer."""
         async with (
             tenant_session(self._sessions, require_tenant_id()) as db,
             db.begin(),
@@ -576,15 +727,31 @@ class AgentSessionActivityService:
                 lease_ttl=LEASE_TTL,
                 heartbeat_ttl=AgentSessionStore.ALWAYS_ON_TTL,
                 text=ORPHANED_TURN_TEXT,
+                subagent_text=ORPHANED_SUBAGENT_TEXT,
             )
 
     async def expire_due(self) -> list[ApprovalRequest]:
         """Expire the bound tenant's overdue requests. Run on a timer."""
-        async with (
-            tenant_session(self._sessions, require_tenant_id()) as db,
-            db.begin(),
-        ):
-            return await self._approvals.expire_due(db, datetime.now(UTC))
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._sessions, tenant_id) as db, db.begin():
+            expired = await self._approvals.expire_due(db, datetime.now(UTC))
+        if is_reporting(self._telemetry):
+            for row in expired:
+                await self._report_expired(tenant_id, row)
+        return expired
+
+    async def _report_expired(self, tenant_id: str, row: ApprovalRequest) -> None:
+        """Nobody answered in time: reported as the agent's owner's."""
+        await report_approval_answered(
+            self._telemetry,
+            self._sessions,
+            tenant_id=tenant_id,
+            row=row,
+            settled=Settled(
+                answered_via="none", source="system", person=None, platform_mxid=None
+            ),
+            linked_person=None,
+        )
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -648,6 +815,14 @@ class AgentSessionActivityService:
             owner_user_id=agent.owner_id,
         )
 
+    async def _linked_person(self, db: AsyncSession, mxid: str) -> str | None:
+        """The Switch account that claimed a platform answerer's chat account,
+        when exactly one did."""
+        principal = await self._addressing.resolve_sender(db, mxid)
+        if principal is None or len(principal.user_ids) != 1:
+            return None
+        return principal.user_ids[0]
+
     async def _require_request(
         self, db: AsyncSession, agent_id: str, session_id: str, request_id: str
     ) -> ApprovalRequest:
@@ -657,6 +832,26 @@ class AgentSessionActivityService:
         if row is None:
             raise SessionError("NOT_FOUND", f"Request not found: {request_id}")
         return row
+
+
+def _answered_by(answerer: Answerer) -> Settled:
+    """Where an answer came from: a room's card for a platform person; a
+    Switch Console chat or the web for a signed-in Switch user, by which of
+    them sent the request."""
+    if isinstance(answerer, PlatformPerson):
+        return Settled(
+            answered_via="room",
+            source="messaging_app",
+            person=None,
+            platform_mxid=answerer.mxid,
+        )
+    source = current_attribution().source
+    return Settled(
+        answered_via="console_chat" if source == "console" else "web",
+        source=source,
+        person=answerer.user_id,
+        platform_mxid=None,
+    )
 
 
 def _clip(text: str, limit: int) -> str:

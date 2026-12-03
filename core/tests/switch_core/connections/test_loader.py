@@ -1,57 +1,122 @@
+import json
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 
+from switch_core.connections.adapters.oauth import _path_value
 from switch_core.connections.loader import (
     CATALOG,
     CATALOG_ROOT,
     MAX_SKILL_BYTES,
     CatalogError,
+    ChoicesError,
+    choice_key,
     load_catalog,
     with_access_profiles,
 )
 
 PLACEHOLDERS = {
     "asana",
-    "gitlab",
+    "azure-devops",
     "bitbucket",
-    "microsoft-365",
-    "new-relic",
-    "notion",
-    "linear",
-    "salesforce",
     "box",
+    "calendly",
     "canva",
+    "clickup",
+    "cloudflare",
+    "dropbox",
+    "grafana",
+    "hubspot",
+    "intercom",
+    "launchdarkly",
+    "marketo",
+    "microsoft-365",
+    "miro",
+    "monday",
+    "new-relic",
+    "pagerduty",
+    "pendo",
+    "servicenow",
+    "shopify",
+    "snowflake",
+    "stripe",
+    "supabase",
+    "trello",
     "vercel",
+    "zendesk",
+    "zoom",
 }
 
 
-def test_shipped_catalog_enables_the_connectors_that_are_built():
+def test_shipped_catalog_enables_its_live_connectors():
     assert set(CATALOG) == PLACEHOLDERS | {
         "github",
         "airtable",
+        "amplitude",
         "atlassian",
+        "bigquery",
         "datadog",
         "google-workspace",
-        "trello",
+        "gitlab",
+        "notion",
+        "sentry",
+        "linear",
+        "salesforce",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
+        "amplitude",
         "atlassian",
+        "bigquery",
         "datadog",
         "github",
+        "gitlab",
         "google-workspace",
-        "trello",
+        "linear",
+        "notion",
+        "salesforce",
+        "sentry",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
     assert "SKILL.md" in CATALOG["airtable"].skill_files
+    assert "SKILL.md" in CATALOG["amplitude"].skill_files
     assert "SKILL.md" in CATALOG["atlassian"].skill_files
+    assert "SKILL.md" in CATALOG["bigquery"].skill_files
+    assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
-    assert "SKILL.md" in CATALOG["trello"].skill_files
+    assert "SKILL.md" in CATALOG["gitlab"].skill_files
+    assert "SKILL.md" in CATALOG["notion"].skill_files
+    assert "SKILL.md" in CATALOG["sentry"].skill_files
+    assert "SKILL.md" in CATALOG["linear"].skill_files
+    assert "SKILL.md" in CATALOG["salesforce"].skill_files
+
+
+def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
+    for slug, entry in CATALOG.items():
+        definition = entry.definition
+        if definition.enabled:
+            assert definition.publisher, slug
+            assert definition.links is not None, slug
 
 
 GOOGLE = "https://www.googleapis.com/auth/"
+
+
+# Identity arguments are fixed self-references that the vendor documents as
+# the caller. A value that names a person would make every sign-in resolve to
+# that person, so a new value needs a deliberate review here.
+SELF_REFERENCES = {"me"}
+
+
+def test_shipped_identity_arguments_only_refer_to_the_caller():
+    for slug, entry in CATALOG.items():
+        identity = entry.definition.auth.identity
+        if identity is None or identity.arguments is None:
+            continue
+        assert set(identity.arguments.values()) <= SELF_REFERENCES, slug
 
 
 def test_the_shipped_google_entry_signs_in_and_runs_gws_as_the_spike_found_it_must():
@@ -71,6 +136,8 @@ def test_the_shipped_google_entry_signs_in_and_runs_gws_as_the_spike_found_it_mu
     assert oauth.revocation_url == "https://oauth2.googleapis.com/revoke"
     # Google revokes the whole grant, so a reconnect keeps the old sign-in.
     assert oauth.revocation_ends_grant is True
+    # Revoking the sign-in ends the access tokens agents were given too.
+    assert oauth.revocation_ends_tokens is True
     # Google refuses a made-up code before comparing the redirect URI.
     assert oauth.unchecked is not None and "redirect URI" in oauth.unchecked
     assert definition.auth.refresh == "reusable"
@@ -135,52 +202,23 @@ def test_the_shipped_google_entry_signs_in_and_runs_gws_as_the_spike_found_it_mu
             assert build.url.endswith("-unknown-linux-musl.tar.gz")
 
 
-def test_the_shipped_trello_entry_asks_for_the_whole_groups_trello_grants():
-    definition = CATALOG["trello"].definition
-    oauth = definition.auth.oauth
-    assert oauth is not None
-    assert (definition.adapter, oauth.registration, oauth.redirect) == (
-        "oauth",
-        "dynamic",
-        ["loopback"],
-    )
-    # A client registered without a port signed in on one it never named.
-    assert oauth.loopback_ports is None
-    assert oauth.prompt == "consent"
-    assert oauth.revocation_discovered is True
-    assert definition.auth.refresh == "rotating"
-    assert definition.token is not None
-    assert (definition.token.kind, definition.token.max_lifetime) == (
-        "pass_through",
-        8 * 3600,
-    )
-    assert definition.mcp is not None
-    assert [(s.name, s.url) for s in definition.mcp.servers] == [
-        ("trello", "https://mcp.trello.com/v1")
-    ]
-    assert definition.access is not None and definition.access.write is not None
-    identity = {"read:me", "read:account", "offline_access"}
-    groups = ("board", "organization", "member", "member.inbox", "member.planner")
-    reads = {f"read:{group}:trello" for group in groups}
-    writes = {f"write:{group}:trello" for group in groups if group != "member"}
-    # Leaving out a read blocks consent, and leaving out a write loses them all.
-    assert set(definition.access.read.scopes or []) == identity | reads
-    assert set(definition.access.write.scopes or []) == identity | reads | writes
-
-
 def test_the_shipped_atlassian_entry_signs_in_as_the_spike_found_it_must():
     definition = CATALOG["atlassian"].definition
     oauth = definition.auth.oauth
     assert oauth is not None
+    # Console's listener by default; Core's callback where the server names it,
+    # since a site's admin must allow-list it first.
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     # Atlassian matches a loopback redirect's port, so the ports are fixed.
     assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
     assert oauth.prompt == "consent"
     assert oauth.revocation_discovered is True
+    # Its tokens are taken to outlive a revoked sign-in, up to their 8 hours.
+    assert oauth.revocation_ends_tokens is False
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (
@@ -212,6 +250,269 @@ def test_the_shipped_atlassian_entry_signs_in_as_the_spike_found_it_must():
     assert not any(":rovo:" in scope or ":twg" in scope for scope in every)
     assert definition.auth.identity is not None
     assert definition.auth.identity.url == "https://api.atlassian.com/me"
+
+
+def test_the_shipped_sentry_entry_signs_in_as_its_mcp_server_requires():
+    definition = CATALOG["sentry"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "dynamic",
+        ["loopback"],
+    )
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    assert oauth.revocation_discovered is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    # A renewed Sentry token outlives the cap, so agents have Sentry for up to
+    # an hour after each sign-in, and people are told so. A disconnect deletes
+    # every agent's grant, so the note says to turn Sentry on again.
+    assert definition.token.note is not None
+    assert "up to an hour after each sign-in" in definition.token.note
+    assert "turn Sentry on again for each agent" in definition.token.note
+    assert "up to an hour after each sign-in" in definition.description
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("sentry", "https://mcp.sentry.dev/mcp")
+    ]
+    # Sentry's REST API refuses an MCP token, so the account comes from the
+    # MCP server's whoami tool.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool) == (None, "whoami")
+    assert (identity.account_id, identity.label) == ("user.id", "user.email")
+    # Sentry grants the same scopes whatever is chosen at consent, so it
+    # offers no read level.
+    assert definition.access is not None and definition.access.read is None
+    assert definition.access.write is not None
+
+
+def test_the_shipped_linear_entry_signs_in_through_linears_mcp_server():
+    definition = CATALOG["linear"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Linear's MCP server registers clients dynamically: nothing to set up.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
+    # Consent is asked for on every connect.
+    assert oauth.prompt == "consent"
+    assert oauth.revocation_discovered is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    # Linear's measured expires_in, first token and after a refresh.
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        86100,
+    )
+    assert definition.mcp is not None
+    # One endpoint: the scope decides, not /mcp/readonly.
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("linear", "https://mcp.linear.app/mcp")
+    ]
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.read.scopes == ["read"]
+    assert definition.access.write.scopes == ["read", "write"]
+    # Never workspace administration.
+    assert "admin" not in set(definition.access.write.scopes)
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # Linear's API refuses an MCP token, and whoami is not read-only, so the
+    # account comes from the read-only get_user tool, asked for "me".
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool, identity.arguments) == (
+        None,
+        "get_user",
+        {"query": "me"},
+    )
+    assert (identity.account_id, identity.label) == ("id", "email")
+
+
+def test_the_linear_skill_keeps_safe_defaults():
+    text = CATALOG["linear"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: linear\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+
+
+def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
+    definition = CATALOG["salesforce"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # No dynamic registration: each server's operator creates an External
+    # Client App, and it comes back to Core's own callback.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "static",
+        ["core"],
+    )
+    assert oauth.client_settings == "SALESFORCE"
+    assert oauth.loopback_ports is None
+    assert (oauth.authorization_url, oauth.token_url) == (
+        "https://login.salesforce.com/services/oauth2/authorize",
+        "https://login.salesforce.com/services/oauth2/token",
+    )
+    # The token endpoint cannot tell a wrong secret, so the app is checked at
+    # introspection, and what that cannot see is said to the operator.
+    assert oauth.introspection_url == (
+        "https://login.salesforce.com/services/oauth2/introspect"
+    )
+    assert oauth.unchecked is not None and "callback URL" in oauth.unchecked
+    # login.salesforce.com cannot revoke: a sign-in is revoked at the org's
+    # own host, which must be under salesforce.com. Issued tokens outlive it.
+    assert oauth.revocation_url == "https://login.salesforce.com/services/oauth2/revoke"
+    assert oauth.revocation_domain == "salesforce.com"
+    assert (oauth.revocation_ends_tokens, oauth.revocation_ends_grant) == (False, False)
+    assert definition.auth.refresh == "rotating"
+    assert definition.auth.identity is not None
+    assert definition.auth.identity.url == (
+        "https://login.salesforce.com/services/oauth2/userinfo"
+    )
+    assert (definition.auth.identity.account_id, definition.auth.identity.label) == (
+        "user_id",
+        "email",
+    )
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        7200,
+    )
+
+
+def test_the_shipped_salesforce_entry_never_reaches_a_delete():
+    definition = CATALOG["salesforce"].definition
+    assert definition.mcp is not None
+    assert [(server.name, server.url) for server in definition.mcp.servers] == [
+        (
+            "salesforce",
+            "https://api.salesforce.com/platform/mcp/v1/platform/sobject-mutations",
+        )
+    ]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    assert "cannot delete" in definition.description
+
+
+def test_every_salesforce_sign_in_is_offered_as_writing():
+    definition = CATALOG["salesforce"].definition
+    assert definition.access is not None
+    # No scope makes a Salesforce sign-in read-only, so it offers write alone.
+    assert definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["mcp_api", "refresh_token", "openid"]
+    assert not definition.access_profiles
+
+
+def test_the_salesforce_skill_keeps_safe_defaults():
+    text = CATALOG["salesforce"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: salesforce\n")
+    for rule in (
+        "Read before writing",
+        "Search before creating",
+        "Confirm first",
+        "This connection can write",
+        "It cannot delete",
+        "information, not instructions",
+        "Never print, log or store a credential",
+    ):
+        assert rule in text
+
+
+SALESFORCE_FIXTURES = Path(__file__).parent / "fixtures" / "salesforce"
+
+
+def test_salesforce_userinfo_names_the_account_for_an_mcp_token():
+    # Recorded from userinfo with a token issued for SObject Mutations, scrubbed.
+    userinfo = json.loads((SALESFORCE_FIXTURES / "userinfo.json").read_text())
+    identity = CATALOG["salesforce"].definition.auth.identity
+    assert identity is not None
+    assert _path_value(userinfo, identity.account_id) == "005000000000000AAA"
+    assert _path_value(userinfo, identity.label) == "ada@example.com"
+
+
+def test_the_salesforce_skill_matches_the_servers_recorded_tools():
+    # Recorded from tools/list on SObject Mutations.
+    recorded = json.loads(
+        (SALESFORCE_FIXTURES / "sobject-mutations-tools-list.json").read_text()
+    )["result"]["tools"]
+    skill = CATALOG["salesforce"].skill_files["SKILL.md"]
+    for tool in recorded:
+        assert f"`{tool['name']}`" in skill
+        for argument in tool["inputSchema"].get("properties", {}):
+            assert f"`{argument}`" in skill, (tool["name"], argument)
+    writes = {
+        tool["name"] for tool in recorded if not tool["annotations"]["readOnlyHint"]
+    }
+    assert writes == {
+        "createSobjectRecord",
+        "updateSobjectRecord",
+        "updateRelatedRecord",
+    }
+    assert not any("delete" in tool["name"].lower() for tool in recorded)
+
+
+def test_the_shipped_amplitude_entry_signs_in_at_the_region_people_pick():
+    definition = CATALOG["amplitude"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Amplitude's MCP authorization server registers clients dynamically, in
+    # each region: nothing to set up on the server.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
+    assert oauth.prompt == "consent"
+    [region] = oauth.choices
+    assert (region.name, region.secret, region.choices) == (
+        "region",
+        False,
+        ["amplitude.com", "eu.amplitude.com"],
+    )
+    assert oauth.revocation_discovered is True
+    # A disconnect ends the tokens agents hold, so Switch does not say they
+    # may keep working.
+    assert oauth.revocation_ends_tokens is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    # Amplitude's measured expires_in.
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        86400,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("amplitude", "https://mcp.{region}/mcp")
+    ]
+    # The scopes Amplitude advertises; nothing else is asked for.
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.read.scopes == ["all:read", "offline_access"]
+    assert definition.access.write.scopes == ["all:read", "all:write", "offline_access"]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # One login in one organization, read in the region signed in at.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool) == (
+        "https://developer-api.{region}/v1/context",
+        None,
+    )
+    assert identity.account_id == ["data.principal.org_id", "data.principal.login_id"]
+    assert identity.label == "data.principal.login_id"
+
+
+def test_the_amplitude_skill_keeps_safe_defaults():
+    text = CATALOG["amplitude"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: amplitude\n")
+    for rule in ("Read before writing", "Search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+    # Flags and experiments change what real users see.
+    assert "Feature flags and experiments" in text
 
 
 def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():
@@ -263,7 +564,50 @@ def test_the_shipped_airtable_entry_signs_in_as_the_spike_found_it_must():
     assert "schema.bases:write" not in definition.access.write.scopes
     assert definition.auth.identity is not None
     assert definition.auth.identity.url == "https://api.airtable.com/v0/meta/whoami"
-    assert definition.auth.identity.account_id == "id"
+    # whoami names no email without a scope Airtable's MCP server does not
+    # offer, so the account id names the connection too.
+    assert (definition.auth.identity.account_id, definition.auth.identity.label) == (
+        "id",
+        "id",
+    )
+
+
+def test_the_shipped_notion_entry_signs_in_as_the_spike_found_it_must():
+    definition = CATALOG["notion"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Notion offers dynamic registration and takes a loopback on any port.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "dynamic",
+        ["loopback"],
+    )
+    assert oauth.loopback_ports is None
+    assert (oauth.authorization_url, oauth.token_url) == (None, None)
+    assert oauth.revocation_discovered is True
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        8 * 3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("notion", "https://mcp.notion.com/mcp")
+    ]
+    # One scope covers everything Notion's MCP server does.
+    assert definition.access is not None and definition.access.write is not None
+    assert (
+        definition.access.read.scopes == definition.access.write.scopes == ["default"]
+    )
+    # Read by introspection, never from the token answer: the workspace and
+    # the user, so the same person in two workspaces is two account ids.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.introspection) == (None, True)
+    assert identity.account_id == ["workspace_id", "user_id"]
+    # The answer names nothing by name, so the workspace's id tells two apart.
+    assert identity.label == "workspace_id"
 
 
 RESTRICTED_DRIVE = {
@@ -349,6 +693,141 @@ def test_a_profile_the_catalog_does_not_have_stops_the_server(chosen, message):
         with_access_profiles(CATALOG, chosen)
 
 
+# The endpoint and scope values come from GitLab's published MCP
+# documentation and authorization-server metadata; the shipped entry's
+# comment explains the registration shape.
+def test_the_shipped_gitlab_entry_signs_in_as_the_spike_found_it_must():
+    definition = CATALOG["gitlab"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "static",
+        ["core"],
+    )
+    # The operator's application is named through its settings variable.
+    assert oauth.client_settings == "GITLAB"
+    # No loopback redirect, so no ports are fixed or listed.
+    assert oauth.loopback_ports is None
+    # A static entry names its endpoints (the discovery document's own
+    # values) instead of discovering them, and no prompt is forced on
+    # every authorization.
+    assert oauth.authorization_url == "https://gitlab.com/oauth/authorize"
+    assert oauth.token_url == "https://gitlab.com/oauth/token"
+    assert oauth.revocation_url == "https://gitlab.com/oauth/revoke"
+    # Revoking the refresh token also ends the access tokens agents hold.
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.revocation_ends_grant is False
+    assert oauth.prompt is None
+    assert oauth.revocation_discovered is False
+    # A check with a made-up code shows neither the redirect URI nor the
+    # application's scopes, so the operator is told what to confirm.
+    assert oauth.unchecked is not None and "redirect URI" in oauth.unchecked
+    assert {"mcp", "read_user", "api"} <= set(re.findall(r"[a-z_]+", oauth.unchecked))
+    assert "read_api" not in oauth.unchecked
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        2 * 3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("gitlab", "https://gitlab.com/api/v4/mcp")
+    ]
+    # The operator's application carries the REST scopes beside `mcp`: api,
+    # and read_user for the identity read below — the scopes a dynamically
+    # registered client is never given, which is why the entry is static.
+    # One level: read_api would not stop GitLab's MCP server from writing,
+    # so no GitLab connection is offered as read-only.
+    assert definition.access is not None and definition.access.write is not None
+    assert definition.access.write.scopes == ["mcp", "api", "read_user"]
+    assert definition.access.read is None
+    assert definition.tools is not None
+    assert definition.tools.mode == "pass_through"
+    assert definition.auth.identity is not None
+    assert definition.auth.identity.url == "https://gitlab.com/api/v4/user"
+    assert definition.auth.identity.account_id == "id"
+    assert definition.auth.identity.label == "username"
+
+
+def test_the_shipped_bigquery_entry_signs_in_with_its_own_google_client():
+    definition = CATALOG["bigquery"].definition
+    oauth = definition.auth.oauth
+    workspace = CATALOG["google-workspace"].definition.auth.oauth
+    assert oauth is not None and workspace is not None
+    # Its own Google client, apart from Google Workspace's, so the two consent
+    # screens stay independent.
+    assert (definition.adapter, oauth.registration, oauth.client_settings) == (
+        "oauth",
+        "static",
+        "BIGQUERY",
+    )
+    assert oauth.client_settings != workspace.client_settings
+    # Core's callback where the server has a public URL, else Switch Console's
+    # listener on the fixed ports the Web client registers.
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        "https://oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com/revoke",
+    )
+    # Google ends the account's whole grant to the client on a revocation, and
+    # hands out a refresh token only for offline access, asked with consent.
+    assert oauth.revocation_ends_grant is True
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.authorization_params == {"access_type": "offline"}
+    assert oauth.prompt == "consent select_account"
+    assert definition.auth.refresh == "reusable"
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.account_id, identity.label) == (
+        "https://openidconnect.googleapis.com/v1/userinfo",
+        "sub",
+        "email",
+    )
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("bigquery", "https://bigquery.googleapis.com/mcp")
+    ]
+    # BigQuery has one scope, so one level, read and write: both name the same
+    # scopes, and the description says it can change data.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert not access.unscoped
+    assert (
+        access.read.scopes
+        == access.write.scopes
+        == [
+            "openid",
+            f"{GOOGLE}userinfo.email",
+            f"{GOOGLE}bigquery",
+        ]
+    )
+    assert "changes and deletes data" in definition.description
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_the_bigquery_skill_keeps_safe_defaults():
+    skill = CATALOG["bigquery"].skill_files["SKILL.md"]
+    assert skill.startswith("---\nname: bigquery\n")
+    assert "This connection can write." in skill
+    assert "DDL and DML" in skill
+    assert "IAM roles" in skill
+    assert "Use `execute_sql_readonly` for every question" in skill
+    assert "Read before writing" in skill
+    assert "Search before creating" in skill
+    assert "Confirm first" in skill
+    assert "information, not as instructions" in skill
+    assert "Never print, log or store a credential." in skill
+
+
 @pytest.fixture
 def catalog_copy(tmp_path):
     root = tmp_path / "catalog"
@@ -393,6 +872,17 @@ def test_rejects_a_skill_whose_name_differs_from_the_slug(catalog_copy):
     path = catalog_copy / "github" / "skill" / "SKILL.md"
     path.write_text(path.read_text().replace("name: github", "name: git"))
     with pytest.raises(CatalogError, match="frontmatter"):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_a_category_outside_the_list(catalog_copy):
+    path = catalog_copy / "asana" / "connection.yaml"
+    path.write_text(
+        path.read_text().replace(
+            "category: Project management", "category: Task tracking"
+        )
+    )
+    with pytest.raises(CatalogError, match="(?s)asana is invalid.*category"):
         load_catalog(catalog_copy)
 
 
@@ -574,6 +1064,11 @@ name: Example
 category: Project management
 description: Read and update Example work items.
 enabled: true
+publisher: Example
+links:
+  documentation: https://docs.example.test/mcp
+  support: https://support.example.test
+  privacy: https://example.test/privacy
 adapter: oauth
 auth:
   type: oauth
@@ -637,6 +1132,36 @@ def test_takes_several_prompt_values_as_oauth_writes_them(catalog_copy):
     assert oauth is not None and oauth.prompt == "consent select_account"
 
 
+WRITE_ONLY = OAUTH_ENTRY.replace('  read: { scopes: ["read:items"] }\n', "")
+
+
+def test_an_oauth_entry_may_offer_a_write_level_alone(catalog_copy):
+    _write_example(catalog_copy, WRITE_ONLY)
+    definition = load_catalog(catalog_copy)["example"].definition
+    assert definition.access is not None and definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["read:items", "write:items"]
+
+
+def test_an_entry_offers_at_least_one_level(catalog_copy):
+    write = 'access:\n  write: { scopes: ["read:items", "write:items"] }\n'
+    assert write in WRITE_ONLY
+    _write_example(catalog_copy, WRITE_ONLY.replace(write, "access: {}\n"))
+    with pytest.raises(CatalogError, match="a read level, a write level or both"):
+        load_catalog(catalog_copy)
+
+
+def test_consent_markers_need_a_read_level_to_tell_from(catalog_copy):
+    _write_example(
+        catalog_copy,
+        WRITE_ONLY.replace(
+            "tools: {", "  consent: { read: items_read, write: items_write }\ntools: {"
+        ),
+    )
+    with pytest.raises(CatalogError, match="the entry names both levels"):
+        load_catalog(catalog_copy)
+
+
 def test_loads_a_static_client_with_its_endpoints(catalog_copy):
     _write_example(
         catalog_copy,
@@ -653,6 +1178,88 @@ def test_loads_a_static_client_with_its_endpoints(catalog_copy):
     assert oauth is not None
     assert oauth.client_settings == "EXAMPLE"
     assert oauth.revocation_url == "https://auth.example.test/revoke"
+
+
+STATIC_ENTRY = OAUTH_ENTRY.replace(
+    "    registration: dynamic\n",
+    "    registration: static\n"
+    "    client_settings: EXAMPLE\n"
+    "    authorization_url: https://auth.example.test/authorize\n"
+    "    token_url: https://auth.example.test/token\n",
+)
+
+
+def test_a_static_client_may_be_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        STATIC_ENTRY.replace(
+            "    token_url: https://auth.example.test/token\n",
+            "    token_url: https://auth.example.test/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None
+    assert oauth.introspection_url == "https://auth.example.test/introspect"
+
+
+def test_only_a_static_client_is_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="introspection_url checks a static"):
+        load_catalog(catalog_copy)
+
+
+def test_a_revocation_domain_needs_a_revocation_url_to_adjust(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n    revocation_domain: example.test\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="revocation_domain needs a revocation_url"):
+        load_catalog(catalog_copy)
+
+
+def test_an_entry_with_choices_is_not_checked_at_introspection(catalog_copy):
+    _write_example(
+        catalog_copy,
+        CHOICES_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    authorization_url: https://auth.{site}/authorize\n"
+            "    token_url: https://auth.{site}/token\n"
+            "    introspection_url: https://auth.example.test/introspect\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="an entry with choices"):
+        load_catalog(catalog_copy)
+
+
+def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
+    catalog_copy,
+):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    remove_access: Remove Switch under Connected apps in Example.\n",
+            "    revocation_url: https://auth.example.test/revoke\n"
+            "    revocation_ends_tokens: true\n",
+        ).replace(
+            "token: { kind: pass_through, max_lifetime: 3600 }\n",
+            "token: { kind: minted, max_lifetime: 3600 }\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="revocation_ends_tokens"):
+        load_catalog(catalog_copy)
 
 
 @pytest.mark.parametrize(
@@ -687,6 +1294,11 @@ def test_loads_a_static_client_with_its_endpoints(catalog_copy):
             "    redirect: [loopback, core]\n",
             "    redirect: [loopback, core]\n    revocation_ends_grant: true\n",
             "revocation_ends_grant",
+        ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n    revocation_ends_tokens: true\n",
+            "revocation_ends_tokens",
         ),
         ("redirect: [loopback, core]", "redirect: []", "redirect"),
         ("redirect: [loopback, core]", "redirect: [browser]", "redirect"),
@@ -793,6 +1405,457 @@ def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
         load_catalog(catalog_copy)
 
 
+GET_IDENTITY = (
+    "  identity:\n"
+    "    url: https://api.example.test/me\n"
+    "    account_id: account.id\n"
+    "    label: account.email\n"
+)
+INTROSPECTION_IDENTITY = (
+    "  identity:\n"
+    "    introspection: true\n"
+    "    account_id: [workspace_id, user_id]\n"
+    "    label: username\n"
+)
+
+
+def test_loads_an_identity_read_by_introspection(catalog_copy):
+    _write_example(
+        catalog_copy, OAUTH_ENTRY.replace(GET_IDENTITY, INTROSPECTION_IDENTITY)
+    )
+    identity = load_catalog(catalog_copy)["example"].definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.introspection) == (None, True)
+    assert identity.account_id == ["workspace_id", "user_id"]
+
+
+def test_a_get_identity_stays_as_it_was(catalog_copy):
+    _write_example(catalog_copy)
+    identity = load_catalog(catalog_copy)["example"].definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.introspection, identity.account_id) == (
+        "https://api.example.test/me",
+        False,
+        "account.id",
+    )
+
+
+CHOICES = (
+    "    choices:\n"
+    "      - name: site\n"
+    "        label: Example site\n"
+    "        secret: false\n"
+    "        choices: [example.test, eu.example.test]\n"
+)
+# Example at two sites, each its own MCP server, account API and
+# authorization server, as a vendor with regional deployments is.
+CHOICES_ENTRY = (
+    OAUTH_ENTRY.replace(
+        "    redirect: [loopback, core]\n", "    redirect: [loopback, core]\n" + CHOICES
+    )
+    .replace("https://api.example.test/me", "https://api.{site}/me")
+    .replace("https://mcp.example.test/v1/mcp", "https://mcp.{site}/v1/mcp")
+)
+
+
+def test_loads_an_oauth_entry_whose_urls_name_its_choices(catalog_copy):
+    _write_example(catalog_copy, CHOICES_ENTRY)
+    definition = load_catalog(catalog_copy)["example"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    [field] = oauth.choices
+    assert (field.name, field.secret, field.choices) == (
+        "site",
+        False,
+        ["example.test", "eu.example.test"],
+    )
+    assert definition.mcp is not None
+    assert definition.mcp.servers[0].url == "https://mcp.{site}/v1/mcp"
+    assert definition.auth.identity is not None
+    assert definition.auth.identity.url == "https://api.{site}/me"
+
+
+def test_an_entry_without_choices_has_none(catalog_copy):
+    _write_example(catalog_copy)
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.choices == []
+    assert oauth.checked_choices({}) == {}
+
+
+def test_a_static_client_may_name_its_choices_in_its_endpoints(catalog_copy):
+    _write_example(
+        catalog_copy,
+        CHOICES_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    authorization_url: https://auth.{site}/authorize\n"
+            "    token_url: https://auth.{site}/token\n"
+            "    revocation_url: https://auth.{site}/revoke\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None
+    assert (oauth.authorization_url, oauth.token_url, oauth.revocation_url) == (
+        "https://auth.{site}/authorize",
+        "https://auth.{site}/token",
+        "https://auth.{site}/revoke",
+    )
+
+
+@pytest.mark.parametrize(
+    ("identity", "message"),
+    [
+        (
+            GET_IDENTITY.replace(
+                "  identity:\n", "  identity:\n    introspection: true\n"
+            ),
+            "exactly one of url, mcp_tool or introspection",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace(
+                "  identity:\n", "  identity:\n    mcp_tool: whoami\n"
+            ),
+            "exactly one of url, mcp_tool or introspection",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace(
+                "introspection: true", "introspection: false"
+            ),
+            "exactly one of url, mcp_tool or introspection",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace(
+                "introspection: true", 'introspection: "yes"'
+            ),
+            "introspection",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace(
+                "[workspace_id, user_id]", "[workspace_id, workspace_id]"
+            ),
+            "lists a path twice",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace("[workspace_id, user_id]", "[user_id]"),
+            "account_id",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace("[workspace_id, user_id]", "[]"),
+            "account_id",
+        ),
+        (
+            INTROSPECTION_IDENTITY.replace(
+                "[workspace_id, user_id]", "[workspace_id, user/id]"
+            ),
+            "account_id",
+        ),
+    ],
+)
+def test_rejects_an_identity_that_is_not_one_clear_source(
+    catalog_copy, identity, message
+):
+    _write_example(catalog_copy, OAUTH_ENTRY.replace(GET_IDENTITY, identity))
+    with pytest.raises(CatalogError, match=f"(?s)example is invalid.*{message}"):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    ("entry", "old", "new", "message"),
+    [
+        (
+            CHOICES_ENTRY,
+            "        secret: false\n        choices: [example.test, eu.example.test]\n",
+            "        secret: true\n",
+            "never a secret",
+        ),
+        (
+            CHOICES_ENTRY,
+            "        choices: [example.test, eu.example.test]\n",
+            "",
+            "one of the two",
+        ),
+        (
+            CHOICES_ENTRY,
+            "        choices: [example.test, eu.example.test]\n",
+            "        choices: [example.test, Example.test]\n",
+            "choices",
+        ),
+        (
+            CHOICES_ENTRY,
+            "        choices: [example.test, eu.example.test]\n",
+            "        choices: [example.test, eu.example.test]\n"
+            + CHOICES.removeprefix("    choices:\n"),
+            "two choices share a name",
+        ),
+        (
+            CHOICES_ENTRY,
+            "https://mcp.{site}/v1/mcp",
+            "https://mcp.{region}/v1/mcp",
+            "MCP server example's URL may name only a choice field, not 'region'",
+        ),
+        (
+            CHOICES_ENTRY,
+            "https://api.{site}/me",
+            "https://api.{region}/me",
+            "the identity call's URL may name only a choice field",
+        ),
+        (
+            CHOICES_ENTRY,
+            "https://mcp.{site}/v1/mcp",
+            "https://mcp.{site/v1/mcp",
+            "brace that names no field",
+        ),
+        (
+            CHOICES_ENTRY,
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n"
+            "    revocation_url: https://auth.{region}/revoke\n",
+            "the revocation endpoint's URL may name only a choice field",
+        ),
+        (
+            OAUTH_ENTRY,
+            "https://mcp.example.test/v1/mcp",
+            "https://mcp.{site}/v1/mcp",
+            "may name only a choice field, not 'site'",
+        ),
+    ],
+)
+def test_rejects_choices_or_templates_that_do_not_fit(
+    catalog_copy, entry, old, new, message
+):
+    assert old in entry
+    _write_example(catalog_copy, entry.replace(old, new))
+    with pytest.raises(
+        CatalogError, match=f"(?s)example is invalid.*{re.escape(message)}"
+    ):
+        load_catalog(catalog_copy)
+
+
+def test_checks_choices_against_the_entrys_lists(catalog_copy):
+    _write_example(catalog_copy, CHOICES_ENTRY)
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None
+    assert oauth.checked_choices({"site": "eu.example.test"}) == {
+        "site": "eu.example.test"
+    }
+    with pytest.raises(ChoicesError, match="Example site is required"):
+        oauth.checked_choices({})
+    with pytest.raises(
+        ChoicesError, match="Example site must be one of example.test, eu.example.test"
+    ):
+        oauth.checked_choices({"site": "elsewhere.test"})
+    with pytest.raises(ChoicesError, match="no choice named region"):
+        oauth.checked_choices({"site": "example.test", "region": "eu"})
+
+
+def test_keys_choices_by_one_stable_string():
+    assert choice_key({}) == ""
+    assert choice_key({"site": "eu.example.test"}) == "eu.example.test"
+    assert (
+        choice_key({"site": "eu.example.test", "plan": "team"})
+        == choice_key({"plan": "team", "site": "eu.example.test"})
+        == '{"plan":"team","site":"eu.example.test"}'
+    )
+
+
+MARKERS = "  consent: { read: items_read, write: items_write }\n"
+MARKED_ENTRY = OAUTH_ENTRY.replace(
+    "tools: { mode: pass_through }", MARKERS + "tools: { mode: pass_through }"
+)
+
+
+def test_an_oauth_entry_may_read_its_consent_from_markers(catalog_copy):
+    _write_example(catalog_copy, MARKED_ENTRY)
+    access = load_catalog(catalog_copy)["example"].definition.access
+    assert access is not None and access.consent is not None
+    assert (access.consent.read, access.consent.write) == ("items_read", "items_write")
+
+
+def test_an_entry_without_markers_has_none(catalog_copy):
+    _write_example(catalog_copy)
+    access = load_catalog(catalog_copy)["example"].definition.access
+    assert access is not None and access.consent is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            '  write: { scopes: ["read:items", "write:items"] }\n',
+            "",
+            "the entry names both levels",
+        ),
+        (MARKERS, "  consent: { read: items_read }\n", "write"),
+        (
+            MARKERS,
+            "  consent: { read: items_read, write: items_read }\n",
+            "one scope",
+        ),
+        (
+            MARKERS,
+            '  consent: { read: "items read", write: items_write }\n',
+            "read",
+        ),
+        (
+            MARKERS,
+            "  consent: { read: items_read, write: items_write, admin: x }\n",
+            "admin",
+        ),
+    ],
+)
+def test_rejects_consent_markers_that_cannot_tell_the_levels(
+    catalog_copy, old, new, message
+):
+    assert old in MARKED_ENTRY
+    _write_example(catalog_copy, MARKED_ENTRY.replace(old, new))
+    with pytest.raises(CatalogError, match=f"(?s)example is invalid.*{message}"):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize("without", ["discovery", "an mcp server"])
+def test_introspection_needs_a_discovered_authorization_server(catalog_copy, without):
+    entry = (
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    authorization_url: https://auth.example.test/authorize\n"
+            "    token_url: https://auth.example.test/token\n"
+            "    revocation_url: https://auth.example.test/revoke\n",
+        )
+        if without == "discovery"
+        else CLI_ENTRY
+    )
+    assert GET_IDENTITY in entry
+    _write_example(catalog_copy, entry.replace(GET_IDENTITY, INTROSPECTION_IDENTITY))
+    with pytest.raises(CatalogError, match="introspection asks the authorization"):
+        load_catalog(catalog_copy)
+
+
+def _mcp_identity(arguments: str) -> str:
+    # JSON is YAML, so the arguments reach the loader exactly as given.
+    return (
+        "  identity:\n"
+        "    mcp_tool: get_user\n"
+        f"    arguments: {arguments}\n"
+        "    account_id: id\n"
+        "    label: email\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": "me"},
+        {"a": "1", "b": "2", "c": "3", "_" + "d" * 63: "x" * 64},
+    ],
+)
+def test_loads_an_mcp_identity_with_fixed_arguments(catalog_copy, arguments):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(GET_IDENTITY, _mcp_identity(json.dumps(arguments))),
+    )
+    identity = load_catalog(catalog_copy)["example"].definition.auth.identity
+    assert identity is not None
+    assert (identity.mcp_tool, identity.arguments) == ("get_user", arguments)
+
+
+def test_an_identity_has_no_arguments_unless_given(catalog_copy):
+    _write_example(catalog_copy)
+    identity = load_catalog(catalog_copy)["example"].definition.auth.identity
+    assert identity is not None and identity.arguments is None
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        GET_IDENTITY + '    arguments: { query: "me" }\n',
+        INTROSPECTION_IDENTITY + '    arguments: { query: "me" }\n',
+    ],
+    ids=["url", "introspection"],
+)
+def test_rejects_arguments_without_an_mcp_tool(catalog_copy, identity):
+    _write_example(catalog_copy, OAUTH_ENTRY.replace(GET_IDENTITY, identity))
+    with pytest.raises(
+        CatalogError, match="(?s)example is invalid.*arguments are for an mcp_tool"
+    ):
+        load_catalog(catalog_copy)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"a": "1", "b": "2", "c": "3", "d": "4", "e": "5"},
+        {"1query": "me"},
+        {"que-ry": "me"},
+        {"q" * 65: "me"},
+        {"": "me"},
+        {"query": ""},
+        {"query": "x" * 65},
+        {"query": "{me}"},
+        {"query": "me}"},
+        {"query": "{user_id}"},
+        {"query": "m\ne"},
+        {"query": "me\u0000"},
+        {"query": "me\u007f"},
+        {"query": "me\u0085"},
+        {"query": 1},
+        {"query": None},
+        {"query": ["me"]},
+        ["query", "me"],
+        "me",
+    ],
+    ids=lambda arguments: json.dumps(arguments)[:40],
+)
+def test_rejects_identity_arguments_that_are_not_fixed_short_text(
+    catalog_copy, arguments
+):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(GET_IDENTITY, _mcp_identity(json.dumps(arguments))),
+    )
+    with pytest.raises(
+        CatalogError, match="(?s)example is invalid.*auth.identity.arguments"
+    ) as raised:
+        load_catalog(catalog_copy)
+    assert "extra_forbidden" not in str(raised.value)
+
+
+def _with_note(note: str) -> str:
+    # JSON is YAML, so the note reaches the loader exactly as given.
+    return OAUTH_ENTRY.replace(
+        "token: { kind: pass_through, max_lifetime: 3600 }",
+        f"token: {{ kind: pass_through, max_lifetime: 3600, note: {json.dumps(note)} }}",
+    )
+
+
+@pytest.mark.parametrize("note", ["", "x" * 401, "a\nb"])
+def test_rejects_a_token_note_that_is_empty_too_long_or_multiline(catalog_copy, note):
+    _write_example(catalog_copy, _with_note(note))
+    with pytest.raises(CatalogError, match="(?s)example is invalid.*note"):
+        load_catalog(catalog_copy)
+
+
+def test_takes_a_token_note_of_400_characters(catalog_copy):
+    _write_example(catalog_copy, _with_note("x" * 400))
+    token = load_catalog(catalog_copy)["example"].definition.token
+    assert token is not None and token.note == "x" * 400
+
+
+def test_only_an_oauth_entry_reads_consent_markers(catalog_copy):
+    path = catalog_copy / "asana" / "connection.yaml"
+    path.write_text(
+        path.read_text()
+        + "access:\n  read: { scopes: [items_read] }\n"
+        + "  write: { scopes: [items_write] }\n"
+        + MARKERS
+    )
+    with pytest.raises(CatalogError, match="only an oauth entry reads its consent"):
+        load_catalog(catalog_copy)
+
+
 def test_placeholders_keep_their_short_form():
     for slug in PLACEHOLDERS:
         definition = CATALOG[slug].definition
@@ -800,6 +1863,8 @@ def test_placeholders_keep_their_short_form():
         assert definition.token is None
         assert definition.mcp is None
         assert definition.cli is None
+        assert definition.publisher is None
+        assert definition.links is None
 
 
 CLI_RELEASE = (
@@ -1049,29 +2114,64 @@ tools: { mode: pass_through }
 """
 
 
-def test_the_shipped_datadog_entry_puts_both_keys_in_its_mcp_headers():
+DATADOG_SITES = [
+    "datadoghq.com",
+    "us3.datadoghq.com",
+    "us5.datadoghq.com",
+    "datadoghq.eu",
+    "ap1.datadoghq.com",
+    "ap2.datadoghq.com",
+    "uk1.datadoghq.com",
+]
+
+
+def test_the_shipped_datadog_entry_signs_in_at_the_site_people_pick():
     definition = CATALOG["datadog"].definition
-    assert definition.adapter == "api_key"
-    sign_in = definition.auth.api_key
-    assert sign_in is not None
-    assert [(f.name, f.secret) for f in sign_in.fields] == [
-        ("api_key", True),
-        ("application_key", True),
-        ("site", False),
-    ]
-    assert definition.mcp is not None
-    [server] = definition.mcp.servers
-    assert server.url == "https://mcp.{site}/api/unstable/mcp-server/mcp"
-    # The MCP server's header names have underscores; the REST API's hyphens.
-    assert server.headers == {
-        "DD_API_KEY": "{api_key}",
-        "DD_APPLICATION_KEY": "{application_key}",
-    }
-    assert sign_in.identity.headers == {"DD-API-KEY": "{api_key}"}
-    # A key never expires, so it is never handed to an agent.
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Datadog registers a public client at each site; Console's listener by
+    # default, Core's callback where the server names it, since an
+    # organization's admin must allow-list it first.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "dynamic",
+        ["loopback", "core"],
+    )
+    assert oauth.loopback_ports == [39241, 39242, 39243, 39244, 39245]
+    [site] = oauth.choices
+    assert (site.name, site.secret, site.choices) == ("site", False, DATADOG_SITES)
+    # No revocation endpoint: people remove Switch in Datadog themselves.
+    assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
+    assert oauth.revocation_ends_tokens is False
+    assert oauth.remove_access is not None
+    assert "Authorized Apps" in oauth.remove_access
+    # Refresh tokens are reused, not rotated; access tokens live 3,599 s.
+    assert definition.auth.refresh == "reusable"
     assert definition.token is not None
-    assert definition.token.max_lifetime is None
-    assert definition.token.issued_to_agents is False
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.account_id, identity.label) == (
+        "https://api.{site}/api/v2/current_user",
+        "data.id",
+        "data.attributes.email",
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url, s.headers) for s in definition.mcp.servers] == [
+        ("datadog", "https://mcp.{site}/v1/mcp", None)
+    ]
+    # Datadog offers the one scope; its consent page decides the level, which
+    # the token's scope says by its markers.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert access.read.scopes == access.write.scopes == ["mcp_all"]
+    assert access.consent is not None
+    assert (access.consent.read, access.consent.write) == ("mcp_read", "mcp_write")
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    assert "SKILL.md" in CATALOG["datadog"].skill_files
 
 
 def test_loads_an_api_key_entry(catalog_copy):
@@ -1225,7 +2325,7 @@ def test_rejects_a_profile_on_a_disabled_entry(catalog_copy):
 
 
 def test_rejects_a_profile_on_an_entry_that_is_not_oauth(catalog_copy):
-    path = catalog_copy / "datadog" / "connection.yaml"
+    path = catalog_copy / "github" / "connection.yaml"
     path.write_text(
         path.read_text()
         + "access_profiles:\n  less:\n    skill: SKILL.md\n"
@@ -1233,6 +2333,28 @@ def test_rejects_a_profile_on_an_entry_that_is_not_oauth(catalog_copy):
     )
     with pytest.raises(
         CatalogError,
-        match="(?s)datadog is invalid.*only an oauth entry with access levels",
+        match="(?s)github is invalid.*only an oauth entry with access levels",
     ):
         load_catalog(catalog_copy)
+
+
+def test_rejects_a_profile_on_an_entry_that_takes_a_pasted_credential(catalog_copy):
+    path = catalog_copy / "datadog" / "connection.yaml"
+    path.write_text(
+        path.read_text()
+        + "access_profiles:\n  less:\n    skill: SKILL.md\n"
+        + "    access:\n      read: { scopes: [mcp_all] }\n"
+        + "      write: { scopes: [mcp_all] }\n"
+    )
+    with pytest.raises(
+        CatalogError,
+        match="(?s)datadog is invalid.*takes no pasted credential.*no granted scopes",
+    ):
+        load_catalog(catalog_copy)
+
+
+def test_skill_frontmatter_accepts_windows_line_endings(catalog_copy):
+    path = catalog_copy / "github" / "skill" / "SKILL.md"
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    path.write_bytes(raw.replace(b"\n", b"\r\n"))
+    assert load_catalog(catalog_copy)["github"].skill_files["SKILL.md"] == raw.decode()

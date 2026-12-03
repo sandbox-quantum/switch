@@ -5,6 +5,7 @@
       "controller_id": "00000000-0000-4000-8000-0000000000c1",
       "assignment_revision": 3,
       "report_within_s": 60,
+      "attached_report_within_s": 600,
       "connection_id": "00000000-0000-4000-8000-0000000000e1",
       "generation": 3141592653,
       "heartbeat_interval_s": 2.0,
@@ -59,7 +60,11 @@
           "attachments": [],
           "opening_message": null,
           "sender_role": null,
-          "switch_notice": null
+          "mid_turn_delivery": "steer",
+          "switch_notice": null,
+          "routed": false,
+          "routed_reason": null,
+          "follow_up": null
         },
         "sequence": 1,
         "missed": {
@@ -89,7 +94,8 @@
         "body": {
           "type": "session.reset"
         },
-        "requesterName": "Ada"
+        "requesterName": "Ada",
+        "direct": false
       }
     }
   },

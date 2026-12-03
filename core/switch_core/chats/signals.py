@@ -44,7 +44,7 @@ class ChatSignals:
         bus.handle(MEMBERSHIPS_CHANGED_SIGNAL, self._on_changed)
         bus.on_resync(self._wake_all)
         # No periodic re-check, unlike the other families: every stream
-        # already re-reads everything on its own every `RECHECK_SECONDS`
+        # already re-reads everything on its own every `REREAD_SECONDS`
         # (`gateway/chats.py`), which is all a missed signal can cost it.
         service.use_signals(self)
 

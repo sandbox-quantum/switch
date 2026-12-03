@@ -14,6 +14,8 @@ export type MachineDisk = {
 
 export type MachinePresentation = {
   label: string;
+  /** A Switch Cloud box starting or coming back: the card says it's getting ready, never an error. */
+  gettingReady: boolean;
   problem: string | null;
   retainUntil: string | null;
   disk: MachineDisk | null;
@@ -45,16 +47,45 @@ function isBeingDeleted(machine: CloudMachine, now: number): boolean {
 export function isMachineAsleep(machine: CloudMachine, now: number): boolean {
   return (
     machine.sleeping &&
+    !isAdminStopped(machine) &&
     !isBeingDeleted(machine, now) &&
     machine.state !== 'error' &&
     !isRetained(machine)
   );
 }
 
+function isBox(machine: CloudMachine): boolean {
+  return machine.backend === 'box';
+}
+
+/** The words for a box starting or coming back (designer, 10a copy v1). */
+export const GETTING_READY_LABEL = 'Getting your cloud box ready';
+
+/** A box asked to run that isn't up yet: starting, or brought back after it was put away. */
+export function isBoxGettingReady(machine: CloudMachine, now: number): boolean {
+  return (
+    isBox(machine) &&
+    machine.desired_state === 'running' &&
+    machine.state !== 'ready' &&
+    machine.state !== 'error' &&
+    !isAdminStopped(machine) &&
+    !isBeingDeleted(machine, now)
+  );
+}
+
+/** A server administrator holds the machine stopped; only they can release it. */
+function isAdminStopped(machine: CloudMachine): boolean {
+  return machine.stopped_by_admin;
+}
+
 function machineLabel(machine: CloudMachine, now: number): string {
+  if (isAdminStopped(machine)) return 'Stopped by an administrator';
   if (isBeingDeleted(machine, now)) return 'Deleting disk…';
   if (machine.state === 'error') return 'Error';
-  if (isRetained(machine)) return 'Retained';
+  // A box put away while its person was away reads as asleep: Start brings it
+  // back. Never "retained" on a box (designer, 10a).
+  if (isRetained(machine)) return isBox(machine) ? 'Sleeping' : 'Retained';
+  if (isBoxGettingReady(machine, now)) return GETTING_READY_LABEL;
   if (isMachineAsleep(machine, now)) return 'Sleeping';
   if (machine.desired_state === 'stopped')
     return machine.state === 'stopped' ? 'Stopped' : 'Stopping…';
@@ -63,6 +94,8 @@ function machineLabel(machine: CloudMachine, now: number): string {
 }
 
 function machineProblem(machine: CloudMachine, now: number): string | null {
+  if (isAdminStopped(machine))
+    return 'A server administrator stopped the machine. Contact them to have it released.';
   if (isBeingDeleted(machine, now)) return null;
   if (machine.error_code === 'disk_full') return 'The machine’s disk is full.';
   if (machine.state !== 'error') return null;
@@ -85,9 +118,13 @@ function machineDisk(machine: CloudMachine): MachineDisk | null {
 }
 
 function machineActions(machine: CloudMachine, now: number): MachineAction[] {
+  if (isAdminStopped(machine)) return [];
   if (isBeingDeleted(machine, now)) return [];
   if (machine.state === 'error')
     return machine.error_code === 'machine_needs_attention' ? [] : ['retry'];
+  // A box that was put away comes back with Start (Core claims it as it would
+  // from the new-agent form).
+  if (isBox(machine) && isRetained(machine)) return ['start'];
   if (
     isRetained(machine) ||
     machine.state === 'retained' ||
@@ -106,9 +143,12 @@ function machineActions(machine: CloudMachine, now: number): MachineAction[] {
 export function machinePresentation(machine: CloudMachine, now: number): MachinePresentation {
   return {
     label: machineLabel(machine, now),
+    gettingReady: isBoxGettingReady(machine, now),
     problem: machineProblem(machine, now),
     retainUntil:
+      !isBox(machine) &&
       isRetained(machine) &&
+      !isAdminStopped(machine) &&
       !isBeingDeleted(machine, now) &&
       machine.state !== 'error' &&
       machine.retain_until !== null &&
