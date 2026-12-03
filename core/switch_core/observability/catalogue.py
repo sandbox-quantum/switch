@@ -1272,6 +1272,52 @@ HOSTED_OPERATOR_CEILING = _spec(
     "The ceiling the box operator refuses new boxes at, from its report with "
     "each claim. Absent until it sends one.",
 )
+# The box operator's image update rollout, from the summary it sends with
+# each claim (`observability.hosted.ROLLOUT_STAGES` and friends). Tags are
+# fixed words and a short digest only; absent from an operator that doesn't
+# send the summary.
+HOSTED_ROLLOUT_TARGET = _spec(
+    "switch.hosted.rollout_target",
+    "gauge",
+    "{image}",
+    "1 for the image the box operator is moving boxes to, as the digest's "
+    "first 12 hex characters in `image`, from its report with each claim. "
+    "Absent until it sends one.",
+    "image",
+)
+HOSTED_ROLLOUT_STAGE = _spec(
+    "switch.hosted.rollout_stage",
+    "gauge",
+    "{stage}",
+    "1 for the stage the box operator's image update is at, 0 for the rest, "
+    "by `stage`: `dropped`, `canary`, `ten_percent`, `rest`, `done` (every "
+    "live box on the target) or `idle` (no target, or no boxes). Absent until "
+    "it sends one.",
+    "stage",
+)
+HOSTED_ROLLOUT_BOXES = _spec(
+    "switch.hosted.rollout_boxes",
+    "gauge",
+    "{box}",
+    "Boxes the box operator's image update has moved to the target, by "
+    "`stage` (`dropped`, `canary`, `ten_percent`, `rest`) and `state`: "
+    "`moved` (all of them), `waiting_to_wake` (not woken since) and `ready` "
+    "(woken and ready on the new image). Never which box.",
+    "stage",
+    "state",
+)
+HOSTED_ROLLOUT_BLOCKED = _spec(
+    "switch.hosted.rollout_blocked",
+    "gauge",
+    "{reason}",
+    "1 while the box operator's image update is held up for `reason`, else "
+    "0, every reason every time: `paused` (by its settings), "
+    "`stopped_box_not_ready` (a moved box didn't come ready in time; stopped "
+    "until the target changes), `no_boxes_asleep` (the stage's boxes are all "
+    "awake, and only an asleep box is moved) or `waiting_on_canaries` (no "
+    "canary box has woken ready on the new image yet).",
+    "reason",
+)
 HOSTED_BOX_REMOVALS = _spec(
     "switch.hosted.box_removals",
     "sum",
@@ -1665,6 +1711,10 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_BOX_REMOVALS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,
+        HOSTED_ROLLOUT_TARGET,
+        HOSTED_ROLLOUT_STAGE,
+        HOSTED_ROLLOUT_BOXES,
+        HOSTED_ROLLOUT_BLOCKED,
         HOSTED_RECONCILER_SILENCE,
         HOSTED_ALERTS_OPEN,
         HOSTED_PROVIDER_LOGIN_PROBLEMS,

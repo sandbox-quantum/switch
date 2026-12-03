@@ -265,3 +265,25 @@ def test_a_rollout_halted_by_a_failed_canary_stays_halted_after_a_restart() -> N
     restarted.run_once()
     assert restarted._rollout.stopped == BOX_A
     assert rollout_kube.written == [(BOX_A, TARGET)]  # B never moved
+
+
+def test_each_claim_reports_the_last_pass_s_summary() -> None:
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    clock = Clock()
+    op = operator(kube, RolloutKube([BOX_A, BOX_B]), clock, rollout={"canary": [BOX_A]})
+    op.run_once()
+    summary = op._core.reports[-1]["rollout"]
+    assert summary["image"] == "a" * 12
+    assert summary["stage"] == "canary"
+    assert summary["blocked"] == []
+    assert summary["boxes"]["canary"] == {"moved": 1, "waiting_to_wake": 1, "ready": 0}
+    # Nothing in it names a box.
+    assert BOX_A not in repr(summary) and BOX_B not in repr(summary)
+
+
+def test_no_summary_without_a_pass() -> None:
+    kube = FakeKube()
+    op = operator(kube, None, Clock())
+    op.run_once()
+    assert "rollout" not in op._core.reports[-1]

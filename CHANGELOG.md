@@ -53,6 +53,21 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Metrics for the box image update.** The box operator now tells Core, with
+  each claim, where its image update is: the target image, the stage it's at,
+  how many boxes it has moved per stage and whether they've woken ready, and
+  what is holding it up. Core reports these as
+  `switch.hosted.rollout_target{image}`,
+  `switch.hosted.rollout_stage{stage}`,
+  `switch.hosted.rollout_boxes{stage,state}` and
+  `switch.hosted.rollout_blocked{reason}`. Tags are fixed words and the
+  digest's first 12 characters only. `rollout_stage` is sent for all six
+  stages, 1 for the current one and 0 for the rest. `rollout_boxes` covers
+  only the stages that move boxes (`dropped`, `canary`, `ten_percent`,
+  `rest`), and `waiting_to_wake` counts moved boxes not woken since, which
+  includes one removed since its move. An operator from before sends nothing,
+  and then no rollout metrics are reported. Adds a `rollout` column to
+  `hosted_operator_reports` (expand only).
 - **The Bitbucket connection.** A person connects Bitbucket Cloud from Switch
   Console, and a granted agent reads repositories, files, commits, pull
   requests and pipelines, and at the write level comments on, creates,
@@ -554,8 +569,10 @@ version of their own to them without also giving them a release of their own.
   `browser_sign_in` in the machine's view. Where it is false the dashboard
   offers the key or token and says "Update this machine to sign in with a
   browser.", and Core refuses a browser sign-in with a 409 saying the
-  controller is too old for one. A Switch Cloud machine that has not reported yet is still offered
-  one in Get started.
+  controller is too old for one, or that it is still starting when it has
+  not reported yet. A Switch Cloud machine that has not reported yet is still offered
+  one in Get started. A feature name Core can't read is dropped, and the rest
+  of the report kept.
 - **A sign-in that fails while an earlier session still stands says why.**
   Signing in again for a change to a WorkOS-linked organization, from a
   browser whose session goes on, used to land on the home page with the

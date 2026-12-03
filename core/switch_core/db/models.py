@@ -792,6 +792,10 @@ class HostedOperatorReport(Base):
     # operator that doesn't send them.
     boxes_live: Mapped[int | None] = mapped_column(Integer)
     box_ceiling: Mapped[int | None] = mapped_column(Integer)
+    # Its image update rollout summary, already checked (`hosted_provisioner.
+    # RolloutSummary`), for the `switch.hosted.rollout_*` gauges. None from an
+    # operator that doesn't send it.
+    rollout: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class CloudMachine(Base):
