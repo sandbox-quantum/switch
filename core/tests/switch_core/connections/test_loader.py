@@ -2274,7 +2274,7 @@ def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
     # No revocation endpoint is advertised, so people are told what ends it.
     assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
     assert oauth.remove_access is not None
-    assert "session length" in oauth.remove_access
+    assert "session limit" in oauth.remove_access
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (
