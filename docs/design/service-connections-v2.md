@@ -887,7 +887,9 @@ servers with one name.
 - **Write** can create, update, merge, approve, decline and comment on pull
   requests, create branches and commits, and run a pipeline, which deploys where the
   repository's pipeline does. Tools pass through unclassified, so the skill
-  tells the agent to confirm first and never to merge or run a pipeline unasked.
+  tells the agent to confirm first, and to ask before every merge, decline or
+  pipeline run however the request is put. Without that, a live agent merged
+  a pull request when asked to "get it into main".
 - **Needs** a Bitbucket workspace linked to an Atlassian organization. An
   unlinked workspace cannot be chosen at consent.
 - **Measured on a live sign-in** (December 2026). Dynamic registration answers

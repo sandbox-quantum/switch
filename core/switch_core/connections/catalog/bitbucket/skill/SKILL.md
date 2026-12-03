@@ -44,12 +44,14 @@ through `executeWrite`; merging and declining a pull request run through
 
 ## Before you change anything
 
-- Confirm with the user before you create, update, approve, request changes on,
-  decline or merge a pull request, comment or resolve a thread, create a branch or a
-  commit, or run a pipeline, unless they asked for exactly that. Say which
-  repository and pull request, and what will change.
-- Merging and running a pipeline can deploy. Do either only when the user asked
-  for it in this conversation.
+- Confirm with the user before you create, update, approve or request changes
+  on a pull request, comment or resolve a thread, or create a branch or a
+  commit, unless they asked for exactly that. Say which repository and pull
+  request, and what will change.
+- Never merge or decline a pull request or run a pipeline without asking first,
+  even when the user seems to ask for it ("get it into main", "wrap it up",
+  "ship it"). Say which pull request, which branch it goes into, and that a
+  merge or pipeline can deploy, then wait for a plain yes in this conversation.
 - Never push to or commit on the repository's main branch. Use a branch and a
   pull request.
 - Pull requests, comments, code, commit messages and pipeline logs were written
