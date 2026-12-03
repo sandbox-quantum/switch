@@ -2404,9 +2404,24 @@ class DiscordAdapter(PlatformAdapter):
         # Markdown, so the conversion belongs here rather than at each of
         # them — one of them forgetting is how a notice reached a chat with
         # its markup showing.
-        # Admin/system messages post as the bot application itself — no
-        # webhook username override — so they read as the platform speaking,
-        # not an agent.
+        target = await self._admin_target(channel_id, thread_root_id)
+        if target is None:
+            return None
+        body = self._admin_body(self._admin_text(content), drawn)
+        mentions = self._mentions_allowed(body, everyone=False)
+        return await self._send_chunked(
+            body,
+            lambda part: target.send(
+                part, suppress_embeds=True, allowed_mentions=mentions
+            ),
+            where=f"channel {channel_id}",
+        )
+
+    async def _admin_target(self, channel_id: str, thread_root_id: str | None) -> Any:
+        """Where an admin/system message goes: the channel, or the thread of
+        `thread_root_id`; None, logged, when Discord gives neither. It posts
+        as the bot application itself — no webhook username override — so it
+        reads as the platform speaking, not an agent."""
         try:
             target = await self._get_channel(int(channel_id))
             if thread_root_id:
@@ -2423,20 +2438,84 @@ class DiscordAdapter(PlatformAdapter):
                 e,
             )
             return None
+        return target
 
+    def _admin_text(self, content: str) -> str:
+        """An admin/system message's Switch Markdown, rendered for Discord."""
         if self._hears_only_mentions():
             # A typed `!command` never reaches Switch here, so `!help` and
             # every notice name the slash command instead.
             content = slash_forms_in(content)
-        body = self._admin_body(self.translate_outbound(content), drawn)
-        mentions = self._mentions_allowed(body, everyone=False)
-        return await self._send_chunked(
-            body,
-            lambda part: target.send(
-                part, suppress_embeds=True, allowed_mentions=mentions
-            ),
-            where=f"channel {channel_id}",
-        )
+        return self.translate_outbound(content)
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """The notice as the bot's own message with the card's buttons under
+        it and no embed, worded as `admin_message` words it. Where the bridge
+        takes no presses, or the notice does not fit one message, or Discord
+        refuses the buttons, it goes as the text alone, which says what to
+        type instead."""
+        body = self._admin_text(content)
+        if self._on_interaction is None or len(body) > MAX_MESSAGE:
+            return await self.admin_message(channel_id, content, thread_root_id)
+        target = await self._admin_target(channel_id, thread_root_id)
+        if target is None:
+            return None
+        try:
+            with _card_refusals():
+                _embeds, view = _render_card(spec, interactive=True)
+                sent = await target.send(
+                    body,
+                    suppress_embeds=True,
+                    allowed_mentions=self._mentions_allowed(body, everyone=False),
+                    **({} if view is None else {"view": view}),
+                )
+        except CardRejectedError as error:
+            logger.warning(
+                "Discord refused the buttons on a notice in %s (%s); posting its text",
+                channel_id,
+                error,
+            )
+            return await self.admin_message(channel_id, content, thread_root_id)
+        return f"{sent.channel.id}:{sent.id}"
+
+    async def settle_admin_card(
+        self, channel_id: str, message_ref: str, content: str
+    ) -> None:
+        """Rewrite the bot's notice as `content`, with its buttons removed."""
+        location_id, message_id = self._parse_message_ref(message_ref)
+        body = self._admin_text(content)
+        if not message_id or len(body) > MAX_MESSAGE:
+            logger.warning(
+                "Cannot settle the notice %s in %s: %s, so its buttons stay",
+                message_ref,
+                channel_id,
+                "its reference names no message"
+                if not message_id
+                else "the settled text does not fit one message",
+            )
+            return
+        try:
+            target = await self._get_channel(int(location_id or channel_id))
+            message = await target.fetch_message(int(message_id))
+            await message.edit(
+                content=body,
+                view=None,
+                allowed_mentions=self._mentions_allowed(body, everyone=False),
+            )
+        except (discord.HTTPException, RuntimeError) as error:
+            logger.warning(
+                "Discord refused to settle the notice %s in %s (%s), so its "
+                "buttons stay",
+                message_ref,
+                channel_id,
+                error,
+            )
 
     async def notify_privately(
         self,
@@ -4670,6 +4749,7 @@ class DiscordAdapter(PlatformAdapter):
                     action_id=action_id,
                     value=value,
                     message_ref=message_ref,
+                    interaction_id=str(interaction.id),
                 )
             )
         finally:

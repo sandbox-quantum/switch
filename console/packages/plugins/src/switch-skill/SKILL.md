@@ -693,11 +693,12 @@ the limit. Don't retry, and don't split the work to get round it.
   Switch posts it in your connected room (connect to one first), with the
   other managed fields of the same call, and it waits for your owner to send
   `!agent-change <name> confirm` there within two minutes (or
-  `!agent-change <name> drop`); otherwise it lapses. The response carries
+  `!agent-change <name> drop`), or press the notice's Approve or Drop button
+  on Slack, Discord or Switch Console; otherwise it lapses. The response carries
   `awaiting_confirmation` (`owner`, `fields`, `confirm_with`, `message`) and
   `managed` as the agent still is. Only the owner can confirm, never you or
   another agent, and one change per agent waits at a time. Tell the person
-  what it changes and what to send, and do not report it as done. Turning
+  what it changes and what to send or press, and do not report it as done. Turning
   bypass or auto mode off, any other `permissionMode`, a narrower
   `addressing`, and every other field apply at once.
 
@@ -1185,8 +1186,8 @@ does not manage agents, so say so rather than looking for another way.
   default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
-  `!agent-change <name> confirm` there within two minutes, as for
-  `update_agent_detail` above. The result then has `status:
+  `!agent-change <name> confirm` there (or press Approve) within two minutes,
+  as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
   `run_template` gives a Cursor agent that it does not explicitly give bypass
   approvals instead.
@@ -1283,7 +1284,8 @@ ui-avatars.com is not accepted.
   agents, and hand over your owner's access, so propose first and wait for a
   yes. `set_agent_service` grants nothing itself: it is posted in the room
   you are connected to and waits for your owner to send `!agent-change
-  <name> confirm` there within two minutes, so tell them what to send.
+  <name> confirm` there (or press Approve) within two minutes, so tell them
+  what to send.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.

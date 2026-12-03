@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -73,7 +73,10 @@ class ChangeRequest:
     and `summary` says it, a line per change, as the owner is shown it.
     `action` is the JSON-serializable payload stored in Postgres so any pod can
     apply the change when confirmed; `apply` is an optional in-memory callback
-    used by unit tests that construct a `ChangeRequest` without a database."""
+    used by unit tests that construct a `ChangeRequest` without a database.
+    `nonce` is minted when it is held and rides on the buttons of the notice
+    asking the owner, so a press can only decide the request it was drawn
+    for; `notice_event_id` is that notice, once posted."""
 
     requested_by_id: str
     requested_by: str
@@ -84,6 +87,8 @@ class ChangeRequest:
     summary: tuple[str, ...]
     apply: Callable[[], Awaitable[None]] | None = None
     action: dict[str, Any] | None = None
+    nonce: str = ""
+    notice_event_id: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -95,6 +100,8 @@ class ChangeRequest:
             "fields": list(self.fields),
             "summary": list(self.summary),
             "action": self.action,
+            "nonce": self.nonce,
+            "notice_event_id": self.notice_event_id,
         }
 
     @classmethod
@@ -109,6 +116,8 @@ class ChangeRequest:
             summary=tuple(payload.get("summary", ())),
             apply=None,
             action=payload.get("action"),
+            nonce=str(payload.get("nonce") or ""),
+            notice_event_id=payload.get("notice_event_id"),
         )
 
 
@@ -184,11 +193,30 @@ class AgentRequests:
         waiting = self._changes.get((room_id, agent_name.lower()))
         return waiting[0] if waiting is not None else None
 
-    def take_change(self, room_id: str, agent_name: str) -> ChangeRequest | None:
-        """The change waiting in this room, if any; used up either way."""
+    def take_change(
+        self, room_id: str, agent_name: str, *, nonce: str | None = None
+    ) -> ChangeRequest | None:
+        """The change waiting in this room, if any, and only the one `nonce`
+        names when given; what it returns is used up."""
         self._prune()
-        waiting = self._changes.pop((room_id, agent_name.lower()), None)
-        return waiting[0] if waiting is not None else None
+        key = (room_id, agent_name.lower())
+        waiting = self._changes.get(key)
+        if waiting is None or (nonce is not None and waiting[0].nonce != nonce):
+            return None
+        del self._changes[key]
+        return waiting[0]
+
+    def note_notice(
+        self, room_id: str, agent_name: str, nonce: str, event_id: str
+    ) -> None:
+        """Record the notice posted for the waiting change `nonce` names."""
+        key = (room_id, agent_name.lower())
+        waiting = self._changes.get(key)
+        if waiting is not None and waiting[0].nonce == nonce:
+            self._changes[key] = (
+                replace(waiting[0], notice_event_id=event_id),
+                waiting[1],
+            )
 
     def _prune(self) -> None:
         now = time.monotonic()
@@ -395,10 +423,12 @@ class AgentRequests:
         return ChangeRequest.from_payload(payload) if payload is not None else None
 
     async def take_change_async(
-        self, room_id: str, agent_name: str
+        self, room_id: str, agent_name: str, *, nonce: str | None = None
     ) -> ChangeRequest | None:
+        """`take_change`, atomically: with `nonce`, a change that replaced
+        the one it names is left waiting."""
         if self._session_factory is None:
-            return self.take_change(room_id, agent_name)
+            return self.take_change(room_id, agent_name, nonce=nonce)
         tenant_id = require_tenant_id()
         target_key = agent_name.lower()
         stmt = (
@@ -409,6 +439,11 @@ class AgentRequests:
                 PendingAgentRequest.kind == _KIND_CHANGE,
                 PendingAgentRequest.target_key == target_key,
                 PendingAgentRequest.expires_at > func.now(),
+                *(
+                    ()
+                    if nonce is None
+                    else (PendingAgentRequest.payload["nonce"].astext == nonce,)
+                ),
             )
             .returning(PendingAgentRequest.payload)
         )
@@ -416,3 +451,31 @@ class AgentRequests:
             payload = (await session.execute(stmt)).scalar_one_or_none()
             await session.commit()
         return ChangeRequest.from_payload(payload) if payload is not None else None
+
+    async def note_notice_async(
+        self, room_id: str, agent_name: str, nonce: str, event_id: str
+    ) -> None:
+        """Record `event_id` as the notice posted for the waiting change
+        `nonce` names; a change that has since been taken or replaced is left
+        alone."""
+        if self._session_factory is None:
+            self.note_notice(room_id, agent_name, nonce, event_id)
+            return
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await session.execute(
+                update(PendingAgentRequest)
+                .where(
+                    PendingAgentRequest.tenant_id == tenant_id,
+                    PendingAgentRequest.room_id == room_id,
+                    PendingAgentRequest.kind == _KIND_CHANGE,
+                    PendingAgentRequest.target_key == agent_name.lower(),
+                    PendingAgentRequest.payload["nonce"].astext == nonce,
+                )
+                .values(
+                    payload=PendingAgentRequest.payload.op("||")(
+                        func.jsonb_build_object("notice_event_id", event_id)
+                    )
+                )
+            )
+            await session.commit()

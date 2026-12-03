@@ -153,6 +153,8 @@ _RATE_LIMIT_DEFAULT_DELAY = 30
 # Python does, so a part it still calls too long is split again at the 4,000
 # characters Slack recommends a message keep to.
 _MESSAGE_TEXT_MAX = 40_000
+# The most text one section block takes.
+_SECTION_TEXT_MAX = 3000
 _MESSAGE_TEXT_RECOMMENDED = 4_000
 
 # Every attempt at one post, the first included, while Slack answers
@@ -2686,6 +2688,97 @@ class SlackAdapter(PlatformAdapter):
             {"thread_ts": thread_ts, "unfurl_links": False, "unfurl_media": False},
         )
 
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """The notice as section blocks with the card's buttons under them,
+        posted as the Switch app itself, as `admin_message` posts. A notice
+        too long for one message, or blocks Slack refuses as malformed, go
+        as the text alone, which says what to type instead."""
+        text = self.translate_outbound(content)
+        if not self._web_client or len(text) > _MESSAGE_TEXT_MAX:
+            return await self.admin_message(channel_id, content, thread_root_id)
+        blocks = [
+            *(
+                {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+                for part in split_markdown(text, _SECTION_TEXT_MAX)
+            ),
+            *ui_spec_to_blocks(spec, self._card_mrkdwn),
+        ]
+        thread_ts = (
+            self._parse_message_ref(thread_root_id)[1]
+            if thread_root_id and ":" in thread_root_id
+            else thread_root_id
+        )
+        client = self._web_client
+        try:
+            result = await self._waiting_out_rate_limits(
+                lambda: client.chat_postMessage(
+                    channel=channel_id,
+                    text=text,
+                    blocks=blocks,
+                    thread_ts=thread_ts,
+                    unfurl_links=False,
+                    unfurl_media=False,
+                ),
+                what=f"post a notice with buttons to channel {channel_id}",
+            )
+        except SlackApiError as exc:
+            if exc.response.get("error") not in _BLOCK_FORMAT_ERRORS:
+                raise
+            logger.warning(
+                "Slack rejected the buttons on a notice in %s (%s); posting its text",
+                channel_id,
+                exc.response.get("error"),
+            )
+            return await self.admin_message(channel_id, content, thread_root_id)
+        ts = result.get("ts", "")
+        if not ts:
+            raise RuntimeError(
+                f"Slack accepted a notice in channel {channel_id} without "
+                "returning its message reference."
+            )
+        return f"{channel_id}:{ts}"
+
+    async def settle_admin_card(
+        self, channel_id: str, message_ref: str, content: str
+    ) -> None:
+        """Rewrite the notice as `content`, as text with no blocks, so its
+        buttons go with them."""
+        _, ts = self._parse_message_ref(message_ref)
+        if not self._web_client or not ts:
+            logger.warning(
+                "Cannot settle the notice %s in %s: %s, so its buttons stay",
+                message_ref,
+                channel_id,
+                "the Slack client is not connected"
+                if not self._web_client
+                else "its reference names no message",
+            )
+            return
+        client = self._web_client
+        try:
+            await self._waiting_out_rate_limits(
+                lambda: client.chat_update(
+                    channel=channel_id,
+                    ts=ts,
+                    text=self.translate_outbound(content),
+                    blocks=[],
+                ),
+                what=f"settle a notice in channel {channel_id}",
+            )
+        except (SlackApiError, aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(
+                "Slack refused to settle the notice %s in %s (%s), so its buttons stay",
+                message_ref,
+                channel_id,
+                error,
+            )
+
     async def send_attachment(
         self,
         channel_id: str,
@@ -4597,6 +4690,10 @@ class SlackAdapter(PlatformAdapter):
                         value=value,
                         message_ref=message_ref,
                         thread_ref=thread_ref,
+                        interaction_id=str(
+                            payload.get("trigger_id") or action.get("action_ts") or ""
+                        )
+                        or None,
                     )
                 )
             except Exception as error:

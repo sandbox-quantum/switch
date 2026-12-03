@@ -8,6 +8,7 @@ covered through the operations and the command, against Postgres, in
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -26,6 +27,7 @@ from switch_core.bridges.agent.agent_change_requests import (
     confirm_with,
     fields_to_confirm,
     new_agent_fields_to_confirm,
+    notice_card,
 )
 from switch_core.bridges.agent.protocol.agent_management import (
     CheckedPlacement,
@@ -38,6 +40,7 @@ from switch_core.clients.agent_admin import (
     ChangeAlreadyWaiting,
     ChangeRequest,
 )
+from switch_core.ui_spec import card_buttons, parse_ui_spec
 
 CURRENT: dict[str, Any] = {
     "provider": "claude",
@@ -422,6 +425,29 @@ class TestHeldChanges:
         )
         restored = ChangeRequest.from_payload(req.to_payload())
         assert restored == req
+
+    def test_nonce_and_notice_round_trip(self) -> None:
+        req = replace(_request(), apply=None, nonce="n-1", notice_event_id="$e")
+        assert ChangeRequest.from_payload(req.to_payload()) == req
+
+    def test_the_notice_is_noted_on_its_own_request_only(self) -> None:
+        requests = AgentRequests()
+        requests.hold_change("room-1", replace(_request(), nonce="n-1"))
+
+        requests.note_notice("room-1", "builder", "n-0", "$stale")
+        waiting = requests.waiting_change("room-1", "builder")
+        assert waiting is not None and waiting.notice_event_id is None
+
+        requests.note_notice("room-1", "Builder", "n-1", "$notice")
+        waiting = requests.waiting_change("room-1", "builder")
+        assert waiting is not None and waiting.notice_event_id == "$notice"
+
+    def test_the_notice_card_is_a_valid_card_of_two_buttons(self) -> None:
+        buttons = card_buttons(parse_ui_spec(notice_card("n-1")))
+        assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
+            ("confirm", "Approve", "primary", "n-1"),
+            ("drop", "Drop", "danger", "n-1"),
+        ]
 
     def test_format_resources_avoids_raw_python_dict_repr(self) -> None:
         from switch_core.bridges.agent.agent_change_requests import _format_resources

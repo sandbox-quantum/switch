@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +46,10 @@ from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_fo
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients import agent_admin
 from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import (
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+)
 from switch_core.clients.agent_admin import AgentRequests
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
@@ -76,6 +80,7 @@ from switch_core.official_templates import (
     revisions,
 )
 from switch_core.transport import RoomRef
+from switch_core.ui_spec import UI_CONTENT_KEY, card_buttons, parse_ui_spec
 from tests.switch_core.connections.github_seed import connect_github
 from tests.switch_core.management.harness import (
     TEST_KEYRING,
@@ -129,6 +134,9 @@ class OwnersDesk:
     host: CommandConsumer
     posted: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
+    # What rode beside each post and reply (`extra_content`).
+    posted_extra: list[Any] = field(default_factory=list)
+    reply_extras: list[Any] = field(default_factory=list)
 
     async def in_person(self, user: User) -> str:
         """The sender id of `user` writing in Switch Console."""
@@ -186,6 +194,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     async def send_admin(_room: str, body: str, **_kw: Any) -> str:
         seat.posted.append(body)
+        seat.posted_extra.append(_kw.get("extra_content"))
         return "$posted"
 
     admin.send_admin = send_admin  # type: ignore[method-assign]
@@ -195,6 +204,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     async def reply_command(_room: str, body: str, **_kw: Any) -> None:
         seat.replies.append(body)
+        seat.reply_extras.append(_kw.get("extra_content"))
 
     async def resolve_room_meta(_transport_room_id: str) -> Any:
         return SimpleNamespace(room_id=room_id)
@@ -1564,6 +1574,152 @@ class TestTheOwnerConfirms:
         assert "is frozen" in response.json()["detail"]
         assert desk.posted == []
         assert desk.host._agent_requests.waiting_change(desk.room_id, "builder") is None
+
+    async def _held(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> tuple[User, EnrolledController, str, str]:
+        """A change to `builder` waiting for its owner; with its nonce."""
+        owner, controller, helper_id, key, new_id = await self._builder(harness, client)
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "auto_approve": True},
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None
+        return owner, controller, new_id, waiting.nonce
+
+    async def test_the_notice_carries_buttons_for_this_request(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        await self._held(harness, client, desk)
+
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None
+        assert len(waiting.nonce) >= 12
+        assert waiting.notice_event_id == "$posted"
+        [extra] = desk.posted_extra
+        assert extra[AGENT_CHANGE_KEY] == {"agent": "builder", "nonce": waiting.nonce}
+        buttons = card_buttons(parse_ui_spec(extra[UI_CONTENT_KEY]))
+        assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
+            ("confirm", "Approve", "primary", waiting.nonce),
+            ("drop", "Drop", "danger", waiting.nonce),
+        ]
+        # The text is what it was: the typed command still works everywhere.
+        assert "`!agent-change builder confirm`" in desk.posted[0]
+
+    async def test_a_press_confirms_and_settles_the_notice(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, controller, new_id, nonce = await self._held(harness, client, desk)
+
+        reply = await desk.send(await desk.in_person(owner), f"builder confirm {nonce}")
+
+        assert reply.startswith("Changed `builder`, as helper asked")
+        assert desk.reply_extras[-1] == {
+            AGENT_CHANGE_SETTLED_KEY: {
+                "notice_event_id": "$posted",
+                "agent": "builder",
+                "nonce": nonce,
+                "text": "✅ Approved by someone",
+            }
+        }
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is True
+
+    async def test_a_typed_drop_settles_the_notice_too(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+
+        await desk.send(await desk.in_person(owner), "builder drop")
+
+        assert desk.reply_extras[-1] == {
+            AGENT_CHANGE_SETTLED_KEY: {
+                "notice_event_id": "$posted",
+                "agent": "builder",
+                "nonce": nonce,
+                "text": "Dropped by someone",
+            }
+        }
+
+    async def test_a_button_for_an_earlier_request_changes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, controller, new_id, _nonce = await self._held(harness, client, desk)
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm stale")
+
+        assert reply == "That button is for an earlier request; nothing was changed."
+        assert desk.reply_extras[-1] is None
+        assert desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is False
+
+    async def test_a_press_for_a_request_replaced_meanwhile_takes_nothing(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """Request A waits; the owner presses A's button; while that press is
+        checked, A goes and B is asked for. The press decides nothing, and B
+        still waits for its own answer."""
+        owner, controller, new_id, nonce_a = await self._held(harness, client, desk)
+        requests = desk.host._agent_requests
+        a = requests.waiting_change(desk.room_id, "builder")
+        assert a is not None
+        b = replace(a, nonce="nonce-b", summary=("something else",))
+        take = requests.take_change_async
+
+        async def replaced_then_take(room_id: str, name: str, **kw: Any) -> Any:
+            requests.take_change(room_id, name)
+            requests.hold_change(room_id, b)
+            return await take(room_id, name, **kw)
+
+        requests.take_change_async = replaced_then_take  # type: ignore[method-assign]
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"builder confirm {nonce_a}"
+        )
+
+        assert reply == "That button is for an earlier request; nothing was changed."
+        assert requests.waiting_change(desk.room_id, "builder") is b
+        assert desk.reply_extras[-1] is None
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is False
+
+    async def test_a_press_by_someone_else_leaves_it_for_the_owner(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        _owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        other = await add_member(harness.session_factory, "eve")
+
+        reply = await desk.send(await desk.in_person(other), f"builder confirm {nonce}")
+
+        assert "Only the agent's owner" in reply
+        assert desk.reply_extras[-1] is None
+        assert desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+
+    async def test_a_suspension_settles_the_notice_as_dropped(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner, _controller, new_id, nonce = await self._held(harness, client, desk)
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == new_id)
+                .values(suspended_at=datetime.now(UTC), suspended_by_role="admin")
+            )
+            await session.commit()
+
+        await desk.send(await desk.in_person(owner), f"builder confirm {nonce}")
+
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled["notice_event_id"] == "$posted"
+        assert settled["text"] == "⚠️ Dropped: `builder` is suspended"
 
     async def test_the_owner_may_drop_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk

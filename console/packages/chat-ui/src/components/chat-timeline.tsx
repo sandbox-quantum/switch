@@ -39,6 +39,7 @@ import type { AgentActivity } from '../stores/chat-activity-store';
 import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
 import { FailedIcon, WorkLogRow } from '../ui/work-log';
+import { AgentChangeButtons } from './agent-change-buttons';
 import { BuddyPresetMessage } from './buddy-preset-message';
 import {
   AgentRow,
@@ -234,7 +235,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   // bubble's Retry rather than posted again under a fresh request id.
   const pendingByBody = new Map(timeline.pending.map((send) => [send.body, send]));
   const pendingPrompts = new Set(pendingByBody.keys());
-  const sendPresetPrompt = (body: string) => {
+  const sendPresetPrompt = (body: string, threadRootId: string | null = null) => {
     if (disabled) return;
     const existing = pendingByBody.get(body);
     if (existing) {
@@ -243,7 +244,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     }
     timeline.send({
       body,
-      threadRootId: null,
+      threadRootId,
       mentionAgentIds: [],
       mentionUserIds: [],
       mentionSpans: [],
@@ -343,6 +344,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     )
   );
   const stopRows = hiddenStopRows(timeline.messages);
+  /** How each agent change notice ended, by notice, from Switch's answer to it. */
+  const agentChangesSettled = new Map(
+    timeline.messages.flatMap((message) =>
+      message.agentChangeSettled
+        ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled.text] as const]
+        : []
+    )
+  );
+  /** Switch's answers under each notice that decided nothing (a refusal), by notice. */
+  const agentChangeAnswers = new Map<string, number>();
+  for (const message of timeline.messages)
+    if (message.sender.kind === 'system' && message.threadRootId && !message.agentChangeSettled)
+      agentChangeAnswers.set(
+        message.threadRootId,
+        (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
+      );
   // Open requests whose turn shows under no loaded message still need an answer.
   const shownRequests = new Set(
     [...blocksByAnchor.values()].flatMap((blocks) =>
@@ -575,7 +592,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
-            ) : message.body.includes('\n') ? (
+            ) : message.body.includes('\n') || message.agentChange ? (
               // Multi-line / list system notices (such as held-change confirmations)
               // render left-aligned in a subtle card so bullets and wrapped lines
               // align cleanly instead of detaching under text-center.
@@ -588,6 +605,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 )}
               >
                 <ChatMarkdown>{message.body}</ChatMarkdown>
+                {message.agentChange && (
+                  <AgentChangeButtons
+                    change={message.agentChange}
+                    sentAt={message.sentAt}
+                    settled={agentChangesSettled.get(message.messageId) ?? null}
+                    answers={agentChangeAnswers.get(message.messageId) ?? 0}
+                    disabled={disabled}
+                    onSend={(body) => sendPresetPrompt(body, message.messageId)}
+                  />
+                )}
               </div>
             ) : (
               // Short one-line system notices stay centered.

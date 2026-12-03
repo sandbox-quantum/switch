@@ -30,6 +30,7 @@ from switch_core.agent_display_name import defuse_label_markup
 from switch_core.aliases import AliasError, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
+from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.bridges.agent.commands import AGENT_GREETING_KEY, stop_control_frame
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
@@ -83,6 +84,8 @@ from switch_core.chat_account_links import (
 from switch_core.clients.actor import Actor, ClientConfig, HumanActor
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
     AUTO_REPLY_FLAG,
     PLATFORM_MARKER,
     SAID_FOR_AGENT_FLAG,
@@ -4352,6 +4355,13 @@ class CollaborationCore:
             )
             return
         card = await human_actor.transport.get_event(transport_room_id, card_event_id)
+        if (
+            card is not None
+            and ADMIN_MARKER in card.content
+            and AGENT_CHANGE_KEY in card.content
+        ):
+            await self._press_agent_change(interaction, card, card_event_id, tell)
+            return
         spec: UISpec | None = None
         button: ButtonProps | None = None
         author: Agent | None = None
@@ -4486,6 +4496,72 @@ class CollaborationCore:
             author=card.sender_name,
             spec=spec,
             body=card.content["body"],
+        )
+
+    async def _press_agent_change(
+        self,
+        interaction: InboundInteraction,
+        card: Message,
+        card_event_id: str,
+        tell: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """Approve or Drop pressed on the notice asking an owner to confirm a
+        change: run as `!agent-change <agent> confirm|drop <nonce>` typed by
+        the presser under the notice, so it is checked, answered and used up
+        exactly as the typed command is. The agent comes from the notice,
+        never the press; the card is not claimed, so a refused press leaves
+        the buttons for the owner."""
+        change = card.content.get(AGENT_CHANGE_KEY)
+        agent = change.get("agent") if isinstance(change, dict) else None
+        try:
+            spec = parse_ui_spec(card.content.get(UI_CONTENT_KEY))
+        except UISpecError:
+            spec = None
+        button = (
+            pressed_button(spec, interaction.action_id, interaction.value)
+            if spec is not None
+            else None
+        )
+        if (
+            not isinstance(agent, str)
+            or button is None
+            or button.id not in ("confirm", "drop")
+            or not button.value
+        ):
+            logger.warning(
+                "Ignoring a press on agent change notice %s: %s/%s is not one "
+                "of its buttons",
+                card_event_id,
+                interaction.action_id,
+                interaction.value,
+            )
+            await tell("That button isn't on this notice, so nothing was changed.")
+            return
+        await self._handle_inbound_command(
+            InboundCommand(
+                channel_id=interaction.channel_id,
+                channel_type=await self._adapter.get_channel_type(
+                    interaction.channel_id
+                ),
+                sender_id=interaction.sender_id,
+                sender_name=interaction.sender_name,
+                command=CONFIRM_COMMAND,
+                args=f"{agent} {button.id} {button.value}",
+                # Its own post: the platform delivering this press again runs
+                # it once, while pressing again (after linking an account,
+                # say) is a new post.
+                message_ref=(
+                    f"{card_event_id}#press:{button.id}:{interaction.sender_id}"
+                    + (
+                        f":{interaction.interaction_id}"
+                        if interaction.interaction_id
+                        else ""
+                    )
+                ),
+                root_id=await self._external_post_for_event(
+                    card.thread_root_event_id or card_event_id
+                ),
+            )
         )
 
     async def _handle_text_answer(self, msg: InboundMessage) -> bool:
@@ -5180,6 +5256,57 @@ class CollaborationCore:
             await asyncio.shield(self._release_outbound(event.event_id))
             raise
         await self._settle_outbound(event.event_id, message_ref)
+        settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
+        if admin_marker is not None and isinstance(settled, dict):
+            await self._settle_agent_change_notice(channel_id, settled)
+
+    async def _settle_agent_change_notice(
+        self, channel_id: str, settled: Mapping[str, object]
+    ) -> None:
+        """Take the Approve and Drop buttons off the notice an `!agent-change`
+        answer decided, and say on it how it ended. Only a notice Switch
+        posted in this room for that very request is touched."""
+        notice_id = settled.get("notice_event_id")
+        text = settled.get("text")
+        if not isinstance(notice_id, str) or not isinstance(text, str):
+            logger.warning(
+                "[BRIDGE-OUT] an agent change answer in %s names no notice to settle",
+                channel_id,
+            )
+            return
+        room_id, _ = self._channel_to_room[channel_id]
+        async with self._session_factory() as session:
+            notice = await self._message_store.get_by_transport_event_id(
+                session, notice_id
+            )
+        change = notice.content.get(AGENT_CHANGE_KEY) if notice is not None else None
+        if (
+            notice is None
+            or notice.room_id != room_id
+            or ADMIN_MARKER not in notice.content
+            or not isinstance(change, dict)
+            or (change.get("agent"), change.get("nonce"))
+            != (settled.get("agent"), settled.get("nonce"))
+        ):
+            logger.warning(
+                "[BRIDGE-OUT] not settling %s in %s: it is not the notice of "
+                "the agent change answered",
+                notice_id,
+                channel_id,
+            )
+            return
+        ref = await self._external_post_for_event(notice_id)
+        if ref is None:
+            logger.warning(
+                "[BRIDGE-OUT] the agent change notice %s has no post in %s, so "
+                "its buttons stay",
+                notice_id,
+                channel_id,
+            )
+            return
+        await self._adapter.settle_admin_card(
+            channel_id, ref, f"{notice.body}\n\n{text}"
+        )
 
     async def _post_outbound_message(
         self,
@@ -5212,6 +5339,19 @@ class CollaborationCore:
                 and person.label not in body
             ):
                 body = f"On behalf of {person.label}:\n\n{body}"
+            if UI_CONTENT_KEY in event_content:
+                try:
+                    spec = parse_ui_spec(event_content[UI_CONTENT_KEY])
+                    return await self._adapter.admin_card(
+                        channel_id, body, spec, thread_root_ref
+                    )
+                except UISpecError as error:
+                    logger.error(
+                        "[BRIDGE-OUT] buttons on notice %s were not drawn; "
+                        "posting its text only: %s",
+                        event.event_id,
+                        error,
+                    )
             return await self._adapter.admin_message(
                 channel_id,
                 body,

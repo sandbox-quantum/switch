@@ -19,6 +19,9 @@ from sqlalchemy.orm import aliased
 from switch_core.agent_runs import TRACE_OPENING
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
     platform_on_behalf_of,
     platform_replies_in_channel,
 )
@@ -141,6 +144,23 @@ class ChatKickoff(CamelModel):
     icon_url: str | None = None
 
 
+class ChatAgentChange(CamelModel):
+    """On Switch's notice asking an owner to confirm a change an agent asked
+    for: what its Approve and Drop send, `!agent-change <agent_name>
+    confirm|drop <nonce>`."""
+
+    agent_name: str
+    nonce: str
+
+
+class ChatAgentChangeSettled(CamelModel):
+    """On Switch's answer that decided such a notice: which one, and how it
+    ended, so the notice can put that in place of its buttons."""
+
+    notice_id: str
+    text: str
+
+
 class ChatMessage(CamelModel):
     message_id: str
     seq: int
@@ -164,6 +184,8 @@ class ChatMessage(CamelModel):
     thread_last_reply_seq: int | None
     # Set on a template kickoff's request; None on everything else.
     kickoff: ChatKickoff | None = None
+    agent_change: ChatAgentChange | None = None
+    agent_change_settled: ChatAgentChangeSettled | None = None
 
 
 class ChatMention(CamelModel):
@@ -507,9 +529,35 @@ async def chat_messages(
                 thread_reply_count=thread[0] if thread is not None else 0,
                 thread_last_reply_seq=thread[1] if thread is not None else None,
                 kickoff=kickoff,
+                agent_change=_agent_change(message) if kind == "system" else None,
+                agent_change_settled=(
+                    _agent_change_settled(message) if kind == "system" else None
+                ),
             )
         )
     return out
+
+
+def _agent_change(message: Message) -> ChatAgentChange | None:
+    content = message.content or {}
+    change = content.get(AGENT_CHANGE_KEY)
+    if ADMIN_MARKER not in content or not isinstance(change, dict):
+        return None
+    agent_name, nonce = change.get("agent"), change.get("nonce")
+    if not isinstance(agent_name, str) or not isinstance(nonce, str):
+        return None
+    return ChatAgentChange(agent_name=agent_name, nonce=nonce)
+
+
+def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:
+    content = message.content or {}
+    settled = content.get(AGENT_CHANGE_SETTLED_KEY)
+    if ADMIN_MARKER not in content or not isinstance(settled, dict):
+        return None
+    notice_id, text = settled.get("notice_event_id"), settled.get("text")
+    if not isinstance(notice_id, str) or not isinstance(text, str):
+        return None
+    return ChatAgentChangeSettled(notice_id=notice_id, text=text)
 
 
 def _kickoff(message: Message) -> ChatKickoff | None:

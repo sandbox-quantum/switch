@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from slack_sdk.socket_mode.request import SocketModeRequest
 
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -290,6 +291,44 @@ def test_a_card_and_a_text_message_go_out_with_the_same_identity() -> None:
         assert text.get(key) == card.get(key), key
 
 
+NOTICE = parse_ui_spec(notice_card("n-1"))
+
+
+def test_a_notice_with_buttons_is_posted_as_the_app_itself() -> None:
+    """Not as an agent: no username or icon of one, as `admin_message`."""
+    adapter, client = _adapter()
+
+    ref = _run(adapter.admin_card("C1", "**helper** asks", NOTICE, None))
+
+    assert ref == "C1:1.0"
+    [posted] = client.posted
+    assert "username" not in posted and "icon_url" not in posted
+    assert posted["text"] == adapter.translate_outbound("**helper** asks")
+    assert posted["blocks"] == [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": posted["text"]},
+        },
+        *ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn),
+    ]
+    [actions] = [b for b in posted["blocks"] if b["type"] == "actions"]
+    assert [(e["action_id"], e["value"], e["style"]) for e in actions["elements"]] == [
+        ("switch.ui:confirm", "n-1", "primary"),
+        ("switch.ui:drop", "n-1", "danger"),
+    ]
+
+
+def test_settling_a_notice_leaves_its_text_and_no_buttons() -> None:
+    adapter, client = _adapter()
+
+    _run(adapter.settle_admin_card("C1", "C1:9.0", "asks\n\n✅ Approved by ada"))
+
+    [updated] = client.updated
+    assert updated["ts"] == "9.0"
+    assert updated["blocks"] == []
+    assert updated["text"] == adapter.translate_outbound("asks\n\n✅ Approved by ada")
+
+
 def _press_payload(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "type": "block_actions",
@@ -322,6 +361,29 @@ def _press(adapter: SlackAdapter, payload: dict[str, Any], settle: bool) -> None
             SocketModeRequest(type="interactive", envelope_id="e1", payload=payload),
         )
     )
+
+
+def test_a_press_carries_slacks_id_for_it() -> None:
+    adapter, _client = _adapter()
+    adapter._resolve_user_name = _named("alice", "Alice")  # type: ignore[method-assign]
+    seen: list[InboundInteraction] = []
+
+    async def on_press(interaction: InboundInteraction) -> None:
+        seen.append(interaction)
+
+    adapter.set_interaction_handler(on_press)
+    _run(
+        adapter._handle_socket_event(
+            _Socket(),  # type: ignore[arg-type]
+            SocketModeRequest(
+                type="interactive",
+                envelope_id="e1",
+                payload={**_press_payload([]), "trigger_id": "T-1"},
+            ),
+        )
+    )
+
+    assert [i.interaction_id for i in seen] == ["T-1"]
 
 
 def test_a_settled_press_takes_off_every_button_but_links_and_says_who_chose() -> None:

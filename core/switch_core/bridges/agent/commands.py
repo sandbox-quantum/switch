@@ -5,7 +5,7 @@ import random
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlencode
 
 from sqlalchemy import select
@@ -49,7 +49,11 @@ from switch_core.chat_account_links import (
     unlink_account,
 )
 from switch_core.chats import MEMBER_CLIENT_TYPE
-from switch_core.clients.admin_messages import AdminMessageType
+from switch_core.clients.admin_messages import (
+    AGENT_CHANGE_SETTLED_KEY,
+    AdminMessageType,
+)
+from switch_core.clients.agent_admin import ChangeRequest
 from switch_core.clients.mentions import mention_tokens as _mention_tokens
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -2566,7 +2570,13 @@ async def _cmd_agent_change(
     """See, confirm or drop a change an agent asked to make to one of its
     owner's agents (`agent_change_requests`). Anyone in the room may see it;
     only the owner may confirm or drop it. Confirming drops it instead while
-    the owner, the agent that asked or the agent it changes is suspended."""
+    the owner, the agent that asked or the agent it changes is suspended.
+
+    A third argument is the request's nonce, which the notice's Approve and
+    Drop buttons send: a press drawn for an earlier request decides nothing.
+    Every answer once the request is taken names the notice
+    (`AGENT_CHANGE_SETTLED_KEY`) so it can drop its buttons and say how it
+    ended."""
     host = cast("CommandConsumer", client)
     parts = (event.args or "").split()
     if not parts:
@@ -2574,6 +2584,7 @@ async def _cmd_agent_change(
         return
     name = _bare_name(parts[0]).replace("`", "'")
     action = _bare_name(parts[1]).lower() if len(parts) > 1 else ""
+    nonce = parts[2] if len(parts) > 2 else None
     meta = await host._resolve_room_meta(room.room_id)
     waiting = (
         await host._agent_requests.waiting_change_async(meta.room_id, name)
@@ -2587,6 +2598,14 @@ async def _cmd_agent_change(
             event,
             f"No change to `{name}` is waiting to be confirmed in this room. A "
             "change an agent asks for lapses after 2 minutes.",
+        )
+        return
+    if nonce is not None and nonce != waiting.nonce:
+        await _reply(
+            host,
+            room,
+            event,
+            "That button is for an earlier request; nothing was changed.",
         )
         return
     lines = "".join(f"\n- {line}" for line in waiting.summary)
@@ -2611,12 +2630,41 @@ async def _cmd_agent_change(
         await _reply(host, room, event, f"⚠️ {refusal} Nothing was changed.")
         return
     assert meta is not None
-    request = await host._agent_requests.take_change_async(meta.room_id, name)
-    if request is None or request.to_payload() != waiting.to_payload():
+    # Only the request read above: one that replaced it meanwhile stays.
+    request = await host._agent_requests.take_change_async(
+        meta.room_id, name, nonce=waiting.nonce or None
+    )
+    if request is None or _without_notice(request) != _without_notice(waiting):
         await _reply(
-            host, room, event, f"The change to `{name}` was already dealt with."
+            host,
+            room,
+            event,
+            "That button is for an earlier request; nothing was changed."
+            if nonce is not None
+            else f"The change to `{name}` was already dealt with.",
         )
         return
+
+    notice = (
+        {
+            "notice_event_id": request.notice_event_id,
+            "agent": request.agent_name,
+            "nonce": request.nonce,
+        }
+        if request.notice_event_id is not None
+        else None
+    )
+
+    async def settle(body: str, outcome: str) -> None:
+        await host.reply_command(
+            room.room_id,
+            body,
+            thread_root_id=event.thread_id,
+            extra_content=None
+            if notice is None
+            else {AGENT_CHANGE_SETTLED_KEY: {**notice, "text": outcome}},
+        )
+
     if suspended is not None:
         logger.warning(
             "Dropped the change %s asked for to %s at its confirmation: %s",
@@ -2624,12 +2672,10 @@ async def _cmd_agent_change(
             request.agent_name,
             suspended,
         )
-        await _reply(
-            host,
-            room,
-            event,
+        await settle(
             f"⚠️ {suspended}, so the change {request.requested_by} asked for "
             "was dropped. Nothing was changed.",
+            f"⚠️ Dropped: {suspended}",
         )
         return
     if action == "drop":
@@ -2638,12 +2684,10 @@ async def _cmd_agent_change(
             request.requested_by,
             request.agent_name,
         )
-        await _reply(
-            host,
-            room,
-            event,
+        await settle(
             f"Dropped the change {request.requested_by} asked for. Nothing was "
             "changed.",
+            f"Dropped by {event.user_name}",
         )
         return
     try:
@@ -2653,7 +2697,7 @@ async def _cmd_agent_change(
             await apply_change_request(host._agent_admin.core, request)
     except ValueError as exc:
         # Management's refusals already say that nothing was changed.
-        await _reply(host, room, event, f"⚠️ {exc}")
+        await settle(f"⚠️ {exc}", f"⚠️ Approved by {event.user_name}, but not made")
         return
     await record_confirmed(
         host.session_factory, owner_id=request.owner_id, request=request
@@ -2668,12 +2712,15 @@ async def _cmd_agent_change(
         if request.agent_id is None
         else f"Changed `{request.agent_name}`"
     )
-    await _reply(
-        host,
-        room,
-        event,
+    await settle(
         f"{done}, as {request.requested_by} asked:{lines}",
+        f"✅ Approved by {event.user_name}",
     )
+
+
+def _without_notice(request: ChangeRequest) -> dict[str, Any]:
+    """The request as held, leaving out the notice recorded after holding it."""
+    return {**request.to_payload(), "notice_event_id": None}
 
 
 # Emoji + label shown per status by the !status command.

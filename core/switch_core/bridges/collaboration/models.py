@@ -338,6 +338,10 @@ class InboundInteraction(BaseModel):
     # level. Only a platform that answers a press with a new post rather than
     # through the interaction needs it, so most adapters leave it unset.
     thread_ref: str | None = None
+    # The platform's own id for this one press, the same when it delivers
+    # the press again and different for the next press (Slack's trigger_id,
+    # Discord's interaction id). None where the platform gives none.
+    interaction_id: str | None = None
 
 
 class InboundAgentJoin(BaseModel):

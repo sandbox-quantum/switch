@@ -92,6 +92,22 @@ export const chatKickoffSchema = z.object({
 });
 export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
 
+/**
+ * On Switch's notice asking an owner to confirm a change an agent asked for:
+ * its Approve and Drop send `!agent-change <agentName> confirm|drop <nonce>`.
+ */
+export const chatAgentChangeSchema = z.object({
+  agentName: z.string(),
+  nonce: z.string(),
+});
+export type ChatAgentChange = z.infer<typeof chatAgentChangeSchema>;
+
+/** On Switch's answer that decided such a notice: which one, and how it ended. */
+export const chatAgentChangeSettledSchema = z.object({
+  noticeId: z.string(),
+  text: z.string(),
+});
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -115,6 +131,9 @@ export const chatMessageSchema = z.object({
   threadLastReplySeq: z.number().int().nullable().default(null),
   /** Set on a template kickoff's request; null on everything else and from older servers. */
   kickoff: chatKickoffSchema.nullable().default(null),
+  /** Null on everything but such a notice, and from older servers. */
+  agentChange: chatAgentChangeSchema.nullable().default(null),
+  agentChangeSettled: chatAgentChangeSettledSchema.nullable().default(null),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

@@ -1486,6 +1486,30 @@ class PlatformAdapter(ABC):
         platform that draws card buttons has anything to do."""
         return None
 
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+    ) -> str | None:
+        """Post an admin/system message with the buttons of `spec` under it,
+        as the bridge's own identity (`admin_message`), such as the Approve
+        and Drop on a notice asking an owner to confirm a change. A press
+        comes back through the card press path. A platform that draws no
+        buttons posts the text alone, which is the default: the notice says
+        what to type instead."""
+        return await self.admin_message(channel_id, content, thread_root_id)
+
+    async def settle_admin_card(
+        self, channel_id: str, message_ref: str, content: str
+    ) -> None:
+        """Replace the admin card posted as `message_ref` with `content`, its
+        text with how it ended, and no buttons. Never raises: the decision
+        is already made and answered in the room. Only a platform that drew
+        the buttons has anything to do."""
+        return None
+
     async def admin_message(
         self,
         channel_id: str,

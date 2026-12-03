@@ -57,6 +57,19 @@ PLATFORM_MARKER = "com.switch.platform"
 SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
 
 
+# On the notice asking an owner to confirm a change an agent asked for
+# (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>}. With
+# ADMIN_MARKER, a press on the notice's Approve or Drop button runs
+# `!agent-change <agent> confirm|drop <nonce>` as the presser.
+AGENT_CHANGE_KEY = "com.switch.agent_change"
+
+# On each answer to `!agent-change` once the request is taken:
+# {"notice_event_id": <the notice>, "agent", "nonce": as on the notice,
+# "text": <the outcome>}, so the notice can drop its buttons and say how it
+# ended.
+AGENT_CHANGE_SETTLED_KEY = "com.switch.agent_change_settled"
+
+
 class OnBehalfOf(NamedTuple):
     """Whose authority a platform message carries.
 

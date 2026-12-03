@@ -11,6 +11,7 @@ from typing import Any
 import discord
 import pytest
 
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.adapter import CardRejectedError
 from switch_core.bridges.collaboration.discord.adapter import (
     _WEBHOOK_NAME,
@@ -452,6 +453,66 @@ async def test_a_dm_card_is_the_bots_own_message_with_the_agent_named() -> None:
     assert ref == f"{DM_CHANNEL_ID}:501"
 
 
+NOTICE = parse_ui_spec(notice_card("n-1"))
+NOTICE_TEXT = "Only the owner can, by sending `!agent-change builder confirm` here."
+
+
+async def test_a_notice_with_buttons_is_the_bots_own_message() -> None:
+    adapter, channel, _thread, _ = _guild_setup()
+    _handled(adapter)
+
+    ref = await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+
+    [sent] = channel.sent
+    assert ref == f"{CHANNEL_ID}:501"
+    assert sent["content"] == NOTICE_TEXT
+    assert "embeds" not in sent
+    assert _buttons(sent["view"]) == [
+        ("Approve", "switch.ui:confirm n-1", discord.ButtonStyle.primary),
+        ("Drop", "switch.ui:drop n-1", discord.ButtonStyle.danger),
+    ]
+    assert all(w.sent == [] for w in channel.existing_webhooks)
+
+
+async def test_a_notice_where_only_mentions_are_heard_names_the_slash_command() -> None:
+    adapter, channel, _thread, _ = _guild_setup()
+    _handled(adapter)
+    adapter._hears_only_mentions = lambda: True  # type: ignore[method-assign]
+
+    await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+
+    [sent] = channel.sent
+    assert "`/agent-change agent:builder action:confirm`" in sent["content"]
+    assert sent["view"] is not None
+
+
+async def test_a_notice_where_presses_go_nowhere_is_its_text_alone() -> None:
+    adapter, channel, _thread, _ = _guild_setup()
+
+    await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+
+    [sent] = channel.sent
+    assert sent["content"] == NOTICE_TEXT
+    assert "view" not in sent
+
+
+async def test_settling_a_notice_takes_its_buttons_off() -> None:
+    adapter, channel, _thread, _ = _guild_setup()
+    _handled(adapter)
+    adapter._hears_only_mentions = lambda: True  # type: ignore[method-assign]
+    ref = await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+    assert ref is not None
+
+    await adapter.settle_admin_card(
+        str(CHANNEL_ID), ref, f"{NOTICE_TEXT}\n\n✅ Approved by ada"
+    )
+
+    [edit] = channel.messages[501].edits
+    assert edit["view"] is None
+    assert edit["content"].endswith("✅ Approved by ada")
+    assert "`/agent-change agent:builder action:confirm`" in edit["content"]
+
+
 # ── Pressing ─────────────────────────────────────────────────────────────────
 
 
@@ -512,6 +573,7 @@ async def test_a_press_carries_the_button_and_the_card_it_was_on() -> None:
     assert (seen[0].action_id, seen[0].value) == ("switch.ui:stop", "halt now")
     assert seen[0].channel_id == str(CHANNEL_ID)
     assert seen[0].sender_name == "kim"
+    assert seen[0].interaction_id == "9001"
     assert press.redraws == []
 
 

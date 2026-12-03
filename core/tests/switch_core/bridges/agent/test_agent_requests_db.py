@@ -7,6 +7,7 @@ database, mirroring two switch-core pods handling the hold and confirm turns.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -166,6 +167,46 @@ async def test_hold_read_and_atomic_take_across_two_instances(
     assert taken.to_payload() == req.to_payload()
     assert await pod_a.take_change_async(room_id, req.agent_name) is None
     assert await pod_b.waiting_change_async(room_id, req.agent_name) is None
+
+
+async def test_the_notice_is_noted_for_its_own_request_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Noting the notice is seen on another instance, a stale nonce notes
+    nothing, and the request as held still matches the one taken."""
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-1")
+    await pod_a.hold_change_async(room_id, req)
+
+    await pod_a.note_notice_async(room_id, req.agent_name, "n-0", "$stale")
+    unnoted = await pod_b.waiting_change_async(room_id, req.agent_name)
+    assert unnoted is not None and unnoted.notice_event_id is None
+
+    await pod_a.note_notice_async(room_id, req.agent_name.upper(), "n-1", "$notice")
+
+    waiting = await pod_b.waiting_change_async(room_id, req.agent_name)
+    assert waiting is not None
+    assert waiting.notice_event_id == "$notice"
+    assert waiting.to_payload() == replace(req, notice_event_id="$notice").to_payload()
+    taken = await pod_b.take_change_async(room_id, req.agent_name)
+    assert taken == waiting
+
+
+async def test_a_take_for_another_nonce_leaves_the_waiting_change(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-2")
+    await pod_a.hold_change_async(room_id, req)
+
+    assert await pod_b.take_change_async(room_id, req.agent_name, nonce="n-1") is None
+    assert await pod_a.waiting_change_async(room_id, req.agent_name) is not None
+    taken = await pod_b.take_change_async(room_id, req.agent_name, nonce="n-2")
+    assert taken is not None and taken.nonce == "n-2"
 
 
 async def test_duplicate_hold_across_instances_raises(

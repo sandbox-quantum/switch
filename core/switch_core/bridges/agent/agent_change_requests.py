@@ -12,8 +12,8 @@ change is made; a new agent with bypass on or a folder other than its
 machine's own workspace for it; and giving another agent its owner's
 connection to a service (`set_agent_service`). It is posted in the room the
 asking agent is connected to and kept (`AgentRequests`, in memory, like a
-deletion request) until the owner confirms it there with `!agent-change <name> confirm` within
-two minutes. A prompt injected into anything an agent reads can make it ask
+deletion request) until the owner confirms it there with `!agent-change <name> confirm`, or
+the notice's Approve button where the platform draws one, within two minutes. A prompt injected into anything an agent reads can make it ask
 for one; only its owner can make it so. Nothing is held in a frozen or
 archived room, which takes no command, and a confirmation makes nothing while
 the owner, the asking agent or the agent it changes is suspended. A change in
@@ -28,6 +28,7 @@ audit log.
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -47,7 +48,7 @@ from switch_core.bridges.agent.protocol.agent_management import (
     NewManagedAgent,
 )
 from switch_core.clients.actor import SystemActor
-from switch_core.clients.admin_messages import AdminMessageType
+from switch_core.clients.admin_messages import AGENT_CHANGE_KEY, AdminMessageType
 from switch_core.clients.agent_admin import (
     CONFIRM_SECONDS,
     AgentRequests,
@@ -56,6 +57,7 @@ from switch_core.clients.agent_admin import (
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.room_read_only import require_postable
+from switch_core.ui_spec import UI_CONTENT_KEY
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -82,6 +84,33 @@ _CONFIRM_MINUTES = int(CONFIRM_SECONDS // 60)
 def confirm_with(agent_name: str) -> str:
     """What the owner sends to confirm the change waiting for `agent_name`."""
     return f"!{CONFIRM_COMMAND} {agent_name} confirm"
+
+
+def notice_card(nonce: str) -> dict[str, Any]:
+    """The Approve and Drop buttons under the notice asking the owner, as a
+    `ui_spec` card. A press runs `!agent-change <agent> confirm|drop <nonce>`
+    as the presser, so it answers only the request it was drawn for."""
+
+    def button(action: str, label: str, style: str) -> dict[str, Any]:
+        return {
+            "type": "Button",
+            "props": {"id": action, "label": label, "style": style, "value": nonce},
+            "children": [],
+        }
+
+    return {
+        "root": "card",
+        "elements": {
+            "card": {"type": "Card", "props": {}, "children": ["actions"]},
+            "actions": {
+                "type": "Actions",
+                "props": {},
+                "children": ["confirm", "drop"],
+            },
+            "confirm": button("confirm", "Approve", "primary"),
+            "drop": button("drop", "Drop", "danger"),
+        },
+    }
 
 
 def _code(value: object) -> str:
@@ -804,6 +833,7 @@ async def _hold(
 ) -> dict[str, Any]:
     tenant_id = require_tenant_id()
     waiting = _requests(protocol)
+    request = replace(request, nonce=secrets.token_urlsafe(9))
     await waiting.hold_change_async(room_id, request)
 
     admin = next(
@@ -829,23 +859,35 @@ async def _hold(
                 "drop`; otherwise it lapses.",
                 message_type=AdminMessageType.AGENT_LIFECYCLE,
                 thread_root_id=None,
+                extra_content={
+                    UI_CONTENT_KEY: notice_card(request.nonce),
+                    AGENT_CHANGE_KEY: {
+                        "agent": request.agent_name,
+                        "nonce": request.nonce,
+                    },
+                },
             )
             if admin is not None
             else None
         )
     except Exception as exc:
         # The owner was never shown it, so it must not stay confirmable.
-        await waiting.take_change_async(room_id, request.agent_name)
+        await waiting.take_change_async(
+            room_id, request.agent_name, nonce=request.nonce
+        )
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             f"not be posted in the room: {exc}"
         ) from exc
     if posted is None:
-        await waiting.take_change_async(room_id, request.agent_name)
+        await waiting.take_change_async(
+            room_id, request.agent_name, nonce=request.nonce
+        )
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             "not be posted in the room."
         )
+    await waiting.note_notice_async(room_id, request.agent_name, request.nonce, posted)
 
     async with protocol.session_factory() as session:
         await record_audit_event(

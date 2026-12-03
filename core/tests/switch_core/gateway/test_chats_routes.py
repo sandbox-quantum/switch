@@ -28,6 +28,11 @@ from sqlalchemy import delete, func, select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.agent_runs import TRACE_OPENING
+from switch_core.clients.admin_messages import (
+    ADMIN_MARKER,
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+)
 from switch_core.clients.consumer import Consumer
 from switch_core.db.models import (
     Agent,
@@ -2560,6 +2565,56 @@ async def test_a_kickoff_reads_back_as_the_agent_that_ran_the_template(
         "displayName": "Switch Buddy",
         "iconUrl": "https://example.test/buddy.png",
     }
+
+
+async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
+    chats: _Harness,
+) -> None:
+    """Switch Console draws Approve and Drop under the notice asking an owner
+    to confirm a change, and puts how it ended in their place once Switch's
+    answer names it. Only Switch's own messages carry either."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    sent_ids = []
+    for txn, text in (("s1", "notice"), ("s2", "answer"), ("s3", "look-alike")):
+        sent = await chats.send(chats.alice, room_id, txn, text)
+        assert sent.status_code == 200, sent.text
+        sent_ids.append(sent.json()["messages"][0]["messageId"])
+    change = {"agent": "builder", "nonce": "n-1"}
+    settled = {**change, "notice_event_id": sent_ids[0], "text": "Dropped by alice"}
+    async with chats.factory() as session:
+        rows = {
+            row.transport_event_id: row
+            for row in (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id.in_(sent_ids))
+                )
+            ).scalars()
+        }
+        notice, answer, look_alike = (rows[i] for i in sent_ids)
+        admin = {ADMIN_MARKER: {"type": "agent_lifecycle"}}
+        notice.sender_client_id = None
+        notice.content = {**admin, AGENT_CHANGE_KEY: change}
+        answer.sender_client_id = None
+        answer.content = {**admin, AGENT_CHANGE_SETTLED_KEY: settled}
+        # The person's own message, whatever it carries, draws no buttons.
+        look_alike.content = {**admin, AGENT_CHANGE_KEY: change}
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    shown_notice, shown_answer, shown_look_alike = (by_id[i] for i in sent_ids)
+    assert shown_notice["agentChange"] == {"agentName": "builder", "nonce": "n-1"}
+    assert shown_notice["agentChangeSettled"] is None
+    assert shown_answer["agentChange"] is None
+    assert shown_answer["agentChangeSettled"] == {
+        "noticeId": sent_ids[0],
+        "text": "Dropped by alice",
+    }
+    assert shown_look_alike["sender"]["kind"] == "human"
+    assert shown_look_alike["agentChange"] is None
 
 
 async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:

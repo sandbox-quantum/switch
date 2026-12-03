@@ -12,13 +12,24 @@ relay path at the time, so nothing caught it.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from switch_core.bridges.agent.agent_change_requests import notice_card
 from switch_core.bridges.collaboration.collaboration_core import (
     ADMIN_MARKER,
     CollaborationCore,
 )
+from switch_core.clients.admin_messages import (
+    AGENT_CHANGE_KEY,
+    AGENT_CHANGE_SETTLED_KEY,
+)
 from switch_core.transport import InboundMessage, RoomRef
+from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, parse_ui_spec
 from tests.switch_core.bridges.collaboration.outbound_fakes import (
     posting_without_a_database,
 )
@@ -38,6 +49,8 @@ class _RecordingAdapter:
     def __init__(self) -> None:
         self.admin_calls: list[str] = []
         self.message_calls: list[str] = []
+        self.card_calls: list[tuple[str, UISpec]] = []
+        self.settled: list[tuple[str, str]] = []
 
     def translate_outbound(self, content: str) -> str:
         escaped = (
@@ -58,6 +71,21 @@ class _RecordingAdapter:
     ) -> str | None:
         self.admin_calls.append(content)
         return "ref-admin"
+
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+    ) -> str | None:
+        self.card_calls.append((content, spec))
+        return "ref-card"
+
+    async def settle_admin_card(
+        self, channel_id: str, message_ref: str, content: str
+    ) -> None:
+        self.settled.append((message_ref, content))
 
     async def send_message(
         self,
@@ -148,3 +176,122 @@ async def test_an_agent_message_is_still_rendered_by_the_relay() -> None:
     assert adapter.message_calls == [
         "<b>Agents in this room:</b>\n- <b>scout</b> — Claude Code"
     ]
+
+
+NOTICE_BODY = "🛠️ **helper** asks to change **builder**:\n\n- bypass mode on"
+
+
+def _notice_content(*, admin: bool = True, nonce: str = "n-1") -> dict[str, Any]:
+    content: dict[str, Any] = {
+        UI_CONTENT_KEY: notice_card(nonce),
+        AGENT_CHANGE_KEY: {"agent": "builder", "nonce": nonce},
+    }
+    if admin:
+        content[ADMIN_MARKER] = {"type": "agent_lifecycle"}
+    return content
+
+
+def _with_notice(core: CollaborationCore, notice: Any) -> CollaborationCore:
+    """`core` reading `notice` as the room's `$notice`, posted as `C1:9.0`."""
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield None
+
+    async def by_event(_session: Any, event_id: str) -> Any:
+        return notice if event_id == "$notice" else None
+
+    async def post_for(event_id: str) -> str | None:
+        return "C1:9.0" if event_id == "$notice" else None
+
+    core._session_factory = session  # type: ignore[assignment]
+    core._message_store = SimpleNamespace(get_by_transport_event_id=by_event)  # type: ignore[assignment]
+    core._external_post_for_event = post_for  # type: ignore[method-assign]
+    return core
+
+
+def _answer(**settled: Any) -> InboundMessage:
+    return InboundMessage(
+        room_id="!r:switch.local",
+        event_id="$answer",
+        sender="@admin:switch.local",
+        timestamp=1700000000000,
+        content={
+            ADMIN_MARKER: {"type": "command_result"},
+            AGENT_CHANGE_SETTLED_KEY: {
+                "notice_event_id": "$notice",
+                "agent": "builder",
+                "nonce": "n-1",
+                "text": "✅ Approved by ada",
+                **settled,
+            },
+        },
+        body="Changed `builder`, as helper asked",
+        sender_name=None,
+    )
+
+
+async def test_an_admin_notice_with_buttons_goes_to_admin_card() -> None:
+    adapter = _RecordingAdapter()
+    event = _event(admin=True)
+    event.content.update(_notice_content())
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    assert adapter.card_calls == [(BODY, parse_ui_spec(notice_card("n-1")))]
+    assert adapter.admin_calls == []
+
+
+async def test_an_answer_settles_its_notice() -> None:
+    adapter = _RecordingAdapter()
+    notice = SimpleNamespace(
+        room_id="room-uuid", body=NOTICE_BODY, content=_notice_content()
+    )
+    core = _with_notice(_bridge(adapter), notice)
+
+    await core.handle_outbound_message(RoomRef("!r:switch.local"), _answer())
+
+    assert adapter.admin_calls == ["Changed `builder`, as helper asked"]
+    assert adapter.settled == [("C1:9.0", f"{NOTICE_BODY}\n\n✅ Approved by ada")]
+
+
+@pytest.mark.parametrize(
+    ("notice", "settled"),
+    [
+        # The answer is to a newer request than the notice.
+        (
+            SimpleNamespace(
+                room_id="room-uuid", body=NOTICE_BODY, content=_notice_content()
+            ),
+            {"nonce": "n-2"},
+        ),
+        # Not a notice Switch posted.
+        (
+            SimpleNamespace(
+                room_id="room-uuid",
+                body=NOTICE_BODY,
+                content=_notice_content(admin=False),
+            ),
+            {},
+        ),
+        # A notice in another room.
+        (
+            SimpleNamespace(
+                room_id="room-other", body=NOTICE_BODY, content=_notice_content()
+            ),
+            {},
+        ),
+        # No such notice.
+        (None, {}),
+    ],
+)
+async def test_an_answer_settles_nothing_but_its_own_notice(
+    notice: Any, settled: dict[str, Any]
+) -> None:
+    adapter = _RecordingAdapter()
+    core = _with_notice(_bridge(adapter), notice)
+
+    await core.handle_outbound_message(RoomRef("!r:switch.local"), _answer(**settled))
+
+    assert adapter.admin_calls == ["Changed `builder`, as helper asked"]
+    assert adapter.settled == []
