@@ -63,15 +63,29 @@ function mapRow(row: SwitchServerRow): SwitchServer {
   };
 }
 
+/** The unreadable Switch Cloud setting last warned about, so it is said once. */
+let unreadableCloudSetting: string | null = null;
+
 /**
  * Where this build or run says Switch Cloud is, for naming rows: null when it
  * names none, and when its setting cannot be read — that is raised wherever
- * the Cloud is offered, not on every read of the server list.
+ * the Cloud is offered, and only warned about here, once, not on every read of
+ * the server list.
  */
 function namedCloudUrl(): string | null {
   try {
     return switchCloudEndpoint()?.url ?? null;
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (unreadableCloudSetting !== message) {
+      unreadableCloudSetting = message;
+      log.warn(
+        'switch-servers: the Switch Cloud setting cannot be read; servers keep their names',
+        {
+          error: message,
+        }
+      );
+    }
     return null;
   }
 }

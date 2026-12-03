@@ -752,10 +752,19 @@ describe('servers-store: one address per server', () => {
 
     it('keeps its name in a build that names no Cloud, or cannot read which', async () => {
       await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
 
       expect((await getServer('old'))?.name).toBe('Switch Cloud');
       vi.stubEnv('SWITCH_CLOUD_URL', 'not a url');
       expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      await listServers();
+
+      // Said once, not on every row read.
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Switch Cloud setting cannot be read'),
+        { error: 'SWITCH_CLOUD_URL is not a URL: not a url' }
+      );
+      warn.mockRestore();
     });
   });
 
