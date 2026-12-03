@@ -59,13 +59,20 @@ export function getWindowsPathExts(
 }
 
 /** What cmd.exe treats specially on a command line. */
-const CMD_EXE_META = /([()\][%!^"`<>&|;, *?])/g;
+const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 
 /**
  * cmd.exe ends a command at a line break, and no escaping, carets or quotes,
  * stops it: what follows runs as a command of its own.
  */
 const LINE_BREAK = /[\r\n]/;
+
+/**
+ * cmd.exe expands `%VAR%` (including `%VAR:~start,length%` and `%VAR:old=new%`)
+ * and batch parameters (`%0`–`%9`, `%*`, `%~…`) before processing carets or
+ * quotes, so caret escaping cannot suppress percent expansion.
+ */
+const PERCENT_EXPANSION = /%(?:.*%|[^ ])/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -77,9 +84,20 @@ export class CmdExeLineBreakError extends Error {
   }
 }
 
+/** Thrown when a value could trigger cmd.exe percent variable or parameter expansion. */
+export class CmdExePercentExpansionError extends Error {
+  constructor(what: string) {
+    super(
+      `Refusing to run a Windows batch file with percent expansion in its ${what}: cmd.exe expands environment variables before escaping.`
+    );
+    this.name = 'CmdExePercentExpansionError';
+  }
+}
+
 /** A program path for a cmd.exe command line: each metacharacter caret-escaped. */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
+  if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
   return command.replace(CMD_EXE_META, '^$1');
 }
 
@@ -92,6 +110,7 @@ export function escapeCmdExeCommand(command: string): string {
  */
 export function escapeCmdExeArgument(argument: string): string {
   if (LINE_BREAK.test(argument)) throw new CmdExeLineBreakError('arguments');
+  if (PERCENT_EXPANSION.test(argument)) throw new CmdExePercentExpansionError('arguments');
   const quoted = `"${argument.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
   return quoted.replace(CMD_EXE_META, '^$1').replace(CMD_EXE_META, '^$1');
 }
@@ -196,6 +215,9 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
+  if (PERCENT_EXPANSION.test([resolved, ...args].join(' '))) {
+    throw new CmdExePercentExpansionError('arguments');
+  }
   return {
     command: getWindowsShellExecutable(env),
     args: ['/d', '/s', '/c', `"${commandLine}"`],
