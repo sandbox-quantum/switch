@@ -43,7 +43,7 @@ export function isLane(raw: string): raw is Lane {
  */
 export type Environment = 'ephemeral' | 'local' | 'dev' | 'staging' | 'prod';
 
-/** The Switch known-agent type the provider lane registers its throwaway agent as. */
+/** The agent type the provider lane creates its throwaway agent as; it picks the provider. */
 export type HarnessAgentType =
   | 'opencode'
   | 'claude-code'
@@ -69,7 +69,6 @@ export interface SwitchEnv {
   apiUrl: string;
   gatewayAdminEmail: string;
   gatewayAdminPassword: string;
-  agentRegistrationToken: string;
 }
 
 export interface MattermostEnv {
@@ -82,23 +81,25 @@ export interface MattermostEnv {
 
 /** Settings only the provider lane reads. */
 export interface ProviderEnv {
-  /** Working directory the console session under test runs from. */
+  /**
+   * The working directory the agent's sessions run in, on the controller's
+   * machine; the controller picks one from the agent's name when unset.
+   */
   agentRepoDir: string | null;
   /**
    * Where a setup records the agent and room it created, so a later process can
-   * reuse them instead of registering its own. Needed because a Switch Console
-   * session can only be pointed at an agent that already exists: seed first,
-   * start the console, then run the scenarios against the same agent.
+   * reuse them instead of creating its own: seed first, then run the scenarios
+   * against the same agent.
    */
   manifestPath: string | null;
-  /** Which agent type to register, and so which provider's runtime is exercised. */
+  /** Which agent type to create, and so which provider's runtime is exercised. */
   agentType: HarnessAgentType;
   /** How `question` expects the clarifying question to arrive. */
   questionMode: QuestionMode;
   /**
-   * A headless agent controller to run the agent on. When set, setup places
-   * the agent on it through the management API and writes no Switch Console
-   * files; when not, a Console session for the agent is expected instead.
+   * The agent controller the agent runs on: one enrolled in the admin account,
+   * with the provider installed and signed in. Setup places the agent on it
+   * through the management API. The provider and agentic lanes need it.
    */
   controllerId: string | null;
 }
@@ -294,7 +295,6 @@ export function loadEnv(
     SWITCH_API_URL: get('SWITCH_API_URL'),
     SWITCH_GATEWAY_ADMIN_EMAIL: get('SWITCH_GATEWAY_ADMIN_EMAIL'),
     SWITCH_GATEWAY_ADMIN_PASSWORD: get('SWITCH_GATEWAY_ADMIN_PASSWORD'),
-    SWITCH_AGENT_REGISTRATION_TOKEN: get('SWITCH_AGENT_REGISTRATION_TOKEN'),
     SWITCH_E2E_ENVIRONMENT: get('SWITCH_E2E_ENVIRONMENT'),
   };
   const mattermost = {
@@ -331,7 +331,6 @@ export function loadEnv(
       apiUrl: stripTrailingSlash(required.SWITCH_API_URL as string),
       gatewayAdminEmail: required.SWITCH_GATEWAY_ADMIN_EMAIL as string,
       gatewayAdminPassword: required.SWITCH_GATEWAY_ADMIN_PASSWORD as string,
-      agentRegistrationToken: required.SWITCH_AGENT_REGISTRATION_TOKEN as string,
     },
     mattermost: mattermostGiven
       ? {

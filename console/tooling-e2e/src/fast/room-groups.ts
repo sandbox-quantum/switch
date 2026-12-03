@@ -31,8 +31,8 @@ export const roomGroupPaths: FastScenario = {
     requires: [],
   },
   async run({ fixtures, names, switchClient, log }) {
-    // Only a workspace admin's agent may create room groups.
-    const agent = await fixtures.agent('grp', { ownedByAdmin: true });
+    // Only a workspace admin's agent may create room groups; the harness's are the signed-in admin's.
+    const agent = await fixtures.agent('grp');
     const call = <T>(operation: string, args: Record<string, unknown>): Promise<T> =>
       switchClient.callOperation<T>(agent, operation, args);
     const group = async (name: string, parent: string | null): Promise<RoomGroup> => {

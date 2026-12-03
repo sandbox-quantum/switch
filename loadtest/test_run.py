@@ -98,26 +98,20 @@ def test_a_window_is_broken_when_deliveries_are_lost_slow_or_failing(summary, wh
     assert broken(summary) == why
 
 
-def test_keeping_or_reusing_needs_controllers():
-    for flag in (["--keep"], ["--reuse", "20261102t104605w1"]):
+def test_every_agent_runs_behind_a_controller():
+    # One per 20 agents of the largest step unless told.
+    a = parse_args(["--namespace", "switch-test", "--steps", "10,50", "--keep"])
+    assert a.controllers == 3 and a.keep
+    assert parse_args(["--namespace", "switch-test", "--steps", "10"]).controllers == 1
+    for bad in ("0", "11"):
         with pytest.raises(SystemExit):
-            parse_args(["--namespace", "switch-test", "--steps", "10", *flag])
-    a = parse_args(
-        [
-            "--namespace",
-            "switch-test",
-            "--steps",
-            "10",
-            "--controllers",
-            "2",
-            "--keep",
-        ]
-    )
-    assert a.keep
+            parse_args(
+                ["--namespace", "switch-test", "--steps", "10", "--controllers", bad]
+            )
 
 
 def _kept(a, membership, n=10):
-    seeded = [SeededAgent(i, f"agent-{i}", f"load-r1-a{i:04d}", "") for i in range(n)]
+    seeded = [SeededAgent(i, f"agent-{i}", f"load-r1-a{i:04d}") for i in range(n)]
     return kept_record("r1", "r1", seeded, ["room-0", "room-1"], membership, a)
 
 

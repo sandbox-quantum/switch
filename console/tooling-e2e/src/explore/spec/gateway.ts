@@ -43,7 +43,6 @@ const ROUTES = [
   '/agents',
   '/resources',
   '/collaborations',
-  '/registration-keys',
   '/workspace',
   '/usage',
   '/ecosystem',

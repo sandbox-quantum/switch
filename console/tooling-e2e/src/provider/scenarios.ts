@@ -9,6 +9,7 @@ import {
   type MattermostUser,
 } from '../clients/mattermost-client.ts';
 import { OWNER_ONLY, TemplateRefusal, type TemplateRun } from '../clients/switch-client.ts';
+import { NOT_READY_CODES } from '../clients/test-controller.ts';
 import type { NameScope } from '../core/run.ts';
 import type { ScenarioHeader } from '../core/scenario.ts';
 import { IssuedSecrets } from '../core/secrets.ts';
@@ -16,7 +17,6 @@ import { waitForBridgeReady } from '../fixtures/fixtures.ts';
 import {
   AGENT_INSTRUCTIONS,
   CLAUDE_MODEL,
-  NOT_READY_CODES,
   PLACEMENT_DEADLINE_MS,
   PROVIDER_BY_AGENT_TYPE,
   type Harness,
@@ -25,7 +25,7 @@ import {
 /**
  * The scenarios. Each one drives the full path
  *
- *     Mattermost channel -> Switch room -> Switch Console session -> agent -> room
+ *     Mattermost channel -> Switch room -> agent controller session -> agent -> room
  *
  * by posting as a human and waiting on what the agent's bot posts back. Nothing
  * here talks to Switch Console directly: if a scenario passes, a real operator
@@ -137,7 +137,7 @@ function assertNotNoSession(posts: MattermostPost[]): void {
   const notice = posts.find(isNoSessionNotice);
   if (notice) {
     throw new Error(
-      `No live Switch Console session for this agent — Switch answered on its behalf: ` +
+      `No live session for this agent — Switch answered on its behalf: ` +
         `«${notice.message.replace(/\s+/g, ' ').slice(0, 200)}»`
     );
   }
@@ -366,11 +366,10 @@ const APPROVAL_HINTS = ['approve', 'approval', 'permission', 'allow', 'permit', 
  * the permission request into the room, take `1` (allow) from the channel, and
  * then actually run the command.
  *
- * Requires the agent's session to be running WITHOUT auto-approve. Note that an
- * OpenCode agent's registered profile declares no `pre_invocation_mediation`, so
- * the prompt does not come from Switch mediating the call — it comes from the
- * console runtime relaying OpenCode's own permission request into the room. This
- * is the scenario most tightly coupled to that runtime.
+ * Requires the agent's session to be running WITHOUT auto-approve. The prompt
+ * does not come from Switch mediating the call — it comes from the session host
+ * relaying the provider's own permission request into the room. This is the
+ * scenario most tightly coupled to that runtime.
  */
 export const approval: Scenario = (harness) =>
   scenario('approval', async (record) => {

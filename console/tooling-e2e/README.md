@@ -5,13 +5,14 @@ through a real Mattermost bridge where a scenario crosses one. One package,
 five lanes:
 
 - **The fast lane** needs no provider, no Switch Console and no LLM key. The
-  harness plays every participant over plain HTTP: it registers throwaway
-  agents, creates rooms, posts as agents and as a Mattermost human, and asserts
-  on what arrives. It carries no secrets a fork lacks, so it can gate pull
+  harness plays every participant over plain HTTP: it enrolls a test
+  controller of its own, creates throwaway agents on it, creates rooms, posts
+  as agents (through the controller) and as a Mattermost human, and asserts on
+  what arrives. It carries no secrets a fork lacks, so it can gate pull
   requests.
-- **The provider lane** needs a real agent session (Switch Console or its
-  sidecar) attending the room, and checks what that session does: answering,
-  asking a question, asking for approval, being interrupted.
+- **The provider lane** needs a real agent session, run by an agent controller,
+  attending the room, and checks what that session does: answering, asking a
+  question, asking for approval, being interrupted.
 - **The browser lane** drives the gateway UI in headless Chromium against the
   same server: signing in, every page in the navigation rail, a room opened
   from the list, signing out, and the role matrix: a real account in each role
@@ -84,10 +85,10 @@ Typecheck: `pnpm typecheck`.
 | Path | What it holds |
 | --- | --- |
 | `src/core/` | Configuration, run naming, the read-only guard, scenario headers and admission, lane resolution |
-| `src/clients/` | The Switch and Mattermost HTTP clients |
+| `src/clients/` | The Switch and Mattermost HTTP clients, and the test controller the harness acts for its agents through (`test-controller.ts`) |
 | `src/fixtures/` | Throwaway agents and rooms for a scenario, the bridge-readiness probe, teardown |
 | `src/fast/` | Fast-lane scenarios, one file per area, listed in `index.ts` |
-| `src/provider/` | The provider lane: Console credential files, the shared agent and channel, the scenarios, `seed.ts` |
+| `src/provider/` | The provider lane: the shared agent, witness and channel, the scenarios, `seed.ts` |
 | `src/browser/` | The browser lane: the gateway UI driver (`gateway-ui.ts`) and the scenarios, listed in `index.ts` |
 | `src/browser/role-matrix/` | The role matrix's scenarios: the accounts and organizations they make (`world.ts`) and the checks against `gateway/src/routes/roleMatrix.ts` (`checks.ts`) |
 | `src/explore/` | The explore lane: the Bombadil specification (`spec/gateway.ts`), the trace reader, the property list |
@@ -141,7 +142,7 @@ passed or not. A teardown that leaves something behind fails the scenario.
 
 | Scenario | What it drives | Needs |
 | --- | --- | --- |
-| `addressed-delivery` | One agent addresses another in a room with no bridge; the recipient's notification carries the room, the sender and the addressed flag. | — |
+| `addressed-delivery` | Two agents on a test controller enrolled with a code; one addresses the other in a room with no bridge, and the recipient's notification, on the controller's stream, carries the room, the sender and the addressed flag. | — |
 | `unaddressed-history` | Five unaddressed messages arrive in the recipient's room history in the order sent, and none of them as a notification. | — |
 | `operations-front-door` | The operations registry over HTTP: it lists the operations, `list_rooms` returns the room, `read_context` returns a message posted in it. | — |
 | `mattermost-roundtrip` | A room on the Mattermost bridge: an addressed post from the human reaches the agent, and the agent's reply appears as its bot. | Mattermost |
@@ -231,10 +232,38 @@ through one helper, so no scenario builds a raw name, and the helper refuses a
 name too long for a Mattermost bot username (22 characters) rather than letting
 bot creation fail quietly on the bridge.
 
-The harness's agents are created owner-only, like every agent, and the
-fixtures open their addressing through the gateway: their senders are other
-throwaway agents and an unclaimed Mattermost user, whose messages would
-otherwise be refused rather than delivered.
+### Agents, and acting as them
+
+Every agent runs through an agent controller, and the server issues no key of
+an agent's own, so the harness acts for its agents the way a controller does
+(`src/clients/test-controller.ts`). Each scenario that needs an agent gets a
+**test controller**, the first time it asks for one:
+
+1. the signed-in admin creates an enrollment code
+   (`POST /gateway/management/enrollment-codes`);
+2. the controller spends it (`POST /v1/management/controllers/enroll`) for a
+   long-lived credential, and exchanges that for an hour-long access token
+   (`POST /v1/management/controllers/{id}/token`);
+3. it opens its connection (`POST /v1/controllers/{id}/connection`), attaches
+   its socket (`/v1/controllers/{id}/connection/ws`), answers every `ping` with
+   a `pong` carrying each agent's cursor, and reports itself with OpenCode
+   installed and signed in (`PUT /v1/management/controllers/{id}/status`),
+   which placing an agent on it needs. It runs no session.
+
+The scenario's agents are then managed agents owned by the admin and placed on
+it (`POST /gateway/management/agents`). The harness acts as one with the
+controller's access token and the agent named in `X-Switch-Agent-Id`, on any
+agent route but the per-agent event routes, which the server refuses to a
+controller. An agent's events arrive on the controller's socket instead, as
+`agent.event` frames tagged with the agent; what addresses it (as Switch
+decides, `isNotifiable`) waits in an inbox until the scenario takes it.
+Teardown deletes the agents by name as the admin, then revokes the controller
+(`DELETE /gateway/management/controllers/{id}`).
+
+Agents are created owner-only, like every agent, and the fixtures open their
+addressing through the gateway: their senders are other throwaway agents and an
+unclaimed Mattermost user, whose messages would otherwise be refused rather
+than delivered.
 
 With `SWITCH_E2E_ENVIRONMENT=prod` the clients refuse every request but reads
 and logging in before it leaves the process, so a wrong base URL fails a test
@@ -270,7 +299,6 @@ beside this file. Never commit one. `just e2e-fast` sets all of them itself.
 | `SWITCH_API_URL` | yes | Switch origin — serves both `/agents/…` and `/gateway/…`. |
 | `SWITCH_GATEWAY_ADMIN_EMAIL` | yes | Gateway admin account. |
 | `SWITCH_GATEWAY_ADMIN_PASSWORD` | yes | Its password. |
-| `SWITCH_AGENT_REGISTRATION_TOKEN` | yes | Registration API key; mints the throwaway agents. |
 | `MATTERMOST_URL` | for Mattermost scenarios | Mattermost origin. |
 | `MATTERMOST_TOKEN` | for Mattermost scenarios | Token of the **human** the harness posts as (a personal access token, or a login session token). |
 | `MATTERMOST_TEAM` | for Mattermost scenarios | Team **slug** (e.g. `switch`), not its display name. |
@@ -278,20 +306,20 @@ beside this file. Never commit one. `just e2e-fast` sets all of them itself.
 | `SWITCH_E2E_NO_MATTERMOST` | no | `1` declares that the environment deploys no Mattermost, so its Mattermost scenarios skip even under strict mode. Refused alongside `MATTERMOST_*`. |
 | `SWITCH_E2E_KEEP` | no | `1` leaves agents, rooms and channels behind for inspection. |
 | `SWITCH_E2E_SERVER_LOG` | no | The server's log, written with `LOG_FORMAT=json`. When set, a scenario fails if the server logged an error while it ran. The stack script sets it. |
-| `SWITCH_E2E_SECRETS_FILE` | no | File to append each credential the server issues during the run to (agent keys, gateway sessions), for CI's scan of the output. The stack script sets it. |
+| `SWITCH_E2E_SECRETS_FILE` | no | File to append each credential the server issues during the run to (enrollment codes, controller credentials and access tokens, gateway sessions), for CI's scan of the output. The stack script sets it. |
 | `SWITCH_GATEWAY_UI_URL` | browser and explore lanes | Where the gateway UI is served. Its `/gateway` requests must reach `SWITCH_API_URL`. `just e2e-browser` and `just e2e-explore` set it. |
 | `SWITCH_E2E_OUTPUT_DIR` | explore lane | Where the browser lane saves screenshots of failed pages, and the explore lane its trace (in `explore/`). The stack script sets it. |
 | `SWITCH_E2E_EXPLORE_TIME_LIMIT` | no | How long the explore lane explores, e.g. `90s`, `5m` (the default), `1h`. Read only by that lane. |
 | `SWITCH_E2E_DRIVER_MODEL` | agentic lane | Exact model id that plays the human, e.g. `claude-sonnet-5`. |
 | `SWITCH_E2E_JUDGE_MODEL` | agentic lane | Exact model id that grades the conversation. |
 | `SWITCH_E2E_AGENTIC_BUDGET_USD` | agentic lane | What one run may spend, driver, judge and agent together. The run stops once it is reached. |
-| `SWITCH_E2E_AGENT_DIR` | provider lane | Working directory of the session under test. When set, the agent's credentials are written into it (see below) and it is sent to Switch as the agent's `repo_dir`. |
+| `SWITCH_E2E_AGENT_DIR` | provider lane | Working directory of the agent's sessions on the controller's machine, sent as the agent's `directory`. Unset, the controller picks one from the agent's name. |
 | `SWITCH_E2E_MANIFEST` | provider lane | File the setup records its agent and room in, so a second process can reuse them. See "Seeding first". |
 | `SWITCH_E2E_REPLY_TIMEOUT_MS` | provider lane | How long a scenario waits for the agent (default 5 min). |
 | `SWITCH_E2E_SESSION_TIMEOUT_MS` | provider lane | How long setup waits for a live session (default 2 min). |
 | `SWITCH_E2E_AGENT_TYPE` | provider lane | `opencode` (default), `claude-code`, `codex`, `antigravity`, `cursor` or `deepseek-harness` — which provider's runtime is under test. |
 | `SWITCH_E2E_QUESTION_MODE` | provider lane | `numbered` (default) or `prose`; see the `question` row below. |
-| `SWITCH_E2E_CONTROLLER_ID` | provider lane | An agent controller to run the agent on. `just e2e-provider` sets it. Unset, a Switch Console session is expected instead. |
+| `SWITCH_E2E_CONTROLLER_ID` | provider and agentic lanes | The agent controller the agent runs on, enrolled in the admin account. `just e2e-provider` sets it. Setup fails without it. |
 | `SWITCH_E2E_PROVIDER_ENV_FILE` | `just e2e-provider`, `just e2e-agentic` | A file of provider keys, handed to the controller as `--env-file`, and to the agentic lane's driver and judge. Leave it unset to use the CLI's own sign-in. |
 
 Mattermost is all or nothing: none of its three variables means "no Mattermost
@@ -299,12 +327,13 @@ here"; some of them is reported as a mistake.
 
 # The provider lane
 
-The provider lane needs Mattermost and something that runs a real session for
-the agent it registers. There are two ways to provide one.
+The provider lane needs Mattermost and an agent controller that runs a real
+session for the agent it creates: a headless one, as below, or the one a
+Switch Console runs, named by `SWITCH_E2E_CONTROLLER_ID` either way.
 
 ## On a headless agent controller (`just e2e-provider`)
 
-The unattended way, and the one CI will use. `just e2e-provider` does
+The unattended way, and the one CI uses. `just e2e-provider` does
 everything `just e2e-fast` does, and also:
 
 1. builds `console/packages` and starts the agent controller
@@ -316,8 +345,7 @@ everything `just e2e-fast` does, and also:
    agent on the controller as the admin (`POST /gateway/management/agents`,
    `auto_approve: false`), retrying only while the server answers that the
    controller is offline or has not reported the provider installed and signed
-   in. Any other refusal fails setup at once. Setup writes no Switch Console
-   files.
+   in. Any other refusal fails setup at once.
 
 ```bash
 SWITCH_E2E_AGENT_TYPE=claude-code just e2e-provider
@@ -332,11 +360,12 @@ variables on the allow-list in
 console/packages/agent-controller/dist/cli.mjs doctor` shows what the controller
 sees. A run spends real model calls.
 
-Two things differ from a Console session:
-- **The agent's own key stops working.** While a controller acts for an agent,
-  the server refuses requests made with the agent's own key. So the
-  bridge-readiness probe reads the room through a silent second agent, the
-  *witness*, and teardown deletes agents by name as the admin.
+Two things to know:
+- **The harness cannot act as the agent under test**, whose controller is not
+  its own. So the bridge-readiness probe reads the room through a silent second
+  agent, the *witness*, placed on a test controller of the harness's own (see
+  "Agents, and acting as them"), and teardown deletes agents by name as the
+  admin, then revokes the witness's controller.
 - **`live` comes early.** Switch reports the agent `live` as soon as the
   controller is connected, before any session exists. The first scenario
   therefore absorbs the session's start-up time.
@@ -556,8 +585,9 @@ on every PR with no server.
   until the new route is accounted for.
 - **What counts as covered.** An entry in some scenario's `covers`. Every
   operation name and route is checked against the snapshot, so a renamed route
-  or a typo fails as a stale claim. The one exception is agent-bridge routes
-  (`/agents/…`), which are not snapshotted yet and are taken on trust.
+  or a typo fails as a stale claim. The exceptions are agent-bridge routes
+  (`/agents/…`) and the controller routes (`/v1/…`), which are not
+  snapshotted yet and are taken on trust.
 - **`exemptions.json`** has three lists:
   - `exempt`: deliberately not covered end to end, each with its reason (it
     needs a real third-party sign-in, say).
@@ -614,7 +644,8 @@ hand.
 - **Artifacts.** The output directory is uploaded only after it passes two
   scans. The first (`scan-artifacts.sh`) looks for the exact secret values the
   run used: the ones it was configured with, plus every credential the server
-  issued the harness during the run (agent API keys, gateway sessions). The
+  issued the harness during the run (enrollment codes, controller credentials
+  and access tokens, gateway sessions). The
   harness records the issued ones in `SWITCH_E2E_SECRETS_FILE`. The second is
   gitleaks. A file the first scan cannot read fails it. On an ephemeral stack, the env file, the controller's state and
   the agent's directory live outside the output directory, so the output holds
@@ -635,90 +666,40 @@ environment's addresses and credentials. To run a lane there:
 ```bash
 SWITCH_E2E_LANE=fast SWITCH_E2E_ENVIRONMENT=dev SWITCH_E2E_STRICT=1 \
 SWITCH_API_URL=… SWITCH_GATEWAY_ADMIN_EMAIL=… SWITCH_GATEWAY_ADMIN_PASSWORD=… \
-SWITCH_AGENT_REGISTRATION_TOKEN=… SWITCH_E2E_SECRETS_FILE=… pnpm test
+SWITCH_E2E_SECRETS_FILE=… pnpm test
 ```
 
 - Give either the three `MATTERMOST_*` variables or `SWITCH_E2E_NO_MATTERMOST=1`.
 - The browser lane also needs `SWITCH_GATEWAY_UI_URL`.
 - Run one lane at a time per environment and never cancel a run: a cancelled
-  run leaves its agents and rooms behind. After each run,
+  run leaves its agents, rooms and test controllers behind. After each run,
   `pnpm cleanup --older-than 180` removes what interrupted runs left.
 - Scan the output for the run's secrets before keeping it: the configured
   ones, and every credential listed in `SWITCH_E2E_SECRETS_FILE`
   (`scripts/scan-artifacts.sh` takes them on stdin).
 
-## With a Switch Console session
+## Seeding first
 
-The provider lane can also run against a **Switch Console session for the agent
-it just registered**. Setup polls the agent's status in the room and refuses to run the
-scenarios until Switch reports it `live` (a session is attending the room) or
-`dormant` (an auto-session watcher is running and will spawn one on demand) —
-otherwise you get four identical timeouts instead of one clear message.
-
-For a session to *be* that agent, the agent's credentials must exist under the
-directory the session runs in:
-
-```
-<workingDir>/.switch/agents/<agent-name>.json
-{ "env": { "SWITCH_API_ENDPOINT": "…", "SWITCH_AGENT_ID": "…", "SWITCH_API_TOKEN": "…" } }
-```
-
-beside a `.switch/agents/.gitignore` containing `*`. **The console keys
-credentials by agent name within a working directory**, so the same name in a
-different directory is a different provisioning and a session started elsewhere
-finds nothing. Set `SWITCH_E2E_AGENT_DIR` and the harness writes (and removes)
-that file itself, matching `writeNeutralAgentSettingsFs` in
-`src/main/core/agents/write-switch-settings.ts`; otherwise add the agent in
-Switch Console by hand between setup and the first scenario.
-
-With `SWITCH_E2E_AGENT_TYPE=claude-code` the harness writes two more files into
-the same directory, because a Claude Code session runs **as a named definition**
-(the SDK's `agent` option) and Claude Code fails a session that names an agent it
-cannot find:
-
-```
-<workingDir>/.claude/agents/<agent-name>.md      the definition Claude reads
-<workingDir>/.switch/config/<agent-name>.json    the committed config it is generated from,
-                                                 and where the console reads model/effort
-```
-
-Both mirror what `syncAgentConfig` writes when an agent is added through the app.
-
-### Seeding first
-
-The order is forced when the session is auto-started rather than opened by hand:
-Switch Console can only start a session for an agent that is already in its
-database, and it reads that database at launch. So the agent has to exist before
-the console starts, and the console has to be up before the first scenario
-posts — three steps, in three processes.
-
-`src/provider/seed.ts` is the first of them. It does exactly what `beforeAll` does —
-register the agent, create the room and channel, write the credentials — and
-records the result in `SWITCH_E2E_MANIFEST`, above all the agent's API key,
-which registration returns exactly once:
+`src/provider/seed.ts` does exactly what the provider lane's `beforeAll` does —
+create the agent on the controller, the witness, the room and the channel — and
+records the result in `SWITCH_E2E_MANIFEST`, so the scenarios can run later,
+from another process. The manifest holds the witness's controller credential,
+which enrolling returns exactly once, so it is written readable by its owner
+alone:
 
 ```bash
-SWITCH_E2E_LANE=provider SWITCH_E2E_MANIFEST=/tmp/e2e.json SWITCH_E2E_AGENT_DIR=/tmp/e2e-work \
+SWITCH_E2E_LANE=provider SWITCH_E2E_MANIFEST=/tmp/e2e.json SWITCH_E2E_CONTROLLER_ID=… \
   node --experimental-strip-types src/provider/seed.ts
-# add the agent to the console's database, pointed at that working directory,
-# with provider_config {"version":"2","providerId":"opencode","values":{}};
-# start Switch Console
-SWITCH_E2E_LANE=provider SWITCH_E2E_MANIFEST=/tmp/e2e.json SWITCH_E2E_AGENT_DIR=/tmp/e2e-work \
+SWITCH_E2E_LANE=provider SWITCH_E2E_MANIFEST=/tmp/e2e.json SWITCH_E2E_CONTROLLER_ID=… \
   pnpm test src/provider
 ```
 
-For Claude Code, add `SWITCH_E2E_AGENT_TYPE=claude-code` to both commands and
-give the database row `provider_id` `'claude'` with
-`{"version":"2","providerId":"claude","values":{}}`. The
-row's `name` must be the Switch agent's name, because that name is also the
-definition the session is launched as.
+For Codex, use `SWITCH_E2E_AGENT_TYPE=codex` and `SWITCH_E2E_QUESTION_MODE=prose`.
+The normal Codex mode does not expose its native question tool; the prose
+scenario verifies the room round trip without claiming to test a native
+question card.
 
-For Codex, use `SWITCH_E2E_AGENT_TYPE=codex` and `SWITCH_E2E_QUESTION_MODE=prose`,
-with `provider_id` and `providerId` both `codex`. The normal Codex mode does
-not expose its native question tool; the prose scenario verifies the room
-round trip without claiming to test a native question card.
-
-Setup finds the manifest, reuses what is in it rather than registering a second
+Setup finds the manifest, reuses what is in it rather than creating a second
 agent, and deletes it during teardown — so a manifest never outlives its room.
 A manifest missing a field this version records (one written by an older
 harness, say) fails setup with instructions to clean up and seed again, rather
@@ -748,16 +729,15 @@ with `@agent green`; the two-turn round trip is still proved, the relay is not.
 Every agent type defaults to `numbered` — both providers offer the tool — and
 `prose` is an explicit override for a provider or CLI version that does not.
 
-`approval` is the most tightly coupled to the new runtime. An OpenCode agent's
-registered profile declares **no `pre_invocation_mediation`**, so the prompt does
-not come from Switch mediating the call — it comes from the console relaying
-OpenCode's own permission request into the room. Run the session without
-auto-approve.
+`approval` is the most tightly coupled to the new runtime. The prompt does not
+come from Switch mediating the call — it comes from the controller's session
+host relaying the provider's own permission request into the room. Setup
+creates the agent with `auto_approve: false`.
 
 `interrupt` for OpenCode is `command_capabilities.interrupt = "session_dependent"`:
-it works only while Switch Console is driving the session and can write to it. A
-standalone `opencode` answers that it cannot be interrupted, and the harness
-reports that as a failure rather than a pass.
+it works only while the session host is driving the session and can write to
+it. A standalone `opencode` answers that it cannot be interrupted, and the
+harness reports that as a failure rather than a pass.
 
 ## Verified endpoints and payloads
 
@@ -781,39 +761,56 @@ POST   /gateway/rooms                     {name, description, bridge_id, agent_n
                                           -> RoomDetail; the bridge creates the
                                              Mattermost channel and adds the bot
 DELETE /gateway/rooms/{id}
-DELETE /gateway/agents/by-name/{name}      (admin teardown, no agent key needed)
+DELETE /gateway/agents/by-name/{name}      (teardown, as the agent's owner or an admin)
+POST   /gateway/management/enrollment-codes -> {"code":"…","expires_at":"…","server_url":…}
 POST   /gateway/management/agents          {"name","description","controller_id","desired_state":"running","definition"}
        -> {"agent_id":"…","name":"…",…}; 409 {"error":{"code":"controller_offline"|"provider_not_installed"|"provider_login_missing",…}} until the controller is ready
 PUT    /gateway/agents/{id}/addressing-policy  {"policy": null} -> anyone may address it
 POST   /gateway/rooms with internal_only: true and no bridge_id -> a room with no channel
+DELETE /gateway/management/controllers/{id}    revoke: its credential and tokens stop working
+```
+
+### Switch controller routes
+
+```
+POST /v1/management/controllers/enroll            {"proof":{"kind":"enrollment_code","code":"…"},
+                                                   "controller":{"kind":"daemon","name","description",
+                                                                 "platform":{os,arch,os_version},"version"}}
+     -> {"controller_id":"…","credential":"swcc_…","adopted":false}
+POST /v1/management/controllers/{id}/token        {"credential":"swcc_…"}
+     -> {"access_token":"swct_…","expires_at":"…"}   an hour
+POST /v1/controllers/{id}/connection              Authorization: Bearer <access token>
+     {"client":"…","client_version":"…","cursors":{<agent_id>: n}}
+     -> {"connection_id","generation","heartbeat_interval_s","agents"}
+WS   /v1/controllers/{id}/connection/ws?connection_id=…&generation=…   same bearer
+     server: connection_state first; ping (answer {"type":"pong","cursors":{…}});
+     agent.attached {agent_id, from_seq}; agent.event {agent_id, seq, event}
+PUT  /v1/management/controllers/{id}/status       the status report; placing an agent needs the
+                                                  controller online, a fresh report, and the
+                                                  definition's provider installed and not signed out
 ```
 
 ### Switch agent bridge
 
 ```
 GET  /health                                      -> {"status":"ok"}
-POST /agents/register-known                       Authorization: Bearer <registration token>
-     {"agent_type":"opencode","name":"e2e-opencode-<id>","description":"…",
-      "options":{"auto_session":true,"repo_dir":"…"}}
-     -> {"id":"…","api_key":"…"}
-     Also mints the agent's Mattermost bot, via create_agent_identity on every
-     collaboration bridge.
-GET  /agents/{id}/notifications?timeout=<s>       Authorization: Bearer <agent api_key>
-     -> 204 when nothing, else {"events":[…]}; addressed messages only, and it
-        does not drain the per-room queues a live session polls.
+Every request below acts as the agent: `Authorization: Bearer <controller access token>`
+and `X-Switch-Agent-Id: <agent id>`, for an agent placed on that controller.
+
 GET  /agents/{id}/rooms/{room}/history?limit=     -> {"events":[{sender,sender_name,body,timestamp}]}
                                                      includes UNaddressed chatter
 POST /agents/{id}/message                         {"room_id":"…","content":"…"}
      -> {"ok":true,"event_id":"$…"}
-POST /agents/{id}/watch/heartbeat                 the auto_session "I am watching" beat
 GET  /agents/{id}/ops                             -> {"operations": {<name>: {…}, …}}  the registry, keyed by name
 POST /agents/{id}/ops/{operation}                 body = the operation's arguments
      -> {"result": …}. Operations that act on "the room you are connected to"
-        need a live connection; those taking the room as an argument do not.
-DELETE /agents/{id}                               agent's own key only, not the registration token
+        need it named (X-Switch-Room-Id); those taking the room as an argument do not.
+/agents/{id}/events, /notifications, /rooms/{room}/events, /connection/…, /watch/heartbeat
+     -> 409 managed_by_controller: a controller gets its agents' events on its own socket.
 ```
 
-A notification event's text is **`payload.body`**, not a top-level `content`:
+An event's text is **`payload.body`**, not a top-level `content` (an
+`agent.event` frame's `event`):
 
 ```json
 { "type": "message", "room_id": "…", "bridge_id": "…", "channel_type": "channel_public",
@@ -876,7 +873,7 @@ Switch posts its "I'm not online in this room" onboarding notice **as the agent'
 own bot account**, not as the Switch Admin bot. Any scenario that accepts "some
 post from the bot" therefore passes with no session running at all. Those phrases
 are listed in `NO_SESSION_MARKERS` (`src/provider/scenarios.ts`), never count as a match,
-and are reported as "no live Switch Console session" rather than as a timeout.
+and are reported as "no live session" rather than as a timeout.
 Keep that list in step with the wording in
 `core/switch_core/gateway/known_agents.py` and
 `core/switch_core/bridges/agent/commands.py`.

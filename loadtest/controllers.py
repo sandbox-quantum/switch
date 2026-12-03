@@ -1,5 +1,5 @@
 """Fake agent controllers: many agents behind one connection each, the way
-most agents reach switch-core (console/packages/agent-controller).
+every agent reaches switch-core (console/packages/agent-controller).
 
 A controller is made through the gateway as the admin, the way Switch Console
 makes one for its own machine (`POST /gateway/management/controllers`). From
@@ -8,8 +8,8 @@ does: its credential for an access token, `POST /v1/controllers/{id}/connection`
 naming where each of its agents resumes, then the socket
 (`.../connection/ws`), where every server `ping` is answered with a `pong`
 carrying each agent's cursor. Its agents' events arrive as `agent.event`
-frames tagged with the agent and go to that agent's own receiving code, so a
-delivery is timed exactly as for an agent with a socket of its own.
+frames tagged with the agent and go to that agent's own receiving code
+(`agents.Agent`), which times the delivery.
 
 The rest of what the real controller sends is sent at the same pace: a
 status report on connecting, when its agents change (at most every 5 s) and
@@ -19,8 +19,8 @@ which placing an agent on it needs; the assignment on connecting, on every
 dropped socket is reopened from the last cursors with the real controller's
 backoff (1 s, doubling to 8 s), and counted, per agent, as a drop.
 
-A controller-backed agent has no key or socket of its own: it posts and reads
-with its controller's token (`ManagedAgent`). How, `calls` says: `message`
+An agent has no key or socket of its own: it posts and reads with its
+controller's token (`ManagedAgent`), the agent named in the path. How, `calls` says: `message`
 posts on `/agents/{id}/message` and reads through the `read_context`
 operation over HTTP; `ops` does both as operations over HTTP, the way the
 real controller relays its agents' tool calls, naming the calling session's
@@ -486,11 +486,7 @@ class ManagedAgent(Agent):
     in the gateway does (`PATCH /gateway/management/agents/{id}`); the
     controller's stream then attaches it, and it counts as connected from that
     `agent.attached` frame. It posts and reads with the controller's token.
-    It receives only the messages that address it, so its messages @-mention
-    the room's other members, as a person would to bring their agents in.
     """
-
-    mentions_receivers = True
 
     def __init__(
         self,
@@ -506,9 +502,7 @@ class ManagedAgent(Agent):
         calls: str = "message",
     ) -> None:
         self.controller = controller
-        super().__init__(
-            seeded, rooms, "http://unused", ids, stats, http, read_fraction, seed
-        )
+        super().__init__(seeded, rooms, ids, stats, http, read_fraction, seed)
         self.admin = admin
         self.calls = calls
         self.waiting_since: float | None = None
@@ -517,10 +511,6 @@ class ManagedAgent(Agent):
     @property
     def auth(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.controller.token}"}
-
-    @auth.setter
-    def auth(self, value: dict[str, str]) -> None:
-        pass  # the controller's token, never a key of its own
 
     def start(self) -> None:
         self.task = asyncio.create_task(self._place())

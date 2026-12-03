@@ -18,8 +18,8 @@ import { formatResultsTable, SCENARIOS, type ScenarioResult } from './scenarios.
  * `SWITCH_E2E_LANE=provider`.
  *
  * A failure only means something when a real agent session is attending the
- * room: a Switch Console session, or Console's auto-session watcher, for the
- * agent this setup registers — see README.md, "What must be running".
+ * room: the agent controller `SWITCH_E2E_CONTROLLER_ID` names runs the agent
+ * this setup creates — see README.md, "The provider lane".
  */
 
 assertValidHeaders(SCENARIOS.map((scenario) => scenario.header));
@@ -55,9 +55,7 @@ beforeAll(async () => {
       `  channel  ${harness.channel.name} (${harness.channel.id})`,
       `  room     ${harness.room.name} (${harness.room.id})`,
       '',
-      lane.target.env.provider.controllerId !== null
-        ? `  The agent controller now runs '${harness.agent.name}'.`
-        : `  A Switch Console session must now be running for '${harness.agent.name}'.`,
+      `  The agent controller now runs '${harness.agent.name}'.`,
       '',
     ].join('\n')
   );

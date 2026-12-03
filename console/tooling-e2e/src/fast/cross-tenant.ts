@@ -1,4 +1,5 @@
 import type { AgentRef, RoomDetail, SwitchClient } from '../clients/switch-client.ts';
+import { placeAgent, startTestController } from '../clients/test-controller.ts';
 import type { NameScope } from '../core/run.ts';
 import type { Fixtures } from '../fixtures/fixtures.ts';
 import type { ServerSurface } from '../gate/gate.ts';
@@ -9,7 +10,8 @@ import { isHtml } from './session-required.ts';
  * member of one workspace is refused another workspace's resources.
  *
  * A second workspace is made with a room and an agent in it, by someone who
- * signed up and made an organization of their own. Then a plain member of
+ * signed up and made an organization of their own (the agent on a test
+ * controller they enrolled there). Then a plain member of
  * the first workspace, who signed up too, calls every session
  * route whose path parameters all name something the second workspace has
  * (its id, the room, the agent, the agent's name) with the second workspace's
@@ -27,8 +29,8 @@ import { isHtml } from './session-required.ts';
  *   not a leak.
  *
  * The two accounts and the second workspace are left behind, so this runs
- * only on a stack that is thrown away after the run. The room and the agent
- * are removed.
+ * only on a stack that is thrown away after the run. The room, the agent and
+ * the controller are removed.
  */
 
 export interface CrossTenantProbe {
@@ -74,12 +76,23 @@ export async function otherTenantAndProber(
   const {
     workspace: { id: tenantId },
   } = await owner.createOrganization(names.name('space'));
-  const agent = await owner.registerAgentAsUser({
-    name: names.name('theirs'),
-    description: `Switch end-to-end harness, another workspace's agent (run ${names.runId}).`,
-  });
-  fixtures.defer(`the other workspace's agent ${agent.name}`, () =>
-    owner.deleteAgentByName(agent.name)
+  const defer = (label: string, run: () => Promise<void>): void =>
+    fixtures.defer(`the other workspace's ${label}`, run);
+  const controller = await startTestController(
+    owner,
+    {
+      name: names.name('their-ctl'),
+      description: `Switch end-to-end harness, another workspace's controller (run ${names.runId}).`,
+    },
+    defer
+  );
+  const agent = await placeAgent(
+    controller,
+    {
+      name: names.name('theirs'),
+      description: `Switch end-to-end harness, another workspace's agent (run ${names.runId}).`,
+    },
+    defer
   );
   const room = await owner.createRoom({
     name: names.name('their-room'),

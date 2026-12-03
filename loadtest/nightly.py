@@ -123,11 +123,13 @@ class Config:
     dd_site: str = "datadoghq.com"
     webhook_url: str = field(repr=False, default="")
     # A Switch room the report also goes to, posted by an agent in that room
-    # with its own token. Empty, no post.
+    # through the agent controller it is placed on, with that controller's
+    # credential. Empty, no post.
     switch_url: str = ""
     switch_agent_id: str = ""
     switch_room_id: str = ""
-    switch_token: str = field(repr=False, default="")
+    switch_controller_id: str = ""
+    switch_controller_credential: str = field(repr=False, default="")
     dashboard_url: str = ""
 
     @classmethod
@@ -179,7 +181,8 @@ class Config:
             switch_url=get("SWITCH_URL", ""),
             switch_agent_id=get("SWITCH_AGENT_ID", ""),
             switch_room_id=get("SWITCH_ROOM_ID", ""),
-            switch_token=get("SWITCH_TOKEN", ""),
+            switch_controller_id=get("SWITCH_CONTROLLER_ID", ""),
+            switch_controller_credential=get("SWITCH_CONTROLLER_CREDENTIAL", ""),
             dashboard_url=get("DASHBOARD_URL", ""),
         )
         cfg.check()
@@ -543,12 +546,16 @@ def post_webhook(url: str, text: str) -> None:
 
 
 def post_switch(cfg: Config, text: str) -> None:
-    """The report into the Switch room, as the agent the token belongs to."""
+    """The report into the Switch room, as the agent: its controller's
+    credential for an access token, then the message as the agent placed on
+    that controller. Placing it there needed the controller online once; acting
+    for it does not."""
     settings = {
         "SWITCH_URL": cfg.switch_url,
         "SWITCH_AGENT_ID": cfg.switch_agent_id,
         "SWITCH_ROOM_ID": cfg.switch_room_id,
-        "SWITCH_TOKEN": cfg.switch_token,
+        "SWITCH_CONTROLLER_ID": cfg.switch_controller_id,
+        "SWITCH_CONTROLLER_CREDENTIAL": cfg.switch_controller_credential,
     }
     if not any(settings.values()):
         print("no Switch room set; report not posted there", flush=True)
@@ -556,10 +563,21 @@ def post_switch(cfg: Config, text: str) -> None:
     missing = [f"LOADTEST_{k}" for k, v in settings.items() if not v]
     if missing:
         raise ValueError(f"{', '.join(missing)} not set")
+    base = cfg.switch_url.rstrip("/")
+    r = httpx.post(
+        f"{base}/v1/management/controllers/{cfg.switch_controller_id}/token",
+        json={"credential": cfg.switch_controller_credential},
+        headers={"Switch-Controller-Protocol": "2"},
+        timeout=30,
+    )
+    r.raise_for_status()
     httpx.post(
-        f"{cfg.switch_url.rstrip('/')}/agents/{cfg.switch_agent_id}/message",
+        f"{base}/agents/{cfg.switch_agent_id}/message",
         json={"room_id": cfg.switch_room_id, "content": text},
-        headers={"Authorization": f"Bearer {cfg.switch_token}"},
+        headers={
+            "Authorization": f"Bearer {r.json()['access_token']}",
+            "X-Switch-Agent-Id": cfg.switch_agent_id,
+        },
         timeout=30,
     ).raise_for_status()
 

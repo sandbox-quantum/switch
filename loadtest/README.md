@@ -2,7 +2,7 @@
 
 Measures how much load switch-core carries in one environment, so the same run can be repeated at one pod and at two and the numbers compared (CHOO-3667, Stage 1 of the scale-validation plan).
 
-A run signs in as the environment's admin, creates its own API key, agents and rooms, connects the agents over the agent WebSocket the way the agent runtime does, sends the planned traffic, and samples every switch-core pod and the database while it does. At the end it deletes what it created and writes a summary.
+A run signs in as the environment's admin, creates its own fake agent controllers, agents and rooms, and runs every agent behind one of the controllers, as every agent runs: Switch issues no key of an agent's own. Each controller connects the way the real agent controller does (its credential for an access token, its connection opened, its socket attached, status reports), and its agents are placed on it; it posts and reads as each of them with its own token, and receives their events on its socket. Then the run sends the planned traffic, and samples every switch-core pod and the database while it does. At the end it deletes what it created and writes a summary.
 
 It never restarts, scales or edits anything in Kubernetes. It only runs `kubectl get` (to find the pods, the deployed URLs and the admin login), `kubectl exec` (to run `pod_sampler.py` inside the pods, and `bulk_rooms.py` for the `admin-bulk` scenario) and, with `--via port-forward`, `kubectl port-forward`. That makes it safe on GitOps environments: ArgoCD has nothing to fight over. It refuses the pilot's namespace and hostnames, and anything with `prod` in the name.
 
@@ -17,6 +17,8 @@ uv run --project core python loadtest/run.py --namespace <namespace> \
 ```
 
 The API and gateway URLs default to the ones the release was deployed with (`GATEWAY_PUBLIC_URL` and `FRONTEND_BASE_URL` on the switch-core deployment, which come from the release's values). Pass `--api-url` and `--gateway-url` to be explicit; a URL that belongs to a different environment is refused, so the pods sampled are always the pods loaded.
+
+`--controllers` sets how many controllers the agents are spread over, one per 20 agents of the largest step by default (the nightly's share). `--calls` says how a controller's agents post and read: on the message route (`message`, the default), as operations over HTTP the way the real controller relays its agents' tool calls (`ops`), or as calls on the controller's socket (`socket`).
 
 At each step in `--steps`, the harness brings that many agents online and then runs each scenario for `--duration` seconds, with `--settle` quiet seconds after each:
 
@@ -43,7 +45,7 @@ Only rooms bound to a private channel can be made Private, and a load run's room
 
 ### Keeping the agents between runs
 
-Seeding 10,000 agents and tearing them down take about 12 of a run's 22 minutes. With `--keep`, a run leaves its agents and rooms in place, revokes only its controllers, and writes `runs/<run id>/keep.json` (ids only: the agents have no key of their own, and a controller's credential is never written down). A later run with `--reuse <that run id>` makes fresh controllers and places the same agents on them instead of seeding; it needs the same `--seed`, `--steps`, `--rooms` and `--room-size`, which it checks. Add `--keep` again to pass them on; a run without it, or `--cleanup <the first run id>`, removes them. Both need `--controllers`.
+Seeding 10,000 agents and tearing them down take about 12 of a run's 22 minutes. With `--keep`, a run leaves its agents and rooms in place, revokes only its controllers, and writes `runs/<run id>/keep.json` (ids only: the agents have no key of their own, and a controller's credential is never written down). A later run with `--reuse <that run id>` makes fresh controllers and places the same agents on them instead of seeding; it needs the same `--seed`, `--steps`, `--rooms` and `--room-size`, which it checks. Add `--keep` again to pass them on; a run without it, or `--cleanup <the first run id>`, removes them.
 
 To compare one pod with two, run the same command, with the same `--seed`, once against each replica count. The replica count is changed by the deployment, not by this harness.
 
@@ -56,7 +58,7 @@ uv run --project core python loadtest/run.py --namespace <namespace> \
 
 `--plan` prints the workload (message counts and a fingerprint per scenario) without making any request. The same `--seed` and flags always produce the same plan, which `summary.md` records alongside the results.
 
-`--via port-forward` reaches each switch-core pod through `kubectl port-forward` instead of the deployed URLs, spreading the agents evenly over the pods. Use it for a smoke run from a machine that cannot reach those URLs, not for capacity numbers, because all the traffic then passes through the Kubernetes API server.
+`--via port-forward` reaches each switch-core pod through `kubectl port-forward` instead of the deployed URLs, spreading the controllers evenly over the pods. Use it for a smoke run from a machine that cannot reach those URLs, not for capacity numbers, because all the traffic then passes through the Kubernetes API server.
 
 ## What it records
 
@@ -79,7 +81,7 @@ RDS numbers come from CloudWatch at one-minute resolution and need AWS credentia
 `nightly.py` runs the harness from pods inside the cluster, as three CronJobs of the deployment's own load test chart, which sets the schedule and sizes:
 
 - `up` (01:45 UTC) takes staging's node group to its night size, starts the harness's node and scales switch-core to 12 pods.
-- `run` (02:00) starts ten workers of 1,000 agents each behind 50 controllers, all on the controller socket. The first worker also keeps 10 Switch Console windows open on 60 of its agents each (`LOADTEST_CONSOLES`, `_CONSOLE_AGENTS`, `_CONSOLE_INTERVAL`, `_CONSOLE_MODE`; `per-agent` by default, as the Consoles in use read), so the realistic steps carry people's Consoles as well as their agents. Each worker reuses the batch of agents and rooms kept from earlier nights (`--keep`/`--reuse`, ids in S3), and the run makes them again when they are missing. The workers step their rates together: four realistic steps, one message per agent every 30, 10, 5 and 3 minutes for 10 minutes each, then a ramp from 150 messages a second, a minute a step, until a step breaks. It adds the workers up by window (`combine`), and a realistic step fails the night when it lost deliveries, broke, had errors, or filled a pod's database pool. It stores the night in S3, sends the numbers to Datadog (`switch.loadtest.*`) and posts the report to a webhook and, when one is set, a Switch room, as an agent in it, then puts staging back to its day size.
+- `run` (02:00) starts ten workers of 1,000 agents each behind 50 controllers, all on the controller socket. The first worker also keeps 10 Switch Console windows open on 60 of its agents each (`LOADTEST_CONSOLES`, `_CONSOLE_AGENTS`, `_CONSOLE_INTERVAL`, `_CONSOLE_MODE`; `per-agent` by default, as the Consoles in use read), so the realistic steps carry people's Consoles as well as their agents. Each worker reuses the batch of agents and rooms kept from earlier nights (`--keep`/`--reuse`, ids in S3), and the run makes them again when they are missing. The workers step their rates together: four realistic steps, one message per agent every 30, 10, 5 and 3 minutes for 10 minutes each, then a ramp from 150 messages a second, a minute a step, until a step breaks. It adds the workers up by window (`combine`), and a realistic step fails the night when it lost deliveries, broke, had errors, or filled a pod's database pool. It stores the night in S3, sends the numbers to Datadog (`switch.loadtest.*`) and posts the report to a webhook and, when one is set, a Switch room, as an agent in it, then puts staging back to its day size. The room's agent is posted as through the agent controller it is placed on (`LOADTEST_SWITCH_CONTROLLER_ID`, with that controller's credential in `LOADTEST_SWITCH_CONTROLLER_CREDENTIAL`), the agent and room named by `LOADTEST_SWITCH_AGENT_ID` and `LOADTEST_SWITCH_ROOM_ID` on `LOADTEST_SWITCH_URL`. Placing the agent there needs the controller online once; posting as it does not.
 - `down` (05:00) puts the day sizes back whatever happened, and reports a night that left no result.
 
 Inside the cluster the harness runs with `--kube-context ''` (kubectl uses the pod's service account) and reaches switch-core through its Service, which `--api-url` accepts as the namespace's own.
@@ -88,7 +90,7 @@ Everything `nightly.py` needs comes from `LOADTEST_*` variables, which the chart
 
 ## Cleaning up
 
-Teardown runs at the end of every run, and also after Ctrl-C or a failure: agents deleted, their API keys deleted, rooms archived, and the run's registration key deleted. A second Ctrl-C abandons the teardown. If that happens, or the process is killed, remove what is left by name:
+Teardown runs at the end of every run, and also after Ctrl-C or a failure: agents deleted, controllers revoked, rooms archived. A second Ctrl-C abandons the teardown. If that happens, or the process is killed, remove what is left by name:
 
 ```sh
 uv run --project core python loadtest/run.py --namespace <namespace> --cleanup <run_id>

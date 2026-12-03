@@ -44,7 +44,7 @@ export const roomSchedules: FastScenario = {
     expect(once.nextRunAt).not.toBeNull();
     expect((await switchClient.listSchedules(room.id)).map((s) => s.id)).toEqual([once.id]);
 
-    const { match, seen } = await switchClient.waitForNotification(
+    const { match, seen } = await agent.controller.waitForNotification(
       agent,
       (event) => eventText(event).includes(marker),
       FIRED_DEADLINE_MS

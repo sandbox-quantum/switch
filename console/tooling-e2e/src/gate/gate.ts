@@ -67,10 +67,12 @@ export function readExemptions(): Exemptions {
 
 /**
  * Route prefixes the snapshot does not hold yet, so a `covers` entry under one
- * is taken on trust. Any other route has to be one the snapshot has: a typo
- * would otherwise read as coverage while the real route stays uncovered.
+ * is taken on trust: the agent bridge's routes, and the controller routes a
+ * test controller enrolls and connects on. Any other route has to be one the
+ * snapshot has: a typo would otherwise read as coverage while the real route
+ * stays uncovered.
  */
-const UNCHECKED_ROUTE_PREFIXES = ['/agents/'];
+const UNCHECKED_ROUTE_PREFIXES = ['/agents/', '/v1/'];
 
 function unchecked(entry: string): boolean {
   const [, path] = entry.split(' ', 2);

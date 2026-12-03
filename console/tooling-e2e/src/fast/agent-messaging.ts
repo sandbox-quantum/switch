@@ -4,24 +4,32 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
 
 /**
  * Agent-to-agent messaging in a room with no bridge: the core of the bus with
- * nothing in front of it. Two throwaway agents, one internal-only room, the
- * harness acting as both.
+ * nothing in front of it. Two throwaway agents on the scenario's test
+ * controller, one internal-only room, the harness acting as both through the
+ * controller and reading their events off its stream.
  */
 
 const NOTIFICATION_DEADLINE_MS = 30_000;
 
 /**
- * An addressed message reaches its recipient's notification stream, carrying
- * the room, the sender, and the addressed flag.
+ * An addressed message reaches its recipient, on its controller's stream,
+ * carrying the room, the sender, and the addressed flag. The agents get there
+ * the way every agent does: a controller enrolled with a code from the
+ * signed-in user, the agents created on it, the controller acting as each.
  */
 export const addressedDelivery: FastScenario = {
   header: {
     id: 'addressed-delivery',
     covers: [
-      'POST /agents/register-known',
+      'POST /gateway/management/enrollment-codes',
+      'POST /v1/management/controllers/enroll',
+      'POST /v1/management/controllers/{controller_id}/token',
+      'POST /v1/controllers/{controller_id}/connection',
+      'PUT /v1/management/controllers/{controller_id}/status',
+      'POST /gateway/management/agents',
+      'DELETE /gateway/management/controllers/{controller_id}',
       'POST /gateway/rooms',
       'POST /agents/{agent_id}/message',
-      'GET /agents/{agent_id}/notifications',
     ],
     lane: 'fast',
     environments: WRITABLE,
@@ -38,7 +46,7 @@ export const addressedDelivery: FastScenario = {
     const eventId = await switchClient.sendMessage(sender, room.id, `@${recipient.name} ${marker}`);
     expect(eventId).toBeTruthy();
 
-    const { match, seen } = await switchClient.waitForNotification(
+    const { match, seen } = await recipient.controller.waitForNotification(
       recipient,
       (event) => eventText(event).includes(marker),
       NOTIFICATION_DEADLINE_MS
@@ -56,8 +64,8 @@ export const addressedDelivery: FastScenario = {
 
 /**
  * Unaddressed messages are history, not notifications: the recipient's room
- * history holds every one of them, in the order they were sent, and its
- * notification stream holds none.
+ * history holds every one of them, in the order they were sent, and none of
+ * them reaches it as one.
  *
  * Ordering is asserted because the bus promises it — `seq` is assigned under a
  * per-room lock — and a regression there is invisible to every test that sends
@@ -66,11 +74,7 @@ export const addressedDelivery: FastScenario = {
 export const unaddressedHistory: FastScenario = {
   header: {
     id: 'unaddressed-history',
-    covers: [
-      'POST /agents/{agent_id}/message',
-      'GET /agents/{agent_id}/rooms/{room_id}/history',
-      'GET /agents/{agent_id}/notifications',
-    ],
+    covers: ['POST /agents/{agent_id}/message', 'GET /agents/{agent_id}/rooms/{room_id}/history'],
     lane: 'fast',
     environments: WRITABLE,
     owner: 'platform',
@@ -95,7 +99,7 @@ export const unaddressedHistory: FastScenario = {
     }
     expect(bodies).toEqual(sent);
 
-    const notified = (await switchClient.pollNotifications(reader, 3)).filter((event) =>
+    const notified = (await reader.controller.pollNotifications(reader, 3)).filter((event) =>
       eventText(event).includes(marker)
     );
     expect(notified, 'an unaddressed message was delivered as a notification').toEqual([]);

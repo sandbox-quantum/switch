@@ -15,7 +15,9 @@ interface AgentSchedule {
  * An agent managing a room's schedules through its Switch tools: an agent
  * whose owner manages the room sets one up for itself, lists it as its own,
  * changes, pauses and deletes it, and the room's page shows which agent set it
- * up. An agent whose owner may not manage the room is refused.
+ * up. An agent anyone may address is refused, though its owner manages the
+ * room: whoever may address it would otherwise change the room with its
+ * owner's rights.
  */
 export const roomScheduleTools: FastScenario = {
   header: {
@@ -36,8 +38,9 @@ export const roomScheduleTools: FastScenario = {
     // The room is the signed-in admin's, so the admin's agent may manage it,
     // as long as it takes requests from its owner alone: an agent anyone may
     // address gets no more than "in the room" rights (`room_policy`).
-    const minder = await fixtures.agent('minder', { ownedByAdmin: true });
+    const minder = await fixtures.agent('minder');
     await switchClient.setAddressingPolicy(minder.id, OWNER_ONLY);
+    // The admin's too, but open to anyone, as every harness agent starts.
     const stranger = await fixtures.agent('stranger');
     const room = await fixtures.internalRoom('room', [minder, stranger]);
     const call = <T>(agent: typeof minder, operation: string, args: Record<string, unknown>) =>
@@ -77,7 +80,7 @@ export const roomScheduleTools: FastScenario = {
     });
     expect(paused.paused).toBe(true);
 
-    // The other agent's owner does not manage the room.
+    // The other agent takes requests from anyone, so it gets "in the room" rights at most.
     try {
       await call(stranger, 'create_room_schedule', {
         room_id: room.id,
@@ -85,7 +88,7 @@ export const roomScheduleTools: FastScenario = {
         text: 'Not allowed.',
         ...daily,
       });
-      throw new Error('an agent whose owner may not manage the room set up a schedule');
+      throw new Error('an agent anyone may address set up a schedule');
     } catch (error) {
       if (!(error instanceof SwitchHttpError)) throw error;
       expect(error.status).toBe(403);

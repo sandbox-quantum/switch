@@ -141,7 +141,6 @@ def _config(flags: frozenset[str]) -> SwitchConfig:
         db_password="placeholder",
         db_name="switch",
         id_server_name="switch.local",
-        agent_registration_token="placeholder",
         secret_keys="surface:" + "0" * 64,
         gateway_admin_email="admin@example.com",
         gateway_admin_password="placeholder",

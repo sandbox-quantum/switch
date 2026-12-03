@@ -9,7 +9,7 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
  * 1. create a room on the Mattermost bridge and confirm Switch provisions its
  *    channel with the agent in it;
  * 2. post `@agent …` as a human and confirm the addressed message reaches the
- *    agent-facing notification stream;
+ *    agent, on its controller's stream;
  * 3. `POST /agents/{id}/message` as the agent and confirm it lands back in the
  *    Mattermost channel as the agent's bot.
  *
@@ -19,11 +19,7 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
 export const mattermostRoundtrip: FastScenario = {
   header: {
     id: 'mattermost-roundtrip',
-    covers: [
-      'POST /gateway/rooms',
-      'GET /agents/{agent_id}/notifications',
-      'POST /agents/{agent_id}/message',
-    ],
+    covers: ['POST /gateway/rooms', 'POST /agents/{agent_id}/message'],
     lane: 'fast',
     environments: WRITABLE,
     owner: 'platform',
@@ -45,7 +41,7 @@ export const mattermostRoundtrip: FastScenario = {
     log(`posted ${posted.id} as ${bridged.human.username}`);
 
     // ── inbound: room -> Switch -> agent ────────────────────────────────────
-    const inbound = await switchClient.waitForNotification(
+    const inbound = await agent.controller.waitForNotification(
       agent,
       (event) => eventText(event).includes(marker),
       120_000

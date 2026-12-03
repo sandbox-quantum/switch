@@ -1,15 +1,15 @@
-"""Creating the run's agents, rooms and key, and removing them again.
+"""Creating the run's controllers, agents and rooms, and removing them again.
 
-Everything a run creates is named after it: the API key is labelled
-`load-<run_id>`, agents are `load-<run_id>-aNNNN`, rooms `load-<run_id>-rNNN`,
-and with `--controllers` the controllers are `load-<run_id>-cNNN`.
-Teardown and `--cleanup` find what to remove by those names, through the
-gateway as the environment's admin, so they work even when the process that
-created them died without saying what it made.
+Everything a run creates is named after it: agents are `load-<run_id>-aNNNN`,
+rooms `load-<run_id>-rNNN` and controllers `load-<run_id>-cNNN`. Every agent
+is a managed agent run by one of the controllers, as every agent is: Switch
+issues no key of an agent's own. Teardown and `--cleanup` find what to remove
+by those names, through the gateway as the environment's admin, so they work
+even when the process that created them died without saying what it made.
 
-No secret leaves this process: the admin password, the session cookie, the
-registration key, the agents' keys and the controllers' credentials are held
-in memory and never printed or written to the run folder.
+No secret leaves this process: the admin password, the session cookie and the
+controllers' credentials and tokens are held in memory and never printed or
+written to the run folder.
 """
 
 from __future__ import annotations
@@ -20,20 +20,6 @@ import time
 from dataclasses import dataclass
 
 import httpx
-
-# What a load agent says it can do: always connected, exchanges messages,
-# nothing else. The same profile the throwaway agents of
-# runbooks/scripts/dev-load-agents.py register with.
-PROFILE = {
-    "connection_model": "always_on",
-    "message_exchange": True,
-    "pre_invocation_mediation": [],
-    "post_invocation_mediation": [],
-    "event_reporting": [],
-    # Retired on main, which drops unknown keys, but still required by builds
-    # from before that change, so a run against an older environment works.
-    "task_protocol": {"can_delegate": False, "can_accept": False},
-}
 
 
 class RequestIds:
@@ -63,7 +49,6 @@ class SeededAgent:
     index: int
     id: str
     name: str
-    key: str  # the agent's own API key; memory only
 
 
 class NoWorkspace(RuntimeError):
@@ -233,58 +218,8 @@ class Admin:
 
 
 def _fail(what: str, r: httpx.Response) -> RuntimeError:
-    # Only for error responses, which carry a status and a reason, never a key.
+    # Only for error responses, which carry a status and a reason, never a credential.
     return RuntimeError(f"{what}: HTTP {r.status_code} {r.text[:200]}")
-
-
-async def seed(
-    admin: Admin,
-    api_url: str,
-    run_id: str,
-    n_agents: int,
-    membership: list[list[int]],
-    state: dict,
-    *,
-    concurrency: int,
-) -> tuple[list[SeededAgent], list[str]]:
-    """Create the key, the agents and the rooms. Records each id in `state`
-    as it is made, so a failure part way still tears down what exists."""
-    r = await admin.call("POST", "/api-keys", json={"label": f"load-{run_id}"})
-    if r.status_code != 200:
-        raise _fail("creating the API key", r)
-    body = r.json()
-    state["api_key_id"], reg_key = body["id"], body["key"]
-
-    sem = asyncio.Semaphore(concurrency)
-    agents: list[SeededAgent | None] = [None] * n_agents
-    async with httpx.AsyncClient(base_url=api_url.rstrip("/"), timeout=60) as api:
-
-        async def register(i: int) -> None:
-            name = f"{prefix(run_id)}a{i:04d}"
-            async with sem:
-                r = await api.post(
-                    "/agents",
-                    headers={
-                        "Authorization": f"Bearer {reg_key}",
-                        "X-Request-Id": admin.ids.next(),
-                    },
-                    json={
-                        "name": name,
-                        "description": f"load test {run_id}, removed when the run ends",
-                        "connector_type": "e2e",
-                        "integration_profile": PROFILE,
-                    },
-                )
-            if r.status_code != 200:
-                raise _fail(f"registering {name}", r)
-            b = r.json()
-            agents[i] = SeededAgent(i, b["id"], name, b["api_key"])
-            state["agents"].append(b["id"])
-
-        await asyncio.gather(*(register(i) for i in range(n_agents)))
-
-    seeded = [a for a in agents if a is not None]
-    return seeded, await create_rooms(admin, run_id, seeded, membership, state, sem)
 
 
 @dataclass
@@ -295,7 +230,7 @@ class SeededController:
     credential: str  # memory only
 
 
-async def seed_managed(
+async def seed(
     admin: Admin,
     run_id: str,
     n_agents: int,
@@ -330,7 +265,7 @@ async def seed_managed(
             )
         if r.status_code != 201:
             raise _fail(f"creating managed agent {name}", r)
-        agents[i] = SeededAgent(i, r.json()["agent_id"], name, "")
+        agents[i] = SeededAgent(i, r.json()["agent_id"], name)
         state["agents"].append(agents[i].id)
 
     await asyncio.gather(*(agent(i) for i in range(n_agents)))
@@ -455,15 +390,13 @@ async def archive_rooms(admin: Admin, room_ids: list[str], concurrency: int) -> 
 async def teardown(
     admin: Admin, run_id: str, log=print, concurrency: int = 8
 ) -> dict[str, int]:
-    """Remove everything named after the run: agents deleted, rooms archived,
-    the key deleted. `run_id` "*" removes every load run's leftovers.
+    """Remove everything named after the run: agents deleted, controllers
+    revoked, rooms archived. `run_id` "*" removes every load run's leftovers.
     Returns what it removed, and what is still there after (should be 0)."""
     pre = "load-" if run_id == "*" else prefix(run_id)
-    label = None if run_id == "*" else f"load-{run_id}"
     done = {
         "agents_deleted": 0,
         "rooms_archived": 0,
-        "keys_deleted": 0,
         "controllers_revoked": 0,
         "errors": 0,
     }
@@ -483,8 +416,8 @@ async def teardown(
             log(f"  {method} {path}: HTTP {r.status_code} {r.text[:120]}")
             done["errors"] += 1
 
-    # Controller-backed agents go through the management routes, which also
-    # drop their definitions; then their controllers are revoked.
+    # The agents' definitions go first, through the management routes, then
+    # their controllers are revoked; the agents themselves are deleted below.
     managed = await _managed_agents(admin, pre)
     await asyncio.gather(
         *(
@@ -507,14 +440,9 @@ async def teardown(
     await asyncio.gather(
         *(one("DELETE", f"/agents/{a['id']}", "agents_deleted") for a in agents)
     )
-    keys = await _keys(admin, pre, label)
-    await asyncio.gather(
-        *(one("DELETE", f"/api-keys/{k['id']}", "keys_deleted") for k in keys)
-    )
 
     done["left_agents"] = len(await _agents(admin, pre))
     done["left_rooms"] = len(await _rooms(admin, pre))
-    done["left_keys"] = len(await _keys(admin, pre, label))
     done["left_controllers"] = len(await _controllers(admin, pre))
     return done
 
@@ -550,8 +478,6 @@ async def revoke_controllers(
 
 async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
     r = await admin.call("GET", "/management/agents")
-    if r.status_code == 404:
-        return []  # agent management is off here, so there are none
     if r.status_code != 200:
         raise _fail("listing managed agents", r)
     return [a for a in r.json() if str(a.get("name", "")).startswith(pre)]
@@ -560,8 +486,6 @@ async def _managed_agents(admin: Admin, pre: str) -> list[dict]:
 async def _controllers(admin: Admin, pre: str) -> list[dict]:
     # Unrevoked only: revoked is the end state, so it is not a leftover.
     r = await admin.call("GET", "/management/controllers")
-    if r.status_code == 404:
-        return []
     if r.status_code != 200:
         raise _fail("listing controllers", r)
     return [
@@ -588,19 +512,3 @@ async def _rooms(admin: Admin, pre: str) -> list[dict]:
         for x in r.json()
         if str(x.get("name", "")).startswith(pre) and not x.get("archived")
     ]
-
-
-async def _keys(admin: Admin, pre: str, label: str | None) -> list[dict]:
-    r = await admin.call("GET", "/api-keys")
-    if r.status_code != 200:
-        raise _fail("listing API keys", r)
-    # The registration key is labelled `load-<run_id>`. Each agent's own key is
-    # labelled with the agent's name, and deleting the agent does not delete
-    # that key's row (agents point at their key, not the other way round), so
-    # those are matched by the run's name prefix and removed too.
-    found = []
-    for k in r.json():
-        lab = str(k.get("label") or "")
-        if lab.startswith(pre) or (label is not None and lab == label):
-            found.append(k)
-    return found

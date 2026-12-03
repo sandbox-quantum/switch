@@ -6,11 +6,15 @@ import type {
 import {
   SwitchHttpError,
   sleep,
-  type RegisteredAgent,
+  type HarnessAgent,
   type RoomDetail,
   type SwitchClient,
 } from "../clients/switch-client.ts";
-import type { HarnessAgentType, HarnessEnv } from "../core/env.ts";
+import {
+  startTestController,
+  type TestController,
+} from "../clients/test-controller.ts";
+import type { HarnessEnv } from "../core/env.ts";
 import type { NameScope } from "../core/run.ts";
 
 /**
@@ -32,6 +36,7 @@ export class Fixtures {
     string,
     { label: string; run: () => Promise<void> }
   >();
+  private testController: Promise<TestController> | null = null;
 
   constructor(
     env: HarnessEnv,
@@ -46,57 +51,43 @@ export class Fixtures {
   }
 
   /**
-   * Register an agent named for `role` in this scope.
-   *
-   * `autoSession` is off unless asked for: with it on, Switch expects a
-   * connector to spawn a session when the agent is addressed, and an operator's
-   * Console watching the same server could fight the harness for the room.
-   *
-   * The registration token's agents belong to a non-admin account. With
-   * `ownedByAdmin` the agent is registered by the signed-in gateway admin
-   * instead, for operations only a workspace admin's agent may call.
+   * This scenario's test controller, enrolled as the signed-in admin and
+   * connected the first time an agent needs it, and revoked at teardown after
+   * the agents on it are deleted.
    */
-  async agent(
-    role: string,
-    options: {
-      autoSession?: boolean;
-      agentType?: HarnessAgentType;
-      repoDir?: string;
-      ownedByAdmin?: boolean;
-    } = {},
-  ): Promise<RegisteredAgent> {
-    const name = this.names.name(role);
-    const description = `Switch end-to-end harness agent (run ${this.names.runId}). Safe to delete.`;
-    if (options.ownedByAdmin) {
-      if (options.autoSession || options.agentType || options.repoDir) {
-        throw new Error(
-          "ownedByAdmin registers a plain opencode agent; drop the other options",
-        );
-      }
-      return this.track(
-        await this.switchClient.registerAgentAsUser({ name, description }),
-      );
-    }
-    const agent = await this.switchClient.registerKnownAgent({
-      agentType: options.agentType ?? "opencode",
-      name,
-      description,
-      options: {
-        auto_session: options.autoSession ?? false,
-        ...(options.repoDir ? { repo_dir: options.repoDir } : {}),
+  controller(): Promise<TestController> {
+    this.testController ??= startTestController(
+      this.switchClient,
+      {
+        name: this.names.name("ctl"),
+        description: `Switch end-to-end harness controller (run ${this.names.runId}). Safe to delete.`,
       },
-    });
-    return this.track(agent);
+      (label, run) => this.defer(label, run),
+    );
+    return this.testController;
   }
 
-  private async track(agent: RegisteredAgent): Promise<RegisteredAgent> {
-    const name = agent.name;
+  /**
+   * An agent named for `role` in this scope: a managed agent owned by the
+   * signed-in admin, placed on this scenario's test controller, which acts for
+   * it and receives its events. Anyone may address it: agents are created
+   * owner-only, and the harness's senders are other agents and an unclaimed
+   * platform user.
+   */
+  async agent(role: string): Promise<HarnessAgent> {
+    const controller = await this.controller();
+    const name = this.names.name(role);
+    const agent = await controller.createAgent({
+      name,
+      description: `Switch end-to-end harness agent (run ${this.names.runId}). Safe to delete.`,
+    });
     const cleanup = {
       label: `agent ${name} (${agent.id})`,
-      run: () => this.switchClient.deleteAgent(agent),
+      run: () => this.switchClient.deleteAgentByName(name),
     };
     this.cleanups.push(cleanup);
     this.agentCleanups.set(agent.id, cleanup);
+    await controller.attachment(agent);
     await this.switchClient.openAddressing(agent.id);
     return agent;
   }
@@ -104,7 +95,7 @@ export class Fixtures {
   /** A room with no platform channel: agents only, no bridge involved. */
   async internalRoom(
     role: string,
-    agents: RegisteredAgent[],
+    agents: HarnessAgent[],
   ): Promise<RoomDetail> {
     const name = this.names.name(role);
     const room = await this.switchClient.createRoom({
@@ -136,7 +127,7 @@ export class Fixtures {
    */
   async mattermostRoom(
     role: string,
-    agents: RegisteredAgent[],
+    agents: HarnessAgent[],
   ): Promise<BridgedRoom> {
     const mattermost = this.requireMattermost();
     const human = await mattermost.me();
@@ -145,7 +136,7 @@ export class Fixtures {
     // clearly when MATTERMOST_TEAM names a team that does not exist.
     await mattermost.findTeam(this.mattermostTeam());
 
-    // Registration mints each agent's bot; wait for them so the room's members
+    // Creating an agent mints its bot; wait for them so the room's members
     // and any later `@name` mention have accounts to resolve to.
     const bots = new Map<string, MattermostUser>();
     for (const agent of agents) {
@@ -234,7 +225,7 @@ export class Fixtures {
    * The scenario deleted `agent` itself, and checked that it is gone, so
    * teardown has nothing left to remove for it.
    */
-  removed(agent: RegisteredAgent): void {
+  removed(agent: HarnessAgent): void {
     const cleanup = this.agentCleanups.get(agent.id);
     if (cleanup === undefined)
       throw new Error(`Agent ${agent.id} was not registered here.`);
@@ -256,6 +247,12 @@ export class Fixtures {
     if (this.env.keepArtifacts) {
       const kept = this.cleanups.map((cleanup) => cleanup.label);
       this.cleanups.length = 0;
+      // Kept, but its socket would hold the process open. A controller that
+      // never started failed the scenario already, which reported why.
+      await this.testController?.then(
+        (controller) => controller.close(),
+        () => undefined,
+      );
       return kept.map((label) => `kept (SWITCH_E2E_KEEP=1): ${label}`);
     }
     const failures: string[] = [];
@@ -321,14 +318,14 @@ export interface BridgedRoom {
  *
  * The probe is deliberately **unaddressed**: it proves Mattermost → Switch
  * delivery without putting an `@agent` mention on the wire, so it cannot spawn a
- * console session or consume a turn. It is read back through the agent's room
+ * session or consume a turn. It is read back through the agent's room
  * history, which carries ordinary chatter, rather than the notification stream,
  * which by design carries only addressed messages.
  */
 export async function waitForBridgeReady(params: {
   switchClient: SwitchClient;
   mattermost: MattermostClient;
-  agent: RegisteredAgent;
+  agent: HarnessAgent;
   room: RoomDetail;
   channel: MattermostChannel;
   runId: string;
