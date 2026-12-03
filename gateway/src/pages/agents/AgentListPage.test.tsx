@@ -473,8 +473,6 @@ describe("AgentListPage", () => {
       expect(within(dialog).getByText("New agent")).toBeTruthy();
       expect(within(dialog).getByRole("button", { name: "Change the agent's icon" })).toBeTruthy();
       expect(within(dialog).getByRole("button", { name: "Start from a template" })).toBeTruthy();
-      // A member adds no agent that runs elsewhere.
-      expect(within(dialog).queryByText("Add an agent that runs elsewhere")).toBeNull();
       expect(await within(dialog).findByText("Runs as a managed agent on Switch Cloud.")).toBeTruthy();
       expect(within(dialog).getByText("Run location")).toBeTruthy();
       // Codex is installed there but not signed in: its card offers to sign in on the device.
@@ -581,7 +579,7 @@ describe("AgentListPage", () => {
       expect(screen.getByRole("dialog")).toBe(dialog);
     });
 
-    it("offers an admin the dialog for an agent that runs elsewhere, from a link in it", async () => {
+    it("offers even an admin no link to add an agent that runs elsewhere", async () => {
       signedInAs("admin", managed);
       answer({
         "GET /agents": [200, []],
@@ -592,10 +590,42 @@ describe("AgentListPage", () => {
       show();
 
       fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Add an agent that runs elsewhere" }));
-      // Console's New agent closes, and the dialog for an outside agent opens.
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByRole("button", { name: "Start from a template" })).toBeTruthy();
+      expect(within(dialog).queryByRole("button", { name: "Add an agent that runs elsewhere" })).toBeNull();
+    });
+
+    it("opens Add device from the CLI, under where a Switch Cloud agent runs", async () => {
+      signedInAs("member", managed);
+      const machine = {
+        machine_id: "m1",
+        state: "running",
+        desired_state: "running",
+        stopped_by_admin: false,
+        sleeping: false,
+        revision: 1,
+        controller_id: "box",
+      };
+      const calls = answer({
+        "GET /hosted-machines": [200, { available: true, machines: [machine] }],
+        "GET /agents": [200, []],
+        "GET /agents/avatar-settings": [200, { third_party_avatars_enabled: true }],
+        "GET /management/controllers": [200, [cloudDevice]],
+        "GET /management/providers": [200, providers],
+        "POST /management/enrollment-codes": [201, { code: "ABCD-1234", expires_at: "2026-11-12T11:00:00Z", server_url: null }],
+      });
+      show();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add agent" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByText("Runs on your Switch Cloud device.")).toBeTruthy();
+      expect(within(dialog).getByRole("link", { name: "Switch Console" })).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "the CLI" }));
+      // New agent closes, and Add device opens in its place.
       await waitFor(() => expect(screen.queryByText("New agent")).toBeNull());
-      expect(await screen.findByRole("heading", { name: "Add agent" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Add a device" })).toBeTruthy();
+      expect(await screen.findByText("ABCD-1234")).toBeTruthy();
+      expect(calls).toContainEqual({ method: "POST", path: "/management/enrollment-codes" });
     });
   });
 });

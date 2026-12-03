@@ -44,7 +44,6 @@ export function NewAgentHeader({ closable }: { closable: boolean }) {
  */
 export function NewAgentFooter({
   startFromTemplate,
-  addExternalAgent,
   waitingFor,
   onBack,
   onCancel,
@@ -57,8 +56,6 @@ export function NewAgentFooter({
 }: {
   /** Leaves for the templates; null where there are none to offer. */
   startFromTemplate: (() => void) | null;
-  /** Leaves for adding an agent that runs elsewhere; null where it is not offered. */
-  addExternalAgent: (() => void) | null;
   /** A machine the form is waiting to hear from, said beside the buttons. */
   waitingFor: string | null;
   onBack: (() => void) | null;
@@ -77,9 +74,6 @@ export function NewAgentFooter({
 }) {
   const otherWays = [
     ...(startFromTemplate ? [{ label: 'Start from a template', onClick: startFromTemplate }] : []),
-    ...(addExternalAgent
-      ? [{ label: 'Add an agent that runs elsewhere', onClick: addExternalAgent }]
-      : []),
   ];
   return (
     <DialogFooter>
