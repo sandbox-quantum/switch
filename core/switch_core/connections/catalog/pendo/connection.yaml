@@ -50,10 +50,13 @@ auth:
     # no resource, one token carries mcp:tools, mcp:resources and read:me,
     # and works at the MCP server and at userinfo, also after a refresh
     # (measured).
-    # TODO: the token is then bound to no one resource. Pendo's access token
-    # is a JWT whose `sub` is the userId, so an identity read from that claim
-    # would let Core keep naming the MCP server as the resource (label: the
-    # userId, not the email). That needs a token-claim identity in the loader.
+    # TODO: this departs from the MCP authorization spec, which has clients
+    # name the resource (RFC 8707), and leaves the token bound to no one
+    # resource. Pendo's access token is a JWT whose `sub` is the userId, so
+    # an identity read from that claim would let Core keep naming the MCP
+    # server (label: the userId, not the email); that needs a token-claim
+    # identity in the loader. Revisit also if Pendo starts requiring the
+    # resource, or documents a way to get read:me beside the MCP scopes.
     omit_resource: true
     # Pendo's authorization server metadata names no revocation endpoint.
     remove_access: Pendo offers Switch no way to end a sign-in. It ends when the OAuth session length your Pendo admin set runs out; ask a Pendo admin to end it sooner.
