@@ -253,7 +253,7 @@ def test_send_attachment_uploads_and_posts_as_agent_bot() -> None:
     assert posts.posts == [
         {
             "channel_id": "chan-1",
-            "message": "the plot",
+            "message": "**agent-a (AI agent):** the plot",
             "file_ids": ["fid-1"],
             "root_id": "root-post",
         }
@@ -273,7 +273,7 @@ def test_send_attachment_without_caption_or_thread() -> None:
     )
 
     assert ref == "post-1"
-    assert posts.posts[0]["message"] == ""
+    assert posts.posts[0]["message"] == "**agent-a (AI agent)**"
     assert "root_id" not in posts.posts[0]
 
 

@@ -114,7 +114,9 @@ async def test_a_long_message_is_posted_in_parts_in_the_thread() -> None:
     assert all(len(p["message"]) <= 16383 for p in posts.created)
     assert all(p["root_id"] == "root-1" for p in posts.created)
     assert all(p["channel_id"] == "chan" for p in posts.created)
-    assert "\n".join(p["message"] for p in posts.created) == body
+    assert "\n".join(p["message"] for p in posts.created) == (
+        f"**worker (AI agent):**\n{body}"
+    )
     assert first == "post-1"
 
 
@@ -147,9 +149,22 @@ async def test_a_short_message_is_one_post_and_does_not_read_the_config() -> Non
 
     first = await adapter.send_message("chan", "worker", "hello", "root-1")
 
-    assert [p["message"] for p in posts.created] == ["hello"]
+    assert [p["message"] for p in posts.created] == ["**worker (AI agent):** hello"]
     assert first == "post-1"
     assert client.requests == []
+
+
+async def test_a_sender_who_is_not_an_agent_is_not_labelled_in_the_body() -> None:
+    adapter, posts, _ = _adapter({"MaxPostSize": "16383"})
+
+    async def nobody(name: str) -> None:
+        return None
+
+    adapter.set_agent_presentation_resolver(nobody)
+
+    await adapter.send_message("chan", "worker", "hello", "root-1")
+
+    assert [p["message"] for p in posts.created] == ["hello"]
 
 
 async def test_the_server_limit_is_read_once_from_the_client_config() -> None:
@@ -293,9 +308,10 @@ async def test_a_long_edit_continues_in_the_thread_of_a_root_post() -> None:
     assert len(bot_posts.created) == 2
     assert all(p["root_id"] == "post-1" for p in bot_posts.created)
     assert all(p["channel_id"] == "chan" for p in bot_posts.created)
+    # The edit keeps saying which agent is speaking.
     assert (
         "\n".join([patch["message"], *(p["message"] for p in bot_posts.created)])
-        == body
+        == f"**worker (AI agent):**\n{body}"
     )
 
 

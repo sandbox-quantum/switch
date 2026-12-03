@@ -72,6 +72,9 @@ class _FakeCore:
     def end_provisioning(self, channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
     def add_room_mapping(self, *args: Any) -> None:
         return None
 
