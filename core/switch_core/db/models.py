@@ -43,6 +43,11 @@ from switch_core.db.auth_rows_notify_ddl import (
     DROP_CONTROLLER_NOTIFY_TRIGGER,
 )
 from switch_core.db.base import Base
+from switch_core.db.email_verification_ddl import (
+    CREATE_EMAIL_VERIFIED_FUNCTION,
+    CREATE_EMAIL_VERIFIED_TRIGGER,
+    DROP_EMAIL_VERIFIED_TRIGGER,
+)
 from switch_core.db.encrypted_json import EncryptedJSONB
 from switch_core.db.membership_notify_ddl import (
     CREATE_MEMBERSHIP_NOTIFY_FUNCTION,
@@ -487,6 +492,31 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person last proved they receive mail at `email`: a sign-in
+    # whose identity provider asserted the address verified, the
+    # confirmation link mailed to it, or an operator's word
+    # (`gateway/email_verification.py`). None until then, and again once
+    # `email` changes (`db/email_verification_ddl.py`). Joining a workspace
+    # by domain, accepting an invitation addressed to `email`, opening a
+    # workspace to its domain and having a sign-in linked by address all
+    # require it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the confirmation link that is still good was mailed, or None when
+    # there is none. Each link carries this time, so a newer one, a
+    # confirmation, or a change of address ends the ones before it.
+    email_confirmation_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When each confirmation link was mailed since the address was last
+    # confirmed or changed (`db/email_verification_ddl.py` empties it then),
+    # oldest first. The limits on sending links count it.
+    email_confirmations_sent: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)),
+        nullable=False,
+        server_default=text("'{}'"),
+    )
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -501,6 +531,18 @@ event.listen(
     User.__table__,
     "before_drop",
     DDL(DROP_SESSION_VERSION_TRIGGER).execute_if(dialect="postgresql"),
+)
+
+# A changed address forgets that the old one was confirmed. The SQL lives in
+# `db/email_verification_ddl.py`.
+for _ddl in (CREATE_EMAIL_VERIFIED_FUNCTION, CREATE_EMAIL_VERIFIED_TRIGGER):
+    event.listen(
+        User.__table__, "after_create", DDL(_ddl).execute_if(dialect="postgresql")
+    )
+event.listen(
+    User.__table__,
+    "before_drop",
+    DDL(DROP_EMAIL_VERIFIED_TRIGGER).execute_if(dialect="postgresql"),
 )
 
 
@@ -750,10 +792,15 @@ class HostedOperatorReport(Base):
     # operator that doesn't send them.
     boxes_live: Mapped[int | None] = mapped_column(Integer)
     box_ceiling: Mapped[int | None] = mapped_column(Integer)
+    # Its image update rollout summary, already checked (`hosted_provisioner.
+    # RolloutSummary`), for the `switch.hosted.rollout_*` gauges. None from an
+    # operator that doesn't send it.
+    rollout: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class CloudMachine(Base):
-    """One user's Switch Cloud VM, whichever workspaces it serves.
+    """One user's Switch Cloud machine: a box serves one workspace, a v1 VM
+    may serve several.
 
     Global, as the person who owns it is. A v1 machine is one VM and one disk
     per user, whatever workspaces it serves. A box serves one workspace
@@ -1052,6 +1099,33 @@ class Invitation(TenantScoped, Base):
     )
     created_by: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class SupportRequest(TenantScoped, Base):
+    """A message someone sent to Switch support from the dashboard
+    (`gateway/support.py`), kept only so that how many each person and each
+    workspace sends can be limited.
+
+    Who sent it, from which workspace, and when: never the subject or the
+    message, which go out in the e-mail and nowhere else. A row goes with its
+    workspace, and with the person who sent it.
+    """
+
+    __tablename__ = "support_requests"
+    __table_args__ = (
+        Index("ix_support_requests_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_support_requests_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_support_requests_user", ondelete="CASCADE"),
+        nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -1690,6 +1764,11 @@ class Room(TenantScoped, Base):
     seq_floor: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
     )
+    # Messages in a row in which an agent named another agent, since a person
+    # last wrote here (`MessageRouter`, `agent_turns_without_person`).
+    agent_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────
@@ -1829,6 +1908,12 @@ class RoomSchedule(TenantScoped, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The last run that came due and was not posted because the room's
+    # allowance for scheduled posts was spent, and why, for its author to see.
+    last_skipped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -2585,9 +2670,12 @@ class MessagingInstallState(TenantScoped, Base):
     is the fact of redemption, kept rather than deleted so an operator asking
     why a link stopped working can see it was used rather than lost.
 
-    `decided_at` is the second single use. Redeeming the state does not claim
-    the workspace: the callback asks whoever approved it to confirm which
-    organisation it joins, and their Connect or Cancel is recorded here, once.
+    `decided_at` is the second single use, for a claim-based install only
+    (Telegram). Redeeming a claim's state does not connect the chat: the chat's
+    admins are asked which organisation it joins, and their Connect or Cancel
+    is recorded here, once. An OAuth install is connected as its callback
+    redeems the state, so its row is never decided and `decided_at` stays
+    null.
     """
 
     __tablename__ = "messaging_install_states"
@@ -3129,6 +3217,39 @@ class BridgeMessageMap(TenantScoped, Base):
     # null until a press is delivered. A card takes one answer.
     card_answer: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class ChannelConnectionNotice(TenantScoped, Base):
+    """A channel that has been told it is connected to Switch.
+
+    When a room is bound to an external channel, the bridge posts once into
+    the channel that AI agents can read it and Switch stores its messages. A
+    row here is what makes that once: it is written in the same transaction
+    that posts the notice, so a notice that failed to post leaves no row and
+    is tried again, and a channel bound again, or a restart, finds the row and
+    says nothing.
+
+    Keyed on the channel, not the room: a second room bound to the same
+    channel later tells nobody anything new.
+    """
+
+    __tablename__ = "channel_connection_notices"
+    __table_args__ = (
+        PrimaryKeyConstraint("bridge_id", "external_channel_id"),
+        Index("ix_channel_connection_notices_tenant_id", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_channel_connection_notices_bridge",
+            ondelete="CASCADE",
+        ),
+    )
+
+    bridge_id: Mapped[str] = mapped_column(Text, nullable=False)
+    external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
@@ -3895,6 +4016,48 @@ class PendingDecision(TenantScoped, Base):
     )
     claimed_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class PendingAgentRequest(TenantScoped, Base):
+    """An agent-initiated change or deletion waiting for a person to confirm
+    in a room (`clients/agent_admin.py`, `bridges/agent/agent_change_requests.py`).
+
+    Stored in Postgres rather than process memory so multi-pod deployments can
+    accept the confirmation on any switch-core process and survive restarts.
+    """
+
+    __tablename__ = "pending_agent_requests"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "tenant_id",
+            "room_id",
+            "kind",
+            "target_key",
+            name="pk_pending_agent_requests",
+        ),
+        Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
+        Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_pending_agent_requests_room",
+            ondelete="CASCADE",
+        ),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # "delete", "change" or "person_delete"
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    # agent_id for "delete"; agent_name.lower() for "change"; agent id and
+    # the asking person, a line apart, for "person_delete"
+    target_key: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
@@ -5198,6 +5361,9 @@ class AgentController(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     platform: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What its last stored status said it can do (`controller.features`), or
+    # null from a controller older than that field, which can do none of them.
+    features: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     public_key: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     api_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)

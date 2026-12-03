@@ -36,7 +36,7 @@ class _Client:
         self.sends: list[dict[str, Any]] = []
         self.agent = SimpleNamespace(name="helper")
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         return None
 
     async def send_message(self, room_id: str, content: str, **kw: Any) -> str:

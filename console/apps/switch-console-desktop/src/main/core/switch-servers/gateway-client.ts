@@ -165,6 +165,7 @@ import {
   type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type {
+  EmailConfirmationRequested,
   Invitation,
   InvitationEmailDelivery,
   JoinableWorkspaces,
@@ -290,27 +291,33 @@ export class GatewayError extends Error {
 }
 
 /**
- * Unwrap FastAPI's `{"detail": "…"}` error envelope. Returns undefined for any
- * other body shape (an HTML error page, a 422 validation array, empty), leaving
- * the caller with the full status-prefixed message rather than a misleading
- * fragment.
+ * Unwrap FastAPI's `{"detail": "…"}` error envelope, or the `message` of a
+ * structured one, `{"detail": {"error": …, "message": "…"}}`. Returns undefined
+ * for any other body shape (an HTML error page, a 422 validation array, empty),
+ * leaving the caller with the full status-prefixed message rather than a
+ * misleading fragment.
  */
 function parseErrorDetail(body: string): string | undefined {
   if (!body) return undefined;
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
-    return typeof parsed.detail === 'string' ? parsed.detail : undefined;
+    if (typeof parsed.detail === 'string') return parsed.detail;
+    const structured = parsed.detail as { message?: unknown } | null | undefined;
+    return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** The `code` beside `detail` in a coded refusal, or undefined without one. */
+/** The `code` beside `detail` in a coded refusal, or the `error` inside a
+ * structured `detail`; undefined without one. */
 function parseErrorCode(body: string): string | undefined {
   if (!body) return undefined;
   try {
-    const parsed = JSON.parse(body) as { code?: unknown };
-    return typeof parsed.code === 'string' ? parsed.code : undefined;
+    const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
+    if (typeof parsed.code === 'string') return parsed.code;
+    const structured = parsed.detail as { error?: unknown } | null | undefined;
+    return typeof structured?.error === 'string' ? structured.error : undefined;
   } catch {
     return undefined;
   }
@@ -1143,6 +1150,8 @@ export async function fetchPendingInvitations(server: SwitchServer): Promise<Pen
     res = await gatewayFetch(server, '/invitations/mine', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) return { kind: 'unsupported' };
+    const unconfirmed = emailUnconfirmed(cause);
+    if (unconfirmed !== null) return unconfirmed;
     throw cause;
   }
   const json = (await res.json()) as PendingInvitationJson[];
@@ -1157,6 +1166,40 @@ export async function fetchPendingInvitations(server: SwitchServer): Promise<Pen
       invitedBy: i.invited_by,
     })),
   };
+}
+
+/**
+ * The server's refusal to say, while the account hasn't confirmed its e-mail
+ * address, which invitations or workspaces that address would open: a state
+ * of the account the views explain, not a failure. Null for anything else.
+ */
+function emailUnconfirmed(cause: unknown): { kind: 'email_unverified'; message: string } | null {
+  if (!(cause instanceof GatewayError) || cause.code !== 'email_unverified') return null;
+  return {
+    kind: 'email_unverified',
+    message: cause.detail ?? 'Confirm your e-mail address first.',
+  };
+}
+
+/**
+ * Mail the signed-in account a link confirming its e-mail address, or learn
+ * that one went out moments ago. The link opens the server's dashboard. A
+ * limit on links refuses with 429, its `code` `daily_limit`,
+ * `too_many_unanswered` or `server_limit` and its `detail` saying what to do.
+ */
+export async function requestEmailConfirmation(
+  server: SwitchServer
+): Promise<EmailConfirmationRequested> {
+  const res = await gatewayFetch(server, '/auth/email/confirmation', {
+    authenticated: true,
+    method: 'POST',
+  });
+  const json = (await res.json()) as {
+    status: 'sent' | 'already_sent';
+    email: string;
+    retry_after_seconds: number;
+  };
+  return { status: json.status, email: json.email, retryAfterSeconds: json.retry_after_seconds };
 }
 
 async function joinedTenant(server: SwitchServer, res: Response): Promise<RemoteTenant> {
@@ -1239,6 +1282,8 @@ export async function fetchJoinableWorkspaces(server: SwitchServer): Promise<Joi
     res = await gatewayFetch(server, '/joinable-tenants', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) return { kind: 'unsupported' };
+    const unconfirmed = emailUnconfirmed(cause);
+    if (unconfirmed !== null) return unconfirmed;
     throw cause;
   }
   const json = (await res.json()) as { tenant_id: string; tenant_name: string; domain: string }[];

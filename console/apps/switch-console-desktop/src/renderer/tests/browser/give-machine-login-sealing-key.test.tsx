@@ -121,7 +121,7 @@ describe('the key a machine’s login is sealed to', () => {
     expect(el.textContent).toContain(PINNED);
     expect(el.textContent).toContain('Console remembers it and refuses another');
     await typeToken(el, 'sk-ant-oat-placeholder');
-    await act(async () => button(el, 'Give login').click());
+    await act(async () => button(el, 'Sign in').click());
     await settle();
 
     expect(giveMachineLogin).toHaveBeenCalledWith(
@@ -141,7 +141,7 @@ describe('the key a machine’s login is sealed to', () => {
     expect(el.textContent).toContain(PINNED);
     expect(el.textContent).toContain(SWAPPED);
     await typeToken(el, 'sk-ant-oat-placeholder');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
 
     machineSealingKey.mockResolvedValue({
       state: 'verified',
@@ -157,7 +157,7 @@ describe('the key a machine’s login is sealed to', () => {
       fingerprint: SWAPPED,
     });
     expect(el.textContent).not.toContain('key changed');
-    expect(button(el, 'Give login').disabled).toBe(false);
+    expect(button(el, 'Sign in').disabled).toBe(false);
   });
 
   it('gives no way to send a login to a key Console refuses', async () => {
@@ -169,7 +169,7 @@ describe('the key a machine’s login is sealed to', () => {
     await typeToken(el, 'sk-ant-oat-placeholder');
 
     expect(el.textContent).toContain('whose controller keeps no key');
-    expect(button(el, 'Give login').disabled).toBe(true);
+    expect(button(el, 'Sign in').disabled).toBe(true);
     expect(giveMachineLogin).not.toHaveBeenCalled();
   });
 });

@@ -38,7 +38,11 @@ from switch_core.gateway.identity_sessions import (
     IdentitySessions,
     identity_sessions_of,
 )
-from switch_core.gateway.invite_mail import InviteMailer
+from switch_core.gateway.invite_mail import (
+    EmailConfirmationMailer,
+    InviteMailer,
+    SupportMailer,
+)
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_service import RoomService
@@ -338,6 +342,25 @@ def get_invite_mailer() -> InviteMailer | None:
     """None when no SMTP relay is configured: an addressed invitation is
     still minted, and the response says nothing was sent."""
     return _state["invite_mailer"]  # type: ignore[no-any-return]
+
+
+def get_support_mailer() -> SupportMailer | None:
+    """The relay invitations go through, for the Contact support dialog
+    (`gateway/support.py`); None when there is none."""
+    mailer = _state["invite_mailer"]
+    if mailer is None or not hasattr(mailer, "send_support_request"):
+        return None
+    return mailer  # type: ignore[no-any-return]
+
+
+def get_email_confirmation_mailer() -> EmailConfirmationMailer | None:
+    """The relay invitations go through, for the link that confirms an
+    account's address (`gateway/email_verification.py`); None when there is
+    none."""
+    mailer = _state["invite_mailer"]
+    if mailer is None or not hasattr(mailer, "send_email_confirmation"):
+        return None
+    return mailer  # type: ignore[no-any-return]
 
 
 def get_organization_admin_notices(

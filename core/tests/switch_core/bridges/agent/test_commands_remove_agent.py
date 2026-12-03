@@ -62,7 +62,9 @@ class _Harness:
     ) -> None:
         self.posted: list[str] = []
         self.removed: list[tuple[str, list[str]]] = []
-        users = {uid: SimpleNamespace(id=uid) for uid in (_ALICE, _BOB, _CAROL)}
+        users = {
+            uid: SimpleNamespace(id=uid, metadata_={}) for uid in (_ALICE, _BOB, _CAROL)
+        }
         room = Room(
             id="room-1",
             owner_id=_CAROL,
@@ -180,7 +182,7 @@ class TestRemoveAgentCommand:
         )
         await h.run("@Alice-Agent")
         assert h.removed == [("room-1", ["a1"])]
-        assert h.posted == ["Removed **alice-agent** from this room."]
+        assert h.posted == ["Removed **alice-agent (AI agent)** from this room."]
 
     async def test_alias_names_the_agent(self, monkeypatch: pytest.MonkeyPatch) -> None:
         h = _Harness(

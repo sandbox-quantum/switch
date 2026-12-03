@@ -5,9 +5,21 @@ import * as api from '../../data/api';
 
 vi.mock('../../data/api');
 
+const auth = vi.hoisted(() => ({
+  session: { tenant: { id: 't1' } } as { tenant: { id: string } | null } | null,
+  refresh: vi.fn(),
+}));
+vi.mock('../../data/AuthContext', () => ({ useAuth: () => auth }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router')>()),
+  useNavigate: () => navigate,
+}));
+
 describe('CreateWorkspaceForm', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    auth.session = { tenant: { id: 't1' } };
     delete (window as { location?: unknown }).location;
     (window as { location: { assign: unknown } }).location = { assign: vi.fn() };
   });
@@ -47,6 +59,21 @@ describe('CreateWorkspaceForm', () => {
       expect(api.createTenant).toHaveBeenCalledWith('Acme Corp');
       expect(window.location.assign).toHaveBeenCalledWith('/get-started');
     });
+  });
+
+  it('reads the session again in place for someone in no workspace yet', async () => {
+    auth.session = { tenant: null };
+    auth.refresh.mockResolvedValue(undefined);
+    vi.mocked(api.createTenant).mockResolvedValue({ id: 'tenant-1', name: 'Acme Corp' } as never);
+
+    render(<CreateWorkspaceForm landing="/get-started" />);
+    const input = screen.getByLabelText(/organization name/i);
+    fireEvent.change(input, { target: { value: 'Acme Corp' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/get-started', { replace: true }));
+    expect(auth.refresh).toHaveBeenCalled();
+    expect(window.location.assign).not.toHaveBeenCalled();
   });
 
   it('shows error when creation fails', async () => {

@@ -69,7 +69,10 @@ class _FakeClient:
         self.agent = SimpleNamespace(name="helper")
         self.limits: SendLimits | None = None
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         if self.limits is not None:
             self.limits.admit("helper-client", authored, actor="agent")
 

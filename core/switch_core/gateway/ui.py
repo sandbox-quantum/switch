@@ -50,6 +50,8 @@ PAGE_PATHS: tuple[str, ...] = (
     "/",
     "/login",
     "/invite",
+    # Where the link confirming an account's address opens.
+    "/confirm-email",
     # Where Switch Console's sign-in link opens.
     "/auth/handoff",
     "/ecosystem",

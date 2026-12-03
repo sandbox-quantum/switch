@@ -1,6 +1,5 @@
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
-import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import {
   type LicenseAcceptance,
@@ -12,39 +11,47 @@ import { useAuth } from "../../data/AuthContext";
 import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
 import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
-import { LicenseStep, clearPendingAccept } from "./License";
-import TeamSurveyStep from "./TeamSurveyStep";
+import BuddyFrame, { BuddyFrameBackdrop, firstRunShown, greeting } from "./BuddyFrame";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
+import { LicenseStep, clearPendingAccept, licenseLines } from "./License";
+import TeamSurveyStep, { TEAM_SURVEY_LINES } from "./TeamSurveyStep";
 
 interface Steps {
-  survey: TeamSurvey;
+  survey: TeamSurvey | null;
   license: LicenseAcceptance;
 }
 
-/** Where the dashboard onboards people, asks each person to accept the
- * license once per version of it, and the person who set up the organization
- * once about their team, before anything else. Signing up asks for the
- * license before the organization is set up (`OnboardingPage`), so here it is
- * someone who joined one, or a license that changed. Elsewhere, shows the
- * dashboard as it is. */
+/** Where the dashboard onboards people or keeps organizations in WorkOS, asks
+ * each person to accept the license once per version, before anything else.
+ * Where it onboards people, also asks the person who set up the organization
+ * once about their team. Signing up asks for the license before the
+ * organization is set up (`OnboardingPage`), so here it is someone who joined
+ * one, someone who never accepted it, or a license that changed. Elsewhere,
+ * shows the dashboard as it is. */
 export default function SetupGate({ children }: { children: ReactNode }) {
-  const { capabilities } = useAuth();
-  if (capabilities.features[GATEWAY_ONBOARDING] !== true) return <>{children}</>;
-  return <FirstRunSteps>{children}</FirstRunSteps>;
+  const { capabilities, session } = useAuth();
+  const onboarding = capabilities.features[GATEWAY_ONBOARDING] === true;
+  if (!onboarding && session?.organizations_in_directory !== true) return <>{children}</>;
+  return <FirstRunSteps onboarding={onboarding}>{children}</FirstRunSteps>;
 }
 
-function FirstRunSteps({ children }: { children: ReactNode }) {
+function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children: ReactNode }) {
   const { user } = useAuth();
   const [steps, setSteps] = useState<Steps | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
-    Promise.all([fetchTeamSurvey(), fetchLicenseAcceptance()]).then(
+    Promise.all([onboarding ? fetchTeamSurvey() : null, fetchLicenseAcceptance()]).then(
       ([survey, license]) => setSteps({ survey, license }),
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );
-  }, []);
+  }, [onboarding]);
   useEffect(load, [load]);
+  // Get started follows these steps: fetched now, it opens without a wait.
+  useEffect(() => {
+    if (onboarding) void import("../get-started/GetStartedPage");
+  }, [onboarding]);
   // Accepted, perhaps by a click whose answer the page never saw: nothing is pending.
   const accepted = steps !== null && steps.license.accepted_version === steps.license.version;
   useEffect(() => {
@@ -64,23 +71,35 @@ function FirstRunSteps({ children }: { children: ReactNode }) {
     );
   if (steps === null)
     return (
-      <div className="flex h-screen items-center justify-center">
-        <Spinner className="size-6" />
-      </div>
+      firstRunShown() ? (
+        // Straight on from the step before.
+        <BuddyFrameBackdrop />
+      ) : (
+        <div className="flex h-screen items-center justify-center">
+          <Spinner className="size-6" />
+        </div>
+      )
     );
-  if (steps.license.accepted_version !== steps.license.version)
-    return (
+  // Someone who has never accepted one is still signing up, even when the
+  // gate loads again (a reload, coming back): only someone who accepted an
+  // older version is told the license changed.
+  const signingUp = steps.license.accepted_version === null;
+  const step = !accepted ? (
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+      step="license"
+      title="Review the license"
+      lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
+    >
       <LicenseStep
         userId={user?.id ?? "unknown"}
-        // Someone who has never accepted one is still signing up, even when
-        // the gate loads again (a reload, coming back): only someone who
-        // accepted an older version is told the license changed.
-        signingUp={steps.license.accepted_version === null}
         showSteps={false}
         onAccepted={(license) => setSteps({ ...steps, license })}
       />
-    );
-  if (steps.survey.answers === null && steps.survey.asked !== false)
-    return <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />;
-  return <>{children}</>;
+    </BuddyFrame>
+  ) : steps.survey !== null && steps.survey.answers === null && steps.survey.asked !== false ? (
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+      <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
+    </BuddyFrame>
+  ) : null;
+  return step ?? <>{children}</>;
 }

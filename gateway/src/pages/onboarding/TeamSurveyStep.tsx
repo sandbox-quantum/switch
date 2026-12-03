@@ -4,7 +4,6 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
 import { type TeamSurvey, type TeamSurveyAnswers, answerTeamSurvey } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
-import CenteredCard from "./CenteredCard";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
@@ -49,8 +48,12 @@ function Choice({
   );
 }
 
+/** What buddy says over the team survey. */
+export const TEAM_SURVEY_LINES = ["Nice! A few quick questions to get to know you."];
+
 /** "Tell us about your team": asked once, of the person who set up the
- * organization, as sign-up's last step. */
+ * organization, as sign-up's last step. The card's content; `BuddyFrame`
+ * draws the page around it. */
 export default function TeamSurveyStep({
   survey,
   onAnswered,
@@ -90,13 +93,9 @@ export default function TeamSurveyStep({
   };
 
   return (
-    <CenteredCard
-      title="Tell us about your team"
-      subtitle="A few quick questions, so Switch can fit the way your team works."
-      width="lg"
-    >
+    <>
       <SignUpSteps active={3} />
-      <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-7">
+      <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
         {error && <Alert variant="destructive">{error}</Alert>}
         <Choice
           id="company-size"
@@ -111,7 +110,7 @@ export default function TeamSurveyStep({
           {survey.choices.use_cases.map((useCase) => (
             <label
               key={useCase}
-              className="flex cursor-pointer items-center gap-3 rounded-xl border border-black/10 bg-white/70 px-4 py-3 text-sm has-checked:border-neutral-900 dark:border-white/10 dark:bg-white/5 dark:has-checked:border-white"
+              className="flex cursor-pointer items-center gap-3 rounded-xl border border-black/10 bg-white/70 px-4 py-2.5 text-sm has-checked:border-neutral-900 dark:border-white/10 dark:bg-white/5 dark:has-checked:border-white"
             >
               <input
                 type="checkbox"
@@ -141,6 +140,6 @@ export default function TeamSurveyStep({
           Continue
         </Button>
       </form>
-    </CenteredCard>
+    </>
   );
 }

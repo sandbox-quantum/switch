@@ -1,4 +1,4 @@
-import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessagesSquare, Plug, Settings } from "lucide-react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessageCircle, Plug, Settings } from "lucide-react";
 import { type ReactNode, Suspense, lazy } from "react";
 import { matchPath } from "react-router";
 import {
@@ -61,10 +61,12 @@ import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage"
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
+import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
 const GetStartedPage = lazy(() => import("../pages/get-started/GetStartedPage"));
+// While it loads, the first-run frame it opens in, so the step before runs straight on into it.
 const getStarted = (
-  <Suspense fallback={null}>
+  <Suspense fallback={<BuddyFrameBackdrop />}>
     <GetStartedPage />
   </Suspense>
 );
@@ -461,7 +463,7 @@ export const RAIL: readonly RailItem[] = [
   railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", MessagesSquare, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Chats", "/chats", MessageCircle, { activeFor: ["/chats", "/rooms"] }),
   railItem("Agents", "/agents", Bot),
   railItem("Rooms", "/rooms", DoorOpen),
   railItem("Templates", "/templates", FileText),

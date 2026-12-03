@@ -97,6 +97,9 @@ class _FakeCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
     def add_room_mapping(
         self,
         room_id: str,

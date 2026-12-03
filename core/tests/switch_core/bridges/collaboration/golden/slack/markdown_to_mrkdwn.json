@@ -7,7 +7,7 @@
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
-      "username": "Scout"
+      "username": "Scout (AI agent)"
     },
     "method": "chat.postMessage"
   }

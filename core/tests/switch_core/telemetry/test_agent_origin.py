@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID as TENANT_ZERO,
 )
@@ -33,6 +34,7 @@ from switch_core.db.stores.template_install_store import (
 )
 from switch_core.room_schedules import (
     RoomScheduler,
+    ScheduleLimits,
     report_schedule_created,
     report_schedule_removed,
 )
@@ -364,6 +366,9 @@ class TestRoomScheduleEvents:
         assert properties["age_days"] >= 0
 
 
+_LIMITS = ScheduleLimits.from_config(SwitchConfig.model_construct())
+
+
 class TestRoomScheduleFired:
     @pytest.mark.parametrize(
         ("outcome", "reason"),
@@ -373,6 +378,7 @@ class TestRoomScheduleFired:
             ("paused", "setter_left"),
             ("paused", "no_agents"),
             ("skipped", "room_read_only"),
+            ("skipped", "room_allowance"),
         ],
     )
     async def test_every_outcome_the_scheduler_reports_is_declared(
@@ -383,7 +389,9 @@ class TestRoomScheduleFired:
         scheduler = RoomScheduler(
             session_factory=None,  # type: ignore[arg-type]
             client_lifecycle=None,  # type: ignore[arg-type]
+            limits=_LIMITS,
             telemetry=service,
+            clock=lambda: 0.0,
         )
         now = datetime.now(UTC)
         schedule = RoomSchedule(cron=None, run_at=now)
@@ -406,7 +414,9 @@ class TestRoomScheduleFired:
         scheduler = RoomScheduler(
             session_factory=None,  # type: ignore[arg-type]
             client_lifecycle=None,  # type: ignore[arg-type]
+            limits=_LIMITS,
             telemetry=service,
+            clock=lambda: 0.0,
         )
         now = datetime.now(UTC)
 

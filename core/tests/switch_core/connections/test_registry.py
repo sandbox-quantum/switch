@@ -80,11 +80,15 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
     )
     assert set(adapters) == {
         "github",
+        "amplitude",
         "atlassian",
+        "bitbucket",
         "datadog",
         "linear",
         "notion",
+        "pendo",
         "sentry",
+        "trello",
     }
     assert isinstance(adapters["github"], GitHubAdapter)
     assert adapters["github"].can_issue is True
@@ -130,6 +134,46 @@ def test_atlassian_needs_no_settings_and_registers_its_ports_and_scopes() -> Non
         "search:jira:agent-interface read:confluence:agent-interface "
         "search:confluence:agent-interface write:jira:agent-interface "
         "write:confluence:agent-interface"
+    )
+
+
+def test_bitbucket_registers_a_client_of_its_own_for_bitbucket_alone() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["bitbucket"]
+    assert isinstance(adapter, OAuthAdapter)
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    atlassian = adapters["atlassian"]
+    assert isinstance(atlassian, OAuthAdapter)
+    assert client is not atlassian._client
+    assert client._request["redirect_uris"] == [
+        f"http://127.0.0.1:{port}/switch-services/callback"
+        for port in (39231, 39232, 39233, 39234, 39235)
+    ]
+    assert client._request["scope"] == (
+        "read:me read:account email offline_access "
+        "read:bitbucket:agent-interface write:bitbucket:agent-interface"
+    )
+
+
+def test_trello_needs_no_settings_and_registers_every_scope_without_a_port() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["trello"]
+    assert isinstance(adapter, OAuthAdapter)
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    assert client._request["redirect_uris"] == [
+        "http://127.0.0.1/switch-services/callback"
+    ]
+    assert client._request["scope"] == (
+        "read:me read:account offline_access read:board:trello "
+        "read:organization:trello read:member:trello read:member.inbox:trello "
+        "read:member.planner:trello write:board:trello write:organization:trello "
+        "write:member.inbox:trello write:member.planner:trello"
     )
 
 
@@ -253,6 +297,43 @@ def test_airtable_is_set_up_by_its_operators_own_client() -> None:
     assert isinstance(adapter, OAuthAdapter)
     assert isinstance(adapter._client, StaticClient)
     assert adapter._client.client.client_id == "c"
+
+
+def test_bigquery_is_set_up_by_its_operators_own_client() -> None:
+    assert "bigquery" not in build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapters = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={
+            "bigquery": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+        },
+        http=HTTP,
+        registration=REG,
+    )
+    adapter = adapters["bigquery"]
+    assert isinstance(adapter, OAuthAdapter)
+    assert isinstance(adapter._client, StaticClient)
+    assert adapter._client.client.client_id == "c"
+
+
+def test_salesforce_is_set_up_by_its_operators_own_app() -> None:
+    assert "salesforce" not in build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapters = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={
+            "salesforce": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+        },
+        http=HTTP,
+        registration=REG,
+    )
+    adapter = adapters["salesforce"]
+    assert isinstance(adapter, OAuthAdapter)
+    assert isinstance(adapter._client, StaticClient)
 
 
 def test_a_static_oauth_client_gets_the_generic_adapter(tmp_path: Path) -> None:
@@ -434,8 +515,8 @@ async def test_a_service_with_no_app_to_set_up_is_just_not_set_up(
         "Atlassian is not set up here.",
     )
     assert (await standing(broker, "atlassian")).server_setup_needed is False
-    asana = (await standing(broker, "asana")).unavailable
-    assert asana is not None and asana.code == "coming_soon"
+    monday = (await standing(broker, "monday")).unavailable
+    assert monday is not None and monday.code == "coming_soon"
 
 
 async def test_a_key_that_never_expires_is_neither_connected_nor_granted(

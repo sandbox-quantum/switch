@@ -52,8 +52,10 @@ class TestFormatStatusLines:
 
         assert lines[0] == "**Agent status in this room:**"
         # Sorted by name: moderator before worker.
-        assert lines[1] == "- 🟢 **moderator** — live · always_on"
-        assert lines[2] == "- ⚪ **worker** — no session · session_addressable"
+        assert lines[1] == "- 🟢 **moderator (AI agent)** — live · always_on"
+        assert (
+            lines[2] == "- ⚪ **worker (AI agent)** — no session · session_addressable"
+        )
 
     def test_each_status_maps_to_its_emoji(self) -> None:
         agents = [
@@ -71,21 +73,23 @@ class TestFormatStatusLines:
 
         out = _format_status_lines(agents, statuses, {})
 
-        assert "🟢 **a** — live" in out
-        assert "🔴 **b** — disconnected" in out
-        assert "⚪ **c** — no session" in out
-        assert "🟡 **d** — awaiting manual poll" in out
+        assert "🟢 **a (AI agent)** — live" in out
+        assert "🔴 **b (AI agent)** — disconnected" in out
+        assert "⚪ **c (AI agent)** — no session" in out
+        assert "🟡 **d (AI agent)** — awaiting manual poll" in out
 
     def test_no_capabilities_omits_the_segment(self) -> None:
         agents = [_agent("a", "a", "always_on")]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {})
         # No trailing " · " capability segment when the agent has neither cap.
-        assert out.endswith("🟢 **a** — live · always_on")
+        assert out.endswith("🟢 **a (AI agent)** — live · always_on")
 
     def test_runtime_state_appended_after_presence(self) -> None:
         agents = [_agent("a", "alice", "session_addressable")]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {"a": "working"})
-        assert out.endswith("🟢 **alice** — live · ⚙️ working · session_addressable")
+        assert out.endswith(
+            "🟢 **alice (AI agent)** — live · ⚙️ working · session_addressable"
+        )
 
     def test_awaiting_input_runtime_state_rendered(self) -> None:
         agents = [_agent("a", "alice", "session_addressable")]
@@ -98,19 +102,19 @@ class TestFormatStatusLines:
         # idle carries no extra signal over the presence status.
         agents = [_agent("a", "alice", "session_addressable")]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {"a": "idle"})
-        assert out.endswith("🟢 **alice** — live · session_addressable")
+        assert out.endswith("🟢 **alice (AI agent)** — live · session_addressable")
 
 
 class TestFormatStatusLinesDisplayNames:
     def test_display_name_precedes_the_identifier_in_backticks(self) -> None:
         agents = [_agent("a", "switchdev", "always_on", display_name="Switch Dev")]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {})
-        assert "**Switch Dev (`switchdev`)** — live" in out
+        assert "**Switch Dev (AI agent) (`switchdev`)** — live" in out
 
     def test_no_display_name_renders_the_identifier_once(self) -> None:
         agents = [_agent("a", "switchdev", "always_on")]
         out = _format_status_lines(agents, {"a": AgentStatus.LIVE}, {})
-        assert "**switchdev** — live" in out
+        assert "**switchdev (AI agent)** — live" in out
         assert "(`switchdev`)" not in out
 
     def test_a_display_name_cannot_ping_the_channel(self) -> None:

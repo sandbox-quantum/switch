@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react';
-import { type ReactNode, useState } from 'react';
+import { createContext, type ReactNode, useState } from 'react';
 
 /** Which of a chat's first messages slide in as it opens. */
 export type ChatEntrance = {
@@ -7,9 +7,17 @@ export type ChatEntrance = {
   firstAgent: boolean;
   /** Your own first message, as you sent it from elsewhere (Home). */
   firstOwn: boolean;
+  /**
+   * The agent's first message types itself out a paragraph at a time, as
+   * buddy talks during onboarding, and what is under it waits until it is said.
+   */
+  typed: boolean;
 };
 
-export const NO_ENTRANCE: ChatEntrance = { firstAgent: false, firstOwn: false };
+export const NO_ENTRANCE: ChatEntrance = { firstAgent: false, firstOwn: false, typed: false };
+
+/** Told by the agent's typed first message once it is all said. */
+export const TypedEntranceSaid = createContext<() => void>(() => {});
 
 /**
  * Chats opened from somewhere else (the end of onboarding, Home) that should
@@ -19,11 +27,19 @@ export const NO_ENTRANCE: ChatEntrance = { firstAgent: false, firstOwn: false };
 const introduced = new Map<string, ChatEntrance>();
 
 /**
- * The chat `roomId` opens next with the agent's first message sliding in, and
- * with `own` your first message too.
+ * The chat `roomId` opens next with the agent's first message sliding in:
+ * with `own-and-agent` your first message too, with `agent-typed` typing
+ * itself out a paragraph at a time.
  */
-export function introduceChat(roomId: string, opening: 'agent' | 'own-and-agent'): void {
-  introduced.set(roomId, { firstAgent: true, firstOwn: opening === 'own-and-agent' });
+export function introduceChat(
+  roomId: string,
+  opening: 'agent' | 'own-and-agent' | 'agent-typed'
+): void {
+  introduced.set(roomId, {
+    firstAgent: true,
+    firstOwn: opening === 'own-and-agent',
+    typed: opening === 'agent-typed',
+  });
 }
 
 /**

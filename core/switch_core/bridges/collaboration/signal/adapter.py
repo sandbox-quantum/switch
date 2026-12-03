@@ -726,7 +726,11 @@ class SignalAdapter(PlatformAdapter):
         A reply in a thread quotes the thread's root. A long reply goes as
         several messages; the ref is the first one's.
         """
-        body = f"**{sender_name}:** {content}" if sender_name else content
+        body = (
+            f"**{(await self.agent_rendering(sender_name)).body_label}:** {content}"
+            if sender_name
+            else content
+        )
         first: str | None = None
         for index, piece in enumerate(split_message(body)):
             text, styles = to_signal_text(piece)
@@ -765,7 +769,8 @@ class SignalAdapter(PlatformAdapter):
         """
         text = self.rich_fallback_text(content)
         try:
-            await self._edit(channel_id, message_ref, f"**{agent_name}:** {text}")
+            label = (await self.agent_rendering(agent_name)).body_label
+            await self._edit(channel_id, message_ref, f"**{label}:** {text}")
         except Exception as error:
             raise RichContentFailed(
                 f"Signal could not update message {message_ref} in {channel_id}: {error}",
@@ -872,8 +877,9 @@ class SignalAdapter(PlatformAdapter):
             )
         safe_name = re.sub(r"[;,]", "_", filename)
         uri = f"data:{mimetype};filename={safe_name};base64,{base64.b64encode(data).decode()}"
+        label = (await self.agent_rendering(sender_name)).body_label
         text, styles = to_signal_text(
-            f"**{sender_name}:** {caption}" if caption else f"**{sender_name}**"
+            f"**{label}:** {caption}" if caption else f"**{label}**"
         )
         params: dict[str, Any] = {
             "message": text,

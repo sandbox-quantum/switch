@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import RoomSchedule
+from switch_core.db.models import RoomSchedule, require_tenant_id
 
 
 class RoomScheduleStore:
@@ -32,16 +32,41 @@ class RoomScheduleStore:
         await session.delete(schedule)
         await session.flush()
 
-    async def due(self, session: AsyncSession, now: datetime) -> list[RoomSchedule]:
-        """Unpaused schedules whose next run is at or before `now`, oldest due first."""
+    async def count_in_room(self, session: AsyncSession, room_id: str) -> int:
+        """How many schedules the room holds, paused and spent ones included."""
+        result = await session.execute(
+            select(func.count())
+            .select_from(RoomSchedule)
+            .where(RoomSchedule.room_id == room_id)
+        )
+        return int(result.scalar_one())
+
+    async def count_in_workspace(self, session: AsyncSession) -> int:
+        """How many schedules the bound workspace holds, paused and spent ones
+        included."""
+        result = await session.execute(
+            select(func.count())
+            .select_from(RoomSchedule)
+            .where(RoomSchedule.tenant_id == require_tenant_id())
+        )
+        return int(result.scalar_one())
+
+    async def due(
+        self, session: AsyncSession, now: datetime, *, limit: int | None
+    ) -> list[RoomSchedule]:
+        """The bound workspace's unpaused schedules whose next run is at or
+        before `now`, oldest due first: the first `limit` of them, or all with
+        None."""
         result = await session.execute(
             select(RoomSchedule)
             .where(
+                RoomSchedule.tenant_id == require_tenant_id(),
                 RoomSchedule.paused.is_(False),
                 RoomSchedule.next_run_at.is_not(None),
                 RoomSchedule.next_run_at <= now,
             )
-            .order_by(RoomSchedule.next_run_at)
+            .order_by(RoomSchedule.next_run_at, RoomSchedule.id)
+            .limit(limit)
         )
         return list(result.scalars())
 

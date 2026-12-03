@@ -1,6 +1,8 @@
+import { totalmem } from 'node:os';
 import { isAbsolute } from 'node:path';
 import {
   isSafeId,
+  machineCap,
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
@@ -53,6 +55,8 @@ export type Action =
   | { kind: 'stop'; agentId: string; revision: number; write: boolean }
   | { kind: 'remove'; agentId: string }
   | { kind: 'invalid'; agentId: string; revision: number; detail: string; stop: boolean }
+  /** Outside box mode: not started, because this machine already runs as many agent hosts as it has room for. */
+  | { kind: 'over_capacity'; agentId: string; revision: number; detail: string }
   | {
       kind: 'hold';
       agentId: string;
@@ -125,7 +129,9 @@ export function definitionProblem(
     return `The agent name '${entry.definition.name}' cannot be used as a workspace directory name; set a directory.`;
   if (entry.definition.directory !== null) {
     const directory = expandHome(entry.definition.directory);
-    if (isAbsolute(directory) && insideDataDir(context.dataDir, directory))
+    if (!isAbsolute(directory))
+      return `The working directory '${entry.definition.directory}' is not an absolute path.`;
+    if (insideDataDir(context.dataDir, directory))
       return `The working directory ${directory} is inside this controller's data directory ${context.dataDir}, which holds its credentials. Choose another directory.`;
   }
   const unallowed = unallowedDirectory(entry, context);
@@ -197,6 +203,12 @@ export function planReconcile(input: {
    * turn, up to `CREDENTIAL_RESTART_WAIT_MS` from then.
    */
   credentialsOwedSince?: Map<string, number>;
+  /**
+   * Outside box mode: the most agent hosts this machine runs at once. A start
+   * past it is held back as `over_capacity`, in assignment order, until one
+   * stops. Absent, no limit.
+   */
+  maxAgentHosts?: number;
 }): Action[] {
   const actions: Action[] = [];
   const rows = new Map(input.rows.map((row) => [row.agentId, row]));
@@ -349,7 +361,64 @@ export function planReconcile(input: {
   }
   for (const row of input.rows)
     if (!assigned.has(row.agentId)) actions.push({ kind: 'remove', agentId: row.agentId });
-  return actions;
+  return input.maxAgentHosts === undefined
+    ? actions
+    : withinHostCap(actions, input.assignment, input.observations, input.maxAgentHosts);
+}
+
+/**
+ * Holds back the starts that would run more agent hosts than `max`: the
+ * hosts running now count first, then each start of one that is not, in
+ * assignment order. Restarting a running host adds none.
+ */
+function withinHostCap(
+  actions: Action[],
+  assignment: Assignment,
+  observations: Map<string, AgentObservation>,
+  max: number
+): Action[] {
+  const running = assignment.agents.filter(
+    (entry) => observations.get(entry.agent_id)?.alive === true
+  ).length;
+  const starts = actions.filter(
+    (action): action is StartAction =>
+      action.kind === 'start' && observations.get(action.agentId)?.alive !== true
+  );
+  const wanted = running + starts.length;
+  if (wanted <= max) return actions;
+  const held = new Set(starts.slice(Math.max(0, max - running)));
+  const detail = `This machine runs at most ${max} agent hosts (SWITCH_MAX_AGENT_HOSTS sets it), and ${wanted} are assigned to run here. This one starts once another stops.`;
+  return actions.map((action) =>
+    action.kind === 'start' && held.has(action)
+      ? {
+          kind: 'over_capacity' as const,
+          agentId: action.agentId,
+          revision: action.entry.revision,
+          detail,
+        }
+      : action
+  );
+}
+
+/** Nothing when no cap is set: `planReconcile` reads a missing `maxAgentHosts` as no limit. */
+const hostCapOf = (max: number | undefined) => (max === undefined ? {} : { maxAgentHosts: max });
+
+let defaultHostCap: { max: number | undefined } | null = null;
+/**
+ * The most agent hosts this machine runs outside box mode, read once: what
+ * `SWITCH_MAX_AGENT_HOSTS` names (the memory's answer when it is set to
+ * something that is not a number), and no limit without it. An agent host at
+ * rest holds far less than the session the memory formula counts, so that
+ * formula would refuse agents a machine runs today.
+ */
+function agentHostCap(log: Logger): number | undefined {
+  defaultHostCap ??= {
+    max:
+      machineCap(totalmem(), 'SWITCH_MAX_AGENT_HOSTS', process.env, {
+        warn: (message: string) => log.warn(message),
+      }).applied ?? undefined,
+  };
+  return defaultHostCap.max;
 }
 
 export type ReconcileDeps = {
@@ -396,6 +465,8 @@ export type ReconcileDeps = {
   rest?: { suspended(agentId: string): boolean; clear(agentId: string): void };
   /** Box mode: restarts owed for new credentials while a session was mid-turn; absent, none wait. */
   credentialRestarts?: CredentialRestarts;
+  /** Outside box mode: the most agent hosts run at once; absent, from this machine's memory. */
+  maxAgentHosts?: number;
 };
 
 function reasonFor(error: unknown): ReasonCode {
@@ -558,6 +629,26 @@ export async function executeAction(action: Action, deps: ReconcileDeps): Promis
         detail: action.detail,
       });
       return;
+    case 'over_capacity': {
+      // Said once per revision and detail, not on every pass.
+      const failure = deps.store.agent(action.agentId)?.failure;
+      if (
+        failure?.revision === action.revision &&
+        failure.reason === 'capacity_exceeded' &&
+        failure.detail === action.detail
+      )
+        return;
+      deps.store.recordFailure(
+        action.agentId,
+        { revision: action.revision, reason: 'capacity_exceeded', detail: action.detail },
+        now
+      );
+      deps.log.warn('Not starting an agent host: this machine runs as many as it has room for', {
+        agentId: action.agentId,
+        detail: action.detail,
+      });
+      return;
+    }
     case 'hold':
       // A restart owed for new credentials is re-planned every pass until the
       // turn ends: said when it starts waiting, not on every status poll.
@@ -705,7 +796,7 @@ export async function reconcile(
     observations,
     credentialsChanged,
     nowMs: deps.now(),
-    ...(deps.box ? { box: true } : {}),
+    ...(deps.box ? { box: true } : hostCapOf(deps.maxAgentHosts ?? agentHostCap(deps.log))),
     ...(owedRestarts ? { credentialsOwedSince: owedRestarts.owed() } : {}),
     ...(deps.rest
       ? {

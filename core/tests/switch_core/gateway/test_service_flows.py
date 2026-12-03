@@ -1540,7 +1540,7 @@ class TestWeb:
             )
         assert listed.status_code == 200, listed.text
         by_slug = {c["slug"]: c for c in listed.json()["connections"]}
-        for slug in ("atlassian", "datadog", "asana", "github", "google-workspace"):
+        for slug in ("atlassian", "datadog", "monday", "github", "google-workspace"):
             assert by_slug[slug]["web_sign_in"] is False, slug
 
     async def test_both_ways_back_connect_on_the_web_only_where_the_server_names_core(
@@ -1872,8 +1872,7 @@ class TestWorkspaceSwitch:
         assert refused.json() == {
             **WORKSPACE_REFUSAL,
             "detail": WORKSPACE_REFUSAL["detail"]
-            + " Switch has stopped using the Example sign-in but cannot revoke it, "
-            "so it still works. Remove Switch under Connected apps in Example.",
+            + " Remove Switch under Connected apps in Example.",
         }
         assert await _connection(session_factory, ada.id) is None
 
@@ -1913,9 +1912,8 @@ class TestWorkspaceSwitch:
             refused = await console.complete(code)
         assert refused.status_code == 400
         told = (
-            "Example would not say whose sign-in this is (HTTP 403). Switch has "
-            "stopped using the Example sign-in but cannot revoke it, so it still "
-            "works. Remove Switch under Connected apps in Example."
+            "Example would not say whose sign-in this is (HTTP 403). Remove "
+            "Switch under Connected apps in Example."
         )
         assert refused.json()["detail"] == told
         flow = await _flow_row(session_factory, console.state)
@@ -2603,6 +2601,37 @@ class TestConsentMarkers:
                 "and allow what it asks for."
             )
             assert (await console.status()).json()["status"] == "failed"
+        assert await _connection(session_factory, ada.id) is None
+
+    async def test_a_write_only_entry_connects_as_write(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace('  read: { scopes: ["read:items"] }\n', "")
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        _granting(world.vendor, ["read:items", "write:items"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            connected = await _loopback_connect(world, Console(client, ada))
+        assert connected.json()["consent"] == "write"
+        connection = await _connection(session_factory, ada.id)
+        assert connection is not None and connection.consent == "write"
+
+    async def test_a_write_only_entry_refuses_less_than_write(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace('  read: { scopes: ["read:items"] }\n', "")
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        # Enough for a read level, but the entry has none to fall back to.
+        _granting(world.vendor, ["read:items"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            console = Console(client, ada)
+            refused = await console.complete(await _loopback_code(world, console))
+            assert refused.status_code == 400
+            assert refused.json()["detail"] == (
+                "Example granted less than Switch needs to connect. Connect again "
+                "and allow what it asks for."
+            )
         assert await _connection(session_factory, ada.id) is None
 
     async def test_without_markers_the_scopes_asked_for_decide(

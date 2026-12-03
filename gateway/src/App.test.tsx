@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "./App";
+import { freeBetaShownKey } from "./components/FreeBeta";
+import { preferReducedMotion } from "./test/reducedMotion";
 import type { Session, TenantMembership } from "./data/api";
 import { AuthProvider } from "./data/AuthContext";
 import { gatewayFetch } from "./data/gatewayFetch";
@@ -23,6 +25,9 @@ vi.mock("./pages/auth/handOff", async (importOriginal) => ({
   leaveFor: vi.fn(),
 }));
 import { OPERATOR_ELSEWHERE, keepLinkForSignIn } from "./data/workspaceLink";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const acme: TenantMembership = {
   id: "t1",
@@ -123,6 +128,7 @@ function signedInAs(
       }),
     ],
     "/feature-flags": [200, { flags: flags.map((key) => ({ key, enabled: true })) }],
+    "/auth/me/license": [200, { version: "v1", accepted_version: "v1", accepted_at: null }],
     "/organizations": [
       200,
       [
@@ -419,8 +425,7 @@ describe("signing up", () => {
   };
 
   /** Signs up, accepts the license where the dashboard onboards people, and
-   * names the organization; then loads the page creating it lands on, as the
-   * browser does. */
+   * names the organization, which goes on to the page creating it lands on. */
   async function signUpWithOrganization({ license }: { license: boolean }) {
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Ada" } });
@@ -436,24 +441,12 @@ describe("signing up", () => {
       expect(screen.queryByLabelText("Organization name")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     }
-    const assign = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...originalLocation, assign },
-    });
-    try {
-      fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
-      if (license)
-        expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
-      fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
-      await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
-    }
-    cleanup();
-    renderAt("/");
+    fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
+    if (license)
+      expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    // Made in place: the session is read again and the page goes on, with no reload.
+    await waitFor(() => expect(screen.queryByLabelText("Organization name")).toBeNull());
   }
 
   it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
@@ -1120,6 +1113,20 @@ describe("the layout", () => {
       expect(within(menu).queryByRole("menuitem", { name: /Invite people/ })).toBeNull();
     });
 
+    it("opens Contact support from the help button on Switch Cloud", async () => {
+      // The Free Beta opens by itself the first time; it has, here.
+      localStorage.setItem(freeBetaShownKey("u1", "t1"), new Date().toISOString());
+      mockFetch(signedInAs("member", { flags: ["switch_cloud"] }));
+      renderAt("/agents");
+      const help = await screen.findByRole("button", { name: "Contact support" });
+      expect(screen.queryByRole("link", { name: "Help" })).toBeNull();
+      // The docs stay a click away.
+      expect(screen.getByRole("link", { name: "Documentation" })).toBeTruthy();
+      fireEvent.click(help);
+      const dialog = await screen.findByRole("dialog", { name: "Contact support" });
+      expect(within(dialog).getByDisplayValue("Ada <ada@example.com>")).toBeTruthy();
+    });
+
     it("links to help and the docs, and claims nothing about the system's health", async () => {
       mockFetch(signedInAs("member"));
       renderAt("/agents");
@@ -1160,6 +1167,16 @@ describe("the layout", () => {
 
     it("offers to create an organization to someone whose workspace has none", async () => {
       mockFetch(signedInAs("member", { inOrganization: false }));
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
+    });
+
+    it("offers to create an organization to a member of one in the shared account, when the server allows it", async () => {
+      const routes = signedInAs("member");
+      const [, answered] = routes["/auth/session"];
+      routes["/auth/session"] = [200, { ...(answered as Session), organizations_in_directory: true }];
+      mockFetch(routes);
       renderAt("/agents");
       fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
       expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
@@ -1858,6 +1875,42 @@ describe("signing in", () => {
     await landsOn("/login?next=%2Frooms");
     expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
     expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("tells an unconfirmed password account how to link its single sign-on", async () => {
+    mockFetch(signedOut);
+    renderAt("/login?sign_in_error=email_unconfirmed_link");
+    expect(
+      await screen.findByText(
+        "Sign in with your password and confirm your email address first, or ask your administrator to confirm it.",
+      ),
+    ).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("says why a sign-in failed even while an earlier session still stands", async () => {
+    // Signing in again for an organization change, say, from a browser whose
+    // session goes on: the reason isn't dropped on the way to the page.
+    mockFetch(signedInAs("member"));
+    renderAt("/login?sign_in_error=account_conflict&next=%2Fsettings%2Forg%2Fgeneral");
+    expect(
+      await screen.findByText(/isn't linked to this sign-in yet[\s\S]*still signed in as before/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await landsOn("/settings/org/general");
+  });
+
+  it("says why a sign-in failed to someone still setting up, then goes on", async () => {
+    // Signing in again from onboarding (to pick up an invitation, say).
+    mockFetch({
+      "/auth/session": [200, session({ state: "needs_workspace" })],
+      "/feature-flags": [200, { flags: [] }],
+    });
+    renderAt("/login?sign_in_error=cancelled");
+    expect(await screen.findByText(/Signing in was cancelled\.[\s\S]*still signed in as before/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await landsOn("/");
+    expect(await screen.findByText("Welcome to Switch")).toBeTruthy();
   });
 
   it("names a sign-in failure it has no words for", async () => {

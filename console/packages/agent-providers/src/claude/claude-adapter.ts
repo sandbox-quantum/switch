@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -52,6 +52,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { spawnProvider, stopProvider } from '../provider-process';
 import { CumulativeUsage, mergeUsage } from '../usage';
 import { historyFromClaudeMessages } from './claude-history';
@@ -205,6 +206,10 @@ interface TextBlockState {
 
 interface SessionState {
   sessionId: string;
+  /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
+  cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -445,6 +450,35 @@ function sessionSettings(
   };
 }
 
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export class ClaudeAdapter implements ProviderAdapter {
   readonly provider = PROVIDER;
 
@@ -508,6 +542,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.has(input.sessionId)) {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already started.');
     }
+
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
 
     const prompt = new PromptQueue();
     const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
@@ -576,6 +615,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const session: SessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -631,10 +672,13 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(session, attachment.path);
+    }
     if (input.model) await this.applyModel(session, input.model);
 
     const uuid = randomUUID();
-    const text = await this.composeText(input);
+    const text = await this.composeText(session, input);
     const message: SDKUserMessage = {
       type: 'user',
       message: { role: 'user', content: text },
@@ -796,7 +840,41 @@ export class ClaudeAdapter implements ProviderAdapter {
     return session;
   }
 
+  private async resolveAttachmentPath(
+    session: SessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async composeText(
+    session: SessionState,
     input: ProviderSendTurnInput
   ): Promise<SDKUserMessage['message']['content']> {
     if (!input.attachments?.length) return input.text;
@@ -804,6 +882,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       { type: 'text', text: input.text },
     ];
     for (const attachment of input.attachments) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
       if (
         attachment.mimeType === 'image/png' ||
         attachment.mimeType === 'image/jpeg' ||
@@ -814,13 +893,13 @@ export class ClaudeAdapter implements ProviderAdapter {
           source: {
             type: 'base64',
             media_type: attachment.mimeType,
-            data: (await readFile(attachment.path)).toString('base64'),
+            data: (await readFile(path)).toString('base64'),
           },
         });
       else
         content.push({
           type: 'text',
-          text: `Attached file (${attachment.mimeType}): ${attachment.path}`,
+          text: `Attached file (${attachment.mimeType}): ${path}`,
         });
     }
     return content;

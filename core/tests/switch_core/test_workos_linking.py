@@ -269,6 +269,10 @@ class TestLinkingAccounts:
         [mine] = [link for link in applied if link.user_id == ada.id]
         assert mine.linked
         assert await _identities(owner, ada.id) == [(issuer, "user_ADA")]
+        # WorkOS asserted the account's own address verified.
+        async with owner() as session:
+            linked = await session.get(User, ada.id)
+        assert linked is not None and linked.email_verified_at is not None
 
         again = await link_accounts(
             restricted,

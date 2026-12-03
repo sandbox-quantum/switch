@@ -36,7 +36,6 @@ from switch_core.gateway.admin_tokens import CREATING_AN_ORGANIZATION, SIGN_IN_E
 from switch_core.gateway.auth import LINKED_ORGANIZATION_REFUSAL
 from switch_core.gateway.directory_errors import (
     CONNECT_IT_AGAIN,
-    IN_AN_ORGANIZATION_ALREADY,
     NOT_IN_IT_ANY_MORE,
     OPERATOR_CANNOT_CREATE,
 )
@@ -48,6 +47,7 @@ from tests.switch_core.gateway.test_member_changes_with_workos import (
     ISSUER,
     WORKOS_ORGANIZATION,
     _client_on,
+    _linked,
     _signed_in_through_workos,
     _with,
     _WorkOS,
@@ -60,6 +60,7 @@ from tests.switch_core.gateway.test_organization_routes import (
     _app,
     _client,
     _FakeClientLifecycle,
+    _name,
     _operator,
     _user,
     _workspaces_created,
@@ -350,24 +351,46 @@ class TestCreating:
         assert await _organizations_created(session_factory, ada) == 1
         assert again.status_code == 409, again.text
 
-    async def test_someone_already_in_an_organization_there_is_refused(
+    async def test_a_member_of_an_organization_there_makes_their_own(
         self, session_factory
     ) -> None:
-        """auth-gateway would make them a second: it limits only what each
-        person created."""
-        ada, isid = await _signed_in_newcomer(session_factory)
+        """A member with a workspace in someone else's linked organization."""
+        bob = await _member_of_a_linked_organization(session_factory)
+        await _accept_the_license(session_factory, bob)
+        async with session_factory() as session:
+            theirs = await session.scalar(
+                select(Organization)
+                .join(OrganizationMember)
+                .where(OrganizationMember.user_id == bob)
+            )
+            assert theirs is not None
+            theirs.workos_organization_id = "org_SOMEONE_ELSES"
+            await session.commit()
+        isid = await _signed_in_through_workos(session_factory, bob)
         workos = _Accounts()
         workos.elsewhere = "org_SOMEONE_ELSES"
 
         async with _client_on(
-            _with(session_factory, workos), ada, None, isid
+            _with(session_factory, workos), bob, None, isid
         ) as client:
             response = await client.post("/organizations", json={"name": "Acme"})
 
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"] == IN_AN_ORGANIZATION_ALREADY
-        assert workos.created == []
-        assert await _workspaces_created(session_factory, ada) == 0
+        assert response.status_code == 201, response.text
+        assert len(workos.created) == 1
+        body = response.json()
+        assert body["organization"]["role"] == "org_admin"
+        async with session_factory() as session:
+            organization = await session.get(Organization, body["organization"]["id"])
+            workspaces = (
+                await session.scalars(
+                    select(Tenant.name).where(
+                        Tenant.organization_id == body["organization"]["id"]
+                    )
+                )
+            ).all()
+        assert organization is not None
+        assert organization.workos_organization_id == WORKOS_ORGANIZATION
+        assert workspaces == ["Default"]
 
     async def test_one_its_creator_made_in_trust_is_connected_by_creating(
         self, session_factory
@@ -728,13 +751,15 @@ def _session_with(
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=False,
         invite_email_enabled=False,
+        deployment_kind="self_hosted",
     )
     return app
 
 
 class TestTheSessionOffersCreating:
-    """To someone in no workspace yet, creating is offered only when
-    creating would be allowed."""
+    """Someone in no workspace is not offered creating while they are in a
+    WorkOS organization that they didn't create and that Switch did not
+    link."""
 
     async def _session(
         self, session_factory, user_id: str, workos: _Accounts
@@ -792,6 +817,102 @@ class TestTheSessionOffersCreating:
         body = await self._session(session_factory, operator_id, _Accounts())
 
         assert body["can_create_workspace"] is False
+
+    async def test_to_a_member_of_a_linked_organization(self, session_factory) -> None:
+        bob = await _member_of_a_linked_organization(session_factory)
+
+        body = await self._session(session_factory, bob, _Accounts())
+
+        assert body["state"] == "ready"
+        assert body["can_create_workspace"] is True
+
+    async def test_not_to_the_operator_in_a_workspace(self, session_factory) -> None:
+        bob = await _member_of_a_linked_organization(session_factory)
+        await _set_user(session_factory, bob, role="admin")
+
+        body = await self._session(session_factory, bob, _Accounts())
+
+        assert body["can_create_workspace"] is False
+
+    async def test_not_to_a_member_when_sign_up_is_by_invitation(
+        self, session_factory
+    ) -> None:
+        bob = await _member_of_a_linked_organization(session_factory)
+        app = _session_with(session_factory, _Accounts())
+        config = app.dependency_overrides[gw_deps.get_config]()
+        app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
+            **{**vars(config), "gateway_signup_mode": "invite_only"}
+        )
+
+        async with _client(app, bob, None) as client:
+            body = (await client.get("/auth/session")).json()
+
+        assert body["can_create_workspace"] is False
+
+    async def test_not_to_a_member_who_created_one_with_one_per_person(
+        self, session_factory
+    ) -> None:
+        bob = await _member_of_a_linked_organization(session_factory)
+        await _set_user(session_factory, bob, organizations_created=1)
+
+        async with _client(
+            _capped(_session_with(session_factory, _Accounts())), bob, None
+        ) as client:
+            body = (await client.get("/auth/session")).json()
+
+        assert body["can_create_workspace"] is False
+
+    async def test_not_to_someone_in_a_workspace_who_created_one_there(
+        self, session_factory
+    ) -> None:
+        """One made in either product counts. Sign-in records one made in
+        Switch Trust."""
+        bob = await _member_of_a_linked_organization(session_factory)
+        await _set_user(
+            session_factory, bob, created_directory_organization_id="org_THEIR_OWN"
+        )
+
+        body = await self._session(session_factory, bob, _Accounts())
+
+        assert body["can_create_workspace"] is False
+
+    async def test_to_a_creator_in_no_workspace(self, session_factory) -> None:
+        """Their organization did not connect here. Creating connects it."""
+        ada, _ = await _signed_in_newcomer(session_factory)
+        await _set_user(
+            session_factory, ada, created_directory_organization_id=WORKOS_ORGANIZATION
+        )
+        workos = _Accounts()
+        workos.trust_creator = f"user_{ada}"
+
+        body = await self._session(session_factory, ada, workos)
+
+        assert (
+            body["can_create_workspace"],
+            body["in_unfollowed_organization"],
+        ) == (True, False)
+
+
+async def _member_of_a_linked_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> str:
+    """A workspace member in a linked organization who is not an Org Admin."""
+    ada, bob = _name("ada"), _name("bob")
+    await _linked(
+        session_factory, {ada: ("member", "org_admin"), bob: ("member", "member")}
+    )
+    return bob
+
+
+async def _set_user(
+    session_factory: async_sessionmaker[AsyncSession], user_id: str, **values: object
+) -> None:
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        for column, value in values.items():
+            setattr(user, column, value)
+        await session.commit()
 
 
 class TestInvitingThroughTheDirectory:

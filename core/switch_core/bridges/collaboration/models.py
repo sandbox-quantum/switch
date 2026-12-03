@@ -100,6 +100,13 @@ class ChannelInUse(ValueError):
         self.external_channel_id = external_channel_id
 
 
+class PrivateChannelBindRefused(PermissionError):
+    """A room was asked to bind to an existing private channel by someone who
+    may not: neither a workspace admin nor, through an account they linked,
+    a member of the channel. Binding it would give them every message posted
+    there."""
+
+
 class PrivateChannelOwnerMissing(ValueError):
     """A private channel was asked for on a platform that needs a person to own
     it, and the person asking has no linked account there to name."""
@@ -126,6 +133,20 @@ class Attachment(BaseModel):
     filename: str
     mimetype: MimeType
     data: bytes
+
+
+class PendingFile(BaseModel):
+    """A file a post carries, not downloaded yet. The bridge downloads it
+    through its adapter (`PlatformAdapter.download_inbound_file`) only once
+    the sender's message is admitted, so a refused message costs no download.
+
+    `source` is what the adapter fetches it by: a URL, or the platform's id
+    for the file. `size` is the size the platform reports, when it does."""
+
+    filename: str
+    mimetype: MimeType
+    size: int | None
+    source: str
 
 
 class OutboundAttachment(BaseModel):
@@ -218,6 +239,8 @@ class InboundMessage(BaseModel):
     # Attachments the platform offered but the bridge could not relay (oversize,
     # download failure). Disclosed in the room rather than dropped.
     attachment_failures: list[AttachmentFailure] = []
+    # Files the post carries that the bridge downloads after admitting it.
+    pending_files: list[PendingFile] = []
     # The bridge's own bot handle when this message @-mentions the bridge bot
     # itself (e.g. Slack's "Agent Switch" app). None when the bot was not
     # tagged. Lets the bridge guide users who tag the app instead of an agent.

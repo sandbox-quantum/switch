@@ -663,7 +663,8 @@ export const NewAgentForm = observer(function NewAgentForm({
           dir: trimmedRemoteDir || null,
           model: managedSettingsRef.current.model,
           advancedConfig: managedSettingsRef.current.advancedConfig,
-          // A Switch Cloud machine runs every agent as a user of its own.
+          // A Switch Cloud machine runs every agent in a process of its own; on a
+          // box they all share one OS user and disk.
           isolation: serverMachine.cloud ? 'isolated' : 'shared',
         });
         if (created.kind !== 'created') {
@@ -750,26 +751,17 @@ export const NewAgentForm = observer(function NewAgentForm({
 
   return (
     <ModalLayout
-      header={
-        <NewAgentHeader
-          closable={submitState === 'idle'}
-          otherWays={
-            targetServerId
-              ? [
-                  {
-                    label: 'Or start from a template',
-                    onClick: () => {
-                      onClose();
-                      navigate('templates', { serverId: targetServerId, kind: 'agent' });
-                    },
-                  },
-                ]
-              : []
-          }
-        />
-      }
+      header={<NewAgentHeader closable={submitState === 'idle'} />}
       footer={
         <NewAgentFooter
+          startFromTemplate={
+            targetServerId
+              ? () => {
+                  onClose();
+                  navigate('templates', { serverId: targetServerId, kind: 'agent' });
+                }
+              : null
+          }
           waitingFor={isRemoteRun && hostReadiness.checking ? runLocationLabel : null}
           onBack={onBack}
           onCancel={onClose}

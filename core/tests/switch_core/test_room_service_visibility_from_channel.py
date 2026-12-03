@@ -118,8 +118,29 @@ async def test_an_existing_channel_is_asked_what_it_is(world: Any) -> None:
         existing_type="channel_private",
         bridge_id=bridge,
         external_channel_id="chan-existing",
+        # Who may bind a private channel is another test's subject
+        # (`test_room_service_channel_checks`).
+        acting_is_admin=True,
     )
     assert room.channel_type == "channel_private"
+    assert room.read_visibility == "private"
+
+
+@pytest.mark.parametrize("existing_type", ["channel_private", "lobby"])
+async def test_an_existing_channel_is_believed_over_the_caller(
+    world: Any, existing_type: str
+) -> None:
+    """Told it is public, a private channel (or a direct message with the
+    app) still makes a private room."""
+    make, bridge = world
+    room = await make(
+        existing_type=existing_type,
+        bridge_id=bridge,
+        external_channel_id="chan-existing",
+        channel_type="channel_public",
+        acting_is_admin=True,
+    )
+    assert room.channel_type == existing_type
     assert room.read_visibility == "private"
 
 
@@ -194,6 +215,7 @@ async def test_an_existing_private_channel_cannot_make_a_public_room(
             bridge_id=bridge,
             external_channel_id="chan-existing",
             read_visibility="public",
+            acting_is_admin=True,
         )
 
 

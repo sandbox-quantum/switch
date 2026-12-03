@@ -53,6 +53,41 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Metrics for the box image update.** The box operator now tells Core, with
+  each claim, where its image update is: the target image, the stage it's at,
+  how many boxes it has moved per stage and whether they've woken ready, and
+  what is holding it up. Core reports these as
+  `switch.hosted.rollout_target{image}`,
+  `switch.hosted.rollout_stage{stage}`,
+  `switch.hosted.rollout_boxes{stage,state}` and
+  `switch.hosted.rollout_blocked{reason}`. Tags are fixed words and the
+  digest's first 12 characters only. `rollout_stage` is sent for all six
+  stages, 1 for the current one and 0 for the rest. `rollout_boxes` covers
+  only the stages that move boxes (`dropped`, `canary`, `ten_percent`,
+  `rest`), and `waiting_to_wake` counts moved boxes not woken since, which
+  includes one removed since its move. An operator from before sends nothing,
+  and then no rollout metrics are reported. Adds a `rollout` column to
+  `hosted_operator_reports` (expand only).
+- **The Bitbucket connection.** A person connects Bitbucket Cloud from Switch
+  Console, and a granted agent reads repositories, files, commits, pull
+  requests and pipelines, and at the write level comments on, creates,
+  approves, declines and merges pull requests, makes branches and commits, and
+  runs pipelines, as that person. It signs in through Atlassian's MCP server,
+  with the same dynamic OAuth as the Atlassian connection, but is its own entry
+  with its own client and MCP server name (`bitbucket`), so granting Jira and
+  Confluence does not give an agent repositories, and the reverse. It asks
+  only for Bitbucket scopes, `read:bitbucket:agent-interface` and, for write,
+  `write:bitbucket:agent-interface`. The workspace must be linked to an
+  Atlassian organization. Tokens last 8 hours, as Atlassian's do (#818).
+- **The Salesforce connection.** A person connects Salesforce from Switch
+  Console, and a granted agent reads, queries, creates and updates records, as
+  that person, through Salesforce's hosted SObject Mutations MCP server, which
+  cannot delete. A Salesforce admin enables the server and creates an External
+  Client App; each server's operator saves it under Connector apps, or names it
+  in `SALESFORCE_CLIENT_CONFIG_PATH` (Helm: `switchCore.salesforceClientSecret`);
+  see `docs/old/salesforce-setup.md`. Sign-ins come back to the server, so it
+  needs `GATEWAY_PUBLIC_URL`. Disconnecting and reconnecting revoke the
+  sign-in at the org's own Salesforce host (#834).
 - **Product telemetry says where each event came from, and counts people.**
   Every event carries a `source`: Switch Console, the web dashboard, an agent,
   a messaging app, another API caller, or Switch's own background work. An
@@ -126,6 +161,16 @@ version of their own to them without also giving them a release of their own.
   made earlier needs both events added under Event Subscriptions, and a
   reinstall, before its reactions are counted. Telegram reports reactions only
   where the bot is an administrator.
+- **The Asana connection.** A person connects Asana from Switch Console, and
+  a granted agent works with tasks, projects, comments and status updates in
+  the one Asana workspace they picked at sign-in, as that person, through
+  Asana's MCP server (`https://mcp.asana.com/v2/mcp`). Asana's MCP server has
+  no dynamic registration, so each server's operator registers an MCP app in
+  Asana's developer console and saves it under Connector apps or names it in
+  `ASANA_CLIENT_CONFIG_PATH` (Helm: `switchCore.asanaClientSecret`). MCP apps
+  have no scopes, so every connection can write, within the person's own
+  Asana permissions. The account comes from the read-only `get_me` tool, as
+  Asana's REST API refuses an MCP app's token.
 - **The dashboard invites people to an organization kept in WorkOS.** On
   Organization settings › Users, Invite users asks for an e-mail address and
   a role, Viewer or Org Admin, warning that an Org Admin also becomes Org
@@ -133,6 +178,23 @@ version of their own to them without also giving them a release of their own.
   invitations are listed to resend or revoke. Accepting a workspace's own
   invitation into such an organization, without its e-mail invitation, now
   says to accept that first.
+- **Agents can use their owner's Trello, through the Trello connection.** A
+  person connects Trello from Switch Console, with nothing to set up on the
+  server, and a granted agent reads, searches and updates boards, lists,
+  cards, checklists, Inbox and Planner, as that person, through Trello's MCP
+  server. Trello grants reading and writing each as a whole, so a write
+  connection also covers changing Workspaces, and one where Trello grants only
+  reading is a read connection.
+- **Agents can query their owner's BigQuery, through the BigQuery
+  connection.** A person connects BigQuery from Switch Console (or the
+  dashboard, where the server has a public URL), and a granted agent lists
+  datasets and tables and runs SQL on them, as that person, through Google's
+  BigQuery MCP server. BigQuery has one scope, so a connection reads and
+  writes, and says so; the skill keeps agents to read-only SQL unless asked,
+  and the person's IAM roles are the second limit. Each server's operator
+  registers a Google Web client and saves it under Connector apps, or names it
+  in `BIGQUERY_CLIENT_CONFIG_PATH` (Helm: `switchCore.bigqueryClientSecret`);
+  see `docs/old/bigquery-setup.md`.
 - **The product switcher opens the Switch Trust this server pairs with.**
   `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
   the session tells the dashboard (`trust_url`). Unset, it's the public app,
@@ -160,6 +222,20 @@ version of their own to them without also giving them a release of their own.
   again".
   `switch-link-workos organization` now refuses a WorkOS organization that
   Switch Trust did not make.
+- **A member of a linked organization can create their own.** Where
+  organizations are created through Switch Trust (`MEMBERS_SERVICE_URL`),
+  `POST /organizations` no longer refuses someone who is already in another
+  organization there, and the account menu offers "Create organization" to
+  them. Sign-in records the organization that a person created in either
+  product. The menu then stops offering "Create organization" to them
+  while they have a workspace. Switch's own creation limits still apply.
+  Someone in no workspace who is in an organization that they didn't
+  create, and that did not link, still sees "Switch Rooms couldn't connect
+  your organization". The onboarding form checks the name with the same
+  rules as the rename. It sends the name trimmed and in NFC. An Org Admin of
+  any linked organization can no longer remove themselves (409, "Ask another Org Admin to remove you."). Switch
+  Trust refused that anyway. The leave route tells them that the directory
+  keeps their place.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
@@ -199,6 +275,43 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **The dashboard's New agent dialog no longer links to adding an agent that
+  runs elsewhere.** "Add an agent that runs elsewhere" is gone from its footer;
+  the Agents page still offers that dialog from Add agent where agent
+  management is off. Under "Runs on your Switch Cloud device." the dialog now
+  also says "To run agents on any device, use the CLI.", and the CLI link
+  opens Add device, with its enrollment code and install commands, in the New
+  agent dialog's place. Once the person has added a device of their own, from
+  Switch Console or the CLI, the dialog offers a Run location to choose between
+  Switch Cloud, listed first, and those devices, instead of placing every agent
+  on Switch Cloud.
+- **The dashboard opens a channel in the messaging app's desktop app.** Open
+  Discord, Open Slack and the rest (switch-buddy's private channel, a room
+  whose conversation is on a messaging app, and a messaging app's Open in the
+  messaging-apps page) now open Slack, Discord, Teams, Telegram or Mattermost
+  in its desktop app. Discord opened in the browser even with the app
+  installed, Teams and Telegram went through their web launch page first, and
+  Slack and Mattermost opened nothing without the app. A web page cannot tell
+  whether the app is installed, so the web address for the same channel is
+  offered beside it ("or open in browser").
+- **Adding Switch's own messaging app no longer stops on a confirmation
+  page.** After approving the app on Slack, Discord or Teams, the workspace is
+  connected straight away. The install runs in a tab of its own, from the
+  dashboard as from Switch Console, and ends on a page saying it is connected;
+  a tab the dashboard opened closes itself there. The
+  `/messaging/{platform}/oauth/confirm` route is gone. The page showed whoever
+  approved on the platform which Switch organisation the workspace would join,
+  and that is no longer shown.
+- **The dashboard's switch-buddy setup walks through one dialog.** Connecting
+  a messaging app, linking your account on it and creating the private channel
+  happen in a single dialog that moves on by itself as soon as the new
+  connection shows up.
+- **Where organizations are kept in WorkOS, the dashboard asks everyone for the
+  license.** Each signed-in person who has not accepted the current license
+  sees the license page once before the dashboard, even with the
+  `gateway_onboarding` flag off. That includes operators and people who joined
+  by an invitation or an organization link. When the license changes, the
+  dashboard asks again. Without the flag, it asks nothing about the team.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,
@@ -222,6 +335,14 @@ version of their own to them without also giving them a release of their own.
   (right-click or long-press → Apps → View activity), privately, for any
   message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
   opened from a running line each say where to find it.
+- **A Slack turn that finishes leaves no "Worked for…" message behind.** Once
+  a turn completes, its activity message ("Worked for 12s. 2 tool calls.") is
+  deleted and ✅ takes the place of 👀 on the message that asked, so the thread
+  and Slack's Activity view read question, answer. A turn that failed or was
+  stopped keeps its message, which says what did not happen. A deletion Slack
+  refuses is logged at warning and tried again; the message meanwhile shows
+  the turn as it was last drawn. The finished turn's tool calls are no longer
+  in Slack; the session in Console still has them.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on
@@ -497,6 +618,26 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A machine whose controller is too old for a browser sign-in is offered a
+  key instead.** Core, the dashboard's AI providers page and Get started
+  offered a browser sign-in to every machine, but a controller from before
+  browser sign-ins refuses one, and every controller reports the same
+  version. A controller now lists what it can do in its status
+  (`controller.features`), which Core keeps on the machine
+  (`agent_controllers.features`, an expand-only migration) and shows as
+  `browser_sign_in` in the machine's view. Where it is false the dashboard
+  offers the key or token and says "Update this machine to sign in with a
+  browser.", and Core refuses a browser sign-in with a 409 saying the
+  controller is too old for one, or that it is still starting when it has
+  not reported yet. A Switch Cloud machine that has not reported yet is still offered
+  one in Get started. A feature name Core can't read is dropped, and the rest
+  of the report kept.
+- **A sign-in that fails while an earlier session still stands says why.**
+  Signing in again for a change to a WorkOS-linked organization, from a
+  browser whose session goes on, used to land on the home page with the
+  reason dropped; the dashboard now shows it, and that the earlier session
+  still stands, before going back to the page the sign-in started from. The
+  same goes for someone still setting up a workspace.
 - **A request to a host with several unreachable addresses gives up in its
   timeout.** Outbound calls gave each resolved address the whole connect
   timeout in turn, so a name with three unreachable addresses took three
@@ -558,6 +699,30 @@ version of their own to them without also giving them a release of their own.
   account. An account something else put at its address is not protected:
   deleting it is how to clear the way for the real one, and the startup
   error now says so instead of asking for a database edit.
+- **Joining by e-mail domain, accepting an invitation sent to an address, and
+  having a sign-in linked to an account by address need a confirmed address.**
+  Signing up with a password never proved the address was the person's, so
+  someone could sign up as another person's address and take what was sent
+  to it. An account now records when it proved its address
+  (`users.email_verified_at`, added by a migration and left empty for every
+  existing account): a sign-in whose identity provider says the address is
+  verified confirms it, as does WorkOS when `switch-link-workos` links the
+  account, `switch-accounts verify-email`, or a link mailed to the address
+  (`POST /gateway/auth/email/confirmation`, then
+  `POST /gateway/auth/email/confirm` while signed in to that account; it lasts
+  24 hours and works once). A password sign-up is mailed the link where the
+  server has a mail relay (`GATEWAY_SMTP_HOST`). Until then
+  `GET /gateway/invitations/mine`, `GET /gateway/joinable-tenants`, joining by
+  domain, accepting or previewing an invitation addressed to the account, and
+  opening a workspace to the account's domain answer 403 with
+  `{"error": "email_unverified"}`; a shareable invitation link, which names no
+  address, is unaffected. An address that changes is unconfirmed again.
+  `GATEWAY_OIDC_REQUIRE_EMAIL_VERIFIED=false` still lets an unverified sign-in
+  in, but no longer confirms its address. A sign-in through an identity
+  provider is no longer linked to an existing account that has a password
+  and never confirmed its address. The session response carries
+  `email_verified`. The web dashboard and Switch Console say what to do and
+  send the link.
 - **The dashboard's react-router is 7.18.7,** past an advisory where a URL
   with a long run of slashes made its route matching use excessive CPU
   (GHSA-x8j4-g9rr-8j87).
@@ -5858,6 +6023,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Choosing a workspace says when the account's e-mail address isn't
+  confirmed yet**, which a server now needs before it shows invitations to
+  that address or workspaces open to its domain, and sends the link that
+  confirms it.
 - **Usage data tells Switch Cloud from a server you run, and covers the whole
   first run.** Console asks each server what kind it is, falling back to its
   address only for a server too old to say, and carries the answer on agent,
@@ -5945,6 +6114,19 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **Teams, Telegram and Mattermost channels open in their desktop app too.**
+  Like Slack and Discord already did, a room's channel opens in the Teams,
+  Telegram or Mattermost app when it is installed, and on the web otherwise,
+  instead of always going through the browser.
+- **Installing Switch's own app turns channel creation on.** A Slack, Discord
+  or Teams workspace connected through the official app now lets Switch create
+  a room's channel from the start, so switch-buddy's private channel and new
+  rooms work without an admin first flipping the setting on the messaging-apps
+  page (Teams still needs its default team). It follows what the platform can
+  do: Telegram, whose bot cannot create a group, stays off. An admin can still
+  turn it off afterwards. Connections installed before keep the setting they
+  have.
 
 - **The Switch skill and room prompt describe rooms' routing modes.**
   Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or
@@ -8921,6 +9103,9 @@ tags; see RELEASING.md.
   `workspace-write`, so Codex's own review still sees requests.
 
 #### Added
+- **Says what it can do.** Each status report carries `controller.features`,
+  now `["provider.login.browser"]`, so Switch offers a browser sign-in only
+  to a controller that runs one. An older Core ignores it.
 - **A box checks a Codex API key with OpenAI, and can check a login before it
   is given.** A Codex API key given to a box is tried against OpenAI
   (`GET /v1/models`, which costs nothing) through the box's proxy before it is

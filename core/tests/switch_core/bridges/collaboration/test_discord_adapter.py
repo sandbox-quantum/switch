@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import patch
 
 import discord
+import httpx
 import pytest
 from discord.http import handle_message_parameters
 
@@ -18,7 +20,14 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordConnectionConfig,
 )
 from switch_core.bridges.collaboration.discord.slash import VIEW_ACTIVITY_COMMAND
-from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
+from switch_core.bridges.collaboration.models import (
+    InboundCommand,
+    InboundMessage,
+    PendingFile,
+)
+
+from .agent_senders import every_sender_an_agent
 
 GUILD_ID = 900
 CHANNEL_ID = 100
@@ -30,6 +39,7 @@ def _adapter() -> DiscordAdapter:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter._connection._bot_user_id = BOT_USER_ID
     adapter.set_third_party_avatars(True)
@@ -585,35 +595,20 @@ def test_a_command_argument_picked_from_the_at_menu_arrives_as_a_name() -> None:
 
 
 class _FakeFile:
-    def __init__(
-        self,
-        filename: str,
-        content_type: str | None,
-        data: bytes = b"x",
-        fail: bool = False,
-        size: int | None = None,
-    ) -> None:
+    def __init__(self, filename: str, content_type: str | None, size: int) -> None:
         self.id = 1
         self.filename = filename
         self.content_type = content_type
-        self.size = size if size is not None else len(data)
-        self._data = data
-        self._fail = fail
-
-    async def read(self) -> bytes:
-        if self._fail:
-            raise RuntimeError("boom")
-        return self._data
+        self.size = size
+        self.url = f"https://cdn.discordapp.com/attachments/1/2/{filename}"
 
 
-def test_attachments_of_every_type_downloaded() -> None:
+def test_files_are_named_for_download_not_downloaded() -> None:
     adapter = _adapter()
     captured = _capture_messages(adapter)
     files = [
-        _FakeFile("shot.png", "image/png", b"png-bytes"),
-        _FakeFile("notes.pdf", "application/pdf", b"%PDF"),
-        _FakeFile("readme.md", "text/markdown", b"# hi"),
-        _FakeFile("unknown.bin", None, b"raw"),
+        _FakeFile("shot.png", "image/png", 9),
+        _FakeFile("unknown.bin", None, 3),
     ]
 
     _run(
@@ -622,60 +617,95 @@ def test_attachments_of_every_type_downloaded() -> None:
         )
     )
 
-    atts = captured[0].attachments
-    assert [a.filename for a in atts] == [
-        "shot.png",
-        "notes.pdf",
-        "readme.md",
-        "unknown.bin",
-    ]
-    assert atts[0].data == b"png-bytes"
-    assert atts[2].mimetype == "text/markdown"
-    # A file Discord reports no content type for still comes through.
-    assert atts[3].mimetype == "application/octet-stream"
-    assert captured[0].attachment_failures == []
-
-
-def test_failed_download_reported_as_failure_not_dropped() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-    files = [
-        _FakeFile("good.md", "text/markdown", b"# hi"),
-        _FakeFile("broken.jpg", "image/jpeg", fail=True),
+    assert captured[0].attachments == []
+    assert captured[0].pending_files == [
+        PendingFile(
+            filename="shot.png",
+            mimetype="image/png",
+            size=9,
+            source="https://cdn.discordapp.com/attachments/1/2/shot.png",
+        ),
+        # A file Discord reports no content type for still comes through.
+        PendingFile(
+            filename="unknown.bin",
+            mimetype="application/octet-stream",
+            size=3,
+            source="https://cdn.discordapp.com/attachments/1/2/unknown.bin",
+        ),
     ]
 
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=_FakeChannel(), attachments=files)
+
+class _Served:
+    """Discord's file host: serves `body` in `chunks` pieces."""
+
+    def __init__(self, body: bytes, chunks: int = 1) -> None:
+        self.body = body
+        self.chunks = chunks
+        self.requests: list[httpx.Request] = []
+        self.chunks_sent = 0
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        size = max(1, len(self.body) // self.chunks)
+
+        async def stream() -> AsyncIterator[bytes]:
+            for start in range(0, len(self.body), size):
+                self.chunks_sent += 1
+                yield self.body[start : start + size]
+
+        return httpx.Response(200, content=stream())
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Served]]:
+    hosts: list[_Served] = []
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        kwargs.setdefault("transport", httpx.MockTransport(hosts[-1].handle))
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    yield hosts
+
+
+def _pending(source: str) -> PendingFile:
+    return PendingFile(filename="f.bin", mimetype="image/png", size=None, source=source)
+
+
+def test_a_file_is_downloaded_from_discords_file_host(served: list[_Served]) -> None:
+    served.append(_Served(b"png-bytes"))
+
+    attachment = _run(
+        _adapter().download_inbound_file(
+            _pending("https://cdn.discordapp.com/attachments/1/2/f.bin")
         )
     )
 
-    assert [a.filename for a in captured[0].attachments] == ["good.md"]
-    failures = captured[0].attachment_failures
-    assert [f.filename for f in failures] == ["broken.jpg"]
-    # What went wrong is for the log; the person is told it plainly.
-    assert failures[0].reason == "Switch couldn't download it from Discord"
+    assert attachment.data == b"png-bytes"
+    assert attachment.mimetype == "image/png"
 
 
-def test_oversize_attachment_reported_as_failure() -> None:
+def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
+    served.append(_Served(b"x" * 1000, chunks=100))
     adapter = _adapter()
-    adapter.set_max_attachment_bytes(10 * 1024 * 1024)
-    captured = _capture_messages(adapter)
-    files = [
-        _FakeFile("small.md", "text/markdown", b"# hi"),
-        _FakeFile("huge.bin", "application/octet-stream", b"x", size=100 * 1024 * 1024),
-    ]
+    adapter.set_max_attachment_bytes(25)
 
-    _run(
-        adapter._handle_message(
-            _gateway_message(channel=_FakeChannel(), attachments=files)
+    with pytest.raises(FileTooLarge):
+        _run(
+            adapter.download_inbound_file(
+                _pending("https://cdn.discordapp.com/attachments/1/2/f.bin")
+            )
         )
-    )
 
-    assert [a.filename for a in captured[0].attachments] == ["small.md"]
-    failures = captured[0].attachment_failures
-    assert [f.filename for f in failures] == ["huge.bin"]
-    assert failures[0].reason == "it is larger than 10 MB, the size limit for files"
+    assert served[0].chunks_sent == 3
+
+
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+    served.append(_Served(b"x"))
+    with pytest.raises(ValueError, match="not a Discord file URL"):
+        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+    assert served[0].requests == []
 
 
 # ── Outbound messaging ───────────────────────────────────────────────────────
@@ -693,7 +723,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -935,7 +965,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -1159,7 +1189,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -1187,7 +1217,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent"
+    assert call["username"] == "my-agent (AI agent)"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -1248,7 +1278,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent**: hi"
+    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 
@@ -1532,6 +1562,7 @@ def test_start_becomes_ready_then_stop_closes_client() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake._ready_event.set()  # ready as soon as start() waits
@@ -1569,6 +1600,7 @@ def test_start_raises_when_gateway_connection_fails() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()
     fake.connect_behavior = "raise"
@@ -1592,6 +1624,7 @@ def test_a_quiet_copy_logs_in_for_the_api_and_opens_no_socket() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     adapter.set_listening(False)
     fake = _FakeGatewayClient()
@@ -1615,6 +1648,7 @@ def test_start_times_out_when_never_ready_and_stops() -> None:
     adapter = DiscordAdapter(
         config=DiscordConnectionConfig(bot_token="token", guild_id=str(GUILD_ID))
     )
+    every_sender_an_agent(adapter)
     adapter.set_feature_flags({})
     fake = _FakeGatewayClient()  # hangs on connect, never becomes ready
 

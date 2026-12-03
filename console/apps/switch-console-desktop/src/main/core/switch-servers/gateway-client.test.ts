@@ -3711,6 +3711,22 @@ describe('invitations addressed to the signed-in account', () => {
     await expect(fetchPendingInvitations(SERVER)).resolves.toEqual({ kind: 'unsupported' });
   });
 
+  it("reads a refusal for an unconfirmed address as that, with the server's words", async () => {
+    const body =
+      '{"detail":{"error":"email_unverified","message":"Confirm your email address first."}}';
+    fetchMock.mockResolvedValue(errorResponse(403, body) as never);
+    await expect(fetchPendingInvitations(SERVER)).resolves.toEqual({
+      kind: 'email_unverified',
+      message: 'Confirm your email address first.',
+    });
+
+    fetchMock.mockResolvedValue(errorResponse(403, body) as never);
+    await expect(fetchJoinableWorkspaces(SERVER)).resolves.toEqual({
+      kind: 'email_unverified',
+      message: 'Confirm your email address first.',
+    });
+  });
+
   it('raises on any other failure', async () => {
     fetchMock.mockResolvedValue(errorResponse(500, 'boom') as never);
 

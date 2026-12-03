@@ -1327,6 +1327,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/auth/email/confirm",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/auth/email/confirmation",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/auth/handoff",
       "auth": "session",
       "flags": []
@@ -1931,6 +1941,13 @@
       "auth": "session",
       "flags": [
         "box_cluster"
+      ]
+    },
+    {
+      "route": "POST /gateway/support/requests",
+      "auth": "session",
+      "flags": [
+        "switch_cloud"
       ]
     },
     {

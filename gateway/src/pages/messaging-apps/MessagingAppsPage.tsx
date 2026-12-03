@@ -11,6 +11,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
@@ -26,7 +27,9 @@ import {
   type UnconfirmedLink,
   updateBridge,
 } from "../../data/api";
+import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
+import { openInstallTab, whenBack } from "../../data/installTab";
 import { useBridges, useInstallablePlatforms } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
@@ -263,11 +266,15 @@ function ConnectedApps({
   // Re-approval is the same install flow "Add to…" starts: the same
   // workspace approving again refreshes the existing install.
   const approveAgain = async (app: BridgeDetail) => {
+    const tab = openInstallTab();
     setApprovingId(app.bridge_id);
     try {
-      window.location.href = await beginAppInstall(app.bridge_type);
+      tab.open(await beginAppInstall(app.bridge_type));
+      whenBack(onChanged);
     } catch (e) {
+      tab.cancel();
       setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to start the install" });
+    } finally {
       setApprovingId(null);
     }
   };
@@ -320,8 +327,16 @@ function ConnectedApps({
         actions.push({
           label: `Open in ${platform}`,
           icon: <ExternalLink size={18} />,
-          onClick: () => window.open(url, "_blank", "noopener,noreferrer"),
+          onClick: () => openChannelLink(url),
         });
+        const inBrowser = webPageChannelLinks(url).browser;
+        if (inBrowser) {
+          actions.push({
+            label: `Open ${platform} in browser`,
+            icon: <ExternalLink size={18} />,
+            onClick: () => window.open(inBrowser, "_blank", "noopener,noreferrer"),
+          });
+        }
       }
       if (row.can_manage && row.receives_webhooks) {
         const url = row.webhook_url;

@@ -259,6 +259,19 @@ it('removes every login file it wrote, and leaves the rest of the provider’s s
   expect(await clearHostedProvider(root, null)).toEqual([]);
 });
 
+it('removes the directory Antigravity’s login is written in, only once it is empty', async () => {
+  const login = join(root, 'provider-home', 'antigravity-acp');
+  await mkdir(login, { recursive: true });
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await writeFile(join(login, 'other'), 'not a login');
+  await clearHostedProvider(root, null);
+  expect(await readdir(login)).toEqual(['other']);
+  await writeFile(join(login, 'acp_token.json'), 'login');
+  await rm(join(login, 'other'));
+  expect(await clearHostedProvider(root, null)).toContain(login);
+  expect(await readdir(join(root, 'provider-home'))).toEqual([]);
+});
+
 it('removes OpenCode’s database only when a console login was imported into it', async () => {
   const opencode = join(root, 'provider-data', 'opencode');
   await mkdir(opencode, { recursive: true });

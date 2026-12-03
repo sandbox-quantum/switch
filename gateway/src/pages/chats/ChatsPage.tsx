@@ -19,6 +19,7 @@ import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
@@ -59,6 +60,7 @@ import {
 } from "../../data/api";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
+import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
@@ -440,6 +442,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
   // A room on a messaging app is talked in there, as Console opens it there.
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
+  const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
   const join = async () => {
     setJoining(true);
     setError(null);
@@ -474,9 +477,14 @@ function NotYourChat({ roomId }: { roomId: string }) {
             Join the conversation
           </Button>
         )}
-        {app && channelUrl && (
-          <Button variant="contained" href={channelUrl} target="_blank" rel="noopener noreferrer">
+        {app && channelLinks && (
+          <Button variant="contained" {...linkTargetFor(channelLinks.primary)}>
             Open in {app}
+          </Button>
+        )}
+        {app && channelLinks?.browser && (
+          <Button href={channelLinks.browser} target="_blank" rel="noopener noreferrer">
+            Open in browser
           </Button>
         )}
         <Button component={RouterLink} to={`/rooms/${encodeURIComponent(roomId)}/manage`}>

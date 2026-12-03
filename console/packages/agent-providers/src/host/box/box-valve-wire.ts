@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WAIT_FOR_ROOM_MAX } from '../room-wait';
 import {
   type BoxConnection,
   type BoxValve,
@@ -11,7 +12,6 @@ import {
   type WaitAnswer,
   type WaitRequest,
 } from './box-valve';
-import { WAIT_FOR_ROOM_MAX } from './room-wait';
 
 /**
  * The box valve over the hub: what an isolated agent host and the

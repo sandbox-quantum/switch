@@ -1045,6 +1045,8 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ required "switchCore.smtp.from is required when smtp.enabled" .from | quote }}
 - name: GATEWAY_INVITE_EMAILS_PER_DAY
   value: {{ .emailsPerDayPerWorkspace | quote }}
+- name: GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY
+  value: {{ .emailConfirmationsPerDay | quote }}
 {{- if and .username .usernameFromSecret }}
 {{- fail "switchCore.smtp.username and switchCore.smtp.usernameFromSecret are mutually exclusive: set one." }}
 {{- end }}

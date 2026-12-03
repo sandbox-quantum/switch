@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SetupGate from "./SetupGate";
+import { preferReducedMotion } from "../../test/reducedMotion";
+
+// Before each test, since some unstub every global after theirs.
+beforeEach(() => preferReducedMotion());
 
 const api = vi.hoisted(() => ({
   fetchTeamSurvey: vi.fn(),
@@ -17,6 +21,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
 const auth = vi.hoisted(() => ({
   capabilities: { features: { gateway_onboarding: true } as Record<string, boolean> },
   user: { id: "u1", email: "ada@example.com" },
+  session: { organizations_in_directory: false },
   logout: vi.fn(),
   linkNotice: null,
   dismissLinkNotice: vi.fn(),
@@ -69,16 +74,49 @@ afterEach(() => {
   vi.clearAllMocks();
   window.sessionStorage.clear();
   auth.capabilities.features.gateway_onboarding = true;
+  auth.session.organizations_in_directory = false;
 });
 
 describe("SetupGate", () => {
-  it("shows the dashboard as it is, asking nothing, where the dashboard does not onboard people", () => {
+  it("shows the dashboard as it is, asking nothing, where the dashboard neither onboards people nor keeps organizations in WorkOS", () => {
     auth.capabilities.features.gateway_onboarding = false;
     server({ answered: false, accepted: null });
     renderGate();
     expect(screen.getByText("The dashboard")).toBeTruthy();
     expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
     expect(api.fetchLicenseAcceptance).not.toHaveBeenCalled();
+  });
+
+  it("asks for the license where the dashboard keeps organizations in WorkOS but does not onboard people, then shows the dashboard", async () => {
+    auth.capabilities.features.gateway_onboarding = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: null });
+    renderGate();
+    expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing about the team where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
+    auth.capabilities.features.gateway_onboarding = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: "v2" });
+    renderGate();
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
+    expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it("tells someone who accepted an older license that it has changed, where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
+    auth.capabilities.features.gateway_onboarding = false;
+    auth.session.organizations_in_directory = true;
+    server({ answered: false, accepted: "v1" });
+    renderGate();
+    expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
   it("shows the dashboard to someone who answered and accepted the current license", async () => {
@@ -115,7 +153,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null, asked: false });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(screen.getByText(/Read it, then accept it to get started/)).toBeTruthy();
+    expect(screen.getByText(/First things first – the license/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
@@ -149,7 +187,7 @@ describe("SetupGate", () => {
     server({ answered: true, accepted: null });
     renderGate();
     expect(
-      await screen.findByText("Switch is offered under this license. Read it, then accept it to get started."),
+      await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));

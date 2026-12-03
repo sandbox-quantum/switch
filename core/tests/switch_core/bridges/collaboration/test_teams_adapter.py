@@ -19,6 +19,8 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 def _config() -> TeamsConnectionConfig:
     return TeamsConnectionConfig(
@@ -33,6 +35,7 @@ def _config() -> TeamsConnectionConfig:
 
 def _adapter() -> TeamsAdapter:
     adapter = TeamsAdapter(config=_config())
+    every_sender_an_agent(adapter)
     adapter.set_third_party_avatars(True)
     return adapter
 
@@ -856,6 +859,7 @@ def test_configured_service_url_seeds_outbound_after_restart() -> None:
     config = _config()
     config.service_url = "https://smba.example/amer/"
     adapter = TeamsAdapter(config=config)
+    every_sender_an_agent(adapter)
     fake = _FakeConnector()
     adapter._connector = fake  # type: ignore[assignment]
 
@@ -986,7 +990,9 @@ def test_typing_false_is_noop() -> None:
 
 
 def _rendering(label: str, icon_url: str) -> AgentRendering:
-    return AgentRendering(field_label=label, body_label=label, icon_url=icon_url)
+    return AgentRendering(
+        field_label=label, body_label=label, icon_url=icon_url, is_agent=True
+    )
 
 
 def test_agent_card_carries_name_and_body() -> None:
@@ -1013,9 +1019,10 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker: hello world"
+    assert activity["summary"] == "worker (AI agent): hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
+        activity["attachments"][0]["content"]["fallbackText"]
+        == "worker (AI agent): hello world"
     )
 
 
@@ -1080,6 +1087,7 @@ def test_a_bring_your_own_bridge_starts_its_own_listener_and_client(
             update={"listen_host": "127.0.0.1", "listen_port": 0}
         )
     )
+    every_sender_an_agent(adapter)
 
     open_listener = adapter._open_listener
     ready_when_listening: list[bool] = []

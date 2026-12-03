@@ -219,6 +219,17 @@ ROUTES: dict[str, Case] = {
         why="A sign-in link to a browser, as the caller themselves.",
     ),
     "PATCH /gateway/auth/me": patch(f"{G}/auth/me", SELF, json={"name": "Renamed"}),
+    "POST /gateway/auth/email/confirmation": post(
+        f"{G}/auth/email/confirmation",
+        anyone(ok=503),
+        why="Your own address; this server has no mail relay to send the link.",
+    ),
+    "POST /gateway/auth/email/confirm": post(
+        f"{G}/auth/email/confirm",
+        anyone(ok=400),
+        json={"token": "not-a-confirmation-link"},
+        why="Your own address, with the link mailed to it; this one is not one.",
+    ),
     "PUT /gateway/auth/me/password": put(
         f"{G}/auth/me/password",
         anyone(ok=403),
@@ -231,6 +242,12 @@ ROUTES: dict[str, Case] = {
         anyone(ok=422),
         json={"company_size": "not a choice"},
         why="Your own: refused, the answers not being among the choices.",
+    ),
+    "POST /gateway/support/requests": post(
+        f"{G}/support/requests",
+        anyone(ok=422),
+        json={"subject": "", "message": "hello"},
+        why="Anyone signed in may write to support: refused, the subject being empty.",
     ),
     "GET /gateway/auth/me/license": get(f"{G}/auth/me/license", SELF),
     "PUT /gateway/auth/me/license": put(

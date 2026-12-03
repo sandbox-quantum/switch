@@ -61,6 +61,11 @@ class Rollout:
     stopped: str | None = None  # the box that failed to come ready, once stopped
     stalled_alerted: bool = False
     blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
+    # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
+    # None before a pass has got that far) and what held it up, if anything (`no_boxes_asleep`,
+    # `waiting_on_canaries`).
+    stage: str | None = None
+    blocked: str | None = None
 
 
 def _images(sts: dict) -> list[Any]:
@@ -157,6 +162,8 @@ def rollout_pass(
             )
             return state
     waiting = [m for m in state.moved.values() if not m.ready]
+    state.blocked = None
+    at: str | None = None
 
     pending = {
         ns: sts
@@ -175,10 +182,13 @@ def rollout_pass(
     for stage in STAGES:
         # Dropped images move at once; each later stage waits for every earlier move to come ready.
         if stage != "dropped" and waiting:
+            at = max((m.stage for m in waiting), key=STAGES.index)
             break
         if stage in ("tenth", "rest") and _canary_unproven(state, settings, current):
             # The canary must actually run the new image once before anyone else gets it: a canary that only
             # slept past the wait proves nothing.
+            if stages["tenth"] or stages["rest"]:
+                at, state.blocked = "canary", "waiting_on_canaries"
             break
         moved_now = 0
         for ns in stages[stage]:
@@ -195,6 +205,9 @@ def rollout_pass(
             state.moved[ns] = Moved(ns, stage, now)
             moved_now += 1
             logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
+        if stages[stage]:
+            at = stage
+            state.blocked = None if moved_now else "no_boxes_asleep"
         if stage != "dropped" and stages[stage]:
             # One stage per pass, then wait for it. A stage whose boxes are all awake (a canary that never
             # sleeps) can't move: say so once it has held the rollout up for a while.
@@ -213,4 +226,51 @@ def rollout_pass(
                     len(stages[stage]),
                 )
             break
+    state.stage = at or ("done" if current else "idle")
     return state
+
+
+# The rollout's stage words as the metrics name them (`switch.hosted.rollout_stage` in Core).
+SUMMARY_STAGES = {"dropped": "dropped", "canary": "canary", "tenth": "ten_percent", "rest": "rest"}
+
+
+def short_digest(image: str) -> str | None:
+    """An image's digest as the metrics name it: its first 12 hex characters, never the registry or repository."""
+    _, sep, hexpart = image.rpartition("@sha256:")
+    if sep and len(hexpart) == 64 and all(c in "0123456789abcdef" for c in hexpart):
+        return hexpart[:12]
+    return None
+
+
+def rollout_summary(state: Rollout, paused: bool) -> dict[str, Any]:
+    """The rollout as the operator reports it to Core with each claim, for its metrics: the target's short digest,
+    the stage it's at, each moving stage's boxes (moved, of those not yet woken, of those woken ready on the new image)
+    and what's holding it up. Only fixed words, a short digest and counts: never a box, a person or a namespace."""
+    stage = state.stage
+    if stage is None:
+        # No pass has got that far (paused or stopped since the operator started): the latest batch moved, if any.
+        latest = max((m.stage for m in state.moved.values()), key=STAGES.index, default=None)
+        stage = latest or "idle"
+    boxes = {
+        word: {"moved": 0, "waiting_to_wake": 0, "ready": 0} for word in SUMMARY_STAGES.values()
+    }
+    for m in state.moved.values():
+        counts = boxes[SUMMARY_STAGES[m.stage]]
+        counts["moved"] += 1
+        if m.came_ready:
+            counts["ready"] += 1
+        elif m.woke_at is None:
+            counts["waiting_to_wake"] += 1
+    blocked = []
+    if paused:
+        blocked.append("paused")
+    if state.stopped is not None:
+        blocked.append("stopped_box_not_ready")
+    if state.blocked is not None and not paused and state.stopped is None:
+        blocked.append(state.blocked)
+    return {
+        "image": short_digest(state.image),
+        "stage": SUMMARY_STAGES.get(stage, stage),
+        "boxes": boxes,
+        "blocked": blocked,
+    }

@@ -176,7 +176,8 @@ class AuthorizationEndpoints:
     introspection: str | None
     # The resource the MCP server's metadata names (its URL where it names
     # none), sent as the `resource` of every authorization and token request
-    # (RFC 8707). None where the catalog names the endpoints.
+    # (RFC 8707). None where the catalog names the endpoints, or where it
+    # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
 
@@ -686,7 +687,7 @@ class OAuthAdapter:
                 if introspection is None
                 else _https(introspection, "introspection endpoint")
             ),
-            resource=advertised,
+            resource=None if self._oauth.omit_resource else advertised,
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
@@ -801,7 +802,24 @@ class OAuthAdapter:
         scope = body.get("scope")
         if isinstance(scope, str):
             values["scope"] = scope
+        if self._oauth.revocation_domain is not None:
+            values["instance_url"] = self._instance_origin(
+                body.get("instance_url", previous.get("instance_url"))
+            )
         return values
+
+    def _instance_origin(self, url: object) -> str:
+        """The customer's own origin, held to the catalog's revocation domain:
+        Switch sends the refresh token there, so a token response cannot name
+        just any host."""
+        domain = self._oauth.revocation_domain
+        assert domain is not None
+        host = urlsplit(_https(url, "instance URL")).hostname or ""
+        if not re.fullmatch(rf"[a-z0-9-]+(\.[a-z0-9-]+)*\.{re.escape(domain)}", host):
+            raise ServiceAdapterError(
+                f"{self._name} named an instance outside {domain}."
+            )
+        return f"https://{host}"
 
     # ── Signing in ───────────────────────────────────────────────────────────
 
@@ -1330,10 +1348,12 @@ class OAuthAdapter:
                 f"{pronoun} working."
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
-            raise ConnectionNotRevocable(
-                f"Switch has stopped using the {self._name} sign-in but cannot "
-                f"revoke it, so it still works. {self._oauth.remove_access}"
-            )
+            if self._oauth.remove_access is None:
+                raise ServiceAdapterError(
+                    f"The {self._name} entry says neither how to revoke a "
+                    "sign-in nor where people remove it."
+                )
+            raise ConnectionNotRevocable(self._oauth.remove_access)
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
         url = (
@@ -1346,6 +1366,11 @@ class OAuthAdapter:
         if url is None:
             raise ServiceAdapterError(
                 f"{self._name} gives Switch no way to revoke a sign-in."
+            )
+        if self._oauth.revocation_domain is not None:
+            url = (
+                self._instance_origin(secret.values.get("instance_url"))
+                + urlsplit(url).path
             )
         refresh_token = secret.values.get("refresh_token")
         token, hint = (

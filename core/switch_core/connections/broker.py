@@ -41,6 +41,7 @@ from sqlalchemy import exists, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
@@ -156,8 +157,8 @@ REVOCATION_CLAIM = timedelta(seconds=90)
 VENDOR_CALL_SECONDS = 8
 ACCESS_WARNING = "Some access already given out may remain for up to 1 hour."
 UNREVOCABLE_UNKNOWN = (
-    "Some access already given to agents cannot be taken back and may keep "
-    "working until it expires."
+    "Agents no longer have access. Your token may remain valid until it "
+    "expires, but Switch will no longer use it."
 )
 SWITCHED_OFF = "Switched off here."
 # Why a connection needs reconnecting: the operator replaced the app it
@@ -955,11 +956,11 @@ class ServiceBroker:
             raise ServiceError(
                 403, FORBIDDEN, "This agent is suspended.", retryable=False
             )
-        if agent.owner_id is None:
+        owner_id = await acting_owner_id(session, agent)
+        if owner_id is None:
             raise ServiceError(
                 403, FORBIDDEN, "This agent has no owner to act for.", retryable=False
             )
-        owner_id = agent.owner_id
         if not await stands_in(session, tenant_id, owner_id):
             raise ServiceError(
                 403,
@@ -1702,7 +1703,6 @@ class ServiceBroker:
 
     async def _revoker(
         self,
-        session: AsyncSession,
         service: str,
         oauth_client_id: str | None,
         choices: dict[str, str],
@@ -1715,7 +1715,10 @@ class ServiceBroker:
         with what the person can do, when neither is."""
         entry = self._catalog.get(service)
         name = service if entry is None else entry.definition.name
-        here = await self._here(session, service)
+        # Read in a session of its own: callers revoke after their change has
+        # committed, and revoke_pending refuses a session left in a transaction.
+        async with tenant_session(self._session_factory, require_tenant_id()) as own:
+            here = await self._here(own, service)
         server = self._adapters.get(service)
         if here is None and server is None:
             raise ServiceUnavailableError(
@@ -2314,7 +2317,7 @@ class ServiceBroker:
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
 
-    async def set_grant(
+    async def check_grant(
         self,
         session: AsyncSession,
         *,
@@ -2325,16 +2328,10 @@ class ServiceBroker:
         tool_mode: Literal["allow", "deny"] | None,
         tools: list[str] | None,
         resources: dict[str, Any],
-    ) -> tuple[ServiceGrant, str | None]:
-        """Create or replace the agent's grant on its owner's own connection.
-
-        A new grant with no `access` reads, with the level's tools. A
-        pass-through service's grant is on or off: it names no level or tools,
-        and takes the connection's. Commits `session`. Replacing a grant with
-        one that reaches less, or on a different account, revokes what was
-        issued under the old one, and the warning says when some of it could
-        not be revoked yet.
-        """
+    ) -> tuple[_GrantTerms, dict[str, Any]]:
+        """The grant `set_grant` would make, checked with the vendor, and the
+        resources it would reach; raises its refusal. Grants nothing. Ends
+        `session`'s transaction."""
         if agent.owner_id != actor_id:
             raise ServiceError(404, NOT_FOUND, "Agent not found.", retryable=False)
         terms = await self._grant_terms(
@@ -2345,13 +2342,7 @@ class ServiceBroker:
             tool_mode=tool_mode,
             tools=tools,
         )
-        name, adapter = terms.name, terms.adapter
-        level_name, reach, mode, chosen = (
-            terms.access,
-            terms.reach,
-            terms.tool_mode,
-            terms.tools,
-        )
+        adapter, level_name, reach = terms.adapter, terms.access, terms.reach
         await session.commit()
 
         owner_token = await self._access_token(
@@ -2383,6 +2374,45 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
+        return terms, checked
+
+    async def set_grant(
+        self,
+        session: AsyncSession,
+        *,
+        agent: Agent,
+        actor_id: str,
+        service: str,
+        access: AccessLevel | None,
+        tool_mode: Literal["allow", "deny"] | None,
+        tools: list[str] | None,
+        resources: dict[str, Any],
+    ) -> tuple[ServiceGrant, str | None]:
+        """Create or replace the agent's grant on its owner's own connection.
+
+        A new grant with no `access` reads, with the level's tools. A
+        pass-through service's grant is on or off: it names no level or tools,
+        and takes the connection's. Commits `session`. Replacing a grant with
+        one that reaches less, or on a different account, revokes what was
+        issued under the old one, and the warning says when some of it could
+        not be revoked yet.
+        """
+        terms, checked = await self.check_grant(
+            session,
+            agent=agent,
+            actor_id=actor_id,
+            service=service,
+            access=access,
+            tool_mode=tool_mode,
+            tools=tools,
+            resources=resources,
+        )
+        name, level_name, mode, chosen = (
+            terms.name,
+            terms.access,
+            terms.tool_mode,
+            terms.tools,
+        )
 
         try:
             await self._store.lock_connection(session, actor_id, service)
@@ -2582,6 +2612,8 @@ class ServiceBroker:
         await session.commit()
 
         warnings = []
+        # Where to end a sign-in Switch cannot revoke: said last.
+        to_do: list[str] = []
         # Whether revoking the old sign-in also ended the tokens agents hold.
         ended: frozenset[str] = frozenset()
         if (
@@ -2597,7 +2629,7 @@ class ServiceBroker:
         ):
             try:
                 adapter = await self._revoker(
-                    session, service, replaced.oauth_client_id, replaced.choices
+                    service, replaced.oauth_client_id, replaced.choices
                 )
                 async with asyncio.timeout(VENDOR_CALL_SECONDS):
                     revoked = await adapter.revoke_connection(
@@ -2610,7 +2642,7 @@ class ServiceBroker:
                 ):
                     ended = frozenset({service})
             except ConnectionNotRevocable as error:
-                warnings.append(str(error))
+                to_do.append(str(error))
             except Exception as error:
                 logger.error(
                     "%s old sign-in revocation failed: error_type=%s",
@@ -2624,6 +2656,7 @@ class ServiceBroker:
         withdrawn = await self.revoke_withdrawn(session, issued_on_it, ended=ended)
         if withdrawn is not None:
             warnings.append(withdrawn)
+        warnings.extend(to_do)
         if regrant:
             warnings.append(
                 f"Grant {name} again to these agents: {', '.join(regrant)}."
@@ -2683,7 +2716,6 @@ class ServiceBroker:
                 "that could also end a connection Switch keeps."
             )
         return await self._revoke_unkept(
-            session,
             service,
             secret,
             oauth_client_id,
@@ -2693,7 +2725,6 @@ class ServiceBroker:
 
     async def _revoke_unkept(
         self,
-        session: AsyncSession,
         service: str,
         secret: ConnectionSecret,
         oauth_client_id: str | None,
@@ -2713,7 +2744,7 @@ class ServiceBroker:
         if not beside_kept:
             unrevoked += f" Remove Switch from your {name} account's connected apps."
         try:
-            adapter = await self._revoker(session, service, oauth_client_id, choices)
+            adapter = await self._revoker(service, oauth_client_id, choices)
             async with asyncio.timeout(VENDOR_CALL_SECONDS):
                 await adapter.revoke_connection(secret, "oauth")
         except ConnectionNotRevocable as error:
@@ -3064,6 +3095,8 @@ class ServiceBroker:
         and the tokens issued on it. A warning names what could not be, in
         words that follow how each connection was made."""
         warnings = []
+        # Where to end a sign-in Switch cannot revoke: said last.
+        to_do: list[str] = []
         # Services whose revocation here also ended the tokens agents hold.
         ended: set[str] = set()
         for service, signed_in in removed:
@@ -3071,7 +3104,7 @@ class ServiceBroker:
             name = service if entry is None else entry.definition.name
             try:
                 adapter = await self._revoker(
-                    session, service, signed_in.oauth_client_id, signed_in.choices
+                    service, signed_in.oauth_client_id, signed_in.choices
                 )
             except ServiceUnavailableError as error:
                 logger.warning("%s sign-in not revoked: %s", service, error)
@@ -3089,7 +3122,7 @@ class ServiceBroker:
                 ):
                     ended.add(service)
             except ConnectionNotRevocable as error:
-                warnings.append(str(error))
+                to_do.append(str(error))
             except Exception as error:
                 logger.error(
                     "%s sign-in revocation failed: error_type=%s",
@@ -3113,7 +3146,7 @@ class ServiceBroker:
             )
             if withdrawn is not None:
                 warnings.append(withdrawn)
-        return " ".join(warnings) or None
+        return " ".join([*warnings, *to_do]) or None
 
     # ── Revocation and retention ─────────────────────────────────────────────
 
@@ -3166,8 +3199,9 @@ class ServiceBroker:
             )
             until = max(withdrawn.values()).astimezone(UTC)
             warnings.append(
-                f"{names} access already given to agents cannot be taken back "
-                f"and may keep working until {until:%Y-%m-%d %H:%M} UTC."
+                f"Agents no longer have access. Your {names} token remains valid "
+                f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
+                "will no longer use it."
             )
         return " ".join(warnings) or None
 

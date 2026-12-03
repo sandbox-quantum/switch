@@ -10,6 +10,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
@@ -91,6 +92,7 @@ def _fake_bridge(  # noqa: ANN202
         _room_tenants={},
         _bridge_display_name="Switch",
         _bridge_id="bridge-1",
+        _inbound_limits=DEFAULT_INBOUND_LIMITS,
         notices=notices,
         soon=[],
     )

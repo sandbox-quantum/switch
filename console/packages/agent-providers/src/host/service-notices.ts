@@ -69,10 +69,12 @@ export const CONNECTOR_APPROVAL_NOTICE =
 export function serviceName(service: string): string {
   const names: Record<string, string> = {
     atlassian: 'Atlassian',
+    bigquery: 'BigQuery',
     datadog: 'Datadog',
     github: 'GitHub',
     'google-workspace': 'Google Workspace',
     notion: 'Notion',
+    salesforce: 'Salesforce',
     sentry: 'Sentry',
   };
   return names[service] ?? service;

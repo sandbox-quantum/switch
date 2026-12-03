@@ -242,11 +242,31 @@ switchCore:
   # Without it, Airtable shows as not set up.
   airtableClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # Web OAuth client of a Google app for the BigQuery connection, registered
+  # with the redirect URIs http://127.0.0.1:<port>/switch-services/callback
+  # for ports 39231 to 39235, where Switch Console takes the sign-in back, and
+  # <gatewayPublicUrl>/gateway/service-connections/bigquery/flows/callback.
+  # Without it or one saved under Connectors, BigQuery shows as not set up.
+  bigqueryClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # GitLab OAuth application for the GitLab connection, with the scopes mcp,
   # read_user and api, and the redirect URI
   # https://<public URL>/gateway/service-connections/gitlab/flows/callback.
   # Without it or one saved under Connectors, GitLab shows as not set up.
   gitlabClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # External Client App for the Salesforce connection (its consumer key and
+  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # callback URL
+  # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
+  # Without it or one saved under Connectors, Salesforce shows as not set up.
+  salesforceClientSecret: ""
+  # Asana MCP app for the Asana connection, with the redirect URLs
+  # https://<public URL>/gateway/service-connections/asana/flows/callback and
+  # http://127.0.0.1:<port>/switch-services/callback for ports 39231, 39232
+  # and 39233, distributed to the workspaces whose members will connect.
+  # Without it or one saved under Connectors, Asana shows as not set up.
+  asanaClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # Web OAuth client of an internal Google app, for the Google Workspace
   # connection. Register <gatewayPublicUrl>/gateway/service-connections/google-workspace/flows/callback
@@ -460,13 +480,21 @@ switchCore:
   # local dev.
   cookieSecure: true
   # Who may tell switch-core a request's real client address, through
-  # X-Forwarded-For: comma-separated IPs or CIDRs, which must be the source
-  # address range of the ingress or load balancer in front of switch-core
-  # (e.g. the VPC or pod CIDR an ALB or ingress controller connects from).
-  # A request from anywhere else keeps its own connection address. The
-  # access log, sign-in events and the refusal breaker report the address
-  # this resolves; left at 127.0.0.1 behind an ingress, they all report the
-  # ingress. "*" is refused: it would let any caller forge its address.
+  # X-Forwarded-For: comma-separated IPs or CIDRs, which must be exactly the
+  # source address ranges of the gateway's pods and of the ingress or load
+  # balancer in front of switch-core (the pod CIDR an ingress controller
+  # connects from, or the subnets an ALB does). The gateway appends the
+  # address that connected to it to the header it received; switch-core
+  # reads the header from the right and takes the first address not in this
+  # list, so name only proxies that write the header themselves. A hop that
+  # rewrites the source address without writing it (a node forwarding for
+  # kube-proxy, a layer-4 load balancer) must stay out, or what a client
+  # wrote to its left is believed. The access log, sign-in events, the
+  # refusal breaker and the per-address sign-in and sign-up limits use the
+  # address this resolves. Left at 127.0.0.1 behind an ingress, every
+  # request arrives with a private address: the per-address limits then do
+  # not apply (the per-email ones still do), and switch-core says so once at
+  # start-up. "*" is refused: it would let any caller forge its address.
   forwardedAllowIps: "127.0.0.1"
   # Allow email+password self sign-up on the gateway login page. Takes effect
   # only while signup.mode is default_tenant, where a new account joins the
@@ -729,6 +757,11 @@ switchCore:
     # open anyone can create a workspace, so this keeps the relay from being used
     # to mail arbitrary addresses. Operators are exempt.
     emailsPerDayPerWorkspace: 50
+    # Email-confirmation links the whole server may send per 24 hours, across
+    # every account. Each account is limited on its own as well (5 a day, and
+    # none after 10 go unanswered); this bounds what many accounts signed up
+    # with other people's addresses could send.
+    emailConfirmationsPerDay: 500
   # Public origin every distributed messaging app (Slack, Discord, Teams,
   # Telegram) is reached on — scheme + host, https, no path. Required when any
   # of them is enabled, and add /messaging to ingress.agentApiPaths as well. Earlier

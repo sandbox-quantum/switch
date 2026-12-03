@@ -1,6 +1,8 @@
-"""Sending an invitation to the address it is for, and telling an
+"""Sending an invitation to the address it is for, the link that confirms an
+account's address (`gateway/email_verification.py`), telling an
 organization's admins when one of them stops being one
-(`organization_admin_notices.py`).
+(`organization_admin_notices.py`), and passing what someone wrote in the
+dashboard's Contact support dialog on to support (`gateway/support.py`).
 
 Plain SMTP through the standard library, run off the event loop: any relay
 an operator already has (SES SMTP, Postmark, a company relay) works, and
@@ -15,6 +17,7 @@ import smtplib
 import ssl
 from dataclasses import dataclass
 from datetime import datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import make_msgid
 from typing import TYPE_CHECKING, Protocol
@@ -55,6 +58,42 @@ class AdminChangeEmail:
     # None for the person it was made to, while they are no organization
     # admin there, who can't open the log.
     audit_log_link: str | None
+
+
+@dataclass(frozen=True)
+class SupportRequestEmail:
+    """What someone wrote to support from the dashboard (`gateway/support.py`),
+    with who they are and where they were, for the team to reply to."""
+
+    to: str
+    subject: str
+    message: str
+    sender_name: str
+    sender_email: str
+    workspace_name: str
+    workspace_id: str
+    # The dashboard page they were on, as the browser reported it.
+    page: str | None
+    # The dashboard this server serves, when it knows it.
+    server: str | None
+
+
+@dataclass(frozen=True)
+class EmailConfirmationEmail:
+    """The link that confirms an account's address, mailed to that address
+    (`gateway/email_verification.py`)."""
+
+    to: str
+    link: str
+    expires_at: datetime
+
+
+class EmailConfirmationMailer(Protocol):
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None: ...
+
+
+class SupportMailer(Protocol):
+    async def send_support_request(self, email: SupportRequestEmail) -> None: ...
 
 
 class InviteMailer(Protocol):
@@ -114,6 +153,44 @@ def build_invite_message(invite: InviteEmail, sender: str) -> EmailMessage:
     return message
 
 
+def build_email_confirmation_message(
+    email: EmailConfirmationEmail, sender: str
+) -> EmailMessage:
+    expires = email.expires_at.strftime("%Y-%m-%d %H:%M UTC")
+    message = EmailMessage()
+    message["Subject"] = "Confirm your email address for Switch"
+    message["From"] = sender
+    message["To"] = email.to
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    message.set_content(
+        f"Someone signed up for Switch with {email.to}. If it was you, confirm "
+        "the address:\n"
+        f"{email.link}\n"
+        "\n"
+        "Open it while signed in to that account. Until the address is "
+        "confirmed, the account can't accept invitations sent to it or join "
+        "workspaces open to its domain.\n"
+        f"The link expires {expires}.\n"
+        "\n"
+        "If it wasn't you, ignore this e-mail and nothing is confirmed.\n"
+    )
+    e = html.escape
+    message.add_alternative(
+        "<!doctype html><html><body>"
+        f"<p>Someone signed up for Switch with {e(email.to)}. If it was you, "
+        "confirm the address:</p>"
+        f'<p><a href="{e(email.link)}">Confirm your email address</a></p>'
+        "<p>Open it while signed in to that account. Until the address is "
+        "confirmed, the account can't accept invitations sent to it or join "
+        "workspaces open to its domain. "
+        f"The link expires {e(expires)}.</p>"
+        "<p>If it wasn't you, ignore this e-mail and nothing is confirmed.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    return message
+
+
 def build_admin_change_message(email: AdminChangeEmail, sender: str) -> EmailMessage:
     when = email.occurred_at.strftime("%Y-%m-%d %H:%M UTC")
     message = EmailMessage()
@@ -158,6 +235,39 @@ def build_admin_change_message(email: AdminChangeEmail, sender: str) -> EmailMes
         "or because the change was to you.</p>"
         "</body></html>",
         subtype="html",
+    )
+    return message
+
+
+def build_support_request_message(
+    email: SupportRequestEmail, sender: str
+) -> EmailMessage:
+    """Plain text only: everything in it but the context lines is what a
+    person typed, and support reads it as typed."""
+    message = EmailMessage()
+    message["Subject"] = f"[Switch support] {_one_line(email.subject)}"
+    message["From"] = sender
+    message["To"] = email.to
+    # Replying answers the person, never the relay's address.
+    message["Reply-To"] = Address(
+        display_name=_one_line(email.sender_name), addr_spec=email.sender_email
+    )
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    context = [
+        f"From: {_one_line(email.sender_name)} <{email.sender_email}>",
+        f"Workspace: {_one_line(email.workspace_name)} ({email.workspace_id})",
+    ]
+    if email.page:
+        context.append(f"Page: {_one_line(email.page)}")
+    if email.server:
+        context.append(f"Server: {email.server}")
+    message.set_content(
+        f"{email.message.rstrip()}\n"
+        "\n"
+        "--\n"
+        "Sent from the Switch dashboard's Contact support dialog.\n"
+        + "\n".join(context)
+        + "\n"
     )
     return message
 
@@ -234,6 +344,12 @@ class SmtpInviteMailer:
 
     async def send_box_update(self, email: BoxUpdateEmail) -> None:
         await self._deliver(build_box_update_message(email, self._sender))
+
+    async def send_support_request(self, email: SupportRequestEmail) -> None:
+        await self._deliver(build_support_request_message(email, self._sender))
+
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None:
+        await self._deliver(build_email_confirmation_message(email, self._sender))
 
     async def _deliver(self, message: EmailMessage) -> None:
         try:

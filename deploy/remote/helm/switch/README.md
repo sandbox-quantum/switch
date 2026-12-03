@@ -393,7 +393,9 @@ place of the dashboard's Connectors page:
 switchCore:
   airtableClientSecret: switch-airtable-client         # AIRTABLE_CLIENT_CONFIG_PATH
   gitlabClientSecret: switch-gitlab-client             # GITLAB_CLIENT_CONFIG_PATH
+  asanaClientSecret: switch-asana-client               # ASANA_CLIENT_CONFIG_PATH
   googleWorkspaceClientSecret: switch-google-client    # GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH
+  salesforceClientSecret: switch-salesforce-client     # SALESFORCE_CLIENT_CONFIG_PATH
 ```
 
 A value set here wins over an app saved in the dashboard. A Secret that is

@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
+from switch_core.body_limit import PartTooLarge, PostTooLarge, read_parts
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
     BulkRegisterResult,
@@ -60,6 +61,7 @@ from switch_core.bridges.agent.dependencies import (
     get_protocol,
     get_session,
 )
+from switch_core.bridges.agent.long_polls import held_long_poll
 from switch_core.bridges.agent.protocol import positions
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_INTERVAL_SECONDS,
@@ -91,9 +93,11 @@ from switch_core.bridges.agent.protocol.stream import (
     encode_ws,
     event_frames,
 )
+from switch_core.bridges.agent.protocol.types import ReportRefused
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     REGISTRATION_KEY_TYPES,
+    acting_owner_id,
     resolve_registration_owner_id,
 )
 from switch_core.budgets import BudgetExceeded
@@ -101,11 +105,13 @@ from switch_core.config import SwitchConfig
 from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.delivery.fan_out import ReachRefused
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
+from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
@@ -220,6 +226,7 @@ async def register_agent_endpoint(
             metadata=req.metadata or None,
             owner_id=owner_id,
             overwrite=req.overwrite,
+            current_api_key=req.current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -241,6 +248,7 @@ async def _register_known(
     options_raw: dict,
     parent_agent_id: str | None,
     overwrite: bool,
+    current_api_key: str | None,
     owner_id: str,
     protocol: AgentCore,
 ) -> tuple[str, str]:
@@ -282,6 +290,7 @@ async def _register_known(
             owner_id=owner_id,
             parent_agent_id=parent_agent_id,
             overwrite=overwrite,
+            current_api_key=current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -294,11 +303,17 @@ async def _register_known(
 
 
 async def _require_own_parent(
-    session: AsyncSession, protocol: AgentCore, parent_agent_id: str, owner_id: str
+    session: AsyncSession,
+    protocol: AgentCore,
+    parent_agent_id: str,
+    owner_id: str,
+    parent_api_key: str | None,
 ) -> Agent:
     """Load the parent a registration names, refusing one the registering
     user does not own: a child inherits its parent's name and settings, so
-    naming someone else's agent would read and impersonate it."""
+    naming someone else's agent would read and impersonate it. A parent added
+    with the shared registration token also needs `parent_api_key`, its own
+    key, since every holder of that token owns it on record."""
     parent = await protocol.agent_store.get(session, parent_agent_id)
     if parent is None:
         raise HTTPException(
@@ -308,6 +323,16 @@ async def _require_own_parent(
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register agents under it.",
+        )
+    shared = await acting_owner_id(session, parent) is None
+    if shared and not await protocol.is_current_key(session, parent, parent_api_key):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "The parent agent was added with the shared registration token, "
+                "so registering agents under it needs its current API key "
+                "(parent_api_key)."
+            ),
         )
     return parent
 
@@ -320,7 +345,9 @@ async def register_known_agent_endpoint(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RegisterAgentResponse:
     if req.parent_agent_id is not None:
-        await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+        await _require_own_parent(
+            session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+        )
         # Not held across registration, which opens its own session.
         await session.commit()
     agent_id, api_key = await _register_known(
@@ -332,6 +359,11 @@ async def register_known_agent_endpoint(
         options_raw=req.options,
         parent_agent_id=req.parent_agent_id,
         overwrite=req.overwrite,
+        current_api_key=(
+            req.current_api_key
+            if req.current_api_key is not None
+            else req.parent_api_key
+        ),
         owner_id=owner_id,
         protocol=protocol,
     )
@@ -355,7 +387,9 @@ async def register_known_agents_bulk_endpoint(
     if not req.subagents:
         raise HTTPException(status_code=400, detail="No subagents provided")
 
-    parent = await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+    parent = await _require_own_parent(
+        session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+    )
 
     # Subagents inherit the parent's operational settings unless the caller
     # overrides them: they should run in the same channels mode and use the
@@ -400,6 +434,18 @@ async def register_known_agents_bulk_endpoint(
                     + ". Pass overwrite=true to re-register."
                 ),
             )
+    # The whole batch against the quota, so it is refused before any is made.
+    new = [
+        name
+        for _, name, _ in derived
+        if await protocol.agent_store.get_by_name(session, name) is None
+    ]
+    try:
+        await require_agent_room(
+            session, protocol.quotas, owner_id, parent.id, len(new)
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Not held across registration, which opens its own session and calls every bridge.
     await session.commit()
@@ -424,6 +470,7 @@ async def register_known_agents_bulk_endpoint(
             options_raw=options,
             parent_agent_id=req.parent_agent_id,
             overwrite=req.overwrite,
+            current_api_key=req.parent_api_key,
             owner_id=owner_id,
             protocol=protocol,
         )
@@ -498,7 +545,7 @@ async def send_message(
         sent = await protocol.send_message(agent.id, req.room_id, req.content)
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except (GuardrailBlockedError, MessageTooLong) as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -572,13 +619,34 @@ async def upload_media(
         raise HTTPException(
             status_code=400, detail="no file provided (expected 'file' or 'files')"
         )
+    max_files = protocol.config.agent_media_max_files
+    if len(uploads) > max_files:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{len(uploads)} files in one post, over the limit of "
+            f"{max_files} (AGENT_MEDIA_MAX_FILES); send them in several posts",
+        )
+    try:
+        contents = await read_parts(
+            uploads,
+            part_limit=protocol.config.agent_media_max_bytes,
+            total_limit=protocol.config.media_max_bytes_per_post,
+        )
+    except PartTooLarge as e:
+        raise HTTPException(
+            status_code=400, detail=f"attachment {e} (AGENT_MEDIA_MAX_BYTES)"
+        ) from e
+    except PostTooLarge as e:
+        raise HTTPException(
+            status_code=400, detail=f"{e} (MEDIA_MAX_BYTES_PER_POST)"
+        ) from e
     payload = [
         (
-            await upload.read(),
+            data,
             upload.filename or "attachment",
             upload.content_type or "application/octet-stream",
         )
-        for upload in uploads
+        for data, upload in zip(contents, uploads, strict=True)
     ]
     try:
         result = await protocol.send_media(
@@ -590,7 +658,7 @@ async def upload_media(
         )
     except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except (GuardrailBlockedError, MessageTooLong) as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -697,7 +765,7 @@ async def update_status(
             feedback = await protocol.update_status(agent.id, req.room_id, req.detail)
         except SendRateLimited as e:
             raise HTTPException(status_code=429, detail=str(e)) from e
-        except (GuardrailBlockedError, MessageTooLong) as e:
+        except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
@@ -748,7 +816,7 @@ async def poll_events(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
     accept: Annotated[str | None, Header()] = None,
     connection_id: Annotated[str | None, Query()] = None,
     scope: Annotated[str, Query()] = "single",
@@ -790,6 +858,38 @@ async def poll_events(
     return EventResponse(events=events)
 
 
+async def _member_rooms_only(
+    protocol: AgentCore, agent: Agent, position: Position
+) -> Position:
+    """`position` without the rooms the agent is not a member of.
+
+    A client's position keeps every room it has read, including ones it has
+    since left or that were deleted, and sends them all again when it
+    reconnects, so such a room is left out rather than refused: refusing it
+    would refuse that client's every reconnect. Left out, it is neither stored
+    with the connection nor copied into the tickets minted from it.
+    """
+    named = {
+        room for source in position if (room := positions.room_of(source)) is not None
+    }
+    if not named:
+        return position
+    outside = named - await protocol.member_room_ids(agent.id)
+    if not outside:
+        return position
+    logger.warning(
+        "Agent %s opened its stream at a position naming %d room(s) it is not a "
+        "member of; they are left out of the position",
+        agent.id,
+        len(outside),
+    )
+    return {
+        source: seq
+        for source, seq in position.items()
+        if positions.room_of(source) not in outside
+    }
+
+
 async def _resolve_start_position(
     protocol: AgentCore,
     agent: Agent,
@@ -822,12 +922,15 @@ async def _resolve_start_position(
         if start_at == "head":
             return {OWN_EVENTS: await buffer.head(agent.tenant_id, agent.id)}, None
         try:
-            position = positions.parse(start_at)
+            position = positions.parse(
+                start_at, max_entries=protocol.config.agent_position_max_entries
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=400,
                 detail=f"start_at must be 'head' or a position: {exc}",
             ) from exc
+        position = await _member_rooms_only(protocol, agent, position)
         if OWN_EVENTS not in position:
             position[OWN_EVENTS] = await buffer.head(agent.tenant_id, agent.id)
         return position, None
@@ -1625,7 +1728,7 @@ async def poll_notifications(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     """Long-poll the agent's notification stream across all its rooms.
 
@@ -1646,7 +1749,7 @@ async def poll_room_events(
     room_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     try:
         events = await protocol.poll_room_events(agent.id, room_id, timeout=timeout)
@@ -1760,6 +1863,10 @@ async def report_events(
 
     try:
         await protocol.report_events(agent.id, req.room_id, req.events)
+    except ReportRefused as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except SendRateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
