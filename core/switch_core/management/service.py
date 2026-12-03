@@ -90,7 +90,6 @@ from switch_core.db.stores.hosted_machine_store import (
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
-from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -145,7 +144,6 @@ from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
 from switch_core.telemetry.service import emit_safely_as
-from switch_core.tenant_context import tenant_scope
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
 from switch_core.visibility.awake_usage import (
     record_awake_minutes,
@@ -3192,37 +3190,6 @@ class ManagementService:
             operation_view(operation, with_output=with_output)
             for operation in operations
         ]
-
-
-async def sweep_login_checks(
-    session_factory: async_sessionmaker[AsyncSession], now: datetime
-) -> None:
-    """Expire every check left open past `CHECK_LOGIN_TTL` and cut the sealed
-    copy from every finished one, on every controller: so a check on a box
-    that never polls again (asleep, or gone) holds it no longer than that.
-    Each workspace is bound before it is touched, in a transaction of its own,
-    and one that fails is logged and leaves the others to run."""
-    store = AgentControllerOperationStore()
-    for tenant_id in await all_tenant_ids(session_factory):
-        try:
-            with tenant_scope(tenant_id):
-                async with session_factory() as session:
-                    expired, cut = await store.cut_sealed(
-                        session, tenant_id, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
-                    )
-                    await session.commit()
-        except Exception:
-            logger.exception("Login check sweep failed for workspace %s", tenant_id)
-            continue
-        if expired or cut:
-            logger.info(
-                "Login checks in workspace %s: expired %d left open past %s, "
-                "cut the sealed login from %d",
-                tenant_id,
-                expired,
-                CHECK_LOGIN_TTL,
-                cut,
-            )
 
 
 def _without_sealed(params: dict[str, Any] | None) -> dict[str, Any]:

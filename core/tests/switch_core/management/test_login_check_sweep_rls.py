@@ -18,11 +18,8 @@ from switch_core.db.models import (
 from switch_core.db.stores.agent_controller_operation_store import (
     AgentControllerOperationStore,
 )
-from switch_core.management.service import (
-    CHECK_LOGIN_KIND,
-    CHECK_LOGIN_TTL,
-    sweep_login_checks,
-)
+from switch_core.management.login_check_sweep import sweep_login_checks
+from switch_core.management.service import CHECK_LOGIN_KIND, CHECK_LOGIN_TTL
 from switch_core.tenant_context import no_tenant, tenant_scope
 from tests.conftest import RLSHarness
 
