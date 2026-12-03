@@ -66,14 +66,26 @@ vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {}, emit: () => {} },
 }));
 
-vi.mock('@renderer/features/switch-servers/use-switch-cloud', () => ({
-  useSwitchCloud: () =>
+vi.mock('@renderer/features/switch-servers/switch-cloud-store', () => {
+  const availability = () =>
     state.cloud === 'open'
       ? { kind: 'open', url: 'https://cloud.example.invalid' }
       : state.cloud === 'failed'
-        ? { kind: 'failed', headline: 'broken', detail: null }
-        : { kind: state.cloud },
-}));
+        ? {
+            kind: 'failed',
+            headline: 'Could not read the Switch Cloud configuration.',
+            detail: 'SWITCH_CLOUD_URL is not a URL: cloud',
+          }
+        : { kind: state.cloud };
+  return {
+    switchCloudStore: {
+      get availability() {
+        return availability();
+      },
+      load: () => Promise.resolve(availability()),
+    },
+  };
+});
 
 vi.mock('@renderer/features/switch-servers/server-availability', () => ({
   serverAvailability: (serverId: string) =>
@@ -841,6 +853,23 @@ describe('a build without Switch Cloud', () => {
       expect(rows).toEqual(expect.arrayContaining(['ws-a', 'ws-b', 'ws-c']));
     }
   );
+});
+
+describe('a Switch Cloud setting that cannot be read', () => {
+  it('says so under the servers, instead of the Cloud just losing its mark', async () => {
+    state.cloud = 'failed';
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Could not read the Switch Cloud configuration.');
+    expect(alert?.textContent).toContain('SWITCH_CLOUD_URL is not a URL: cloud');
+  });
+
+  it('says nothing when the Cloud was read', async () => {
+    await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
+
+    expect(document.body.textContent).not.toContain('Switch Cloud configuration');
+  });
 });
 
 describe('finding a workspace in the menu', () => {
