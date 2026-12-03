@@ -404,7 +404,8 @@ const hostCapOf = (max: number | undefined) => (max === undefined ? {} : { maxAg
 let defaultHostCap: { max: number | undefined } | null = null;
 /**
  * The most agent hosts this machine runs outside box mode, read once: what
- * `SWITCH_MAX_AGENT_HOSTS` names, and no limit without it. An agent host at
+ * `SWITCH_MAX_AGENT_HOSTS` names (the memory's answer when it is set to
+ * something that is not a number), and no limit without it. An agent host at
  * rest holds far less than the session the memory formula counts, so that
  * formula would refuse agents a machine runs today.
  */
@@ -413,7 +414,7 @@ function agentHostCap(log: Logger): number | undefined {
     max:
       machineCap(totalmem(), 'SWITCH_MAX_AGENT_HOSTS', process.env, {
         warn: (message: string) => log.warn(message),
-      }).setting ?? undefined,
+      }).applied ?? undefined,
   };
   return defaultHostCap.max;
 }

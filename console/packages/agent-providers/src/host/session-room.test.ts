@@ -7,7 +7,12 @@ const quiet = { warn: vi.fn() };
 describe('machineCap', () => {
   it('takes the box valve’s formula from the machine’s memory', () => {
     // (16 GiB − 250 MiB − 4 GiB) ÷ 350 MiB
-    expect(machineCap(16 * GIB, 'CAP', {}, quiet)).toEqual({ cap: 34, formula: 34, setting: null });
+    expect(machineCap(16 * GIB, 'CAP', {}, quiet)).toEqual({
+      cap: 34,
+      formula: 34,
+      setting: null,
+      applied: null,
+    });
     expect(machineCap(8 * GIB, 'CAP', {}, quiet).cap).toBe(16);
     // Never below one, however little memory there is.
     expect(machineCap(SESSION_ALLOWANCE_BYTES, 'CAP', {}, quiet).cap).toBe(1);
@@ -18,6 +23,7 @@ describe('machineCap', () => {
       cap: 5,
       formula: 34,
       setting: 5,
+      applied: 5,
     });
     expect(machineCap(16 * GIB, 'CAP', { CAP: '80' }, quiet).cap).toBe(80);
   });
@@ -28,6 +34,16 @@ describe('machineCap', () => {
       expect(machineCap(16 * GIB, 'CAP', { CAP: raw }, log).cap).toBe(34);
     expect(log.warn).toHaveBeenCalledTimes(4);
     expect(String(log.warn.mock.calls[0]![0])).toContain('CAP');
+  });
+
+  it('holds a machine to its memory when the setting is there but mistyped, and to nothing when it is not set', () => {
+    // Outside a box the memory's answer is not applied by itself, so `applied`
+    // is what a machine is held to: a typo must not read as "no limit".
+    expect(machineCap(16 * GIB, 'CAP', { CAP: 'lots' }, quiet).applied).toBe(34);
+    expect(machineCap(16 * GIB, 'CAP', { CAP: '0' }, quiet).applied).toBe(34);
+    expect(machineCap(16 * GIB, 'CAP', { CAP: '12' }, quiet).applied).toBe(12);
+    expect(machineCap(16 * GIB, 'CAP', { CAP: '  ' }, quiet).applied).toBeNull();
+    expect(machineCap(16 * GIB, 'CAP', {}, quiet).applied).toBeNull();
   });
 });
 

@@ -28,6 +28,13 @@ export type MachineCap = {
   formula: number;
   /** The setting, when it is set and valid, whether or not it differs. */
   setting: number | null;
+  /**
+   * What holds a machine whose memory's answer is not applied by itself: the
+   * setting when it is valid, the memory's answer when the setting is there
+   * but is not a number this takes, and nothing when it is not set at all. A
+   * mistyped setting must not read as "no limit".
+   */
+  applied: number | null;
 };
 
 /**
@@ -57,7 +64,7 @@ export function machineCap(
         `${variable} is not a positive whole number, so it is ignored; the limit comes from this machine's memory (${formula}).`
       );
   }
-  return { cap: setting ?? formula, formula, setting };
+  return { cap: setting ?? formula, formula, setting, applied: setting ?? (raw ? formula : null) };
 }
 
 /** What `SWITCH_MAX_LIVE_SESSIONS` and this machine's memory say about sessions awake at once. */
@@ -132,13 +139,14 @@ export class SessionRoom {
 
 /**
  * The one count every agent host in this process shares. Held to a number
- * only when `SWITCH_MAX_LIVE_SESSIONS` names one. An idle session stays awake
+ * only when `SWITCH_MAX_LIVE_SESSIONS` is set: to that number, or to the
+ * memory's answer when what it holds is not a number this takes. An idle session stays awake
  * for a day and nothing parks it to make room outside a box, so holding every
  * machine to what its memory gives would turn messages away on a machine
  * whose sessions are all idle. Until the quietest session is parked for a
  * new one, as a box does, the memory's answer is not applied by itself.
  */
-export const sessionRoom = new SessionRoom(liveSessionCap().setting ?? Number.POSITIVE_INFINITY);
+export const sessionRoom = new SessionRoom(liveSessionCap().applied ?? Number.POSITIVE_INFINITY);
 /** Where their messages wait for room: the box's list, with its limits (20 messages, 10 minutes). */
 export const localRoomWaits = new RoomWaitList();
 /** Starts at once, when `SWITCH_SESSION_START_CONCURRENCY` limits them; otherwise only the cap does. */

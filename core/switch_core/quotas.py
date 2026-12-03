@@ -9,7 +9,11 @@ hour, API keys, controllers and live enrollment codes per person. A person is
 counted in the bound workspace.
 
 A request past a quota raises `QuotaExceeded` naming the setting, before
-anything is written. Nothing that exists is deleted, and a person already
+anything is written. The count is read, not reserved: requests in flight
+together can each see room and each create, so a quota can be passed by as
+many as one caller runs at once, which admission holds to a handful
+(`gateway/admission.py`, `bridges/agent/admission.py`). Once a quota is
+reached every later request is refused. Nothing that exists is deleted, and a person already
 over a quota keeps using what they have. Deployment operators (`users.role ==
 "admin"`) are exempt, as they are from the workspace quota
 (`gateway_max_workspaces_per_user`): these bound self-service, and an operator

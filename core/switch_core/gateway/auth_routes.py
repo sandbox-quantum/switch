@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -59,6 +60,7 @@ from switch_core.gateway.auth import (
     AuthenticatedSession,
     DirectoryOrganizations,
     PasswordChecksBusy,
+    PasswordCheckSlot,
     connector_apps_in_dashboard,
     deployment_manager,
     describe_session_state,
@@ -118,6 +120,7 @@ from switch_core.gateway.hosted_machines import (
 )
 from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.gateway.login_limits import (
+    LoginAttempt,
     admit_login,
     count_signup,
     counted_address,
@@ -183,6 +186,27 @@ def signup_referral(request: Request) -> str:
 
 
 router = APIRouter()
+
+
+async def _withdraw_unchecked(
+    attempt: LoginAttempt, session: AsyncSession, slot: PasswordCheckSlot | None
+) -> None:
+    """Take an attempt back off its counts when its request was cancelled
+    before any password check began: still waiting for a slot, or holding one
+    with nothing started on it. Otherwise closing connections that are queued
+    for a slot would count against an email or an address with no password
+    ever checked. One whose check is already running stays counted. Shielded,
+    since the request it runs for is going away."""
+    if slot is not None and slot.running is not None:
+        return
+    try:
+        await asyncio.shield(attempt.withdrawn(session))
+    except Exception:
+        logger.warning(
+            "Could not take back a sign-in attempt cancelled before its check",
+            exc_info=True,
+        )
+
 
 MACHINE_OWNER_STOPPED = "Your cloud machine is stopped. Start it in Switch Console."
 MACHINE_AFTER_WORKSPACE = "Your cloud machine starts once you have created a workspace."
@@ -258,11 +282,16 @@ async def login(
     user = await user_store.get_by_email(session, req.email)
     # One connection at a time, and none held across bcrypt.
     await session.commit()
+    taken: PasswordCheckSlot | None = None
     try:
         async with password_check_slot(config) as slot:
+            taken = slot
             matched = await password_matches_off_loop(user, req.password, slot)
     except PasswordChecksBusy:
         await attempt.withdrawn(session)
+        raise
+    except asyncio.CancelledError:
+        await _withdraw_unchecked(attempt, session, taken)
         raise
     if not matched:
         # Counted for the alert on password guessing; nothing about who. The
@@ -1446,13 +1475,18 @@ async def change_password(
     # Counted as a sign-in is, against the account's email and the client's
     # address. `admit_login` commits, so no connection is held across bcrypt.
     attempt = await admit_login(session, config, user.email, request)
+    taken: PasswordCheckSlot | None = None
     try:
         async with password_check_slot(config) as slot:
+            taken = slot
             matched = await verify_password_off_loop(
                 req.current_password, user.password_hash, slot
             )
     except PasswordChecksBusy:
         await attempt.withdrawn(session)
+        raise
+    except asyncio.CancelledError:
+        await _withdraw_unchecked(attempt, session, taken)
         raise
     if not matched:
         attempt.failed()

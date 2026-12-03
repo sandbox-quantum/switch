@@ -668,6 +668,32 @@ class TestPasswordCheckSlots:
             row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
         ] == [0]
 
+    async def test_a_sign_in_cancelled_while_waiting_for_a_slot_is_not_counted(
+        self, world: World
+    ) -> None:
+        """Its password was never checked, so closing connections queued for
+        a slot cannot count against an email or an address."""
+        world.config.gateway_password_checks_at_once = 1
+        world.config.gateway_password_check_wait_seconds = 30.0
+        async with password_check_slot(world.config):
+            waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
+            for _ in range(500):
+                counted = await world.rows(login_limits.LOGIN_EMAIL)
+                if counted and counted[0].attempts == 1:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("the sign-in never reached the wait for a slot")
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
     async def test_a_password_change_is_counted_like_a_sign_in(
         self, world: World
     ) -> None:
