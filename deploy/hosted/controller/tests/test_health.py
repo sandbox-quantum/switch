@@ -66,3 +66,38 @@ def test_probe_does_not_load_aws_sdk():
         check=True,
         timeout=5,
     )
+
+
+def test_default_health_path_is_not_fixed_file_in_world_writable_tmp():
+    assert cli._HEALTH_PATH != Path("/tmp/switch-hosted-controller-health")
+
+
+def test_touch_health_handles_preexisting_directory_without_crashing(tmp_path: Path, monkeypatch):
+    health_dir = tmp_path / "health"
+    health_dir.mkdir(mode=0o755)
+    monkeypatch.setattr(cli, "_HEALTH_PATH", health_dir)
+
+    cli._touch_health()
+    assert health_dir.is_file()
+    assert cli._health(900) == 0
+
+    health_dir.unlink()
+    health_dir.mkdir(mode=0o755)
+    (health_dir / "occupied").write_text("1")
+
+    cli._touch_health()
+    assert cli._health(900) == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["health"]
+
+
+def test_probe_rejects_symlink_and_world_writable_heartbeat(tmp_path: Path):
+    target = tmp_path / "target"
+    target.write_text(f"{time()}\n")
+    link = tmp_path / "health_link"
+    link.symlink_to(target)
+    assert check_health(link, 600) == 1
+
+    world_writable = tmp_path / "health_world"
+    world_writable.write_text(f"{time()}\n")
+    world_writable.chmod(0o666)
+    assert check_health(world_writable, 600) == 1

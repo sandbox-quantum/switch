@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -19,7 +21,7 @@ from .cloud import Ec2Cloud
 from .config import ConfigError, ControllerConfig
 from .error_report import ErrorReport
 from .gateway import Gateway, GatewayConfig
-from .health import check_health
+from .health import DEFAULT_HEALTH_PATH, check_health
 from .lock import ControllerAlreadyRunning, ControllerLock
 from .model import DesiredState, Machine
 from .reconciler import Reconciler
@@ -225,26 +227,50 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
             store.close()
 
 
-_HEALTH_PATH = Path("/tmp/switch-hosted-controller-health")
+_HEALTH_PATH = DEFAULT_HEALTH_PATH
 
 
 def _touch_health() -> None:
-    temp_file = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=_HEALTH_PATH.parent,
-        prefix=f"{_HEALTH_PATH.name}.",
-        delete=False,
-    )
+    temp_path: Path | None = None
     try:
+        parent = _HEALTH_PATH.parent
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        parent_stat = parent.lstat()
+        if not stat.S_ISDIR(parent_stat.st_mode) or parent_stat.st_uid not in (os.getuid(), 0):
+            raise OSError("health directory is not a trusted directory")
+        if parent == DEFAULT_HEALTH_PATH.parent and parent != Path("/var/lib/switch-hosted"):
+            if parent_stat.st_uid != os.getuid():
+                raise OSError("health directory is not owned by current user")
+            if parent_stat.st_mode & 0o077:
+                parent.chmod(0o700)
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=f"{_HEALTH_PATH.name}.",
+            delete=False,
+        )
+        temp_path = Path(temp_file.name)
         with temp_file as f:
             f.write(f"{time()}\n")
-        Path(temp_file.name).replace(_HEALTH_PATH)
-    except BaseException:
         try:
-            Path(temp_file.name).unlink(missing_ok=True)
-        except OSError:
-            pass
+            temp_path.replace(_HEALTH_PATH)
+        except IsADirectoryError:
+            _HEALTH_PATH.rmdir()
+            temp_path.replace(_HEALTH_PATH)
+    except OSError as error:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        logging.warning("Health file update failed: %s", type(error).__name__)
+    except BaseException:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
 
