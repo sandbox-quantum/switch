@@ -152,6 +152,13 @@ version of their own to them without also giving them a release of their own.
   invitations are listed to resend or revoke. Accepting a workspace's own
   invitation into such an organization, without its e-mail invitation, now
   says to accept that first.
+- **Agents can use their owner's Trello, through the Trello connection.** A
+  person connects Trello from Switch Console, with nothing to set up on the
+  server, and a granted agent reads, searches and updates boards, lists,
+  cards, checklists, Inbox and Planner, as that person, through Trello's MCP
+  server. Trello grants reading and writing each as a whole, so a write
+  connection also covers changing Workspaces, and one where Trello grants only
+  reading is a read connection.
 - **Agents can query their owner's BigQuery, through the BigQuery
   connection.** A person connects BigQuery from Switch Console (or the
   dashboard, where the server has a public URL), and a granted agent lists
@@ -526,6 +533,18 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A machine whose controller is too old for a browser sign-in is offered a
+  key instead.** Core, the dashboard's AI providers page and Get started
+  offered a browser sign-in to every machine, but a controller from before
+  browser sign-ins refuses one, and every controller reports the same
+  version. A controller now lists what it can do in its status
+  (`controller.features`), which Core keeps on the machine
+  (`agent_controllers.features`, an expand-only migration) and shows as
+  `browser_sign_in` in the machine's view. Where it is false the dashboard
+  offers the key or token and says "Update this machine to sign in with a
+  browser.", and Core refuses a browser sign-in with a 409 saying the
+  controller is too old for one. A Switch Cloud machine that has not reported yet is still offered
+  one in Get started.
 - **A sign-in that fails while an earlier session still stands says why.**
   Signing in again for a change to a WorkOS-linked organization, from a
   browser whose session goes on, used to land on the home page with the
@@ -8947,6 +8966,9 @@ tags; see RELEASING.md.
   `workspace-write`, so Codex's own review still sees requests.
 
 #### Added
+- **Says what it can do.** Each status report carries `controller.features`,
+  now `["provider.login.browser"]`, so Switch offers a browser sign-in only
+  to a controller that runs one. An older Core ignores it.
 - **A box checks a Codex API key with OpenAI, and can check a login before it
   is given.** A Codex API key given to a box is tried against OpenAI
   (`GET /v1/models`, which costs nothing) through the box's proxy before it is

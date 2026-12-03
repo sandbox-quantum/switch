@@ -20,6 +20,7 @@ import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  CONTROLLER_FEATURES,
   type Platform,
   type ProcessState,
   isProvider,
@@ -1111,6 +1112,7 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
+        features: [...CONTROLLER_FEATURES],
       },
       machine: {
         platform: contractPlatform(),

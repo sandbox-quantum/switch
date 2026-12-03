@@ -45,7 +45,7 @@ import contextlib
 import logging
 import random
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1307,8 +1307,20 @@ class PostgresTransport:
 
     # ── Outbound ──────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
-        self._router.send_limits.admit(self.client_id, authored, actor=self._actor_role)
+    def admit_message(self, authored: str | None, room_id: str) -> None:
+        self._admit(
+            room_id,
+            None,
+            lambda: self._router.send_limits.admit(
+                self.client_id, authored, actor=self._actor_role
+            ),
+        )
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        async with tenant_session(self._session_factory, self.tenant_id) as session:
+            await self._router.media_limits.admit(
+                session, self.client_id, sizes, actor=self._actor_role
+            )
 
     async def send_message(
         self,
@@ -1465,11 +1477,15 @@ class PostgresTransport:
         elif event_type == COMMAND_EVENT_TYPE:
             # A room command a person typed on a messaging platform: held to
             # the same allowance as what they say, and refused the same way.
-            self._router.send_limits.admit_command(
-                self.client_id,
+            self._admit(
+                transport_room_id,
                 content.get("command"),
-                content.get("args"),
-                actor=self._actor_role,
+                lambda: self._router.send_limits.admit_command(
+                    self.client_id,
+                    content.get("command"),
+                    content.get("args"),
+                    actor=self._actor_role,
+                ),
             )
 
         try:
@@ -1538,6 +1554,26 @@ class PostgresTransport:
         if metered and kind in _METERED_KINDS:
             self._observe(tenant_id, room_id, kind, content)
         return result
+
+    def _admit(
+        self, transport_room_id: str, command: object, own: Callable[[], None]
+    ) -> None:
+        """Admit a post, or the room command `command`, to the room: its
+        sender's own allowance (`own`) together with the room's and the
+        workspace's ceilings (`send_ceilings.py`), all asked before any is
+        drawn on."""
+        ceilings = self._router.send_ceilings
+        if ceilings is None:
+            own()
+            return
+        ceilings.admit(
+            self.tenant_id,
+            transport_room_id,
+            self.client_id,
+            command=command,
+            actor=self._actor_role,
+            own=own,
+        )
 
     async def sent_under(self, room_id: str, client_txn_id: str) -> str | None:
         _room, tenant_id = await self._resolve_room_and_tenant(room_id)

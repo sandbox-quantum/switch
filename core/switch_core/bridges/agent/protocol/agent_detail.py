@@ -61,6 +61,7 @@ from switch_core.gateway.schemas import (
     AgentToolSummary,
     NamedEntry,
 )
+from switch_core.text_limits import DESCRIPTION_MAX_CHARS, check_length
 
 # How an agent is set up on its owner's machine: its options, which hold the
 # directory its sessions run in, and its OAuth client. Shown to its owner and
@@ -640,6 +641,7 @@ class AgentProfileUpdate:
         if description is not None:
             if not description.strip():
                 raise ValueError("description must not be blank")
+            check_length("description", description.strip(), DESCRIPTION_MAX_CHARS)
             columns["description"] = description.strip()
         if display_name is not None:
             columns["display_name"] = normalise_display_name(display_name)

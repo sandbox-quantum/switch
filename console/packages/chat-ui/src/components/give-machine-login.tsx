@@ -44,6 +44,7 @@ export function GiveMachineLogin({
   kinds,
   thisComputer,
   browser,
+  browserNote,
   queryKey,
   give,
   outcome: readOutcome,
@@ -60,6 +61,8 @@ export function GiveMachineLogin({
   thisComputer: boolean;
   /** How the app runs a browser sign-in on the machine, when `kinds` offers one; else null. */
   browser: BrowserSignInHost | null;
+  /** Why the machine is not offered a browser sign-in it would be with an update; else null. */
+  browserNote: string | null;
   queryKey: readonly unknown[];
   /** Seals and sends the login; answers the operation the machine takes it up with. */
   give: (login: MachineLoginInput) => Promise<string>;
@@ -212,6 +215,11 @@ export function GiveMachineLogin({
           options={VERTEX_SOURCES}
           ariaLabel="Google credential"
         />
+      )}
+      {browserNote && (
+        <p className="text-xs text-foreground-muted" role="note">
+          {browserNote}
+        </p>
       )}
       <p className="text-xs text-foreground-muted">
         {loginHint(provider, name, kind, vertexSource)}

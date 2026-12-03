@@ -8,10 +8,11 @@ own, or who may reach it, is held instead: turning its bypass mode or auto
 mode on, setting the provider's own permission mode to bypass or to auto,
 moving its working folder, machine or provider, opening who may address it,
 or new instructions for an agent that skips every permission check once the
-change is made; and a new agent with bypass on or a folder other than its
-machine's own workspace for it. It is posted in the room the asking agent is
-connected to and kept (`AgentRequests`, in memory, like a deletion request)
-until the owner confirms it there with `!agent-change <name> confirm` within
+change is made; a new agent with bypass on or a folder other than its
+machine's own workspace for it; and giving another agent its owner's
+connection to a service (`set_agent_service`). It is posted in the room the
+asking agent is connected to and kept (`AgentRequests`, in memory, like a
+deletion request) until the owner confirms it there with `!agent-change <name> confirm` within
 two minutes. A prompt injected into anything an agent reads can make it ask
 for one; only its owner can make it so. Nothing is held in a frozen or
 archived room, which takes no command, and a confirmation makes nothing while
@@ -27,7 +28,7 @@ audit log.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -525,6 +526,52 @@ async def hold_new_agent(
         **result,
         "machine": {"id": placement.machine_id, "name": placement.machine_name},
     }
+
+
+async def hold_service_grant(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    service: str,
+    access: str | None,
+    resources: Mapping[str, Any],
+    apply: Callable[[], Awaitable[None]],
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, giving `agent` the
+    owner's own connection to `service`, which `apply` makes, and return
+    what the asking agent is told."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    summary = [
+        f"use {owner.name}'s {_shown(service)} connection, "
+        f"access {_shown(access or 'default')}"
+    ]
+    if resources:
+        summary.append(f"reaching {_shown(dict(resources))}")
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        caller=caller,
+        owner=owner,
+        confirming=("service",),
+        asks_to=(
+            f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+            "access to a service"
+        ),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            owner_id=owner.id,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            fields=("service",),
+            summary=tuple(summary),
+            apply=apply,
+        ),
+    )
 
 
 async def _hold(

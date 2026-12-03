@@ -28,6 +28,7 @@ from switch_core.bridges.agent.protocol.agent_connections import AgentConnection
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.bridge_signals import BridgeSignals
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -377,6 +378,10 @@ def _config() -> Any:
     config.collaboration_callback_port = 0
     config.keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     config.agent_media_max_bytes = 1 << 20
+    config.bridge_inbound_files_max = DEFAULT_INBOUND_LIMITS.files_per_message
+    config.bridge_inbound_downloads_max = DEFAULT_INBOUND_LIMITS.downloads_at_once
+    config.bridge_people_max = None
+    config.bridge_auto_rooms_max = None
     config.id_server_name = "test"
     config.outbound_policy.check_url = AsyncMock(return_value=None)
     return config

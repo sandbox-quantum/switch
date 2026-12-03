@@ -261,6 +261,7 @@ class TestResults:
             "pendo",
             "sentry",
             "salesforce",
+            "trello",
         }
         assert services["datadog"] == {
             "slug": "datadog",

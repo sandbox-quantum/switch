@@ -24,6 +24,7 @@ from switch_core.db.stores.collaboration_bridge_store import CollaborationBridge
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.room_service import RoomService
+from switch_core.session_activity.allowance import ActivityAllowance
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.session_start import (
     SessionStartLimiter,
@@ -79,6 +80,7 @@ def init_dependencies(
     _state["announcer"] = announcer
     _state["trust_client"] = trust_client
     _state["session_start_limiter"] = default_session_start_limiter()
+    _state.pop("activity_allowance", None)
 
     _state["protocol"] = AgentCore(
         agent_store=agent_store,
@@ -163,6 +165,16 @@ def get_announcer() -> Announcer | None:
 
 def get_session_start_limiter() -> SessionStartLimiter:
     return cast(SessionStartLimiter, _state["session_start_limiter"])
+
+
+def get_activity_allowance() -> ActivityAllowance:
+    """One per process, made from the config at its first report."""
+    allowance = _state.get("activity_allowance")
+    if allowance is None:
+        allowance = _state["activity_allowance"] = ActivityAllowance.from_config(
+            _state["config"]
+        )
+    return cast(ActivityAllowance, allowance)
 
 
 def get_session_factory() -> async_sessionmaker[AsyncSession]:

@@ -6,7 +6,7 @@ import {
   MachineProvidersTable,
 } from "@switch-console/chat-ui/components/machine-providers";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
-import { browserSignInKind, providerLoginKinds } from "@switch-console/chat-ui/model/provider-catalogue";
+import { browserSignInOffer, providerLoginKinds } from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -159,7 +159,11 @@ export function DeviceLoginForm({
   providerName: string;
   onClose: () => void;
 }) {
-  const browser = browserSignInKind(provider, device.kind === "ec2");
+  const { kind: browser, note: browserNote } = browserSignInOffer(
+    provider,
+    device.kind === "ec2",
+    device.browser_sign_in,
+  );
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
   const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
   if (pasted.length === 0) return null;
@@ -172,6 +176,7 @@ export function DeviceLoginForm({
       kinds={browser ? [browser, ...pasted] : pasted}
       thisComputer={false}
       browser={browser ? browserSignInHost(device, provider) : null}
+      browserNote={browserNote}
       queryKey={PROVIDERS_KEY}
       give={(login) => giveMachineLogin(device, provider, providerLogin(login))}
       outcome={(operationId) =>

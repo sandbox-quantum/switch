@@ -471,6 +471,7 @@ class AgentControllerStore:
         seq: int,
         status: dict[str, Any],
         version: str,
+        features: list[str] | None,
         platform: dict[str, Any],
         device_hash: str | None,
         seen_at: datetime,
@@ -489,6 +490,7 @@ class AgentControllerStore:
             "status_seq": seq,
             "last_seen_at": seen_at,
             "version": version,
+            "features": features,
             "platform": platform,
         }
         if device_hash is not None:

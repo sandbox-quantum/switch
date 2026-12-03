@@ -74,6 +74,14 @@ from switch_core.gateway.dependencies import (
     get_template_store,
     get_user_store,
 )
+from switch_core.gateway.paging import (
+    LIST_PAGE_MAX,
+    Cursor,
+    Limit,
+    decode_cursor,
+    next_cursor,
+    say_next,
+)
 from switch_core.gateway.routing import get_decision_availability, routing_detail
 from switch_core.gateway.schemas import (
     BulkArchiveRequest,
@@ -109,6 +117,7 @@ from switch_core.providers.registry import (
     offered_provider_ids,
     with_new_agent_auto_mode,
 )
+from switch_core.quotas import QuotaExceeded
 from switch_core.room_invites import (
     InviteRefused,
     invitable_agent_ids,
@@ -130,10 +139,12 @@ from switch_core.room_policy import (
 from switch_core.room_service import (
     MembershipFixed,
     RoleSpec,
+    RoomAgentsFull,
     RoomCreateConfig,
     RoomService,
     names_the_owner,
     require_membership_changeable_from_outside,
+    require_room_agents_fit,
 )
 from switch_core.rooms_yaml import (
     GroupProvisionResult,
@@ -499,26 +510,35 @@ async def list_rooms(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    response: Response,
     search: Annotated[str | None, Query()] = None,
     include_archived: Annotated[bool, Query()] = False,
+    limit: Limit = LIST_PAGE_MAX,
+    cursor: Cursor = None,
 ) -> list[RoomSummary]:
-    rooms = await room_store.list_readable(
-        session,
-        user.id,
-        is_admin=is_admin,
-        include_archived=include_archived,
+    """The rooms the caller may read, oldest first, a page at a time
+    (`gateway/paging.py`)."""
+    rooms, next_page = next_cursor(
+        await room_store.page_readable(
+            session,
+            user.id,
+            is_admin=is_admin,
+            include_archived=include_archived,
+            search=search,
+            after=decode_cursor(cursor, by_time=True) if cursor else None,
+            limit=limit,
+        ),
+        limit,
+        lambda room: (room.created_at, room.id),
+        what="rooms",
+        cursor=cursor,
     )
+    say_next(response, next_page)
 
     group_names = {g.id: g.name for g in await room_group_store.get_all(session)}
 
     bridge_ids = {r.bridge_id for r in rooms if r.bridge_id}
     bridges = {b.id: b for b in await bridge_store.get_many(session, bridge_ids)}
-
-    if search:
-        term = search.lower()
-        rooms = [
-            r for r in rooms if term in r.name.lower() or term in r.description.lower()
-        ]
 
     owner_names = await user_store.names_by_id(
         session, {r.owner_id for r in rooms if r.owner_id}
@@ -1525,6 +1545,10 @@ async def post_room_agents(
     target_room = await authorize_room(session, room_store, room_id, principal, "read")
     _refuse_fixed_membership(target_room)
     try:
+        require_room_agents_fit(0, len(set(req.agent_ids)))
+    except RoomAgentsFull as full:
+        raise HTTPException(status_code=400, detail=str(full)) from full
+    try:
         await require_user_may_invite(
             session,
             room_store,
@@ -1773,7 +1797,9 @@ async def _set_archived(
     principal = Principal(user.id, is_admin)
     await _require_room_released(session, room_store, room_id, principal, "archive")
     try:
-        await room_service.set_room_archived(room_id, archived)
+        await room_service.set_room_archived(room_id, archived, acting_user_id=user.id)
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError:
         raise HTTPException(status_code=404, detail="Room not found")
     room = await room_store.get(session, room_id)
@@ -2214,11 +2240,14 @@ async def bulk_archive_rooms(
         allowed.append(room_id)
     # See `_require_room_released`.
     await session.commit()
-    updated = set(
-        await room_service.set_rooms_archived(
-            require_tenant_id(), allowed, req.archived
+    try:
+        updated = set(
+            await room_service.set_rooms_archived(
+                require_tenant_id(), allowed, req.archived, acting_user_id=user.id
+            )
         )
-    )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     refused.extend(
         BulkRoomRefusal(room_id=room_id, reason="Room not found")
         for room_id in allowed

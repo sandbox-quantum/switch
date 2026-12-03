@@ -12,6 +12,7 @@ is open, unexpired, and the answer fits what was asked.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -73,6 +74,7 @@ from switch_core.sessions.contract import (
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
 
+logger = logging.getLogger(__name__)
 # The trigger then leaves the steps this transaction writes to the caller,
 # which announces them after its commit (`WRITER_ANNOUNCES_SETTING`).
 _WRITER_ANNOUNCES = text(f"SELECT {SET_WRITER_ANNOUNCES}")
@@ -86,6 +88,17 @@ MAX_QUESTION_OPTIONS = 50
 MAX_CUSTOM_ANSWER_CHARS = 4000
 MAX_MODEL_CHARS = 200
 MAX_MODELS_PER_TURN = 50
+# The most model names one agent's token usage is counted under in one hour,
+# the period a usage row covers. A turn naming another that hour is counted
+# under `OTHER_MODELS` rather than adding rows of its own.
+MAX_MODELS_PER_AGENT_PER_HOUR = 20
+OTHER_MODELS = "(other models)"
+_TOKEN_METRICS = (
+    UsageMetric.INPUT_TOKENS,
+    UsageMetric.OUTPUT_TOKENS,
+    UsageMetric.CACHE_READ_TOKENS,
+    UsageMetric.CACHE_WRITE_TOKENS,
+)
 # A host counts in JavaScript numbers, exact only up to 2**53 - 1.
 MAX_TOKENS = 2**53 - 1
 # What the host sends inside a question is not truncated by the host, so it is
@@ -422,6 +435,7 @@ class AgentSessionActivityService:
         if not usage:
             return
         client_id = await self._agent_client_id(db, tenant_id, agent_id)
+        usage = await self._within_model_bound(db, tenant_id, client_id, usage)
         # One agent's turns can end concurrently; upserting the counters in the
         # same order in each keeps two of them from deadlocking.
         for spend in sorted(usage, key=lambda s: s.model):
@@ -440,6 +454,63 @@ class AgentSessionActivityService:
                         model=spend.model,
                         amount=amount,
                     )
+
+    async def _within_model_bound(
+        self,
+        db: AsyncSession,
+        tenant_id: str,
+        client_id: str,
+        usage: list[TokenSpend],
+    ) -> list[TokenSpend]:
+        """`usage` with every model past the agent's `MAX_MODELS_PER_AGENT_PER_HOUR`
+        this hour counted under `OTHER_MODELS`, the spends under one name added
+        together. One agent's turns ending at once take their turn here, so
+        they cannot both add the last name allowed."""
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"usage-models:{tenant_id}:{client_id}"},
+        )
+        known = await self._usage.models_this_hour(
+            db, tenant_id=tenant_id, client_id=client_id, metrics=_TOKEN_METRICS
+        )
+        totals: dict[str, TokenSpend] = {}
+        overflowed = False
+        for spend in usage:
+            model = spend.model
+            if model not in known:
+                if len(known) < MAX_MODELS_PER_AGENT_PER_HOUR:
+                    known.add(model)
+                else:
+                    model = OTHER_MODELS
+                    overflowed = True
+            held = totals.get(model)
+            totals[model] = (
+                TokenSpend(
+                    model=model,
+                    input_tokens=spend.input_tokens,
+                    output_tokens=spend.output_tokens,
+                    cache_read_tokens=spend.cache_read_tokens,
+                    cache_write_tokens=spend.cache_write_tokens,
+                )
+                if held is None
+                else TokenSpend(
+                    model=model,
+                    input_tokens=held.input_tokens + spend.input_tokens,
+                    output_tokens=held.output_tokens + spend.output_tokens,
+                    cache_read_tokens=held.cache_read_tokens + spend.cache_read_tokens,
+                    cache_write_tokens=held.cache_write_tokens
+                    + spend.cache_write_tokens,
+                )
+            )
+        if overflowed:
+            logger.warning(
+                "Agent client %s named more than %d models this hour; usage past "
+                "them is counted under %r",
+                client_id,
+                MAX_MODELS_PER_AGENT_PER_HOUR,
+                OTHER_MODELS,
+            )
+        return list(totals.values())
 
     @staticmethod
     async def _agent_client_id(db: AsyncSession, tenant_id: str, agent_id: str) -> str:

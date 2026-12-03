@@ -27,11 +27,12 @@ import weakref
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import markdown
 from sqlalchemy import (
+    BigInteger,
     ColumnElement,
     and_,
     delete,
@@ -40,6 +41,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -104,12 +106,19 @@ from switch_core.db.stores.session_activity_store import (
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.delivery.addressing import MENTIONS_KEY, AddressingResolver
+from switch_core.delivery.fan_out import ReachRefused
+from switch_core.delivery.media_limits import (
+    MediaPostTooLarge,
+    MediaRateLimited,
+    WorkspaceMediaFull,
+)
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
 from switch_core.messages.notify import MessageListener
 from switch_core.messages.row import attachments_in, message_row, new_event_id
 from switch_core.observability.catalogue import MESSAGES_SENT
 from switch_core.observability.metrics import metrics
 from switch_core.provisioning import Provisioning
+from switch_core.quotas import QuotaExceeded
 from switch_core.room_read_only import read_only_state, refusal_text
 from switch_core.room_service import RoomCreateConfig, RoomService
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -161,6 +170,24 @@ class ChatError(Exception):
 
 
 @dataclass(frozen=True)
+class MemberRoom:
+    """A room the caller is in, and whether it is one of their chats."""
+
+    id: str
+    listed: bool
+
+
+def _is_chat() -> ColumnElement[bool]:
+    """Whether a room is a chat: holding an agent, started in Switch Console,
+    or on no messaging app."""
+    return or_(
+        exists().where(room_agents.c.room_id == Room.id),
+        Room.metadata_.has_key("chat_operation_id"),
+        Room.bridge_id.is_(None),
+    )
+
+
+@dataclass(frozen=True)
 class StagedUpload:
     upload_id: str
     uri: str
@@ -190,6 +217,20 @@ def _sent_kind(command: tuple[str, str] | None, content: dict[str, object]) -> s
     return "media" if "url" in content else "message"
 
 
+#: The longest request id or upload id a Console client may name.
+CLIENT_ID_MAX_CHARS = 128
+
+
+def _require_client_id(field: str, value: str) -> None:
+    if len(value) > CLIENT_ID_MAX_CHARS:
+        raise ChatError(
+            422,
+            "ID_TOO_LONG",
+            f"{field} is {len(value)} characters long; Switch accepts at most "
+            f"{CLIENT_ID_MAX_CHARS}.",
+        )
+
+
 def _upload_key(upload_id: str) -> str:
     # Uploads share the per-user key space with requests; the prefix keeps a
     # client's upload id from ever colliding with one of its request ids.
@@ -214,6 +255,9 @@ class ChatService:
         usage_store: UsageStore,
         id_server_name: str,
         media_max_bytes: int,
+        staged_upload_max_files: int,
+        staged_upload_max_bytes: int,
+        staged_upload_ttl: timedelta,
         buddy_slack_handoff_enabled: bool,
         connections: AgentConnectionRegistry,
         trust_client: TrustClient,
@@ -251,6 +295,9 @@ class ChatService:
         self._usage_store = usage_store
         self._id_server_name = id_server_name
         self._media_max_bytes = media_max_bytes
+        self._staged_upload_max_files = staged_upload_max_files
+        self._staged_upload_max_bytes = staged_upload_max_bytes
+        self._staged_upload_ttl = staged_upload_ttl
         self._locks: weakref.WeakValueDictionary[tuple[str, ...], asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -273,6 +320,11 @@ class ChatService:
             # Only role mentions consult liveness; a permission check never does.
             live_connection_ids=set,
         )
+
+    @property
+    def media_max_bytes(self) -> int:
+        """The largest file a person may stage for a send."""
+        return self._media_max_bytes
 
     # ── Membership signals ───────────────────────────────────────────────────
 
@@ -817,6 +869,41 @@ class ChatService:
             for room, is_chat in await self._member_rooms(session, user_id, room_ids)
         ]
 
+    async def member_rooms(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        among: Collection[str] | None = None,
+    ) -> list[MemberRoom]:
+        """The caller's member rooms, archived ones included, oldest first,
+        each with whether it is one of `stream_rooms`: ids and one flag, in
+        one query, whatever their number. `among` keeps it to those rooms:
+        what a stream woken by them checks, at a cost that does not grow with
+        the caller's other rooms."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        listed = and_(Room.archived_at.is_(None), _is_chat())
+        query = (
+            select(Room.id, listed)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(ClientRoom.client_id == client.id)
+            .order_by(Room.created_at, Room.id)
+        )
+        if among is not None:
+            query = query.where(any_of(Room.id, among))
+        result = await session.execute(query)
+        return [MemberRoom(room_id, bool(is_listed)) for room_id, is_listed in result]
+
+    async def rooms_by_id(
+        self, session: AsyncSession, room_ids: set[str]
+    ) -> dict[str, Room]:
+        """The rooms named, in one query; none asked for, none read."""
+        if not room_ids:
+            return {}
+        result = await session.execute(select(Room).where(Room.id.in_(room_ids)))
+        return {room.id: room for room in result.scalars()}
+
     async def archived_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
         """The caller's member rooms that would be in `stream_rooms` but for
         being archived."""
@@ -835,13 +922,8 @@ class ChatService:
         client = await self.member_client(session, user_id)
         if client is None:
             return []
-        is_chat = or_(
-            exists().where(room_agents.c.room_id == Room.id),
-            Room.metadata_.has_key("chat_operation_id"),
-            Room.bridge_id.is_(None),
-        )
         query = (
-            select(Room, is_chat)
+            select(Room, _is_chat())
             .join(ClientRoom, ClientRoom.room_id == Room.id)
             .where(ClientRoom.client_id == client.id)
             .order_by(Room.created_at)
@@ -929,38 +1011,69 @@ class ChatService:
             return "access"
         return "unlisted"
 
-    async def list_chats(self, session: AsyncSession, user_id: str) -> list[Room]:
-        """`stream_rooms` less the ones the caller hid with nothing said since."""
-        rooms = await self.stream_rooms(session, user_id)
-        hidden = {
-            row.room_id: row.hidden_through_seq
-            for row in (
-                await session.execute(
-                    select(ChatHidden).where(ChatHidden.user_id == user_id)
+    async def page_chats(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[Room]:
+        """`stream_rooms`, oldest first, past `after` (a room's creation and
+        id): `limit` rooms and one more, so the caller knows whether a page
+        follows. The ones the caller hid are still in it
+        (`hidden_with_nothing_since`)."""
+        client = await self.member_client(session, user_id)
+        if client is None:
+            return []
+        stmt = (
+            select(Room)
+            .join(ClientRoom, ClientRoom.room_id == Room.id)
+            .where(
+                ClientRoom.client_id == client.id,
+                Room.archived_at.is_(None),
+                _is_chat(),
+            )
+        )
+        if after is not None:
+            created, room_id = after
+            stmt = stmt.where(
+                or_(
+                    Room.created_at > created,
+                    and_(Room.created_at == created, Room.id > room_id),
                 )
-            ).scalars()
-        }
-        shown: list[Room] = []
-        for room in rooms:
-            through = hidden.get(room.id)
-            if (
-                through is not None
-                and await self._last_message_seq(session, room.id) <= through
-            ):
-                continue
-            shown.append(room)
-        return shown
+            )
+        result = await session.execute(
+            stmt.order_by(Room.created_at, Room.id).limit(limit + 1)
+        )
+        return list(result.scalars().all())
 
-    async def _last_message_seq(self, session: AsyncSession, room_id: str) -> int:
-        seq = await session.scalar(
+    async def hidden_with_nothing_since(
+        self, session: AsyncSession, user_id: str, room_ids: list[str]
+    ) -> set[str]:
+        """Of `room_ids`, the ones the caller hid with nothing said since, in
+        one query whatever their number."""
+        if not room_ids:
+            return set()
+        last_shown = (
             select(Message.seq)
             .where(
-                Message.room_id == room_id, Message.event_type.in_(SHOWN_EVENT_TYPES)
+                Message.room_id == ChatHidden.room_id,
+                Message.event_type.in_(SHOWN_EVENT_TYPES),
             )
             .order_by(Message.seq.desc())
             .limit(1)
+            .correlate(ChatHidden)
+            .scalar_subquery()
         )
-        return seq if seq is not None else 0
+        result = await session.execute(
+            select(ChatHidden.room_id).where(
+                ChatHidden.user_id == user_id,
+                ChatHidden.room_id.in_(room_ids),
+                func.coalesce(last_shown, 0) <= ChatHidden.hidden_through_seq,
+            )
+        )
+        return set(result.scalars().all())
 
     async def page(
         self, session: AsyncSession, room_id: str, before_seq: int | None, limit: int
@@ -1399,7 +1512,9 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, True)
+        await self._room_service.set_room_archived(
+            room.id, True, acting_user_id=user.id
+        )
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def unarchive(self, tenant_id: str, user: User, room_id: str) -> None:
@@ -1407,7 +1522,12 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             await self._require_manager(session, tenant_id, user, room)
             member_ids = [member.id for member, _ in await self.members(session, room)]
-        await self._room_service.set_room_archived(room.id, False)
+        try:
+            await self._room_service.set_room_archived(
+                room.id, False, acting_user_id=user.id
+            )
+        except QuotaExceeded as exc:
+            raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
         self._memberships_changed(tenant_id, member_ids, [room.id])
 
     async def _start_reading(
@@ -1678,6 +1798,7 @@ class ChatService:
         that group. `read_visibility` and `write_visibility`, given together,
         say who may see and change the room; none leaves it private.
         """
+        _require_client_id("requestId", request_id)
         member_user_ids = sorted(set(member_user_ids) - {user.id})
         description = (description or "").strip() or None
         instructions = (instructions or "").strip() or None
@@ -2008,7 +2129,14 @@ class ChatService:
         filename: str,
         mimetype: str,
     ) -> StagedUpload:
-        """Store a file for a later send, keyed by the caller's upload id."""
+        """Store a file for a later send, keyed by the caller's upload id.
+
+        A file no message uses within `staged_upload_ttl` is deleted by the
+        data retention pass. One person may have at most
+        `staged_upload_max_files` files, of `staged_upload_max_bytes` in all,
+        staged and not yet sent in the workspace.
+        """
+        _require_client_id("uploadId", upload_id)
         mimetype = normalise_mime_type(mimetype) or "application/octet-stream"
         if not data:
             raise ChatError(422, "ATTACHMENT_REFUSED", f"'{filename}' is empty.")
@@ -2040,7 +2168,11 @@ class ChatService:
                 state="done",
                 room_id=room.id,
             ):
+                await self._require_room_to_stage(
+                    session, tenant_id, user.id, key, filename, len(data)
+                )
                 uri = f"switch-media://{uuid.uuid4().hex}"
+                await self._admit_media(session, user.id, [len(data)])
                 await self._media_store.put(
                     session,
                     MediaBlob(
@@ -2107,6 +2239,9 @@ class ChatService:
         below do not count against the person. A retry of a send already
         posted is neither charged nor checked again (`_admitted_and_checked`).
         """
+        _require_client_id("requestId", request_id)
+        for upload_id in upload_ids:
+            _require_client_id("uploadId", upload_id)
         mentions = sorted(set(mention_agent_ids))
         people = sorted(set(mention_user_ids))
         typed = _span_texts(body, mention_spans)
@@ -2164,6 +2299,10 @@ class ChatService:
                 await self._staged_upload(session, user.id, room.id, upload_id)
                 for upload_id in upload_ids
             ]
+            try:
+                self._router.media_limits.check_post([u.size for u in uploads])
+            except MediaPostTooLarge as error:
+                raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
             root = await self._thread_root(session, room, thread_root_id)
             # `!set-alias @helper @h`, typed here as on any platform, is a room
             # command: written as the command event a bridge writes for it, so
@@ -2223,6 +2362,10 @@ class ChatService:
             if named_people is not None:
                 contents[0][MENTIONS_KEY] = named_people
             if unarchive:
+                try:
+                    await self._room_service.require_unarchive(session, user.id, 1)
+                except QuotaExceeded as exc:
+                    raise ChatError(422, "CHAT_NOT_UNARCHIVED", str(exc)) from exc
                 # Before the rows: an archived room takes no posts
                 # (`room_read_only.py`), and writing in it is what brings it back.
                 await self._room_store.set_archived(session, room.id, False)
@@ -2279,6 +2422,8 @@ class ChatService:
                     # and past even the room a row keeps for the notes and
                     # mentions Switch wrote into it (`SWITCH_ADDITIONS_MAX_CHARS`).
                     raise ChatError(422, "MESSAGE_TOO_LONG", str(error)) from error
+                except ReachRefused as error:
+                    raise ChatError(422, error.reason.upper(), str(error)) from error
                 routed.append(stored)
                 posted.append(message)
             # A command is not something said, so it is neither metered nor
@@ -2364,6 +2509,7 @@ class ChatService:
         an interrupt draws nothing, so the agent can always be stopped. A
         retry of a request already made is not charged again.
         """
+        _require_client_id("requestId", request_id)
         if (command == "retry") != (message_id is not None):
             raise ChatError(
                 422,
@@ -2418,7 +2564,7 @@ class ChatService:
             args = f"@{agent.name}" + (
                 f" {message_id}" if message_id is not None else ""
             )
-            self._admit_message(user.id, args, command)
+            self._admit_into_room(tenant_id, room, user.id, args, command)
 
             if not await self._claim(
                 session,
@@ -2564,6 +2710,34 @@ class ChatService:
         )
         return sorted(rows, key=lambda m: m.seq)
 
+    def _admit_into_room(
+        self,
+        tenant_id: str,
+        room: Room,
+        user_id: str,
+        body: str,
+        command: str | None,
+    ) -> None:
+        """Admit a message, or the room command `command`: the sender's own
+        limits (`_admit_message`) together with the room's and the
+        workspace's ceilings (`send_ceilings.py`), all asked before any is
+        drawn on, each refusal as a ChatError."""
+        ceilings = self._router.send_ceilings
+        if ceilings is None:
+            self._admit_message(user_id, body, command)
+            return
+        try:
+            ceilings.admit(
+                tenant_id,
+                room.transport_room_id,
+                user_id,
+                command=command,
+                actor="human",
+                own=lambda: self._admit_message(user_id, body, command),
+            )
+        except SendRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+
     async def _admitted_and_checked(
         self,
         tenant_id: str,
@@ -2589,7 +2763,7 @@ class ChatService:
             room, _ = await self.require_member(session, tenant_id, user, room_id)
             if await self._operation(session, user.id, request_id) is not None:
                 return body
-            self._admit_message(user.id, body, command)
+            self._admit_into_room(tenant_id, room, user.id, body, command)
             if not active:
                 return body
             files: list[tuple[bytes, str, str]] = []
@@ -2690,6 +2864,22 @@ class ChatService:
             body = f"{body}\n\n{notes_text}" if body.strip() else notes_text
         return body
 
+    async def _admit_media(
+        self, session: AsyncSession, user_id: str, sizes: list[int]
+    ) -> None:
+        """Refuse files past the limits on one post, one person's bytes or
+        the workspace's stored total (`media_limits.py`), as a ChatError."""
+        try:
+            await self._router.media_limits.admit(
+                session, user_id, sizes, actor="human"
+            )
+        except MediaRateLimited as error:
+            raise ChatError(429, "RATE_LIMITED", str(error)) from error
+        except WorkspaceMediaFull as error:
+            raise ChatError(422, "MEDIA_QUOTA_FULL", str(error)) from error
+        except MediaPostTooLarge as error:
+            raise ChatError(422, "ATTACHMENT_REFUSED", str(error)) from error
+
     def _admit_message(self, user_id: str, body: str, command: str | None) -> None:
         """Refuse a message too long or sent too fast, as a ChatError. A
         typed room command is held to the same allowance, except one that
@@ -2704,6 +2894,63 @@ class ChatService:
             raise ChatError(422, "MESSAGE_TOO_LONG", str(error)) from error
         except SendRateLimited as error:
             raise ChatError(429, "RATE_LIMITED", str(error)) from error
+
+    async def _require_room_to_stage(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        user_id: str,
+        key: str,
+        filename: str,
+        size: int,
+    ) -> None:
+        """Refuse a new file past the person's allowance of staged, unsent
+        files. Their uploads are counted one at a time, so two at once cannot
+        both slip under it."""
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"chat-staged-uploads:{tenant_id}:{user_id}"},
+        )
+        count, total = (
+            await session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(
+                        func.sum(ChatOperation.result["size"].astext.cast(BigInteger)),
+                        0,
+                    ),
+                ).where(
+                    ChatOperation.tenant_id == tenant_id,
+                    ChatOperation.user_id == user_id,
+                    ChatOperation.kind == "upload",
+                    ChatOperation.request_id != key,
+                    ~exists().where(
+                        MessageAttachment.tenant_id == ChatOperation.tenant_id,
+                        MessageAttachment.uri == ChatOperation.result["uri"].astext,
+                    ),
+                )
+            )
+        ).one()
+        expiry = _duration(self._staged_upload_ttl)
+        if count >= self._staged_upload_max_files:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: you already have {count} files "
+                "uploaded to your chats and not sent, the most Switch keeps for "
+                "you at once. Send them in a message, or wait: a file no message "
+                f"uses is deleted {expiry} after it was uploaded.",
+            )
+        if total + size > self._staged_upload_max_bytes:
+            raise ChatError(
+                422,
+                "ATTACHMENT_REFUSED",
+                f"'{filename}' was not uploaded: your files uploaded to your chats "
+                f"and not sent come to {total} bytes, and with this one's {size} "
+                f"they would pass the {self._staged_upload_max_bytes}-byte limit. "
+                "Send them in a message, or wait: a file no message uses is "
+                f"deleted {expiry} after it was uploaded.",
+            )
 
     async def _staged_upload(
         self, session: AsyncSession, user_id: str, room_id: str, upload_id: str
@@ -2876,6 +3123,16 @@ def _owner_joins(user_id: str) -> ColumnElement[bool]:
         Room.metadata_.has_key("chat_operation_id"),
         _owns_agent_in_room(user_id),
     )
+
+
+def _duration(span: timedelta) -> str:
+    """A span in the largest whole unit it fills, for a refusal's words."""
+    seconds = int(span.total_seconds())
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size and seconds % size == 0:
+            count = seconds // size
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return f"{seconds} seconds"
 
 
 def _staged_result(staged: StagedUpload) -> dict[str, object]:

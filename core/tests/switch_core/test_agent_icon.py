@@ -35,7 +35,10 @@ from switch_core.agent_icon import (
         # ranges (198.51.100.0/24, 2001:db8::/32) are NOT usable as stand-ins
         # here — Python classifies them private, so they are refused.
         "https://8.8.8.8/icon.png",
+        "https://8.8.8.8./icon.png",
         "https://[2606:4700:4700::1111]/icon.png",
+        "https://[::ffff:8.8.8.8]/icon.png",
+        "https://example.com./icon.png",
     ],
 )
 def test_accepts_public_https_urls(url: str) -> None:
@@ -78,7 +81,12 @@ def test_rejects_non_https_schemes(url: str) -> None:
     [
         "https://localhost/icon.png",
         "https://LOCALHOST/icon.png",
+        "https://localhost./icon.png",
+        "https://localhost.../icon.png",
+        "https://localhost.localdomain./icon.png",
+        "https://foo.localhost/icon.png",
         "https://127.0.0.1/icon.png",
+        "https://127.0.0.1./icon.png",
         "https://127.13.13.13/icon.png",
         "https://10.0.0.5/icon.png",
         "https://192.168.1.1/icon.png",
@@ -87,6 +95,19 @@ def test_rejects_non_https_schemes(url: str) -> None:
         "https://[::1]/icon.png",
         "https://[fe80::1]/icon.png",
         "https://0.0.0.0/icon.png",
+        "https://0.0.0.0./icon.png",
+        "https://[::ffff:127.0.0.1]/icon.png",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://[::ffff:10.0.0.1]/icon.png",
+        "https://2130706433/internal",
+        "https://0177.0.0.1/icon.png",
+        "https://0x7f.0.0.1/icon.png",
+        "https://127.1/internal",
+        "https://10.1/icon.png",
+        "https://0/icon.png",
+        "https://0x7f000001/icon.png",
+        "https://2852039166/icon.png",
+        "https://167772161/icon.png",
     ],
 )
 def test_rejects_internal_addresses(url: str) -> None:

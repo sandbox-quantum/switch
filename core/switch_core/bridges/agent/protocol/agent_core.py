@@ -69,6 +69,7 @@ from switch_core.bridges.agent.protocol.types import (
     ModelSpec,
     ParticipantDescriptor,
     RegistrationResult,
+    ReportRefused,
     RoomDescriptor,
     RoomDetailDescriptor,
     RoomWideMentionStatus,
@@ -78,6 +79,7 @@ from switch_core.bridges.agent.protocol.types import (
     ToolSpec,
     TrustFeedback,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
@@ -144,6 +146,7 @@ from switch_core.events import (
 )
 from switch_core.messages.recorded_types import MEMBERSHIP_EVENT_TYPE
 from switch_core.platform_access import administers_on_record
+from switch_core.quotas import UNLIMITED, CreationQuotas, require_agent_room
 from switch_core.room_invites import (
     require_agent_may_add_to_new_room,
     require_agent_may_invite,
@@ -154,6 +157,7 @@ from switch_core.room_read_only import RoomReadOnly
 from switch_core.room_schedules import (
     TEXT_LIMIT,
     ScheduleError,
+    ScheduleLimits,
     addressed_first_run,
     first_run,
     report_schedule_created,
@@ -182,6 +186,7 @@ from switch_core.telemetry.origins import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_known_agent_type
 from switch_core.tenant_context import current_tenant_id, tenant_scope
+from switch_core.text_limits import AGENT_NAME_MAX_CHARS, check_length
 from switch_core.transport import (
     TransportError,
 )
@@ -454,6 +459,7 @@ class AgentCore:
     # `__init__`, and `emit_safely` treats None as "report nothing".
     telemetry: TelemetryService | None = None
     sessions: SessionReporter = SessionReporter(None)
+    quotas: CreationQuotas = UNLIMITED
     # None only for the minimal instances tests assemble; the server always
     # supplies it, and a stream without it simply carries no approval outcomes.
     approval_outcomes: ApprovalOutcomes | None = None
@@ -553,6 +559,7 @@ class AgentCore:
         self.bridge_store = bridge_store
         self.session_factory = session_factory
         self.config = config
+        self.quotas = CreationQuotas.from_config(config)
 
     # ── Registration ──────────────────────────────────────────────────────────
 
@@ -572,6 +579,7 @@ class AgentCore:
         parent_agent_id: str | None = None,
         oauth_client_id: str | None = None,
         overwrite: bool = False,
+        current_api_key: str | None = None,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
         placement: str = "none",
@@ -595,7 +603,10 @@ class AgentCore:
         If an agent with this name already exists, the call fails with
         ``AgentExistsError`` unless ``overwrite=True`` is passed. Re-registering
         rotates the API key and replaces the integration profile, so callers
-        must explicitly opt in.
+        must explicitly opt in. Re-registering an agent added with the shared
+        registration token also needs ``current_api_key``: the agent's own key,
+        or, for a subagent, its parent's. That token is shared by people with
+        nothing in common, so holding it does not show the agent is yours.
 
         ``icon_url`` is the agent's icon as an absolute https URL, or None for
         no icon. On re-registration None leaves any existing icon alone rather
@@ -616,16 +627,22 @@ class AgentCore:
                 both belong to a tenant and neither can be placed without one.
             InvalidIconUrl: ``icon_url`` is malformed or points somewhere unsafe.
             InvalidDisplayName: ``display_name`` is over-long or unsafe to render.
+            QuotaExceeded: a new agent past its owner's or the workspace's
+                quota (`quotas.py`). A ValueError, so every caller refuses it
+                as it does a bad name, with the reason.
             AgentExistsError: agent with this name exists and ``overwrite`` is
                 False, or the existing agent is owned by another user
                 (``agents.name`` is unique per tenant, but re-registration
-                stays within the owner's tenant).
+                stays within the owner's tenant), or it was added with the
+                shared registration token and ``current_api_key`` is neither
+                its key nor its parent's.
         """
         if not _VALID_NAME_RE.match(name):
             raise ValueError(
                 f"Invalid agent name: {name!r}. "
                 "Use only lowercase letters, digits, dots, hyphens, and underscores."
             )
+        check_length("An agent name", name, AGENT_NAME_MAX_CHARS)
 
         tenant_id = current_tenant_id()
         if tenant_id is None:
@@ -676,6 +693,16 @@ class AgentCore:
                     "Pass overwrite=True to re-register (rotates API key, "
                     "replaces integration profile)."
                 )
+            if (
+                existing
+                and await acting_owner_id(session, existing) is None
+                and not await self._proves_agent(session, existing, current_api_key)
+            ):
+                raise AgentExistsError(
+                    f"Agent already exists: {name!r}. It was added with the "
+                    "shared registration token, so re-registering it needs its "
+                    "current API key (current_api_key)."
+                )
             if existing:
                 agent_id = await self._reregister_agent(
                     session=session,
@@ -702,6 +729,9 @@ class AgentCore:
                 # reserved keeps reconnecting, and a room-wide mention in a
                 # room it belongs to is refused instead.
                 reject_reserved_mention_name(name, kind="Agent name")
+                await require_agent_room(
+                    session, self.quotas, owner_id, parent_agent_id
+                )
                 agent_id = await self._create_agent(
                     session=session,
                     name=name,
@@ -907,6 +937,37 @@ class AgentCore:
         self.client_lifecycle.start_client(client_record)
         self.client_lifecycle.announce(client_record.tenant_id, [client_record.id])
         return agent.id
+
+    async def is_current_key(
+        self, session: AsyncSession, agent: Agent, api_key: str | None
+    ) -> bool:
+        """Whether `api_key` is `agent`'s live key: what proves an agent added
+        with the shared registration token is the caller's, the token alone
+        being held by people with nothing in common."""
+        if api_key is None:
+            return False
+        key = await self.api_key_store.get_by_hash(
+            session, hashlib.sha256(api_key.encode()).hexdigest()
+        )
+        return (
+            key is not None
+            and key.id == agent.api_key_id
+            and not key.expired(datetime.now(UTC))
+        )
+
+    async def _proves_agent(
+        self, session: AsyncSession, agent: Agent, api_key: str | None
+    ) -> bool:
+        """Whether `api_key` is `agent`'s live key or its parent's: a parent's
+        key shows whose its subagents are."""
+        if await self.is_current_key(session, agent, api_key):
+            return True
+        if agent.parent_agent_id is None:
+            return False
+        parent = await self.agent_store.get(session, agent.parent_agent_id)
+        return parent is not None and await self.is_current_key(
+            session, parent, api_key
+        )
 
     async def _reregister_agent(
         self,
@@ -1371,6 +1432,7 @@ class AgentCore:
                 f"Invalid agent name: {new_name!r}. "
                 "Use only lowercase letters, digits, dots, hyphens, and underscores."
             )
+        check_length("An agent name", new_name, AGENT_NAME_MAX_CHARS)
         reject_reserved_mention_name(new_name, kind="Agent name")
         new_display_name = normalise_display_name(display_name)
         tenant_id = current_tenant_id()
@@ -1684,6 +1746,13 @@ class AgentCore:
                 return held
         async with self._bound_session() as session:
             return await self._room_member_in(session, agent_id, room_id)
+
+    async def member_room_ids(self, agent_id: str) -> set[str]:
+        """The ids of every room the agent is a member of, archived ones too."""
+        async with self._bound_session() as session:
+            return (await self.room_store.room_ids_by_agent(session, [agent_id]))[
+                agent_id
+            ]
 
     def _bound_session(self) -> AbstractAsyncContextManager[AsyncSession]:
         """A session for the bound tenant: the one a `shared_tenant_session`
@@ -2164,7 +2233,7 @@ class AgentCore:
             already = await client.sent_under(room.transport_room_id, client_txn_id)
             if already is not None:
                 return SentMessage(event_id=already, trust=None)
-        client.admit_message(content)
+        client.admit_message(content, room.transport_room_id)
         host_line = ui is None and is_host_no_reply(content)
         if host_line:
             extra_content = {**(extra_content or {}), SAID_FOR_AGENT_FLAG: True}
@@ -2262,7 +2331,9 @@ class AgentCore:
 
         Raises `MessageRefused` for a caption too long or a post sent faster
         than the agent's allowance, before Switch Trust checks anything or a
-        file is stored (`send_limits.py`). Raises GuardrailBlockedError if
+        file is stored (`send_limits.py`), and for files past the limits on
+        one post, one sender's bytes or the workspace's stored total
+        (`media_limits.py`). Raises GuardrailBlockedError if
         Switch Trust blocks the caption or any file's text; a notice is
         posted to the room and nothing is sent. A
         file Switch Trust cannot read is sent with a notice saying so. When it
@@ -2288,7 +2359,8 @@ class AgentCore:
         client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
-        client.admit_message(caption)
+        client.admit_message(caption, room.transport_room_id)
+        await client.admit_media([len(data) for data, _, _ in files])
         thread_root_id: str | None = None
         if thread_id is not None:
             thread_root_id = await self._resolve_thread_root(
@@ -2466,7 +2538,9 @@ class AgentCore:
             sender_kind="agent",
             sender_id=sender_agent_id,
             sender_user_ids=[],
-            sender_owner_user_id=sender.owner_id if sender is not None else None,
+            sender_owner_user_id=(
+                await acting_owner_id(session, sender) if sender is not None else None
+            ),
             owner_user_id=target.owner_id,
         )
 
@@ -2766,7 +2840,7 @@ class AgentCore:
         client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
             raise ValueError("Agent client not running")
-        client.admit_message(detail)
+        client.admit_message(detail, room.transport_room_id)
         written = detail
         detail, pending_alert, verdict = await self._enforce_trust(
             room, detail, None, client
@@ -3354,7 +3428,18 @@ class AgentCore:
         room_id: str,
         events: Sequence[ToolCallReport | LlmCallReport],
     ) -> None:
-        """Report tool call and LLM call events to a room."""
+        """Report tool call and LLM call events to a room, one row each.
+
+        Raises `ReportRefused` for more events than one report may carry or an
+        event larger than one may be, and `SendRateLimited` once the agent's
+        message allowance is spent: one report draws one, whatever it
+        carries. Either is raised before any row is written."""
+        most = self.config.agent_report_max_events
+        if len(events) > most:
+            raise ReportRefused(
+                f"This report carries {len(events):,} events, and Switch takes at "
+                f"most {most:,} in one report. Send them in several."
+            )
         room = await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
         if client is None:
@@ -3362,36 +3447,19 @@ class AgentCore:
         if client.transport is None:
             raise ValueError("Agent client not connected")
 
-        for event in events:
-            if isinstance(event, ToolCallReport):
-                tool_event = RoomToolCallReport(
-                    agent_id=agent_id,
-                    tool_id=event.tool_name,
-                    args=event.arguments,
-                    result=event.result,
-                    duration_ms=event.duration_ms,
-                    cost=event.cost,
+        rows = [_report_row(agent_id, event) for event in events]
+        largest = self.config.agent_report_max_event_bytes
+        for index, (_event_type, content) in enumerate(rows):
+            size = len(json.dumps(content, default=str).encode())
+            if size > largest:
+                raise ReportRefused(
+                    f"Event {index} of this report is {size:,} bytes, and Switch "
+                    f"stores at most {largest:,} for one event. Leave out or "
+                    "shorten its largest fields."
                 )
-                await client.send_event(
-                    room.transport_room_id,
-                    "com.switch.report.tool_call",
-                    tool_event.model_dump(exclude_none=True),
-                )
-            elif isinstance(event, LlmCallReport):
-                llm_event = RoomLlmCallReport(
-                    agent_id=agent_id,
-                    model_id=event.model,
-                    messages=event.messages,
-                    response=event.response,
-                    usage=event.usage,
-                    duration_ms=event.duration_ms,
-                    cost=event.cost,
-                )
-                await client.send_event(
-                    room.transport_room_id,
-                    "com.switch.report.llm_call",
-                    llm_event.model_dump(exclude_none=True),
-                )
+        client.admit_message(None, room.transport_room_id)
+        for event_type, content in rows:
+            await client.send_event(room.transport_room_id, event_type, content)
 
     # ── Moderation ────────────────────────────────────────────────────────────
 
@@ -3484,10 +3552,12 @@ class AgentCore:
             LinkedRoomSpec,
             RoleSpec,
             RoomCreateConfig,
+            require_room_agents_fit,
         )
 
+        require_room_agents_fit(0, len(set(agent_names)))
         async with self.session_factory() as session:
-            agent, _owner_id, owner_is_admin = await self._resolve_acting_identity(
+            agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
                 session, agent_id
             )
             # Before resolving the name: the lookup's errors would map the
@@ -3495,7 +3565,7 @@ class AgentCore:
             if group_name is not None:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
-            owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+            owner = await session.get(User, owner_id) if owner_id else None
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -3534,7 +3604,7 @@ class AgentCore:
                 raise ValueError(
                     f"include_owner: your owner {owner.name} cannot join: {e.message}"
                 ) from e
-        if (reference_ids or package_ids) and agent.owner_id is None:
+        if (reference_ids or package_ids) and owner_id is None:
             raise ValueError(
                 f"Agent {agent_id} has no owner_id and cannot attach references "
                 "or packages on creation"
@@ -3557,12 +3627,12 @@ class AgentCore:
                 internal_only=internal_only,
                 admin_mode=admin_mode,
                 instructions=instructions,
-                created_by=agent.owner_id,
+                created_by=owner_id,
                 created_by_kind="agent",
                 created_by_agent_id=agent.id,
                 parent_room_id=origin.parent_room_id,
                 run_id=origin.run_id,
-                owner_id=agent.owner_id,
+                owner_id=owner_id,
                 group_id=group_id,
                 read_visibility=read_visibility,
                 reference_ids=reference_ids,
@@ -3574,7 +3644,7 @@ class AgentCore:
                 ),
                 roles=([RoleSpec(**r) for r in roles] if roles else None),
                 aliases=aliases,
-                acting_user_id=agent.owner_id,
+                acting_user_id=owner_id,
                 acting_is_admin=owner_is_admin,
             )
             try:
@@ -3840,6 +3910,8 @@ class AgentCore:
 
         Returns ``(agent, owner_id, owner_is_admin)``. Used by moderation
         methods that perform resource-access checks on the agent's behalf.
+        ``owner_id`` is who the agent acts for (`acting_owner_id`): None for
+        an agent nobody owns, and for one owned by the bootstrap account.
 
         ``owner_is_admin`` is the owner's tenant-scoped administrative bit
         (``UserStore.administers``), not the global operator flag alone: the
@@ -3851,9 +3923,10 @@ class AgentCore:
         agent = await self.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
+        owner_id = await acting_owner_id(session, agent)
         owner_is_admin = False
-        if agent.owner_id is not None:
-            owner = await session.get(User, agent.owner_id)
+        if owner_id is not None:
+            owner = await session.get(User, owner_id)
             owner_is_admin = owner is not None and await administers_on_record(
                 session,
                 self.session_factory,
@@ -3863,7 +3936,7 @@ class AgentCore:
                 target_id=agent.id,
                 details={"event": "agent_acting"},
             )
-        return agent, agent.owner_id, owner_is_admin
+        return agent, owner_id, owner_is_admin
 
     async def _acting_principal(
         self, session: AsyncSession, agent_id: str
@@ -3978,11 +4051,14 @@ class AgentCore:
         act for them on this one.
         """
         caller = await self.agent_store.get(session, agent_id)
+        caller_owner_id = (
+            await acting_owner_id(session, caller) if caller is not None else None
+        )
         same_owner = (
             caller is not None
             and target is not None
-            and caller.owner_id is not None
-            and caller.owner_id == target.owner_id
+            and caller_owner_id is not None
+            and caller_owner_id == target.owner_id
         )
         admitted = same_owner and (
             caller is not None
@@ -4591,7 +4667,15 @@ class AgentCore:
             agent_ids = await self._schedule_audience(session, room_id, agents)
             _check_schedule_text(text)
             next_run_at = await _scheduled_first_run(
-                session, self.room_store, room_id, agent_ids, cron, run_at, timezone
+                session,
+                self.room_store,
+                room_id,
+                agent_ids,
+                cron,
+                run_at,
+                timezone,
+                ScheduleLimits.from_config(self.config),
+                adding=True,
             )
             assert caller.owner_id is not None
             schedule = await RoomScheduleStore().create(
@@ -4633,7 +4717,15 @@ class AgentCore:
             agent_ids = await self._schedule_audience(session, room_id, agents)
             _check_schedule_text(text)
             schedule.next_run_at = await _scheduled_first_run(
-                session, self.room_store, room_id, agent_ids, cron, run_at, timezone
+                session,
+                self.room_store,
+                room_id,
+                agent_ids,
+                cron,
+                run_at,
+                timezone,
+                ScheduleLimits.from_config(self.config),
+                adding=False,
             )
             schedule.agent_ids = agent_ids
             schedule.text = text
@@ -4784,6 +4876,10 @@ class AgentCore:
             "last_run_at": schedule.last_run_at.isoformat()
             if schedule.last_run_at
             else None,
+            "last_skipped_at": schedule.last_skipped_at.isoformat()
+            if schedule.last_skipped_at
+            else None,
+            "last_skip_reason": schedule.last_skip_reason,
             "set_up_by_you": schedule.author_agent_id == agent_id,
         }
 
@@ -5084,7 +5180,10 @@ class AgentCore:
             target = await self.agent_store.get(session, target_agent_id)
             if target is None:
                 raise ValueError(f"Agent not found: {target_agent_id}")
-            require_manage(Principal(requester.owner_id, False), target.owner_id)
+            require_manage(
+                Principal(await acting_owner_id(session, requester), False),
+                target.owner_id,
+            )
 
     async def update_agent_detail(
         self, agent_id: str, target_agent_id: str, update: AgentProfileUpdate
@@ -5419,11 +5518,14 @@ class AgentCore:
         await self.require_room_member(agent_id, room_id)
         async with self.session_factory() as session:
             await self._require_room_action(session, agent_id, room_id, "archive")
+            agent = await self.agent_store.get(session, agent_id)
         # Through RoomService rather than straight at the store: archiving is
         # reported, and writing the row here instead would make an agent's
         # archive the one kind nothing observes while the snapshot's archived
         # count rose anyway.
-        await self.room_service.set_room_archived(room_id, archived)
+        await self.room_service.set_room_archived(
+            room_id, archived, acting_user_id=None if agent is None else agent.owner_id
+        )
         return await self.get_room_detail(agent_id, room_id)
 
     async def list_room_resources(self, agent_id: str, room_id: str) -> dict[str, Any]:
@@ -5476,7 +5578,9 @@ class AgentCore:
                 session,
                 room_id=room_id,
                 agent_id=agent_id,
-                owner_id=agent.owner_id if agent is not None else None,
+                owner_id=(
+                    await acting_owner_id(session, agent) if agent is not None else None
+                ),
                 name=name,
                 description=description,
                 instructions=instructions,
@@ -5584,6 +5688,30 @@ class AgentCore:
         await self._post_agent_notice(client, transport_room_id, body)
 
 
+def _report_row(
+    agent_id: str, event: ToolCallReport | LlmCallReport
+) -> tuple[str, dict[str, object]]:
+    """The event type and content of the row one reported event is stored as."""
+    if isinstance(event, ToolCallReport):
+        return "com.switch.report.tool_call", RoomToolCallReport(
+            agent_id=agent_id,
+            tool_id=event.tool_name,
+            args=event.arguments,
+            result=event.result,
+            duration_ms=event.duration_ms,
+            cost=event.cost,
+        ).model_dump(exclude_none=True)
+    return "com.switch.report.llm_call", RoomLlmCallReport(
+        agent_id=agent_id,
+        model_id=event.model,
+        messages=event.messages,
+        response=event.response,
+        usage=event.usage,
+        duration_ms=event.duration_ms,
+        cost=event.cost,
+    ).model_dump(exclude_none=True)
+
+
 def _check_schedule_text(text: str) -> None:
     if not text.strip():
         raise ValueError("A schedule needs something to say.")
@@ -5599,6 +5727,9 @@ async def _scheduled_first_run(
     cron: str | None,
     run_at: datetime | None,
     timezone: str,
+    limits: ScheduleLimits,
+    *,
+    adding: bool,
 ) -> datetime:
     try:
         return await addressed_first_run(
@@ -5610,6 +5741,8 @@ async def _scheduled_first_run(
             run_at=run_at,
             timezone=timezone,
             now=datetime.now(UTC),
+            limits=limits,
+            adding=adding,
         )
     except ScheduleError as e:
         raise ValueError(str(e)) from e

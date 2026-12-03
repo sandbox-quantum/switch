@@ -18,6 +18,17 @@ export const MEMINFO_MAX_BYTES = 2 ** 50;
 
 export const PROTOCOL_VERSION = 2;
 
+/**
+ * What this controller can do, listed in its status (`controller.features`)
+ * so Switch offers only what it accepts: every controller reports the same
+ * version. A controller older than the field lists nothing.
+ * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
+ */
+export const CONTROLLER_FEATURES = ['provider.login.browser'] as const;
+/** How Switch bounds the list: at most 32 names, each of this form. */
+export const MAX_CONTROLLER_FEATURES = 32;
+export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
 export { PROVIDERS };
 /** A provider id this controller has both a plugin and a runtime for. */
 export type Provider = string;
@@ -308,6 +319,11 @@ export const statusReportSchema = z.object({
     updated_by: updatedBySchema,
     /** When this controller process started; a new one tells Switch it restarted. */
     started_at: time.optional(),
+    /** What it can do (`CONTROLLER_FEATURES`). */
+    features: z
+      .array(z.string().regex(CONTROLLER_FEATURE_PATTERN))
+      .max(MAX_CONTROLLER_FEATURES)
+      .optional(),
   }),
   machine: z.object({
     platform: platformSchema,

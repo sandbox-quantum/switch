@@ -98,7 +98,7 @@ def defuse_label_markup(label: str) -> str:
     """Neutralise the markup a label can use to claim something it is not.
 
     A display name is free text an agent's owner chooses, and it is inlined
-    into message bodies that reach chat platforms. Two constructs are near
+    into message bodies that reach chat platforms. Several constructs are near
     universal there:
 
     - `@…` addresses somebody. Whether the reader's platform resolves
@@ -110,14 +110,18 @@ def defuse_label_markup(label: str) -> str:
       whose visible text hides it. The zero-width space goes after the `]`,
       breaking the `](` adjacency every Markdown dialect requires — after the
       `[` it lands inside the visible text and the link still matches.
+    - `<…>` begins platform markup (such as Slack's `<!channel>` or `<url|text>`
+      and Teams' `<at>`). A zero-width space after every `<` breaks the tag.
 
     Defused rather than escaped, because the result has to survive as far as
     whatever renders it: a backslash escape would have to match the dialect at
     the far end, while a zero-width space is inert in every escaping pipeline
     it may pass through afterwards, so it cannot compound with one.
     """
-    return label.replace("@", "@" + ZERO_WIDTH_SPACE).replace(
-        "]", "]" + ZERO_WIDTH_SPACE
+    return (
+        label.replace("@", "@" + ZERO_WIDTH_SPACE)
+        .replace("]", "]" + ZERO_WIDTH_SPACE)
+        .replace("<", "<" + ZERO_WIDTH_SPACE)
     )
 
 

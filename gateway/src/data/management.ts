@@ -154,6 +154,8 @@ export interface Controller {
   public_key?: { alg: string; key: string; key_id: string } | null;
   /** Where it makes agents' folders (an agent's is `<workspaces_dir>/<name>`); null before it has said. */
   workspaces_dir?: string | null;
+  /** Its controller signs a provider in through a browser: false for one too old to, or that has not said yet. */
+  browser_sign_in: boolean;
 }
 
 export interface Definition {
@@ -603,7 +605,7 @@ export async function cloudMachineLifecycle(
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */
 export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** The enroll options for a machine's name and description, when given (blank is left out: the name then defaults to the host name). */

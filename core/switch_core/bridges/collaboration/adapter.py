@@ -27,6 +27,7 @@ from switch_core.agent_icon import (
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
 from switch_core.bridges.collaboration.models import (
+    Attachment,
     BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
@@ -51,6 +52,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
     KnownUserLabel,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     WebhookDeliveryUnsupported,
@@ -977,6 +979,17 @@ class PlatformAdapter(ABC):
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Download one of the files an inbound message named in its
+        `pending_files`, reading no more than `_max_attachment_bytes` of it.
+
+        Raises `FileTooLarge` for a file over that, and anything else for a
+        download that failed; the bridge tells the room either way. Only an
+        adapter that hands messages over with `pending_files` is asked."""
+        raise NotImplementedError(
+            f"{type(self).__name__} names no pending files to download"
+        )
 
     def set_listening(self, listening: bool) -> None:
         """Whether this process holds the bridge and listens to the platform
@@ -3035,7 +3048,7 @@ class PlatformAdapter(ABC):
         """Neutralise a label's markup before it goes into message text.
 
         A display name is presentation text an agent's owner chooses, and an
-        adapter inlines it into a body. Two constructs are near universal
+        adapter inlines it into a body. Three constructs are near universal
         across chat platforms and are the ones a name can use to claim
         something it is not:
 
@@ -3048,6 +3061,9 @@ class PlatformAdapter(ABC):
           `]`, breaking the `](` adjacency every Markdown dialect requires —
           after the `[` it lands inside the visible text and the link still
           matches.
+        - `<…>` begins platform markup (such as Slack's `<!channel>` or
+          `<url|text>` and Teams' `<at>`). A zero-width space after every `<`
+          breaks the tag.
 
         Defused rather than escaped, because the escape has to survive as far
         as whatever renders it: on most platforms nothing of ours resolves
@@ -3058,12 +3074,12 @@ class PlatformAdapter(ABC):
         Safe by default and specialised by override: the failure mode of the
         other order is silent, since a platform whose adapter forgets this
         renders a forged name correctly and says nothing. An override adds its
-        platform's own rule on top and calls up to this one — Teams its `<at>`
-        tags, Slack and Discord their markup escaping. None of them replaces
-        it, and the `@` rule is why: a platform's escaper defends against the
-        label carrying that platform's syntax, but Switch's own outbound
-        mention pass runs over the finished body and turns a plain `@handle`
-        into a real mention, needing no syntax from the label at all.
+        platform's own rule on top and calls up to this one — Slack and Discord
+        their markup escaping. None of them replaces it, and the `@` rule is
+        why: a platform's escaper defends against the label carrying that
+        platform's syntax, but Switch's own outbound mention pass runs over the
+        finished body and turns a plain `@handle` into a real mention, needing
+        no syntax from the label at all.
 
         Not covered anywhere: emphasis, where a label's `*` or `_` can
         unbalance the run around it. That is cosmetic, and the line held here

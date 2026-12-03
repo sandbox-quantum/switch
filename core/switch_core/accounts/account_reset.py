@@ -136,7 +136,8 @@ class AccountReset:
                 raise AccountDeletionRefused(str(refused)) from None
             _finished(outcome, user.id)
         if keep_login:
-            # So the person is asked about their team and the license again.
+            # So the person is asked about their team and the license again,
+            # and may create the organization a reset just purged.
             await session.execute(
                 update(User)
                 .where(User.id == user.id)
@@ -146,6 +147,7 @@ class AccountReset:
                     team_survey_answered_at=None,
                     license_accepted_version=None,
                     license_accepted_at=None,
+                    organizations_created=0,
                     # The account outlives the reset: it may claim a new box.
                     hosted_deleting_at=None,
                 )

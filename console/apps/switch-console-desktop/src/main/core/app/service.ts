@@ -50,8 +50,8 @@ const OPEN_IN_URL_PROTOCOLS: ReadonlySet<string> = new Set(
 );
 
 /**
- * Characters cmd.exe acts on even inside the double quotes a Windows template
- * puts round `{{path_raw}}`, where a nested `cmd /K "…"` re-parses them.
+ * Characters cmd.exe acts on or expands (even inside quotes) when executing
+ * commands via a Windows shell.
  */
 const CMD_METACHARACTERS = /["&|<>^%!]/;
 
@@ -309,11 +309,7 @@ class AppService implements IInitializable, IDisposable {
     const quoted = (p: string) =>
       process.platform !== 'win32' ? `'${p.replace(/'/g, "'\\''")}'` : `"${p.replace(/"/g, '""')}"`;
     const commands: string[] = platformConfig?.openCommands ?? [];
-    if (
-      process.platform === 'win32' &&
-      commands.some((cmd) => cmd.includes('{{path_raw}}')) &&
-      CMD_METACHARACTERS.test(target)
-    ) {
+    if (process.platform === 'win32' && CMD_METACHARACTERS.test(target)) {
       throw new Error(
         `${label} cannot be opened safely on a folder whose name contains & | < > ^ % ! or ".`
       );

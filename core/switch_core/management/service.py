@@ -116,6 +116,7 @@ from switch_core.management.schemas import (
     DefinitionV1,
     StatusReport,
     assignment_entry,
+    can_sign_in_through_a_browser,
     controller_release_view,
     controller_view,
     managed_agent_view,
@@ -131,6 +132,13 @@ from switch_core.providers.registry import (
     ProviderNotOffered,
     provider_ids,
     require_offered_provider,
+)
+from switch_core.quotas import (
+    UNLIMITED,
+    CreationQuotas,
+    QuotaExceeded,
+    require_controller_room,
+    require_enrollment_code_room,
 )
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
@@ -222,6 +230,8 @@ class ManagementSettings:
     # How long a box lets a message wait for room before it lets it go and its agent shows
     # `waiting_too_long`: `hosted_wait_limit_minutes`, sent in every status answer.
     wait_limit_seconds: int = 600
+    # What one person may enroll and issue (`quotas.py`).
+    quotas: CreationQuotas = UNLIMITED
 
 
 @dataclass(frozen=True)
@@ -385,6 +395,7 @@ class ManagementService:
             self.signals.credential_replaced(twin.id)
             self.user_changes.publish(tenant_id, owner_id, MACHINE, twin.id)
             return Enrolled(twin, credential, adopted=True)
+        await self._require_controller_room(session, owner_id)
         key, credential = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -415,6 +426,15 @@ class ManagementService:
             owner_id,
         )
         return Enrolled(controller, credential, adopted=False)
+
+    async def _require_controller_room(
+        self, session: AsyncSession, owner_id: str
+    ) -> None:
+        """Refuse a new controller past its owner's quota."""
+        try:
+            await require_controller_room(session, self.settings.quotas, owner_id)
+        except QuotaExceeded as exc:
+            raise ManagementError(403, reason_codes.FORBIDDEN, str(exc)) from exc
 
     async def _device_to_take_over(
         self,
@@ -540,6 +560,12 @@ class ManagementService:
         self, session: AsyncSession, *, owner_id: str
     ) -> tuple[str, datetime]:
         await self._refuse_archived(session, require_tenant_id())
+        try:
+            await require_enrollment_code_room(
+                session, self.settings.quotas, owner_id, self.now()
+            )
+        except QuotaExceeded as exc:
+            raise ManagementError(403, reason_codes.FORBIDDEN, str(exc)) from exc
         key, code = await self._new_hash_only_key(
             session,
             owner_id=owner_id,
@@ -694,6 +720,9 @@ class ManagementService:
                 session, tenant_id, twin, description, public_key
             )
         else:
+            # A Switch Cloud machine's is bounded by the hosted capacity instead.
+            if machine is None:
+                await self._require_controller_room(session, consumed.owner_id)
             controller_key, credential = await self._new_hash_only_key(
                 session,
                 owner_id=consumed.owner_id,
@@ -959,6 +988,7 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
+            features=report.controller.features,
             platform=platform,
             device_hash=new_device_hash,
             seen_at=seen_at,
@@ -982,6 +1012,7 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
+            features=report.controller.features,
             platform=platform,
             device_hash=new_device_hash,
             seen_at=seen_at,
@@ -1113,6 +1144,7 @@ class ManagementService:
         seq: int,
         status: dict[str, Any],
         version: str,
+        features: list[str] | None,
         platform: dict[str, Any],
         device_hash: str | None,
         seen_at: datetime,
@@ -1151,6 +1183,7 @@ class ManagementService:
             return False
         return (
             version == controller.version
+            and features == controller.features
             and platform == controller.platform
             and (device_hash is None or device_hash == controller.device_hash)
             and _status_signature(status) == _status_signature(controller.status)
@@ -1879,7 +1912,7 @@ class ManagementService:
             params={"provider": provider, "method": "sealed", "revision": row.revision},
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         logger.info(
             "Gave agent controller %s a sealed %s login (revision %s)",
@@ -1935,7 +1968,7 @@ class ManagementService:
             params={"provider": provider, "sealed": sealed.model_dump()},
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         # The provider and the operation only: nothing of the login.
         logger.info(
@@ -2019,6 +2052,13 @@ class ManagementService:
                 f"{provider} can't be signed in through a browser on this device; "
                 "give it a key or token instead.",
             )
+        if not can_sign_in_through_a_browser(controller):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This machine's controller is too old to sign in through a "
+                "browser. Give it a key or token instead, or update it.",
+            )
         if controller.public_key is None:
             raise ManagementError(
                 409,
@@ -2042,7 +2082,7 @@ class ManagementService:
             params=params,
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         logger.info(
             "Started a browser sign-in for %s on agent controller %s%s",
@@ -3117,7 +3157,7 @@ class ManagementService:
             params=params,
             created_by=owner_id,
         )
-        view = operation_view(operation)
+        view = operation_view(operation, with_output=True)
         await session.commit()
         self.signals.operation_pending(
             controller_id, operation_id=operation.id, kind=kind, agent_id=agent_id
@@ -3130,6 +3170,8 @@ class ManagementService:
         tenant_id: str,
         owner_id: str,
         controller_id: str | None,
+        *,
+        with_output: bool,
     ) -> list[dict[str, Any]]:
         if controller_id is not None:
             await self.owned_controller(session, tenant_id, owner_id, controller_id)
@@ -3144,7 +3186,10 @@ class ManagementService:
         operations = await self.operations.list_for_controllers(
             session, tenant_id, controller_ids, OPERATION_LIST_LIMIT
         )
-        return [operation_view(operation) for operation in operations]
+        return [
+            operation_view(operation, with_output=with_output)
+            for operation in operations
+        ]
 
 
 async def sweep_login_checks(session: AsyncSession, now: datetime) -> None:

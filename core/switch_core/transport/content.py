@@ -154,7 +154,7 @@ class _MentionLinks(Treeprocessor):
     """Each `@localpart` of a mentioned id, in the text, as a link to the id.
 
     One pass over the text nodes outside links, never over markup, so a link
-    one mention made is not rewritten by the next. The longest localpart is tried first,
+    one mention made is not rewritten by the next, nor into code. The longest localpart is tried first,
     so `@alice` is not taken for a mention of `@al`. Two ids with the same
     localpart link to the first of them."""
 
@@ -181,7 +181,7 @@ class _MentionLinks(Treeprocessor):
             for index, link in enumerate(links):
                 element.insert(index, link)
         for child in children:
-            if child.tag != "a":
+            if child.tag not in ("a", "code", "pre"):
                 self._link_within(child)
             if child.tail:
                 child.tail, links = self._split(child.tail)

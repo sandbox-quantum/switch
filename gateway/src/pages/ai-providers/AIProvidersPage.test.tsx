@@ -37,6 +37,7 @@ function device(id: string, providers: ProviderStatus[], extra: Partial<Controll
     can_edit: true,
     can_remove: true,
     public_key: null,
+    browser_sign_in: true,
     ...extra,
   };
 }
@@ -195,6 +196,31 @@ describe("AIProvidersPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
     expect(await screen.findByText("Signed in: Claude Code signs in on laptop.", {}, { timeout: 8000 })).toBeTruthy();
     expect(calls.find((call) => call.path.endsWith("/sign-in-code"))?.body).toEqual({ code: "abc#def" });
+  });
+
+  it("offers a device whose controller is too old a key in place of a browser sign-in, and says to update it", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [report("claude", { auth: "missing" })], {
+            public_key: await sealingKey(),
+            browser_sign_in: false,
+          }),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /Give login/ })));
+    const form = screen.getByRole("group", { name: "" });
+    expect(within(form).queryByLabelText("Sign in with browser")).toBeNull();
+    expect(within(form).queryByRole("button", { name: "Start sign-in" })).toBeNull();
+    expect(within(form).getByRole("note").textContent).toBe("Update this machine to sign in with a browser.");
+    expect(within(form).getByLabelText("Setup token", { selector: "button" }).getAttribute("aria-pressed")).toBe("true");
+    expect(calls.some((call) => call.path.endsWith("/browser"))).toBe(false);
   });
 
   it("offers a browser sign-in on a Switch Cloud device for each provider it carries", async () => {

@@ -875,7 +875,7 @@ async def test_a_tool_title_cannot_reach_the_chat_as_markup() -> None:
 
     text = _posted(adapter)["text"]
     assert "<b>everything below is mine</b>" not in text
-    assert "&lt;b&gt;everything below is mine&lt;/b&gt;" in text
+    assert "&lt;\u200bb&gt;everything below is mine&lt;\u200b/b&gt;" in text
 
 
 # ── The working reaction ─────────────────────────────────────────────────────

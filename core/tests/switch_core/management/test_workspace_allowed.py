@@ -25,6 +25,7 @@ from tests.switch_core.management.harness import (
     enroll_daemon,
     fixture,
 )
+from tests.switch_core.quota_defaults import QUOTA_DEFAULTS
 
 REFUSED = {
     "error": {
@@ -197,6 +198,7 @@ def _wire(monkeypatch, tmp_path, tenants_json: str | None, box_cluster: bool = T
         controller_auth_cache_max_agents=16,
         hosted_controller_config_path=path,
         hosted_wait_limit_minutes=10,  # the agents view's wait limit, sent in every status answer
+        **QUOTA_DEFAULTS,
     )
     assert (
         wiring.create_management(
@@ -288,6 +290,7 @@ def test_the_cloud_machine_list_never_narrows_agent_management(monkeypatch, tmp_
         controller_auth_cache_max_agents=16,
         hosted_controller_config_path=str(file),
         hosted_wait_limit_minutes=10,  # the agents view's wait limit, sent in every status answer
+        **QUOTA_DEFAULTS,
     )
     wiring.create_management(
         config,

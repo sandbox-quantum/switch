@@ -62,7 +62,9 @@ class _Harness:
     ) -> None:
         self.posted: list[str] = []
         self.removed: list[tuple[str, list[str]]] = []
-        users = {uid: SimpleNamespace(id=uid) for uid in (_ALICE, _BOB, _CAROL)}
+        users = {
+            uid: SimpleNamespace(id=uid, metadata_={}) for uid in (_ALICE, _BOB, _CAROL)
+        }
         room = Room(
             id="room-1",
             owner_id=_CAROL,

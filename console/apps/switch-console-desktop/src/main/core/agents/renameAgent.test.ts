@@ -210,4 +210,34 @@ describe('renameLocalAgent', () => {
       renameLocalAgent({ agentId: 'agent-1', newName: 'meeting-scribe' })
     ).rejects.toThrow(/no longer exists/);
   });
+
+  it.each([
+    ['../../../tmp/pwned_agent'],
+    ['../../package'],
+    ['../package'],
+    ['/etc/passwd'],
+    ['foo/bar'],
+    ['foo\\bar'],
+    ['..'],
+    ['.'],
+    [''],
+    ['   '],
+    ['-starts-with-dash'],
+    ['_starts-with-underscore'],
+    ['.starts-with-dot'],
+    ['UpperCaseAgent'],
+    ['invalid char!'],
+    ['null\0byte'],
+  ])('rejects path traversal and invalid newName %s before changing anything', async (newName) => {
+    const fs = fakeFs({ [agentSettingsRelativePath('notes-taker')]: OURS });
+    h.state.fs = fs;
+
+    await expect(renameLocalAgent({ agentId: 'agent-1', newName })).rejects.toBeInstanceOf(
+      RenameLocalAgentFailed
+    );
+
+    expect(h.updatedRows).toEqual([]);
+    expect(fs.files.get(agentSettingsRelativePath('notes-taker'))).toBe(OURS);
+    expect(fs.files.size).toBe(1);
+  });
 });

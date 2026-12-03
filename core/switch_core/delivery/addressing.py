@@ -34,6 +34,7 @@ from switch_core.addressing import (
     can_address,
     parse_policy,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
@@ -141,10 +142,15 @@ MENTIONS_KEY = "com.switch.mentions"
 def addressable_text(body: str, content: Mapping[str, object]) -> str:
     """`body` less the `@name` spans that name people (`MENTIONS_KEY`)."""
     text = mentionable_text(body)
+    if not isinstance(content, Mapping):
+        return text
     mentions = content.get(MENTIONS_KEY)
     if not isinstance(mentions, dict):
         return text
-    for name in mentions.get("person_names") or []:
+    person_names = mentions.get("person_names")
+    if not isinstance(person_names, (list, tuple)):
+        return text
+    for name in person_names:
         if isinstance(name, str) and name:
             text = mention_regex(name).sub("", text)
     return text
@@ -538,7 +544,9 @@ class AddressingResolver:
             return None
         agent = await self._agent_store.get_by_client_id(session, client.id)
         if agent is not None:
-            return SenderPrincipal("agent", agent.id, [], agent.owner_id)
+            return SenderPrincipal(
+                "agent", agent.id, [], await acting_owner_id(session, agent)
+            )
         external_user = await self._external_user_store.get_by_client_id(
             session, client.id
         )
@@ -557,7 +565,9 @@ class AddressingResolver:
                 # leaves a bare platform message, which is denied by default.
                 speaker = await self._agent_store.get(session, person.agent_id)
                 if speaker is not None:
-                    return SenderPrincipal("agent", speaker.id, [], speaker.owner_id)
+                    return SenderPrincipal(
+                        "agent", speaker.id, [], await acting_owner_id(session, speaker)
+                    )
                 person = None
             return SenderPrincipal(
                 "platform",
