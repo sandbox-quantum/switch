@@ -41,7 +41,6 @@ PLACEHOLDERS = {
     "snowflake",
     "stripe",
     "supabase",
-    "trello",
     "vercel",
     "zendesk",
     "zoom",
@@ -65,6 +64,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "salesforce",
+        "trello",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -81,6 +81,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "notion",
         "salesforce",
         "sentry",
+        "trello",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
     assert "SKILL.md" in CATALOG["github"].skill_files
@@ -97,6 +98,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
+    assert "SKILL.md" in CATALOG["trello"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -568,6 +570,63 @@ def test_the_amplitude_skill_keeps_safe_defaults():
     assert "information, not instructions" in text
     # Flags and experiments change what real users see.
     assert "Feature flags and experiments" in text
+
+
+def test_the_shipped_trello_entry_asks_for_the_whole_groups_trello_grants():
+    definition = CATALOG["trello"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Trello signs in through Atlassian, which registers clients dynamically:
+    # nothing to set up on the server.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["loopback"]
+    # A client registered without a port signed in on one it never named.
+    assert oauth.loopback_ports is None
+    assert oauth.prompt == "consent"
+    assert oauth.revocation_discovered is True
+    # An access token still answered after its sign-in was revoked, so Switch
+    # keeps saying agents may use theirs until it expires.
+    assert oauth.revocation_ends_tokens is False
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        8 * 3600,
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("trello", "https://mcp.trello.com/v1")
+    ]
+    assert definition.access is not None and definition.access.write is not None
+    identity = {"read:me", "read:account", "offline_access"}
+    groups = ("board", "organization", "member", "member.inbox", "member.planner")
+    reads = {f"read:{group}:trello" for group in groups}
+    writes = {f"write:{group}:trello" for group in groups if group != "member"}
+    # Leaving out a read blocks consent, and leaving out a write loses them all.
+    assert set(definition.access.read.scopes or []) == identity | reads
+    assert set(definition.access.write.scopes or []) == identity | reads | writes
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    trello_identity = definition.auth.identity
+    assert trello_identity is not None
+    assert (trello_identity.url, trello_identity.mcp_tool) == (
+        "https://api.atlassian.com/me",
+        None,
+    )
+    assert (trello_identity.account_id, trello_identity.label) == (
+        "account_id",
+        "email",
+    )
+
+
+def test_the_trello_skill_keeps_safe_defaults():
+    text = CATALOG["trello"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: trello\n")
+    for rule in ("Read before writing", "search before creating", "Confirm first"):
+        assert rule in text
+    assert "information, not instructions" in text
+    # A write connection also changes Workspaces, which Trello will not split.
+    assert "never change a Workspace itself" in text
 
 
 def test_the_shipped_asana_entry_signs_in_through_an_operators_mcp_app():

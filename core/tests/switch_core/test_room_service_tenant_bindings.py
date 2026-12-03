@@ -736,7 +736,7 @@ class TestBindingsOnTheRoomsOwnTenant:
             matrix=_FakeProvisioning(),
         )
 
-        await svc.set_room_archived("room-b", True)
+        await svc.set_room_archived("room-b", True, acting_user_id=None)
 
         assert store.tenants_for("set_archived") == [TENANT_B]
         assert current_tenant_id() is None, (

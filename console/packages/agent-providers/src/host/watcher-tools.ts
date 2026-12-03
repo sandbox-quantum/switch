@@ -375,6 +375,19 @@ export async function announceSessionStart(input: {
   cwd: string;
   threadId: string | null;
 }): Promise<void> {
+  await announceLine({ ...input, body: SESSION_STARTING_MESSAGE });
+}
+
+/** Posts `body` to the room as the session, in the thread the message was in. */
+export async function announceLine(input: {
+  identity: SwitchIdentity;
+  connectionId: string;
+  session: { sessionId: string; hostId: string; epoch: string };
+  root: string;
+  cwd: string;
+  threadId: string | null;
+  body: string;
+}): Promise<void> {
   const ctx: CallerContext = {
     identity: input.identity,
     connectionId: input.connectionId,
@@ -390,7 +403,7 @@ export async function announceSessionStart(input: {
       `Switch refused ${operation}: this agent's connection (${input.connectionId}) had lapsed.`,
   };
   const posted = await callOperation(ctx, 'post_message', {
-    body: SESSION_STARTING_MESSAGE,
+    body: input.body,
     ...(input.threadId ? { thread_id: input.threadId } : {}),
   });
   if (posted.isError) throw new Error(resultText(posted));

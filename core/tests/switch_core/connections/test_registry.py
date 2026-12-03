@@ -87,6 +87,7 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         "linear",
         "notion",
         "sentry",
+        "trello",
     }
     assert isinstance(adapters["github"], GitHubAdapter)
     assert adapters["github"].can_issue is True
@@ -153,6 +154,25 @@ def test_bitbucket_registers_a_client_of_its_own_for_bitbucket_alone() -> None:
     assert client._request["scope"] == (
         "read:me read:account email offline_access "
         "read:bitbucket:agent-interface write:bitbucket:agent-interface"
+    )
+
+
+def test_trello_needs_no_settings_and_registers_every_scope_without_a_port() -> None:
+    adapters = build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapter = adapters["trello"]
+    assert isinstance(adapter, OAuthAdapter)
+    client = adapter._client
+    assert isinstance(client, RegisteredClient)
+    assert client._request["redirect_uris"] == [
+        "http://127.0.0.1/switch-services/callback"
+    ]
+    assert client._request["scope"] == (
+        "read:me read:account offline_access read:board:trello "
+        "read:organization:trello read:member:trello read:member.inbox:trello "
+        "read:member.planner:trello write:board:trello write:organization:trello "
+        "write:member.inbox:trello write:member.planner:trello"
     )
 
 

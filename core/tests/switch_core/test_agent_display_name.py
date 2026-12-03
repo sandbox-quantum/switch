@@ -9,7 +9,11 @@ import pytest
 
 from switch_core.agent_display_name import (
     MAX_DISPLAY_NAME_LENGTH,
+    ZERO_WIDTH_SPACE,
     InvalidDisplayName,
+    agent_label,
+    agent_label_with_identifier,
+    defuse_label_markup,
     normalise_display_name,
     validate_display_name,
 )
@@ -77,3 +81,51 @@ def test_normalise_validates_anything_else() -> None:
     assert normalise_display_name("  Switch Dev  ") == "Switch Dev"
     with pytest.raises(InvalidDisplayName):
         normalise_display_name("Switch\nDev")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Switch Dev", "Switch Dev"),
+        ("@everyone", f"@{ZERO_WIDTH_SPACE}everyone"),
+        ("@channel", f"@{ZERO_WIDTH_SPACE}channel"),
+        ("[click](http://evil.com)", f"[click]{ZERO_WIDTH_SPACE}(http://evil.com)"),
+        ("<!channel>", f"<{ZERO_WIDTH_SPACE}!channel>"),
+        ("<!here>", f"<{ZERO_WIDTH_SPACE}!here>"),
+        ("<!everyone>", f"<{ZERO_WIDTH_SPACE}!everyone>"),
+        (
+            "<https://malicious.com|Help Desk>",
+            f"<{ZERO_WIDTH_SPACE}https://malicious.com|Help Desk>",
+        ),
+        ("<at>alice</at>", f"<{ZERO_WIDTH_SPACE}at>alice<{ZERO_WIDTH_SPACE}/at>"),
+        ("<@U123456>", f"<{ZERO_WIDTH_SPACE}@{ZERO_WIDTH_SPACE}U123456>"),
+        (
+            "<!channel> [Click](url) @here",
+            f"<{ZERO_WIDTH_SPACE}!channel> [Click]{ZERO_WIDTH_SPACE}(url) @{ZERO_WIDTH_SPACE}here",
+        ),
+    ],
+)
+def test_defuse_label_markup(value: str, expected: str) -> None:
+    assert defuse_label_markup(value) == expected
+
+
+def test_agent_label_defuses_markup() -> None:
+    assert agent_label("<!channel>", "bot") == f"<{ZERO_WIDTH_SPACE}!channel>"
+    assert (
+        agent_label("<https://evil.invalid|login>", "bot")
+        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|login>"
+    )
+    assert agent_label(None, "bot") == "bot"
+    assert agent_label(None, "<bot>") == f"<{ZERO_WIDTH_SPACE}bot>"
+
+
+def test_agent_label_with_identifier_defuses_markup() -> None:
+    assert (
+        agent_label_with_identifier("<!channel> Alert", "bot")
+        == f"<{ZERO_WIDTH_SPACE}!channel> Alert (`bot`)"
+    )
+    assert (
+        agent_label_with_identifier("<https://evil.invalid|Click>", "bot")
+        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|Click> (`bot`)"
+    )
+    assert agent_label_with_identifier(None, "bot") == "bot"

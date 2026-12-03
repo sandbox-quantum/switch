@@ -29,16 +29,19 @@ from switch_core.observability.metrics import GaugeReading, metrics
 #: The retention pass's steps (`retention/service.py`), each over every
 #: workspace, then the purge of deleted workspaces' audit history, and the
 #: erasure queue (`retention/erasure.py`).
-RetentionJob = Literal["messages", "media", "leftovers", "audit_history", "erasure"]
+RetentionJob = Literal[
+    "messages", "uploads", "media", "leftovers", "audit_history", "erasure"
+]
 
 RETENTION_PASS_JOBS: tuple[RetentionJob, ...] = (
     "messages",
+    "uploads",
     "media",
     "leftovers",
     "audit_history",
 )
 #: The jobs `RetentionService.apply` runs over each workspace.
-TENANT_JOBS: tuple[RetentionJob, ...] = ("messages", "media", "leftovers")
+TENANT_JOBS: tuple[RetentionJob, ...] = ("messages", "uploads", "media", "leftovers")
 
 
 class SweepHealth:

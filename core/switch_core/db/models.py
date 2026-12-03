@@ -1718,6 +1718,11 @@ class Room(TenantScoped, Base):
     seq_floor: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
     )
+    # Messages in a row in which an agent named another agent, since a person
+    # last wrote here (`MessageRouter`, `agent_turns_without_person`).
+    agent_turns: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
 
 
 # ── Room Groups ─────────────────────────────────────────────────────────────────
@@ -1857,6 +1862,12 @@ class RoomSchedule(TenantScoped, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The last run that came due and was not posted because the room's
+    # allowance for scheduled posts was spent, and why, for its author to see.
+    last_skipped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_skip_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -5226,6 +5237,9 @@ class AgentController(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     platform: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What its last stored status said it can do (`controller.features`), or
+    # null from a controller older than that field, which can do none of them.
+    features: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     public_key: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     api_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)

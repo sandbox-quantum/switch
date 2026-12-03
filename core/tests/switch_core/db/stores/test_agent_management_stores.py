@@ -169,6 +169,7 @@ class TestControllers:
                     seq=seq,
                     status={"seq": seq},
                     version="0.2.0",
+                    features=["provider.login.browser"],
                     platform={"os": "macos", "arch": "arm64", "os_version": "15"},
                     device_hash=None,
                     seen_at=NOW,

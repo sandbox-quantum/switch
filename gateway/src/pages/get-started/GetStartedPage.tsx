@@ -23,7 +23,7 @@ import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machin
 import {
   type LoginKind,
   type LoginKindOption,
-  browserSignInKind,
+  browserSignInOffer,
   loginHint,
   machineProviderOptions,
   providerLoginKinds,
@@ -47,7 +47,7 @@ import {
 } from "@switch-console/chat-ui/primitives/select";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { CircleAlert } from "lucide-react";
+import { ChevronLeft, CircleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { fetchAuthConfig } from "../../data/api";
@@ -98,7 +98,6 @@ import { noteSentToGetStarted } from "./paths";
 import { ProviderIcon } from "./ProviderIcon";
 import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
-import { type WaitState, waitState } from "./waitStates";
 import { useLocalDevice, localDeviceReady } from "./useLocalDevice";
 
 /** Where Skip goes, so an AI provider can be connected later. */
@@ -214,38 +213,15 @@ export default function GetStartedPage() {
     () => ({ name: user?.name ?? null, email: user?.email ?? null }),
     [user?.name, user?.email],
   );
-  // While the cloud box gets ready, before "Meet switch-buddy": a full page
-  // with words for every moment, never a silent spinner.
-  const openedAt = useRef(Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  const machine = snapshot?.machine ?? null;
-  const waiting =
-    page.kind === "meet" && !useLocal && !buddy ? waitState(machine, now, openedAt.current) : null;
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [waiting]);
-  useTabTitle(waiting !== null);
-  const tryAgain = useCallback(() => {
-    openedAt.current = Date.now();
-    setNow(Date.now());
-    const again =
-      machine?.state === "error"
-        ? cloudMachineLifecycle(machine.machine_id, "retry", machine.revision)
-        : machine?.desired_state === "retained"
-          ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
-          : Promise.resolve();
-    void again.then(refresh, refresh);
-  }, [machine, refresh]);
-
   // Where switch-buddy can be set up straight away, getting started opens on
   // choosing its AI provider; Meet switch-buddy is for everything else (a
-  // buddy they already have, no device to run one on yet).
+  // buddy they already have, no device to run one on yet, no cloud box to be
+  // had for them).
   const choosingFirst =
     page.kind === "meet" &&
     !buddy &&
     !unavailable &&
+    !cloud.limited &&
     (!useLocal || (local.snapshot !== null && local.snapshot.controllers.length > 0));
   useOnboardingPage(
     !pathKnown
@@ -260,9 +236,7 @@ export default function GetStartedPage() {
 
   return (
     <div className={SHARED_UI_CLASS} style={{ height: "100vh" }}>
-      {waiting ? (
-        <WaitPage exit={exit} state={waiting} onTryAgain={tryAgain} />
-      ) : page.kind === "meet" && !choosingFirst ? (
+      {page.kind === "meet" && !choosingFirst ? (
         <MeetPage
           exit={exit}
           firstName={firstName}
@@ -382,47 +356,6 @@ function useTabTitle(waiting: boolean) {
     document.addEventListener("visibilitychange", restore);
     return () => document.removeEventListener("visibilitychange", restore);
   }, [waiting]);
-}
-
-/** The wait while the cloud box gets ready, in buddy's frame as every other step. */
-function WaitPage({
-  exit,
-  state,
-  onTryAgain,
-}: {
-  exit: WizardExit;
-  state: WaitState;
-  onTryAgain: () => void;
-}) {
-  return (
-    <BuddyFrame
-      step="wait"
-      title={state.title}
-      lines={[state.title]}
-      carriedLineId={null}
-      lastLineId={null}
-      cardDelay={0}
-      exit={exit}
-      actions={state.tryAgain ? <Button onClick={onTryAgain}>Try again</Button> : null}
-      leaving={false}
-    >
-      <div className="flex flex-col items-center gap-3 text-center">
-        {/* Announced once per change; the line is the only thing that changes. */}
-        <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
-          {state.line}
-        </p>
-        {!state.failed && (
-          <div
-            className="h-1 w-48 overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-            aria-label={state.title}
-          >
-            <div className="h-full w-1/3 rounded-full bg-primary motion-safe:animate-pulse" />
-          </div>
-        )}
-      </div>
-    </BuddyFrame>
-  );
 }
 
 /** What buddy asks for, as its last line before the AI provider choices and over them on the next page. */
@@ -705,9 +638,21 @@ type ProviderCard = {
   tone: "ready" | "checking" | "plain";
   disabled: boolean;
   logins: LoginKindOption[];
+  /** Why a browser sign-in is not among `logins` where an update to the device would add it; else null. */
+  browserNote: string | null;
   /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
 };
+
+/**
+ * Whether the device's controller signs a provider in through a browser, as
+ * it says in its status. A cloud device that has not reported yet runs
+ * Switch's own current image, so it is taken to; any other is not.
+ */
+function signsInWithBrowser(controller: Controller | null, cloud: boolean): boolean {
+  if (controller === null || controller.status === null) return cloud;
+  return controller.browser_sign_in;
+}
 
 /** Codex on a cloud box: a ChatGPT sign-in in a browser, or an OpenAI API key the box checks before it is saved. */
 function codexOnCloud(id: string, cloud: boolean): boolean {
@@ -746,11 +691,15 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
-    const browser = browserSignInKind(id, cloud);
+    const { kind: browser, note: browserNote } = browserSignInOffer(
+      id,
+      cloud,
+      signsInWithBrowser(controller, cloud),
+    );
     const pasted = providerLoginKinds(id, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, apiKeyOnly };
+    const card = { id, name, logins, browserNote, apiKeyOnly };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
@@ -765,7 +714,7 @@ function providerCards(
     if (logins.length === 0)
       return {
         ...card,
-        tag: `Sign in to it on ${deviceName} itself`,
+        tag: browserNote ?? `Sign in to it on ${deviceName} itself`,
         tone: "plain",
         disabled: true,
       };
@@ -823,9 +772,6 @@ function ProviderPage({
       ? (machine.error ?? "Switch Cloud did not start.")
       : null;
   const started = !cloud || deviceReady(snapshot);
-  // Asleep, it starts again once a provider is picked.
-  const starting =
-    !started && !readError && !cloudError && !(machine && needsWaking(machine));
   const cards = providerCards(providers ?? [], controller, deviceName, cloud, started);
   const selected = cards.find((card) => card.id === selectedId && !card.disabled) ?? null;
   // Codex's key: being replaced, being removed, or connected and waiting for the device to say so.
@@ -838,11 +784,20 @@ function ProviderPage({
   const [notShown, setNotShown] = useState<string | null>(null);
   // Picking one that needs a login leaves it alone above its login, so the login is in view.
   const signingIn = selected !== null && (!signedIn(controller, selected.id) || replacing);
+  // The tab shown: the one picked, or the first left where the device can't sign in through a browser.
+  const codexTab =
+    selected === null || selected.logins.some((each) => each.value === codexLogin)
+      ? codexLogin
+      : (selected.logins[0]?.value ?? codexLogin);
   const shown = signingIn ? [selected] : cards;
   useOnboardingPage(signingIn ? "provider_login" : null, path);
   const select = (id: string) => {
     if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path });
     setSelectedId(id);
+  };
+  const chooseAnother = () => {
+    reportBuddyStep("choose_another", { provider: selectedId, path });
+    setSelectedId(null);
   };
 
   // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
@@ -894,15 +849,21 @@ function ProviderPage({
       leaving={false}
     >
       <div className="flex flex-col gap-4">
-        {localDevice === null && (
-          <p className="text-sm text-foreground-muted">
-            Your Switch Cloud starts with no AI logins. Pick one and sign in to it:
-          </p>
-        )}
+        <p className="text-sm text-foreground-muted">
+          {localDevice === null
+            ? "Your Switch Cloud starts with no AI logins. Pick one and sign in to it:"
+            : "Pick an AI provider to power switch-buddy:"}
+        </p>
         {localDevice === null && snapshot?.boxElsewhere && (
           <p className="text-sm text-foreground-muted">
             Each workspace has its own cloud box, so sign in to your AI provider once here.
           </p>
+        )}
+        {signingIn && !replacing && (
+          <Button variant="outline" size="sm" className="self-start" onClick={chooseAnother}>
+            <ChevronLeft aria-hidden className="size-4" />
+            All providers
+          </Button>
         )}
         <ul className="grid gap-3 sm:grid-cols-3">
           {shown.map((card) => (
@@ -914,7 +875,12 @@ function ProviderPage({
               tone={card.tone}
               selected={selected?.id === card.id}
               disabled={card.disabled}
+              // The provider being signed in to, picked again, goes back to them all.
               onSelect={() => {
+                if (signingIn && !replacing) {
+                  chooseAnother();
+                  return;
+                }
                 select(card.id);
                 setKeySaved(false);
                 setCodexLogin("browser");
@@ -943,19 +909,6 @@ function ProviderPage({
             />
           ))}
         </ul>
-        {signingIn && !replacing && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="self-start"
-            onClick={() => {
-              reportBuddyStep("choose_another", { provider: selectedId, path });
-              setSelectedId(null);
-            }}
-          >
-            Choose another provider
-          </Button>
-        )}
         {controller && (
           <RemoveOpenAiKeyDialog
             open={removing}
@@ -966,12 +919,6 @@ function ProviderPage({
             }}
             onClose={() => setRemoving(false)}
           />
-        )}
-        {starting && (
-          <p className="flex items-center gap-2 text-xs text-foreground-muted">
-            <Spinner className="size-3" />
-            Switch Cloud is starting…
-          </p>
         )}
         {(readError || cloudError) && <Alert>{readError ?? cloudError}</Alert>}
         {providers === null && !error && (
@@ -984,14 +931,21 @@ function ProviderPage({
           <ProviderActionPanel providerId={selected.id}>
             {selected.apiKeyOnly && controller && (replacing || !signedIn(controller, selected.id)) ? (
               <>
-                <SegmentedControl
-                  value={codexLogin}
-                  onChange={setCodexLogin}
-                  ariaLabel="How it signs in"
-                  className="self-start"
-                  options={selected.logins}
-                />
-                {codexLogin === "browser" ? (
+                {selected.logins.length > 1 && (
+                  <SegmentedControl
+                    value={codexTab}
+                    onChange={setCodexLogin}
+                    ariaLabel="How it signs in"
+                    className="self-start"
+                    options={selected.logins}
+                  />
+                )}
+                {selected.browserNote && (
+                  <p role="note" className="text-xs text-foreground-muted">
+                    {selected.browserNote}
+                  </p>
+                )}
+                {codexTab === "browser" ? (
                   replacing ? (
                     // Already signed in: setting up would keep the login it has, so the new sign-in runs here.
                     <QueryClientProvider client={providersQueryClient}>
@@ -1002,6 +956,7 @@ function ProviderPage({
                         kinds={selected.logins.filter((each) => each.value === "browser")}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
+                        browserNote={null}
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
@@ -1071,21 +1026,28 @@ function ProviderPage({
                 </div>
               </>
             ) : (
-              <LoginForm
-                key={selected.id}
-                provider={selected.id}
-                name={selected.name}
-                kinds={selected.logins}
-                onStart={(login) => onStart(selected.id, login)}
-                onUnusable={(kind) =>
-                  reportBuddyStep("login_failed", {
-                    provider: selected.id,
-                    path,
-                    loginKind: loginKindOf(kind),
-                    failure: "invalid_login",
-                  })
-                }
-              />
+              <>
+                {selected.browserNote && (
+                  <p role="note" className="text-xs text-foreground-muted">
+                    {selected.browserNote}
+                  </p>
+                )}
+                <LoginForm
+                  key={selected.id}
+                  provider={selected.id}
+                  name={selected.name}
+                  kinds={selected.logins}
+                  onStart={(login) => onStart(selected.id, login)}
+                  onUnusable={(kind) =>
+                    reportBuddyStep("login_failed", {
+                      provider: selected.id,
+                      path,
+                      loginKind: loginKindOf(kind),
+                      failure: "invalid_login",
+                    })
+                  }
+                />
+              </>
             )}
             {keySaved && (
               <p role="status" className="text-xs text-foreground-muted">
@@ -1369,6 +1331,7 @@ function SettingUpPage({
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
   const machine = snapshot?.machine ?? null;
   const up = useLocal ? localDeviceReady(controller) : deviceReady(snapshot);
+  useTabTitle(!up);
   const providerReady = signedIn(controller, provider);
   const deviceName = controller?.name ?? "Switch Cloud";
   const [operation, setOperation] = useState<string | null>(null);
@@ -1402,12 +1365,18 @@ function SettingUpPage({
     }
   }, [long, step]);
 
-  // A cloud device that is asleep, or that its owner stopped, is started again.
-  // A start the server refuses shows its reason; Try again asks again.
+  // A cloud device that is asleep, that its owner stopped, or that was put
+  // away, is started again. A start the server refuses shows its reason; Try
+  // again asks again.
   useEffect(() => {
-    if (useLocal || !machine || woken.current || !needsWaking(machine)) return;
+    if (useLocal || !machine || woken.current) return;
+    const putAway = machine.desired_state === "retained" && !machine.stopped_by_admin;
+    if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
-    wakeCloudMachine(machine)
+    (putAway
+      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      : wakeCloudMachine(machine)
+    )
       .then(() => refresh())
       .catch((caught: unknown) => {
         step("device_failed", buddyFailure(caught));

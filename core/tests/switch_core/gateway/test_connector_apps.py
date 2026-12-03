@@ -533,6 +533,7 @@ class TestOnlyTheOperator:
             "linear",
             "notion",
             "sentry",
+            "trello",
         } & set(apps)
         assert set(body) == {"public_url", "apps"}
 

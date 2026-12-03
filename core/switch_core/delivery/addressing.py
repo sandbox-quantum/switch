@@ -142,10 +142,15 @@ MENTIONS_KEY = "com.switch.mentions"
 def addressable_text(body: str, content: Mapping[str, object]) -> str:
     """`body` less the `@name` spans that name people (`MENTIONS_KEY`)."""
     text = mentionable_text(body)
+    if not isinstance(content, Mapping):
+        return text
     mentions = content.get(MENTIONS_KEY)
     if not isinstance(mentions, dict):
         return text
-    for name in mentions.get("person_names") or []:
+    person_names = mentions.get("person_names")
+    if not isinstance(person_names, (list, tuple)):
+        return text
+    for name in person_names:
         if isinstance(name, str) and name:
             text = mention_regex(name).sub("", text)
     return text

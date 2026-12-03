@@ -24,18 +24,18 @@ import type { AgentStreamDeps } from '../agent-host';
 import type { Handoff } from '../handoff';
 import { ensureSharedProcess, type Supervision } from '../launch';
 import { replaceFile } from '../replace-file';
+import {
+  RESET_WHILE_WAITING_MESSAGE,
+  RoomWaitList,
+  STOPPED_WAITING_MESSAGE,
+  WAITING_FOR_ROOM_MESSAGE,
+} from '../room-wait';
 import { type SessionRequest, SessionLinks } from '../session-channel';
 import type * as sessionServices from '../session-services';
 import { sharedConfigSchema, type SharedHostConfig } from '../shared-config';
 import { clearTakenOver, recordTakenOver } from '../taken-over';
 import { SESSION_STARTING_MESSAGE, WatcherControl } from '../watcher-tools';
 import { BoxValve } from './box-valve';
-import {
-  RESET_WHILE_WAITING_MESSAGE,
-  RoomWaitList,
-  STOPPED_WAITING_MESSAGE,
-  WAITING_FOR_ROOM_MESSAGE,
-} from './room-wait';
 import { keptLine, SESSION_CLOSED_MESSAGE, START_LET_GO_MESSAGE } from './start-failure';
 
 /** Every host in this file runs in box mode, with the wait list a test gives or the shared one. */

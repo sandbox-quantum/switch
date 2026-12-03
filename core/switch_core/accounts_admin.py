@@ -410,7 +410,12 @@ class _NoChats:
     `_NoAgentBridge` is, while the account has an open chat."""
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         raise RuntimeError(
             f"the account opened chats ({', '.join(room_ids)}) since the deletion "

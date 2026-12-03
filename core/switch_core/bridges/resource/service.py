@@ -39,6 +39,7 @@ from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_store import AttachedRooms, readable_by
 from switch_core.telemetry import TelemetryService, emit_after_commit
 from switch_core.telemetry.ages import age_days
+from switch_core.text_limits import check_document_content
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +84,6 @@ def _require_room_document_writer(
 def _visibility(value: str) -> str:
     return value if value in ("private", "public") else "private"
 
-
-ROOM_DOCUMENT_MAX_CONTENT_BYTES = 1_048_576
 
 REFERENCE_TYPE_SLUG_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
@@ -1247,8 +1246,7 @@ class ResourceService:
     ) -> Document:
         if not name.strip():
             raise ValueError("name must not be empty")
-        if len(content.encode("utf-8")) > ROOM_DOCUMENT_MAX_CONTENT_BYTES:
-            raise ValueError(f"content exceeds {ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+        check_document_content(content)
         if await self._documents.exists_room_scoped_name(session, room_id, name):
             raise ValueError(
                 f"A room-scoped document named {name!r} already exists in this room"
@@ -1298,8 +1296,7 @@ class ResourceService:
         `created_by_kind` is who ran the template, as for their references."""
         if not name.strip():
             raise ValueError("name must not be empty")
-        if len(content.encode("utf-8")) > ROOM_DOCUMENT_MAX_CONTENT_BYTES:
-            raise ValueError(f"content exceeds {ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+        check_document_content(content)
         if await self._documents.exists_room_scoped_name(session, room_id, name):
             raise ValueError(
                 f"A room-scoped document named {name!r} already exists in this room"
@@ -1359,11 +1356,7 @@ class ResourceService:
                 raise ValueError(
                     f"A room-scoped document named {name!r} already exists in this room"
                 )
-        if (
-            content is not None
-            and len(content.encode("utf-8")) > ROOM_DOCUMENT_MAX_CONTENT_BYTES
-        ):
-            raise ValueError(f"content exceeds {ROOM_DOCUMENT_MAX_CONTENT_BYTES} bytes")
+        check_document_content(content)
         return await self._documents.update_fields(
             session,
             document_id,

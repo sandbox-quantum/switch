@@ -56,7 +56,7 @@ async def test_only_unpaused_schedules_that_are_due_come_back_oldest_first(
         )
         await store.create(session, _schedule(room, user, next_run_at=None))
 
-        due = await store.due(session, NOW)
+        due = await store.due(session, NOW, limit=None)
 
     assert [schedule.id for schedule in due if schedule.room_id == room.id] == [
         late.id,

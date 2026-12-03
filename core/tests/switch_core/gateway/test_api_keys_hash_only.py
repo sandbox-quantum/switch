@@ -24,6 +24,7 @@ from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.api_keys import router as api_keys_router
 from switch_core.keys import Keyring
 from tests.switch_core.management.harness import add_member, cookies_for
+from tests.switch_core.quota_defaults import QUOTA_DEFAULTS
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
 
@@ -41,7 +42,9 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_api_key_store] = lambda: ApiKeyStore()
     app.dependency_overrides[gw_deps.get_agent_store] = lambda: AgentStore()
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-        keyring=TEST_KEYRING, gateway_tenant_choice_enabled=False
+        keyring=TEST_KEYRING,
+        gateway_tenant_choice_enabled=False,
+        **QUOTA_DEFAULTS,
     )
     return app
 

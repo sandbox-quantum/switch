@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -24,6 +24,7 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     StrictBool,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -42,6 +43,7 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
 
 Provider = AgentProviderId
@@ -53,6 +55,23 @@ MAX_INSTRUCTIONS_BYTES = 32 * 1024
 MAX_CONTROLLER_NAME_CHARS = 200
 MAX_CONTROLLER_DESCRIPTION_CHARS = 500
 MAX_STATUS_BYTES = 64 * 1024
+# What a controller's result for one operation may hold: its output as
+# compact JSON, and its failure's message. An output carries a provider's
+# status, which a status report carries too, so it gets a report's budget.
+MAX_OPERATION_OUTPUT_BYTES = 64 * 1024
+MAX_OPERATION_MESSAGE_CHARS = 2_000
+MAX_OPERATION_CODE_CHARS = 64
+
+# What a controller says it can do, in its status (`controller.features`), so
+# Core offers only what it accepts: every controller reports the same version.
+# Absent from a controller older than the field, which can do none of them.
+MAX_CONTROLLER_FEATURES = 32
+CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+ControllerFeature = Annotated[
+    str, StringConstraints(pattern=CONTROLLER_FEATURE_PATTERN)
+]
+# It runs a `provider.login` with `method: "browser"`.
+BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 
 # Process states that must carry a reason code.
 FAILED_PROCESS_STATES = frozenset({"crashed", "failed"})
@@ -281,6 +300,11 @@ class StatusControllerInfo(_StatusBody):
     # restart (`switch.hosted.controller_restarts`). Absent from a controller
     # older than this field.
     started_at: datetime | None = None
+    # What it can do (`MAX_CONTROLLER_FEATURES`). Absent from a controller
+    # older than this field.
+    features: list[ControllerFeature] | None = Field(
+        default=None, max_length=MAX_CONTROLLER_FEATURES
+    )
 
 
 class MachineStatus(_StatusBody):
@@ -526,7 +550,7 @@ class SignInCodeRequest(BaseModel):
 
 
 class OperationFailure(_ControllerBody):
-    code: str
+    code: str = Field(max_length=MAX_OPERATION_CODE_CHARS)
     message: str
 
 
@@ -542,6 +566,26 @@ class OperationResultRequest(_ControllerBody):
         if self.outcome == "succeeded" and self.error is not None:
             raise ValueError("a succeeded result carries no error")
         return self
+
+    def refusal(self) -> str | None:
+        """Why the result is too large to store, or None when it fits. The
+        route refuses it with this and records the operation as failed, so
+        it does not wait out its lease for a result that will never fit."""
+        if self.output is not None:
+            refusal = bytes_refusal(
+                "The operation's output",
+                json_bytes(self.output),
+                MAX_OPERATION_OUTPUT_BYTES,
+            )
+            if refusal is not None:
+                return refusal
+        if self.error is not None:
+            return length_refusal(
+                "The operation's error message",
+                self.error.message,
+                MAX_OPERATION_MESSAGE_CHARS,
+            )
+        return None
 
     def stored(self) -> dict[str, Any]:
         if self.outcome == "failed":
@@ -776,9 +820,16 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
     return wire
 
 
-def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
+def operation_view(
+    operation: AgentControllerOperation, *, with_output: bool
+) -> dict[str, Any]:
     """An operation as its owner sees it in the gateway: everything, state
-    included, but a sealed login it carries for its controller alone."""
+    included, but a sealed login it carries for its controller alone.
+    Without `with_output`, its result leaves out the output, as a list of
+    operations does unless asked: its outcome and error stay."""
+    result = operation.result
+    if not with_output and result is not None and "output" in result:
+        result = {key: value for key, value in result.items() if key != "output"}
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
@@ -787,7 +838,7 @@ def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
         "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
-        "result": operation.result,
+        "result": result,
         "progress": operation.progress,
         "created_by": operation.created_by,
         "created_at": wire_time(operation.created_at),
@@ -886,6 +937,7 @@ def controller_view(
         "platform": controller.platform,
         "version": controller.version,
         "release": release_view(controller, release),
+        "browser_sign_in": can_sign_in_through_a_browser(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
         "connection": connection_view(controller, leases),
@@ -896,6 +948,13 @@ def controller_view(
         "created_at": wire_time(controller.created_at),
         "revoked_at": wire_time_or_none(controller.revoked_at),
     }
+
+
+def can_sign_in_through_a_browser(controller: AgentController) -> bool:
+    """Whether the controller runs a browser sign-in: one that says so in its
+    status. Which providers it signs in that way is the client's list, as
+    before."""
+    return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
 
 
 def public_key_view(controller: AgentController) -> dict[str, str] | None:

@@ -146,6 +146,7 @@ export {
   writeDevicePolicy,
 } from './host/device-policy';
 export { hostStartSources, type HostStartSource } from './host/session-start';
+export { machineCap, type MachineCap } from './host/session-room';
 export {
   type AgentEventStream,
   type AgentStreamDeps,

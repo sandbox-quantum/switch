@@ -109,9 +109,9 @@ async def _gone(app, token: str, machine_id: str | None = None):
 async def _removed(app) -> list[ServerAuditEvent]:
     async with app.factory() as session:
         rows = await session.scalars(
-            select(ServerAuditEvent).where(
-                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVED
-            )
+            select(ServerAuditEvent)
+            .where(ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_REMOVED)
+            .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
         )
         return list(rows)
 
