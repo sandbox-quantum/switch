@@ -315,13 +315,12 @@ async def create_agent(
             ACP interface has no auto mode, so Cursor defaults to false.
             False with `auto_approve` also false asks for every action.
         auto_approve: Bypass permissions: the agent runs every tool without
-            any permission check, and this overrides `auto_mode`. Defaults to
-            true for Cursor, which has no automatic review over ACP, and false
-            for other providers; an explicit false, or an explicit
-            `auto_mode=false`, keeps it off. Unsafe elsewhere; set it only when
-            the person explicitly asks for bypass. Either way, bypass waits for
-            your owner to confirm it, so say so in a Cursor agent's proposal,
-            and pass false if the person wants it to ask instead.
+            any permission check, and this overrides `auto_mode`. Always false
+            for a new agent unless the person explicitly asks for bypass —
+            Cursor's lack of automatic review over ACP is no exception: its new
+            agents ask before every action. Unsafe; bypass waits for your owner
+            to confirm it, so disclose that in the proposal. Pass false to keep
+            approvals, which is already the default.
         display_name: A human label shown next to `name`, or null for none.
         icon_url: An https link to the agent's icon, or null for the icon
             its name generates, the same one Switch Console offers first. A
@@ -340,7 +339,8 @@ async def create_agent(
         message}, and nothing exists yet.
     """
     permitted = await permitted_to_manage()
-    supports_auto_mode = agent_provider(provider).supports_auto_mode
+    # Validate the provider even when the caller supplies both permission flags.
+    agent_provider(provider)
     port = _management()
     protocol = get_protocol()
     spec = NewManagedAgent(
@@ -355,11 +355,10 @@ async def create_agent(
         instructions=instructions,
         directory=directory,
         auto_mode=new_agent_auto_mode(provider) if auto_mode is None else auto_mode,
-        auto_approve=(
-            (not supports_auto_mode and auto_mode is None)
-            if auto_approve is None
-            else auto_approve
-        ),
+        # Bypass is an explicit opt-in, never a new-agent default: a provider
+        # without automatic review still asks before every action. An explicit
+        # bypass is kept, and is held for the owner below.
+        auto_approve=False if auto_approve is None else auto_approve,
         isolation="shared",
         start=start,
     )

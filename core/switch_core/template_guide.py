@@ -66,7 +66,7 @@ A condition reads one param: "{param}" (true when it has a value) or
                                  # whose auto mode has no review, and for
                                  # cursor, which has none). The provider's
                                  # own review: safe actions run, risky ones ask
-  auto_approve: true | false     # optional; default false (true for cursor). Bypass: no
+  auto_approve: true | false     # optional; default false for every provider. Bypass: no
                                  # permission checks at all; overrides auto_mode
   can_manage_agents: true | false  # optional; default false. It may create
                                  # agents on the deployer's machines

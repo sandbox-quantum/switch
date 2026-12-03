@@ -466,9 +466,12 @@ Together they select the session's runtime mode (`runtimeModeFor` in
 `@switch-console/agent-providers`): `full-access` with bypass on, `auto` with
 only auto mode on, `approval-required` with both off. New agents start with auto
 mode on and bypass off, on this computer, on SSH hosts and as managed agents,
-except OpenCode agents, which start with both off (`newAgentAutoMode` on the
-provider's runtime in `@switch-console/agent-providers`, read through
-`newAgentPermissions`). OpenCode has no automatic review: in auto mode the
+except OpenCode agents, which start with both off, and providers with no auto
+mode to offer (Cursor over ACP), which also start with both off
+(`newAgentAutoMode` on the provider's runtime in `@switch-console/agent-providers`,
+read through `newAgentPermissions`). Bypass is never a new-agent default: it is
+an explicit choice whose consequences have to be shown. OpenCode has no automatic
+review: in auto mode the
 adapter answers every permission ask itself, as OpenCode's own `--auto` does,
 so no one sees a command before it runs. Its owner can still turn auto mode
 on, and the switch says what that means.

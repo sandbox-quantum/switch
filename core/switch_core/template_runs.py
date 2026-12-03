@@ -111,9 +111,6 @@ class NewAgentPlan:
     connections: list[ConnectionPlan] = field(default_factory=list)
     # Rooms that already exist, by name, the agent is added to once created.
     joins: list[str] = field(default_factory=list)
-    # Bypass came from the provider's default (Cursor, which has no automatic
-    # review), not from the template asking for it.
-    bypass_by_default: bool = False
     skills: tuple[dict[str, str], ...] = ()
 
 
@@ -190,23 +187,6 @@ def _directory(
         )
     root = placement.workspaces_dir.rstrip("/\\")
     return plan.directory.replace(AGENTS_DIR, root), None
-
-
-def asking_instead_of_default_bypass(
-    plans: Sequence[NewAgentPlan],
-) -> list[NewAgentPlan]:
-    """The agents of a run an agent asks for, with bypass that came only from
-    the provider's default (`bypass_by_default`) turned into asking for every
-    action. An agent may not give another agent bypass without its owner
-    (`owner_confirmation_problems`), and a provider's default is not the
-    template asking for it, so such an agent asks rather than the run being
-    refused. Its owner can turn bypass on themselves."""
-    return [
-        replace(plan, auto_mode=False, auto_approve=False, bypass_by_default=False)
-        if plan.bypass_by_default
-        else plan
-        for plan in plans
-    ]
 
 
 def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:

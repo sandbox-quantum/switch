@@ -249,6 +249,17 @@ describe('the onboarded agent’s permission settings', () => {
     }
   );
 
+  it.each([undefined, 'build-box'])(
+    'start asking for a Cursor agent, whose provider has no automatic review (%s)',
+    async (sshHost) => {
+      await onboardAgent(params({ providerId: 'cursor', ...(sshHost ? { sshHost } : {}) }));
+
+      expect(createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ autoApprove: false, autoMode: false })
+      );
+    }
+  );
+
   it('take an explicit choice over the defaults', async () => {
     await onboardAgent(params({ autoApprove: true, autoMode: false }));
 
