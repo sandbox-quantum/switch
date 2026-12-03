@@ -1349,9 +1349,8 @@ class OAuthAdapter:
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
             raise ConnectionNotRevocable(
-                f"Agents no longer have {self._name} access. Switch cannot end "
-                f"the sign-in at {self._name}, so it stays valid there, unused. "
-                f"{self._oauth.remove_access}"
+                f"Agents no longer have {self._name} access. The sign-in stays "
+                f"valid at {self._name}, unused. {self._oauth.remove_access}"
             )
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
