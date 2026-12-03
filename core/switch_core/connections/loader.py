@@ -143,11 +143,17 @@ class ChoicesError(ValueError):
 
 
 class ApiKeyField(BaseModel):
-    """One value a person pastes, or picks, to connect.
+    """One value a person pastes, picks, or types, to connect.
 
     A `secret` field is the key itself, typed freely and never shown again.
-    Any other field is a choice among `choices` (a site, a region), which
-    templates may put in a URL: never free text.
+    Any other field is a choice among `choices` (a site, a region), or free
+    text matching `pattern` (an account or object name), which templates may
+    put in a URL. A pattern field is free text a template can place, so two
+    extra rules keep a value from reshaping the URL around it: the field may
+    appear in a URL only as whole labels of the host on the entry's fixed
+    domain, or as a whole path segment, and a submitted value must also be
+    URL-unreserved text without `..` (`PATTERN_VALUE_RE` in the adapter),
+    whatever its own pattern allows.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -160,18 +166,32 @@ class ApiKeyField(BaseModel):
     choices: list[Annotated[str, Field(pattern=CHOICE_PATTERN)]] | None = Field(
         default=None, min_length=1, max_length=20
     )
+    pattern: str | None = Field(default=None, min_length=2, max_length=200)
 
     @model_validator(mode="after")
     def _secret_or_choice(self) -> "ApiKeyField":
         if self.name == TOKEN_PLACEHOLDER:
             raise ValueError(f"a field may not be named {TOKEN_PLACEHOLDER}")
-        if self.secret == (self.choices is not None):
+        kinds = [self.secret, self.choices is not None, self.pattern is not None]
+        if sum(kinds) != 1:
             raise ValueError(
-                f"field {self.name} is a secret typed freely, or a choice among "
-                "choices: one of the two"
+                f"field {self.name} is a secret typed freely, a choice among "
+                "choices, or free text matching a pattern: one of the three"
             )
         if self.choices is not None and len(set(self.choices)) != len(self.choices):
             raise ValueError(f"field {self.name} lists a choice twice")
+        if self.pattern is not None:
+            if not self.pattern.startswith("^") or not self.pattern.endswith("$"):
+                raise ValueError(
+                    f"field {self.name}'s pattern is anchored, ^...$, so a value "
+                    "matches it whole"
+                )
+            try:
+                re.compile(self.pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"field {self.name}'s pattern is not a pattern: {error}"
+                ) from None
         return self
 
 
@@ -448,7 +468,7 @@ class ApiKeySignIn(BaseModel):
     call that checks them, and where they make the key (`help_url`)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
+    fields: list[ApiKeyField] = Field(min_length=1, max_length=5)
     identity: ApiKeyIdentity
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
 
@@ -465,6 +485,7 @@ class ApiKeySignIn(BaseModel):
             urls=[self.identity.url],
             values=list(self.identity.headers.values()),
             where="the identity call",
+            patterns=self.pattern_names(),
         )
         return self
 
@@ -474,6 +495,9 @@ class ApiKeySignIn(BaseModel):
     def choice_names(self) -> set[str]:
         return {field.name for field in self.fields if not field.secret}
 
+    def pattern_names(self) -> set[str]:
+        return {field.name for field in self.fields if field.pattern is not None}
+
 
 def check_templates(
     *,
@@ -482,19 +506,60 @@ def check_templates(
     urls: list[str],
     values: list[str],
     where: str,
+    patterns: set[str] | None = None,
 ) -> None:
-    """Templates name only the entry's `fields`, and a URL only its `choices`:
-    the fields picked from a list, never a secret."""
+    """Templates name only the entry's `fields`, and a URL only its `choices`
+    and `patterns`: the fields picked from a list or typed as URL-safe text,
+    never a secret. A pattern field's place in a URL is checked too."""
     for url in urls:
         for name in template_fields(url):
-            if name not in choices:
+            if name not in choices and name not in (patterns or set()):
                 raise ValueError(
-                    f"{where}'s URL may name only a choice field, not {name!r}"
+                    f"{where}'s URL may name only a choice or pattern field, "
+                    f"not {name!r}"
                 )
+        _check_pattern_positions(url, patterns or set(), where)
     for value in values:
         for name in template_fields(value):
             if name not in fields:
                 raise ValueError(f"{where} names an unknown field {name!r}")
+
+
+def _check_pattern_positions(url: str, patterns: set[str], where: str) -> None:
+    """Each `{field}` naming a pattern field in `url` must be whole labels of
+    the host, or a whole path segment: free text never reshapes the URL, so
+    the fixed domain around it stays the host the session calls."""
+    if not patterns:
+        return
+    host_end = (
+        url.index("/", len("https://")) if "/" in url[len("https://") :] else len(url)
+    )
+    query_start = url.find("?")
+    for match in TEMPLATE_FIELD_RE.finditer(url):
+        name = match.group(1)
+        if name not in patterns:
+            continue
+        before = url[match.start() - 1] if match.start() > 0 else ""
+        after = url[match.end()] if match.end() < len(url) else ""
+        if query_start != -1 and match.start() > query_start:
+            raise ValueError(
+                f"{where}'s URL places {name!r} in its query; a pattern field "
+                "is whole labels of the host or a whole path segment"
+            )
+        if match.end() <= host_end:
+            starts_host = match.start() == len("https://")
+            ends_host = match.end() == host_end
+            if not (starts_host or before == ".") or not (ends_host or after == "."):
+                raise ValueError(
+                    f"{where}'s URL places {name!r} inside a host label; "
+                    "a pattern field is whole labels of the host, on the "
+                    "entry's fixed domain"
+                )
+        elif before != "/" or after not in ("/", "", "?", "#"):
+            raise ValueError(
+                f"{where}'s URL places {name!r} inside a path segment; "
+                "a pattern field is a whole path segment"
+            )
 
 
 class PasteMethod(BaseModel):
@@ -1057,6 +1122,7 @@ class ConnectionDefinition(BaseModel):
                     urls=[server.url],
                     values=list(server.headers.values()),
                     where=f"MCP server {server.name}",
+                    patterns=sign_in.pattern_names(),
                 )
         if self.cli is not None:
             if self.cli.env is None:
@@ -1067,6 +1133,7 @@ class ConnectionDefinition(BaseModel):
                 urls=[],
                 values=list(self.cli.env.values()),
                 where=f"command-line tool {self.cli.name}",
+                patterns=sign_in.pattern_names(),
             )
 
     def _check_github(self) -> None:

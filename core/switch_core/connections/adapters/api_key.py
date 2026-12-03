@@ -46,6 +46,10 @@ from switch_core.connections.loader import (
 # A key may carry any printable character but a space, which keeps it a
 # single header value or argument; longer than this is not a key.
 FIELD_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,1024}$")
+# A pattern field's value lands in a URL, so whatever its own pattern allows,
+# it is URL-unreserved text without `..`: nothing that reshapes the host or
+# path around it.
+PATTERN_VALUE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._~-]{0,253}[A-Za-z0-9])?$")
 MAX_IDENTITY_BYTES = 256 * 1024
 
 
@@ -81,8 +85,9 @@ def checked_fields(
     name: str, fields: list[ApiKeyField], submitted: Mapping[str, str]
 ) -> dict[str, str]:
     """The submitted fields, each as `fields` allows, and nothing else: a
-    choice among its choices, a secret one line of printable characters.
-    `name` is the service's, for the refusal."""
+    choice among its choices, free text matching its pattern and URL-safe, a
+    secret one line of printable characters. `name` is the service's, for the
+    refusal."""
     expected = {field.name: field for field in fields}
     unknown = sorted(set(submitted) - set(expected))
     if unknown:
@@ -97,6 +102,13 @@ def checked_fields(
                 raise InvalidKeyError(
                     f"{field.label} must be one of {', '.join(field.choices)}."
                 )
+        elif field.pattern is not None:
+            if (
+                not PATTERN_VALUE_RE.fullmatch(value)
+                or ".." in value
+                or not re.fullmatch(field.pattern, value)
+            ):
+                raise InvalidKeyError(f"{field.label} is not valid.")
         elif not FIELD_VALUE_RE.fullmatch(value):
             raise InvalidKeyError(
                 f"{field.label} must be one line of printable characters, "

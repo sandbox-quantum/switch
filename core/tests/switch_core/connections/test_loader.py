@@ -1703,7 +1703,7 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             CHOICES_ENTRY,
             "        choices: [example.test, eu.example.test]\n",
             "",
-            "one of the two",
+            "one of the three",
         ),
         (
             CHOICES_ENTRY,
@@ -1722,13 +1722,13 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             CHOICES_ENTRY,
             "https://mcp.{site}/v1/mcp",
             "https://mcp.{region}/v1/mcp",
-            "MCP server example's URL may name only a choice field, not 'region'",
+            "MCP server example's URL may name only a choice or pattern field, not 'region'",
         ),
         (
             CHOICES_ENTRY,
             "https://api.{site}/me",
             "https://api.{region}/me",
-            "the identity call's URL may name only a choice field",
+            "the identity call's URL may name only a choice or pattern field",
         ),
         (
             CHOICES_ENTRY,
@@ -1741,13 +1741,13 @@ def test_rejects_an_identity_that_is_not_one_clear_source(
             "    redirect: [loopback, core]\n",
             "    redirect: [loopback, core]\n"
             "    revocation_url: https://auth.{region}/revoke\n",
-            "the revocation endpoint's URL may name only a choice field",
+            "the revocation endpoint's URL may name only a choice or pattern field",
         ),
         (
             OAUTH_ENTRY,
             "https://mcp.example.test/v1/mcp",
             "https://mcp.{site}/v1/mcp",
-            "may name only a choice field, not 'site'",
+            "may name only a choice or pattern field, not 'site'",
         ),
     ],
 )
@@ -2435,7 +2435,7 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         (
             '      url: "https://mcp.{region}/mcp"\n',
             '      url: "https://mcp.example.test/{api_key}"\n',
-            "may name only a choice field",
+            "may name only a choice or pattern field",
         ),
         (
             '      headers: { Authorization: "Token token={api_key}" }\n',
@@ -2460,7 +2460,7 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         (
             "        secret: false\n",
             "        secret: true\n",
-            "one of the two",
+            "one of the three",
         ),
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
         (
@@ -2484,6 +2484,137 @@ def test_rejects_an_inconsistent_api_key_entry(catalog_copy, old, new, message):
     assert old in API_KEY_ENTRY
     _write_example(catalog_copy, API_KEY_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=message):
+        load_catalog(catalog_copy)
+
+
+API_KEY_PATTERN_ENTRY = """slug: example
+name: Example
+category: Observability
+description: Query Example telemetry.
+enabled: true
+adapter: api_key
+auth:
+  type: api_key
+  refresh: none
+  api_key:
+    fields:
+      - { name: api_key, label: API key, secret: true }
+      - name: account
+        label: Account
+        secret: false
+        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+      - name: bucket
+        label: Bucket
+        secret: false
+        pattern: "^[A-Za-z][A-Za-z0-9_]{0,254}$"
+    identity:
+      method: GET
+      url: "https://{account}.example.test/api/buckets/{bucket}"
+      headers: { X-Key: "{api_key}" }
+      account_id: account.id
+      label: account.email
+token: { kind: pass_through, max_lifetime: null }
+mcp:
+  servers:
+    - name: example
+      url: "https://{account}.example.test/mcp/{bucket}"
+      headers: { Authorization: "Token token={api_key}" }
+tools: { mode: pass_through }
+"""
+
+
+def test_loads_an_api_key_entry_with_pattern_fields(catalog_copy):
+    _write_example(catalog_copy, API_KEY_PATTERN_ENTRY)
+    definition = load_catalog(catalog_copy)["example"].definition
+    sign_in = definition.auth.api_key
+    assert sign_in is not None
+    assert sign_in.pattern_names() == {"account", "bucket"}
+    assert sign_in.choice_names() == {"account", "bucket"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        # A pattern field inside a host label could steer the session to a
+        # host it made up.
+        (
+            'url: "https://{account}.example.test/api/buckets/{bucket}"',
+            'url: "https://api-{account}.example.test/api/buckets/{bucket}"',
+            "inside a host label",
+        ),
+        (
+            'url: "https://{account}.example.test/api/buckets/{bucket}"',
+            'url: "https://{account}-evil.example.test/api/buckets/{bucket}"',
+            "inside a host label",
+        ),
+        # A pattern field inside a path segment, or in the query.
+        (
+            'url: "https://{account}.example.test/api/buckets/{bucket}"',
+            'url: "https://{account}.example.test/api/buckets/x{bucket}"',
+            "inside a path segment",
+        ),
+        (
+            'url: "https://{account}.example.test/api/buckets/{bucket}"',
+            'url: "https://{account}.example.test/api/buckets/{bucket}?b={bucket}"',
+            "in its query",
+        ),
+        # A secret stays out of every URL, pattern fields or not.
+        (
+            'url: "https://{account}.example.test/api/buckets/{bucket}"',
+            'url: "https://{account}.example.test/api/buckets/{api_key}"',
+            "may name only a choice or pattern field",
+        ),
+        # A field is a secret, a choice or a pattern: exactly one.
+        (
+            '        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n',
+            '        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n'
+            "        choices: [a, b]\n",
+            "one of the three",
+        ),
+        (
+            "        secret: false\n        pattern: "
+            '"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n',
+            "        secret: true\n        pattern: "
+            '"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n',
+            "one of the three",
+        ),
+        # A pattern matches its values whole.
+        (
+            '        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n',
+            '        pattern: "[a-z0-9-]+"\n',
+            "anchored",
+        ),
+        (
+            '        pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"\n',
+            '        pattern: "^[a-z0-9($"\n',
+            "not a pattern",
+        ),
+    ],
+)
+def test_rejects_a_misplaced_or_misshapen_pattern_field(
+    catalog_copy, old, new, message
+):
+    assert old in API_KEY_PATTERN_ENTRY
+    _write_example(catalog_copy, API_KEY_PATTERN_ENTRY.replace(old, new))
+    with pytest.raises(CatalogError, match=message):
+        load_catalog(catalog_copy)
+
+
+def test_an_api_key_entry_takes_five_fields_and_no_more(catalog_copy):
+    extra = "".join(
+        f'      - {{ name: extra{i}, label: Extra {i}, secret: false, pattern: "^[a-z]+$" }}\n'
+        for i in range(4)
+    )
+    marker = "      - name: region\n"
+    five = API_KEY_ENTRY.replace(
+        marker, extra[: extra.index("      - { name: extra3")] + marker
+    )
+    _write_example(catalog_copy, five)
+    assert (
+        len(load_catalog(catalog_copy)["example"].definition.auth.api_key.fields) == 5
+    )
+    _write_example(catalog_copy, API_KEY_ENTRY.replace(marker, extra + marker))
+    with pytest.raises(CatalogError, match="at most 5"):
         load_catalog(catalog_copy)
 
 

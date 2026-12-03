@@ -148,3 +148,77 @@ async def test_a_key_is_never_issued_to_an_agent() -> None:
                 pasted=True,
             ),
         )
+
+
+def _pattern_adapter() -> ApiKeyAdapter:
+    entry = {
+        **ENTRY,
+        "auth": {
+            **ENTRY["auth"],
+            "api_key": {
+                **ENTRY["auth"]["api_key"],
+                "fields": [
+                    {"name": "api_key", "label": "User key", "secret": True},
+                    {
+                        "name": "account",
+                        "label": "Account",
+                        "secret": False,
+                        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                    },
+                ],
+                "identity": {
+                    **ENTRY["auth"]["api_key"]["identity"],
+                    "url": "https://{account}.example.test/graphql",
+                },
+            },
+        },
+        "mcp": {
+            "servers": [
+                {
+                    "name": "example",
+                    "url": "https://mcp.{account}.example.test/mcp",
+                    "headers": {"API-Key": "{api_key}"},
+                }
+            ]
+        },
+    }
+    definition = ConnectionDefinition.model_validate(entry)
+    return ApiKeyAdapter(
+        definition,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        ),
+    )
+
+
+def test_a_pattern_field_takes_text_matching_its_pattern() -> None:
+    adapter = _pattern_adapter()
+    values = adapter.checked_fields(
+        {"api_key": "SYNTHETIC-USER-KEY", "account": "acme-prod-1"}
+    )
+    assert values["account"] == "acme-prod-1"
+    assert adapter.choices(values) == {"account": "acme-prod-1"}
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        "acme@evil.test",  # @: userinfo, another host
+        "acme/evil",  # /: another path
+        "acme\\evil",  # backslash
+        "..",  # parent segment
+        "acme..evil",  # empty label
+        "acme%2fevil",  # encoded slash
+        "acme:8443",  # a port
+        "acme.evil.test.",  # trailing dot
+        "acme evil",  # space
+        "acme\tevil",  # control character
+        "-acme",  # leading hyphen, against the field's own pattern
+        "acme_evil",  # underscore, against the field's own pattern
+    ],
+)
+def test_a_pattern_field_refuses_a_value_that_reshapes_its_url(account: str) -> None:
+    with pytest.raises(InvalidKeyError, match="not valid"):
+        _pattern_adapter().checked_fields(
+            {"api_key": "SYNTHETIC-USER-KEY", "account": account}
+        )
