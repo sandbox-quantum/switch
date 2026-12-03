@@ -3,7 +3,7 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Input } from "@switch-console/chat-ui/primitives/input";
 import { Label } from "@switch-console/chat-ui/primitives/label";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { oidcSignInButtons } from "@switch-console/chat-ui/model/sign-in-options";
+import { oidcSignInButtons, signInErrorMessage } from "@switch-console/chat-ui/model/sign-in-options";
 import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -42,34 +42,6 @@ interface Arrival {
   didNotFinish: boolean;
   signInError: string | null;
   signOutNotice: string | null;
-}
-
-/** What the server's `?sign_in_error=` code means for the person signing in. */
-export function signInErrorMessage(code: string): string {
-  switch (code) {
-    case "cancelled":
-      return "Signing in was cancelled.";
-    case "expired":
-      return "That sign-in took too long or was already used. Try again.";
-    case "email_unverified":
-      return "Your identity provider doesn't say your email address is verified. Verify it there, then sign in again.";
-    case "account_conflict":
-      return "Your email address belongs to a Switch account that isn't linked to this sign-in yet. Sign in the way you did before, or ask your administrator to link your account.";
-    case "email_unconfirmed_link":
-      return "Sign in with your password and confirm your email address first, or ask your administrator to confirm it.";
-    case "signup_refused":
-      return "Switch can't make an account for you from where you're signing in.";
-    case "impersonation":
-      return "Switch can't be signed in to on someone else's behalf. Sign in as yourself.";
-    case "unavailable":
-      return "Couldn't reach the identity provider to finish signing in. Try again in a moment.";
-    case "misconfigured":
-      return "Signing in isn't set up correctly here. Ask whoever runs Switch for you to check its sign-in settings.";
-    case "refused":
-      return "The identity provider refused the sign-in. Try again, and if it keeps happening, ask whoever runs Switch for you.";
-    default:
-      return `Signing in didn't finish (${code}). Try again.`;
-  }
 }
 
 export const PRODUCT_NAME = "Switch Rooms";

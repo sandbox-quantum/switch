@@ -1,4 +1,5 @@
 import { Alert, Box, Button, CircularProgress } from "@mui/material";
+import { signInErrorMessage } from "@switch-console/chat-ui/model/sign-in-options";
 import { useState } from "react";
 import {
   Navigate,
@@ -22,7 +23,7 @@ import PageShell from "./layout/PageShell";
 import { renderRoutes } from "./routes/renderRoutes";
 import { NotFoundPage } from "./routes/StatusPages";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
-import LoginPage, { signInErrorMessage } from "./pages/auth/LoginPage";
+import LoginPage from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import ConfirmEmailCapture from "./pages/onboarding/ConfirmEmailCapture";
 import ConfirmEmailPage from "./pages/onboarding/ConfirmEmailPage";

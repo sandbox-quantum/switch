@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
+import { signInErrorMessage } from '@switch-console/chat-ui/model/sign-in-options';
 import { err, ok, type Result } from '@switch-console/shared';
 import { BrowserWindow, session as electronSession, shell } from 'electron';
 import { z } from 'zod';
@@ -27,6 +28,21 @@ const SWITCH_AUTH_COOKIE = 'switch_auth';
 /** Where switch-core's identity provider returns a browser sign-in. */
 const OIDC_CALLBACK_PATH = '/auth/oidc/callback';
 const OIDC_LOGIN_TIMEOUT_MS = 300_000;
+/**
+ * How long a sign-in in the system browser is waited for: long enough for a
+ * new account's sign-up, with its emailed code and questions, while the page
+ * that waits offers Cancel. The server honours a Console sign-in's hand-back
+ * for as long.
+ */
+export const OIDC_BROWSER_LOGIN_TIMEOUT_MS = 60 * 60_000;
+/**
+ * How long the listener stays after Console stops waiting, to tell a browser
+ * that comes back late to start again from the app rather than leave it on a
+ * page that cannot connect.
+ */
+export const OIDC_BROWSER_LINGER_MS = 15 * 60_000;
+/** A reason the server hands a sign-in that did not finish back with. */
+const SIGN_IN_ERROR_CODE = /^[a-z_]{1,64}$/;
 
 export type LoginError =
   | { kind: 'invalid_credentials'; message: string }
@@ -486,6 +502,22 @@ export function cancelOidcLogin(serverId: string): void {
   browserLogins.get(serverId)?.();
 }
 
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c] ?? c);
+}
+
+/** What the browser brought back to the listener: a code to trade, or the
+ * server's reason the sign-in did not finish. */
+type BrowserAnswer = { code: string } | { error: string };
+
 /**
  * OIDC login in the system browser: the person signs in where their accounts
  * already are, rather than in a window of this app with nothing remembered.
@@ -494,7 +526,12 @@ export function cancelOidcLogin(serverId: string): void {
  * with a one-time code instead of a cookie this app could not read, and the
  * code is traded for the session with the verifier only this attempt holds
  * (its SHA-256 went out as the challenge), so a code seen by anything else on
- * the way is no use to it.
+ * the way is no use to it. A sign-in that does not finish comes back with the
+ * server's reason instead, which ends the wait and is said in plain words.
+ *
+ * Cancelled, replaced by a new attempt or waited on too long, the listener
+ * stays a while to tell a browser that comes back after all to start again
+ * from the app; it trades no code then.
  */
 async function oidcBrowserLogin(
   server: SwitchServer,
@@ -509,6 +546,9 @@ async function oidcBrowserLogin(
 
   const result = await new Promise<Result<true, LoginError>>((resolve) => {
     let settled = false;
+    let answered = false;
+    // Said to a browser that comes back once Console has stopped waiting.
+    let gaveUp: string | null = null;
     let port = 0;
     const page = (status: number, text: string, res: ServerResponse, returnUrl: string | null) => {
       res.writeHead(status, {
@@ -524,8 +564,21 @@ async function oidcBrowserLogin(
         ? `<meta http-equiv="refresh" content="0;url=${returnUrl}"><p><a href="${returnUrl}" style="display:inline-block;margin-top:1rem;padding:.6rem 1.2rem;border-radius:.5rem;background:#111;color:#fff;text-decoration:none">Open Switch Console</a></p>`
         : '';
       res.end(
-        `<!doctype html><meta charset="utf-8"><title>Switch</title><body style="font-family:system-ui;padding:3rem;text-align:center"><p>${text}</p>${back}</body>`
+        `<!doctype html><meta charset="utf-8"><title>Switch</title><body style="font-family:system-ui;padding:3rem;text-align:center"><p>${escapeHtml(text)}</p>${back}</body>`
       );
+    };
+    const answerIn = (method: string | undefined, url: URL): BrowserAnswer | null => {
+      if (
+        method !== 'GET' ||
+        url.pathname !== HANDOFF_PATH ||
+        url.searchParams.get('state') !== state
+      )
+        return null;
+      const code = url.searchParams.get('code');
+      if (code && code.length <= 4096) return { code };
+      const error = url.searchParams.get('error');
+      if (error !== null && SIGN_IN_ERROR_CODE.test(error)) return { error };
+      return null;
     };
     const listener = createServer((req, res) => {
       let url: URL;
@@ -535,15 +588,8 @@ async function oidcBrowserLogin(
         page(400, 'Invalid sign-in response.', res, null);
         return;
       }
-      const code = url.searchParams.get('code');
-      if (
-        settled ||
-        req.method !== 'GET' ||
-        url.pathname !== HANDOFF_PATH ||
-        url.searchParams.get('state') !== state ||
-        !code ||
-        code.length > 4096
-      ) {
+      const answer = answerIn(req.method, url);
+      if (answer === null) {
         page(
           400,
           'This sign-in was not started by this Switch Console. Start it again from the app.',
@@ -552,7 +598,28 @@ async function oidcBrowserLogin(
         );
         return;
       }
-      void exchange(code).then((result) => {
+      if (gaveUp !== null) {
+        page(410, gaveUp, res, appReturnUrl());
+        return;
+      }
+      if (answered) {
+        page(
+          409,
+          'This sign-in has already come back to Switch Console. Go back to the app.',
+          res,
+          appReturnUrl()
+        );
+        return;
+      }
+      answered = true;
+      if ('error' in answer) {
+        const message = signInErrorMessage(answer.error);
+        page(400, `${message} Go back to Switch Console to try again.`, res, appReturnUrl());
+        bringToFront();
+        finish(err({ kind: answer.error === 'cancelled' ? 'cancelled' : 'failed', message }));
+        return;
+      }
+      void exchange(answer.code).then((result) => {
         page(
           result.success ? 200 : 400,
           result.success
@@ -580,20 +647,39 @@ async function oidcBrowserLogin(
       return stored;
     };
 
-    const finish = (result: Result<true, LoginError>) => {
-      if (settled) return;
+    const settle = (result: Result<true, LoginError>): boolean => {
+      if (settled) return false;
       settled = true;
       clearTimeout(timer);
       browserLogins.delete(server.id);
-      listener.close();
       resolve(result);
+      return true;
+    };
+    const finish = (result: Result<true, LoginError>) => {
+      if (settle(result)) listener.close();
+    };
+    /** Stop waiting, and tell a browser that comes back after all `notice`. */
+    const giveUp = (result: Result<true, LoginError>, notice: string) => {
+      if (!settle(result)) return;
+      gaveUp = notice;
+      setTimeout(() => listener.close(), OIDC_BROWSER_LINGER_MS).unref();
     };
     const timer = setTimeout(
-      () => finish(err({ kind: 'failed', message: 'Sign-in timed out. Try again.' })),
-      OIDC_LOGIN_TIMEOUT_MS
+      () =>
+        giveUp(
+          err({
+            kind: 'failed',
+            message: 'Switch Console stopped waiting for the browser after an hour. Try again.',
+          }),
+          'Switch Console stopped waiting for this sign-in after an hour. Go back to Switch Console and sign in again.'
+        ),
+      OIDC_BROWSER_LOGIN_TIMEOUT_MS
     );
     browserLogins.set(server.id, () =>
-      finish(err({ kind: 'cancelled', message: 'Sign-in was cancelled.' }))
+      giveUp(
+        err({ kind: 'cancelled', message: 'Sign-in was cancelled.' }),
+        'Switch Console is no longer waiting for this sign-in. Go back to Switch Console and sign in again.'
+      )
     );
 
     listener.on('error', (cause) =>
