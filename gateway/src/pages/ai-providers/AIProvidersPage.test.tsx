@@ -214,7 +214,7 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
 
-    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /Give login/ })));
+    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
     const form = screen.getByRole("group", { name: "" });
     expect(within(form).queryByLabelText("Sign in with browser")).toBeNull();
     expect(within(form).queryByRole("button", { name: "Start sign-in" })).toBeNull();

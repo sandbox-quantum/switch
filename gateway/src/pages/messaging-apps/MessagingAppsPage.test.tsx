@@ -24,6 +24,7 @@ vi.mock("../../components/DataTable", async () => {
 });
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+vi.mock("./useInstallReturn", () => ({ useInstallReturn: () => [null, () => {}] }));
 
 vi.mock("../../data/hooks", () => ({
   useBridges: vi.fn(),
@@ -296,7 +297,7 @@ describe("MessagingAppsPage", () => {
 
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Approve again" })));
 
-    expect(api.beginAppInstall).toHaveBeenCalledWith("teams");
+    expect(api.beginAppInstall).toHaveBeenCalledWith("teams", expect.any(String));
     expect(window.location.href).toBe("https://login.example.com/consent");
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: original });
   });
