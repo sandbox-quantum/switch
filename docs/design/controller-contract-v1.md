@@ -155,6 +155,7 @@ type StatusReport = {
   controller: {
     version: string; protocol: 1; assignment_revision: number
     updated_by?: "self" | "console"    // who moves it onto another release: itself, following controller_release, or Switch Console, which runs it and replaces its bundle. Absent from older controllers
+    features?: string[]                // what it can do, since every controller reports the same version: "provider.login.browser" (it runs a provider.login with method "browser"). At most 32, each matching ^[a-z0-9][a-z0-9._-]{0,63}$. Absent from older controllers, which can do none of them
   }
   machine: {
     platform: Platform

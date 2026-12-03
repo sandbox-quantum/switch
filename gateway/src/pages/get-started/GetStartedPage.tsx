@@ -23,7 +23,7 @@ import { GiveMachineLogin } from "@switch-console/chat-ui/components/give-machin
 import {
   type LoginKind,
   type LoginKindOption,
-  browserSignInKind,
+  browserSignInOffer,
   loginHint,
   machineProviderOptions,
   providerLoginKinds,
@@ -638,9 +638,21 @@ type ProviderCard = {
   tone: "ready" | "checking" | "plain";
   disabled: boolean;
   logins: LoginKindOption[];
+  /** Why a browser sign-in is not among `logins` where an update to the device would add it; else null. */
+  browserNote: string | null;
   /** Codex on Switch Cloud: an OpenAI API key goes through the key panel, which has the box check it first. */
   apiKeyOnly: boolean;
 };
+
+/**
+ * Whether the device's controller signs a provider in through a browser, as
+ * it says in its status. A cloud device that has not reported yet runs
+ * Switch's own current image, so it is taken to; any other is not.
+ */
+function signsInWithBrowser(controller: Controller | null, cloud: boolean): boolean {
+  if (controller === null || controller.status === null) return cloud;
+  return controller.browser_sign_in;
+}
 
 /** Codex on a cloud box: a ChatGPT sign-in in a browser, or an OpenAI API key the box checks before it is saved. */
 function codexOnCloud(id: string, cloud: boolean): boolean {
@@ -679,11 +691,15 @@ function providerCards(
     ),
   );
   return options.map(({ id, name, ready, problem }) => {
-    const browser = browserSignInKind(id, cloud);
+    const { kind: browser, note: browserNote } = browserSignInOffer(
+      id,
+      cloud,
+      signsInWithBrowser(controller, cloud),
+    );
     const pasted = providerLoginKinds(id, false, cloud);
     const logins = browser ? [browser, ...pasted] : pasted;
     const apiKeyOnly = codexOnCloud(id, cloud);
-    const card = { id, name, logins, apiKeyOnly };
+    const card = { id, name, logins, browserNote, apiKeyOnly };
     if (ready && apiKeyOnly && givenThroughSwitch(controller, id))
       return { ...card, tag: "Connected", tone: "ready", disabled: false };
     if (ready) return { ...card, tag: `Signed in on ${deviceName}`, tone: "ready", disabled: false };
@@ -698,7 +714,7 @@ function providerCards(
     if (logins.length === 0)
       return {
         ...card,
-        tag: `Sign in to it on ${deviceName} itself`,
+        tag: browserNote ?? `Sign in to it on ${deviceName} itself`,
         tone: "plain",
         disabled: true,
       };
@@ -768,6 +784,11 @@ function ProviderPage({
   const [notShown, setNotShown] = useState<string | null>(null);
   // Picking one that needs a login leaves it alone above its login, so the login is in view.
   const signingIn = selected !== null && (!signedIn(controller, selected.id) || replacing);
+  // The tab shown: the one picked, or the first left where the device can't sign in through a browser.
+  const codexTab =
+    selected === null || selected.logins.some((each) => each.value === codexLogin)
+      ? codexLogin
+      : (selected.logins[0]?.value ?? codexLogin);
   const shown = signingIn ? [selected] : cards;
   useOnboardingPage(signingIn ? "provider_login" : null, path);
   const select = (id: string) => {
@@ -910,14 +931,21 @@ function ProviderPage({
           <ProviderActionPanel providerId={selected.id}>
             {selected.apiKeyOnly && controller && (replacing || !signedIn(controller, selected.id)) ? (
               <>
-                <SegmentedControl
-                  value={codexLogin}
-                  onChange={setCodexLogin}
-                  ariaLabel="How it signs in"
-                  className="self-start"
-                  options={selected.logins}
-                />
-                {codexLogin === "browser" ? (
+                {selected.logins.length > 1 && (
+                  <SegmentedControl
+                    value={codexTab}
+                    onChange={setCodexLogin}
+                    ariaLabel="How it signs in"
+                    className="self-start"
+                    options={selected.logins}
+                  />
+                )}
+                {selected.browserNote && (
+                  <p role="note" className="text-xs text-foreground-muted">
+                    {selected.browserNote}
+                  </p>
+                )}
+                {codexTab === "browser" ? (
                   replacing ? (
                     // Already signed in: setting up would keep the login it has, so the new sign-in runs here.
                     <QueryClientProvider client={providersQueryClient}>
@@ -928,6 +956,7 @@ function ProviderPage({
                         kinds={selected.logins.filter((each) => each.value === "browser")}
                         thisComputer={false}
                         browser={browserSignInHost(controller, selected.id)}
+                        browserNote={null}
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
@@ -997,21 +1026,28 @@ function ProviderPage({
                 </div>
               </>
             ) : (
-              <LoginForm
-                key={selected.id}
-                provider={selected.id}
-                name={selected.name}
-                kinds={selected.logins}
-                onStart={(login) => onStart(selected.id, login)}
-                onUnusable={(kind) =>
-                  reportBuddyStep("login_failed", {
-                    provider: selected.id,
-                    path,
-                    loginKind: loginKindOf(kind),
-                    failure: "invalid_login",
-                  })
-                }
-              />
+              <>
+                {selected.browserNote && (
+                  <p role="note" className="text-xs text-foreground-muted">
+                    {selected.browserNote}
+                  </p>
+                )}
+                <LoginForm
+                  key={selected.id}
+                  provider={selected.id}
+                  name={selected.name}
+                  kinds={selected.logins}
+                  onStart={(login) => onStart(selected.id, login)}
+                  onUnusable={(kind) =>
+                    reportBuddyStep("login_failed", {
+                      provider: selected.id,
+                      path,
+                      loginKind: loginKindOf(kind),
+                      failure: "invalid_login",
+                    })
+                  }
+                />
+              </>
             )}
             {keySaved && (
               <p role="status" className="text-xs text-foreground-muted">

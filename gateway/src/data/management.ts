@@ -154,6 +154,8 @@ export interface Controller {
   public_key?: { alg: string; key: string; key_id: string } | null;
   /** Where it makes agents' folders (an agent's is `<workspaces_dir>/<name>`); null before it has said. */
   workspaces_dir?: string | null;
+  /** Its controller signs a provider in through a browser: false for one too old to, or that has not said yet. */
+  browser_sign_in: boolean;
 }
 
 export interface Definition {

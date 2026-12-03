@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   browserCodePrompt,
+  BROWSER_SIGN_IN_UPDATE_NOTE,
   browserSignInKind,
+  browserSignInOffer,
   loginHint,
   machineProviderOptions,
   providerLoginKinds,
@@ -114,6 +116,29 @@ describe('providerReportSettled', () => {
   it('is not settled while either time is unknown', () => {
     expect(providerReportSettled(null, '2026-11-26T10:05:00Z')).toBe(false);
     expect(providerReportSettled(connected, null)).toBe(false);
+  });
+});
+
+describe('browserSignInOffer', () => {
+  it('offers a browser sign-in only where the machine says it can', () => {
+    expect(browserSignInOffer('claude', false, true)).toEqual({
+      kind: { value: 'browser', label: 'Sign in with browser' },
+      note: null,
+    });
+    expect(browserSignInOffer('codex', true, true).kind?.value).toBe('browser');
+  });
+
+  it('says to update a machine too old for it, in place of offering it', () => {
+    for (const cloud of [false, true])
+      expect(browserSignInOffer('codex', cloud, false)).toEqual({
+        kind: null,
+        note: BROWSER_SIGN_IN_UPDATE_NOTE,
+      });
+  });
+
+  it('says nothing for a provider never signed in through a browser', () => {
+    expect(browserSignInOffer('pi', false, false)).toEqual({ kind: null, note: null });
+    expect(browserSignInOffer('pi', false, true)).toEqual({ kind: null, note: null });
   });
 });
 

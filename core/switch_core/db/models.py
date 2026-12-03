@@ -5237,6 +5237,9 @@ class AgentController(TenantScoped, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     platform: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What its last stored status said it can do (`controller.features`), or
+    # null from a controller older than that field, which can do none of them.
+    features: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     public_key: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     api_key_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     device_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
