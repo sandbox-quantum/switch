@@ -121,6 +121,17 @@ export type PendingInvitations =
 export type EmailUnverified = { kind: 'email_unverified'; message: string };
 
 /**
+ * What asking for a confirmation link did: `sent` mailed one now;
+ * `already_sent` mailed none, because one went out moments ago. Either way
+ * another may be asked for after `retryAfterSeconds`.
+ */
+export type EmailConfirmationRequested = {
+  status: 'sent' | 'already_sent';
+  email: string;
+  retryAfterSeconds: number;
+};
+
+/**
  * A workspace open to the domain of the signed-in account's address, that the
  * account is not a member of yet. Joining it needs no invitation and grants
  * the member role.

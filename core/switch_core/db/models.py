@@ -509,6 +509,14 @@ class User(Base):
     email_confirmation_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When each confirmation link was mailed since the address was last
+    # confirmed or changed (`db/email_verification_ddl.py` empties it then),
+    # oldest first. The limits on sending links count it.
+    email_confirmations_sent: Mapped[list[datetime]] = mapped_column(
+        ARRAY(DateTime(timezone=True)),
+        nullable=False,
+        server_default=text("'{}'"),
+    )
 
 
 # Changing a password or losing the server-admin role ends every session. As

@@ -278,7 +278,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
           )}
 
           {unconfirmed !== null && (
-            <ConfirmEmailNotice serverId={server.id} message={unconfirmed} />
+            <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact={false} />
           )}
 
           {joinableQuery.isError && (

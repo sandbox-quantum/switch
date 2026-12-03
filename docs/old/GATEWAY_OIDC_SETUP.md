@@ -217,6 +217,7 @@ interface, Postmark, SendGrid, or your own.
 | `GATEWAY_SMTP_USERNAME` / `GATEWAY_SMTP_PASSWORD` | `switchCore.smtp.username` (or `secrets.gatewaySmtpUsername` with `switchCore.smtp.usernameFromSecret: true`) / `secrets.gatewaySmtpPassword` | set both or neither |
 | `GATEWAY_SMTP_FROM` | `switchCore.smtp.from` | the From address, e.g. `Switch <invites@your-domain>` |
 | `GATEWAY_INVITE_EMAILS_PER_DAY` | `switchCore.smtp.emailsPerDayPerWorkspace` | default 50 |
+| `GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY` | `switchCore.smtp.emailConfirmationsPerDay` | email-confirmation links the whole server may send in 24 hours; default 500 |
 
 The link points at `FRONTEND_BASE_URL` (`switchCore.frontendBaseUrl`), which is
 required once a host is set. The server refuses to start without it, rather
@@ -240,6 +241,13 @@ the dashboard asks the admin to try tomorrow or share a link. This matters
 with `open` sign-up, where anyone can create a workspace and would otherwise be
 able to use your relay to mail any address. Operators are exempt, and link
 invitations are not counted.
+
+The same relay mails the link that confirms a password account's address. One
+account may be sent a link every 5 minutes, 5 in any 24 hours, and 10 in all;
+once 10 go unanswered no more are sent, and an operator confirms the address
+with `switch-accounts verify-email`. The count starts again when the address
+is confirmed or changed. The whole server sends at most
+`GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY` links in 24 hours.
 
 ## Signing in through WorkOS AuthKit
 

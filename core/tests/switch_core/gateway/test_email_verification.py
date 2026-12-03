@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Invitation, TenantMember, User
+from switch_core.db.models import AuthAttempt, Invitation, TenantMember, User
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
@@ -23,6 +23,8 @@ from switch_core.db.stores.user_store import OidcIdentityConflictError, UserStor
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.email_verification import (
     EMAIL_UNVERIFIED,
+    LINKS_PER_DAY,
+    MOST_UNANSWERED,
     Confirmation,
     seal_confirmation,
 )
@@ -56,9 +58,12 @@ class _Mailer:
 
 
 def _with_confirmation(
-    session_factory: async_sessionmaker[AsyncSession], mailer: _Mailer | None
+    session_factory: async_sessionmaker[AsyncSession],
+    mailer: _Mailer | None,
+    *,
+    email_confirmations_per_day: int = 500,
 ) -> FastAPI:
-    app = _app(session_factory)
+    app = _app(session_factory, email_confirmations_per_day=email_confirmations_per_day)
     app.include_router(email_router)
     app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mailer
     return app
@@ -464,7 +469,11 @@ class TestTheConfirmationLink:
         async with _client(app, cookie) as client:
             sent = await client.post("/auth/email/confirmation")
             assert sent.status_code == 200, sent.text
-            assert sent.json() == {"sent_to": "ned@example.invalid"}
+            assert sent.json() == {
+                "status": "sent",
+                "email": "ned@example.invalid",
+                "retry_after_seconds": 300,
+            }
             (email,) = mailer.sent
             assert email.to == "ned@example.invalid"
             assert email.link.startswith(
@@ -605,7 +614,7 @@ class TestTheConfirmationLink:
         assert response.status_code == 403, response.text
         assert (await _user(session_factory, squatter)).email_verified_at is None
 
-    async def test_another_link_waits_a_few_minutes(
+    async def test_asking_again_within_minutes_says_the_link_already_went_out(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         _user_id, cookie = await _unconfirmed(session_factory, "tam")
@@ -616,8 +625,11 @@ class TestTheConfirmationLink:
             assert (await client.post("/auth/email/confirmation")).status_code == 200
             again = await client.post("/auth/email/confirmation")
 
-        assert again.status_code == 429, again.text
-        assert int(again.headers["Retry-After"]) > 0
+        assert again.status_code == 200, again.text
+        body = again.json()
+        assert body["status"] == "already_sent"
+        assert body["email"] == "tam@example.invalid"
+        assert 0 < body["retry_after_seconds"] <= 300
         assert len(mailer.sent) == 1
 
     async def test_a_link_the_relay_refused_does_not_count(
@@ -630,9 +642,16 @@ class TestTheConfirmationLink:
         ) as client:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
-        assert (
-            await _user(session_factory, user_id)
-        ).email_confirmation_sent_at is None
+        user = await _user(session_factory, user_id)
+        assert user.email_confirmation_sent_at is None
+        assert user.email_confirmations_sent == []
+        async with session_factory() as session:
+            server_count = await session.scalar(
+                select(AuthAttempt.attempts).where(
+                    AuthAttempt.kind == "email_confirmation_server"
+                )
+            )
+        assert server_count == 0
 
         working = _Mailer()
         async with _client(
@@ -661,3 +680,195 @@ class TestTheConfirmationLink:
                 "/auth/email/confirm", json={"token": "not-a-token"}
             )
         assert response.status_code == 400, response.text
+
+
+# ── How many links may be sent ───────────────────────────────────────────────
+
+
+async def _sent_before(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: str,
+    times: list[datetime],
+) -> None:
+    """Record links as mailed to the account at `times`, the last one its
+    newest."""
+    async with session_factory() as session:
+        await session.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(
+                email_confirmations_sent=times, email_confirmation_sent_at=times[-1]
+            )
+        )
+        await session.commit()
+
+
+def _hours_ago(*hours: float) -> list[datetime]:
+    now = datetime.now(UTC)
+    return [now - timedelta(hours=h) for h in hours]
+
+
+class TestLimitsOnSendingLinks:
+    async def test_an_account_gets_a_few_links_a_day(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id, cookie = await _unconfirmed(session_factory, "abe")
+        await _sent_before(
+            session_factory, user_id, _hours_ago(*range(LINKS_PER_DAY, 0, -1))
+        )
+        mailer = _Mailer()
+        async with _client(
+            _with_confirmation(session_factory, mailer), cookie
+        ) as client:
+            refused = await client.post("/auth/email/confirmation")
+
+        assert refused.status_code == 429, refused.text
+        assert refused.json()["detail"]["error"] == "daily_limit"
+        assert "abe@example.invalid" in refused.json()["detail"]["message"]
+        # The oldest of the five, five hours ago, leaves the day in nineteen.
+        retry_after = int(refused.headers["Retry-After"])
+        assert 18 * 3600 < retry_after <= 19 * 3600
+        assert mailer.sent == []
+
+    async def test_links_older_than_a_day_leave_the_daily_count(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id, cookie = await _unconfirmed(session_factory, "bea")
+        await _sent_before(
+            session_factory,
+            user_id,
+            _hours_ago(30, 29, 28, 27, *range(LINKS_PER_DAY - 1, 0, -1)),
+        )
+        mailer = _Mailer()
+        async with _client(
+            _with_confirmation(session_factory, mailer), cookie
+        ) as client:
+            sent = await client.post("/auth/email/confirmation")
+
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["status"] == "sent"
+        assert len(mailer.sent) == 1
+        user = await _user(session_factory, user_id)
+        assert len(user.email_confirmations_sent) == 4 + LINKS_PER_DAY
+
+    async def test_too_many_unanswered_links_stop_until_an_operator_confirms(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id, cookie = await _unconfirmed(session_factory, "cy")
+        await _sent_before(
+            session_factory,
+            user_id,
+            _hours_ago(*(24 * day for day in range(MOST_UNANSWERED, 0, -1))),
+        )
+        mailer = _Mailer()
+        async with _client(
+            _with_confirmation(session_factory, mailer), cookie
+        ) as client:
+            refused = await client.post("/auth/email/confirmation")
+
+        assert refused.status_code == 429, refused.text
+        assert refused.json()["detail"]["error"] == "too_many_unanswered"
+        assert "administrator" in refused.json()["detail"]["message"]
+        assert "Retry-After" not in refused.headers
+        assert mailer.sent == []
+
+    async def test_confirming_the_address_forgets_the_links_sent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        # However it is confirmed: here as an operator would, by setting it.
+        user_id, _cookie = await _unconfirmed(session_factory, "dot")
+        await _sent_before(session_factory, user_id, _hours_ago(3, 2, 1))
+        async with session_factory() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(email_verified_at=datetime.now(UTC))
+            )
+            await session.commit()
+
+        user = await _user(session_factory, user_id)
+        assert user.email_confirmations_sent == []
+        assert user.email_confirmation_sent_at is None
+
+    async def test_a_new_address_starts_with_no_links_sent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id, _cookie = await _unconfirmed(session_factory, "eve")
+        await _sent_before(
+            session_factory,
+            user_id,
+            _hours_ago(*(24 * day for day in range(MOST_UNANSWERED, 0, -1))),
+        )
+        async with session_factory() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(email="eve@elsewhere.invalid")
+            )
+            await session.commit()
+
+        user = await _user(session_factory, user_id)
+        assert user.email_confirmations_sent == []
+        assert user.email_confirmation_sent_at is None
+
+    async def test_a_change_of_case_keeps_the_links_sent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        user_id, _cookie = await _unconfirmed(session_factory, "fay")
+        await _sent_before(session_factory, user_id, _hours_ago(2, 1))
+        async with session_factory() as session:
+            await session.execute(
+                update(User)
+                .where(User.id == user_id)
+                .values(email="Fay@example.invalid")
+            )
+            await session.commit()
+
+        assert (
+            len((await _user(session_factory, user_id)).email_confirmations_sent) == 2
+        )
+
+    async def test_the_server_sends_so_many_links_a_day(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        _first, first_cookie = await _unconfirmed(session_factory, "gus")
+        _second, second_cookie = await _unconfirmed(session_factory, "hal")
+        mailer = _Mailer()
+        app = _with_confirmation(session_factory, mailer, email_confirmations_per_day=1)
+        async with _client(app, first_cookie) as client:
+            sent = await client.post("/auth/email/confirmation")
+        async with _client(app, second_cookie) as client:
+            refused = await client.post("/auth/email/confirmation")
+
+        assert sent.status_code == 200, sent.text
+        assert refused.status_code == 429, refused.text
+        assert refused.json()["detail"]["error"] == "server_limit"
+        assert 0 < int(refused.headers["Retry-After"]) <= 24 * 3600
+        assert len(mailer.sent) == 1
+        # Refused, it was not counted against the account.
+        assert (await _user(session_factory, _second)).email_confirmations_sent == []
+
+    async def test_the_servers_count_starts_again_after_a_day(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        _user_id, cookie = await _unconfirmed(session_factory, "ian")
+        day_ago = datetime.now(UTC) - timedelta(hours=25)
+        async with session_factory() as session:
+            session.add(
+                AuthAttempt(
+                    kind="email_confirmation_server",
+                    key="server",
+                    attempts=1,
+                    window_started_at=day_ago,
+                    locked_until=None,
+                    expires_at=day_ago + timedelta(days=1),
+                )
+            )
+            await session.commit()
+        mailer = _Mailer()
+        app = _with_confirmation(session_factory, mailer, email_confirmations_per_day=1)
+        async with _client(app, cookie) as client:
+            sent = await client.post("/auth/email/confirmation")
+
+        assert sent.status_code == 200, sent.text
+        assert len(mailer.sent) == 1

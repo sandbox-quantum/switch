@@ -165,6 +165,7 @@ import {
   type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import type {
+  EmailConfirmationRequested,
   Invitation,
   InvitationEmailDelivery,
   JoinableWorkspaces,
@@ -1181,16 +1182,24 @@ function emailUnconfirmed(cause: unknown): { kind: 'email_unverified'; message: 
 }
 
 /**
- * Mail the signed-in account a link confirming its e-mail address, returning
- * the address it went to. The link opens the server's dashboard.
+ * Mail the signed-in account a link confirming its e-mail address, or learn
+ * that one went out moments ago. The link opens the server's dashboard. A
+ * limit on links refuses with 429, its `code` `daily_limit`,
+ * `too_many_unanswered` or `server_limit` and its `detail` saying what to do.
  */
-export async function requestEmailConfirmation(server: SwitchServer): Promise<string> {
+export async function requestEmailConfirmation(
+  server: SwitchServer
+): Promise<EmailConfirmationRequested> {
   const res = await gatewayFetch(server, '/auth/email/confirmation', {
     authenticated: true,
     method: 'POST',
   });
-  const json = (await res.json()) as { sent_to: string };
-  return json.sent_to;
+  const json = (await res.json()) as {
+    status: 'sent' | 'already_sent';
+    email: string;
+    retry_after_seconds: number;
+  };
+  return { status: json.status, email: json.email, retryAfterSeconds: json.retry_after_seconds };
 }
 
 async function joinedTenant(server: SwitchServer, res: Response): Promise<RemoteTenant> {

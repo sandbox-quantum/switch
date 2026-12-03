@@ -98,6 +98,7 @@ async def signup_app(session_factory):
         **LOGIN_LIMIT_DEFAULTS,
         gateway_allow_test_account_reset=False,
         dashboard_base_url="https://switch.example.com",
+        gateway_email_confirmations_per_day=500,
     )
     identity: dict[str, User] = {}
     # None: no mail relay. A test sets a `_Mailer` to have links sent.
@@ -425,6 +426,23 @@ async def test_signup_leaves_the_address_unconfirmed_and_mails_a_link(signup_app
     (sent,) = mailer.sent
     assert sent.to == "new.person@example.com"
     assert sent.link.startswith("https://switch.example.com/confirm-email#token=")
+
+
+async def test_signup_succeeds_when_the_server_has_sent_its_links_for_the_day(
+    signup_app, caplog
+):
+    signup_app.config.gateway_email_confirmations_per_day = 1
+    mailer = _Mailer()
+    signup_app.mail["mailer"] = mailer
+    assert (await _signup(signup_app, email="first@example.com")).status_code == 201
+
+    response = await _signup(signup_app, email="second@example.com")
+
+    assert response.status_code == 201, response.text
+    assert [sent.to for sent in mailer.sent] == ["first@example.com"]
+    user = await _user(signup_app, "second@example.com")
+    assert user.email_confirmation_sent_at is None
+    assert "GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY" in caplog.text
 
 
 async def test_signup_without_a_relay_leaves_the_address_unconfirmed(

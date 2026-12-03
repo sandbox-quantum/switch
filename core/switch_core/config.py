@@ -730,6 +730,11 @@ class SwitchConfig(BaseSettings):
     # sign-up open anyone can create a workspace, so without this the server is
     # a relay for mail to arbitrary addresses. Operators are not limited.
     gateway_invite_emails_per_day: int = 50
+    # How many email-confirmation links the whole server may mail in 24
+    # hours, across every account (`gateway/email_verification.py`). Each
+    # account is limited on its own as well; this bounds what many accounts
+    # signed up with other people's addresses could send through the relay.
+    gateway_email_confirmations_per_day: int = Field(default=500, ge=1)
     # Where the dashboard's "Contact support" dialog sends what people write
     # (`gateway/support.py`), on Switch Cloud only, through the relay above.
     # Each person may send `gateway_support_requests_per_hour` an hour, and

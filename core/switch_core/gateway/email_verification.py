@@ -19,6 +19,19 @@ someone who signs up with another person's address can't have them confirm it
 by clicking), only for the newest link sent (`users.email_confirmation_sent_at`
 carries its time), and only once: confirming clears that time, and so does a
 change of address.
+
+**Limits.** Whoever signed up with an address need not own it, so sending
+links is limited, or the server would be a way to flood someone's inbox.
+An account may send one link every `RESEND_INTERVAL` (asking sooner is
+answered with the link already sent, not an error), `LINKS_PER_DAY` in any 24
+hours, and `MOST_UNANSWERED` in all before an operator has to confirm the
+address (`switch-accounts verify-email`); `users.email_confirmations_sent`
+holds when each was mailed, and is emptied when the address is confirmed or
+changed (`db/email_verification_ddl.py`). The whole server may send
+`gateway_email_confirmations_per_day` in 24 hours, counted in
+`auth_attempts` so that the count holds across replicas and survives accounts
+being confirmed, changed or deleted. A refusal is 429 whose `error` says
+which limit (`daily_limit`, `too_many_unanswered`, `server_limit`).
 """
 
 from __future__ import annotations
@@ -29,7 +42,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from fastapi import APIRouter, Depends, HTTPException
@@ -39,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.config import SwitchConfig
 from switch_core.db.models import User
+from switch_core.db.stores.auth_attempt_store import AuthAttemptStore
 from switch_core.gateway.auth import AuthenticatedCaller, get_authenticated_caller
 from switch_core.gateway.dependencies import (
     get_config,
@@ -69,6 +83,24 @@ CONFIRMATION_TTL = timedelta(hours=24)
 #: How soon another link may be sent: the address is the only recipient, but
 #: whoever signed up with it need not own it.
 RESEND_INTERVAL = timedelta(minutes=5)
+#: How many links one account may be sent in any 24 hours.
+LINKS_PER_DAY = 5
+#: How many links one account may be sent, none of them answered, before only
+#: an operator can confirm its address.
+MOST_UNANSWERED = 10
+
+_DAY = timedelta(days=1)
+
+#: The `auth_attempts` row counting the links the whole server sent in the
+#: current 24 hours.
+_SERVER_COUNT_KIND = "email_confirmation_server"
+_SERVER_COUNT_KEY = "server"
+
+_ATTEMPTS = AuthAttemptStore()
+
+DAILY_LIMIT = "daily_limit"
+TOO_MANY_UNANSWERED = "too_many_unanswered"
+SERVER_LIMIT = "server_limit"
 
 _LINK_INVALID = (
     "This confirmation link has expired or is no longer valid. Send yourself a new one."
@@ -151,14 +183,30 @@ class AlreadyConfirmed(Exception):
     """The account's address is confirmed already."""
 
 
-class SentTooRecently(Exception):
-    def __init__(self, wait: timedelta) -> None:
-        super().__init__(f"a confirmation link was sent less than {wait} ago")
+class ConfirmationRefused(Exception):
+    """A limit on sending links holds. `reason` names it; `wait` is how long
+    until it lifts, or None when only an operator can lift it."""
+
+    def __init__(self, reason: str, message: str, wait: timedelta | None) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
         self.wait = wait
 
 
 class ConfirmationNotSent(Exception):
     """The relay refused the message, or could not be reached."""
+
+
+@dataclass(frozen=True)
+class ConfirmationStatus:
+    """A link was mailed now (`sent`), or one went out less than
+    `RESEND_INTERVAL` ago (`already_sent`). Another may be asked for after
+    `retry_after`."""
+
+    status: Literal["sent", "already_sent"]
+    email: str
+    retry_after: timedelta
 
 
 async def _locked_user(session: AsyncSession, user_id: str) -> User:
@@ -170,18 +218,88 @@ async def _locked_user(session: AsyncSession, user_id: str) -> User:
     return user
 
 
+def _minutes(wait: timedelta) -> str:
+    minutes = max(math.ceil(wait.total_seconds() / 60), 1)
+    if minutes < 120:
+        return f"{minutes} minute{'' if minutes == 1 else 's'}"
+    return f"{math.ceil(minutes / 60)} hours"
+
+
+def _refuse_for_account(user: User, now: datetime) -> None:
+    sent = user.email_confirmations_sent
+    if len(sent) >= MOST_UNANSWERED:
+        raise ConfirmationRefused(
+            TOO_MANY_UNANSWERED,
+            f"{MOST_UNANSWERED} confirmation links have been sent to "
+            f"{user.email} and none was opened, so no more will be sent. Ask "
+            "your administrator to confirm your address, or sign in with "
+            "single sign-on if that is how you sign in.",
+            None,
+        )
+    today = sorted(at for at in sent if now - at < _DAY)
+    if len(today) >= LINKS_PER_DAY:
+        # When the oldest of today's leaves the window, one more may go.
+        wait = today[-LINKS_PER_DAY] + _DAY - now
+        raise ConfirmationRefused(
+            DAILY_LIMIT,
+            f"{LINKS_PER_DAY} confirmation links have been sent to {user.email} "
+            f"in the last 24 hours. Check your inbox and spam folder, or send "
+            f"another in {_minutes(wait)}.",
+            wait,
+        )
+
+
+async def _count_for_server(
+    session: AsyncSession, config: SwitchConfig, now: datetime
+) -> None:
+    """Count one link against the server's daily limit, under the row's lock,
+    or raise if the limit is reached."""
+    [row] = await _ATTEMPTS.lock(
+        session, [(_SERVER_COUNT_KIND, _SERVER_COUNT_KEY)], now
+    )
+    if now - row.window_started_at >= _DAY:
+        row.attempts = 0
+        row.window_started_at = now
+    row.expires_at = row.window_started_at + _DAY
+    if row.attempts >= config.gateway_email_confirmations_per_day:
+        wait = row.window_started_at + _DAY - now
+        logger.warning(
+            "Refused an email confirmation: the server has sent its daily "
+            "limit of %d (GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY)",
+            config.gateway_email_confirmations_per_day,
+        )
+        raise ConfirmationRefused(
+            SERVER_LIMIT,
+            "This server has sent as many confirmation links as it may today. "
+            f"Try again in {_minutes(wait)}, or ask your administrator to "
+            "confirm your address.",
+            wait,
+        )
+    row.attempts += 1
+
+
+async def _uncount_for_server(session: AsyncSession, now: datetime) -> None:
+    [row] = await _ATTEMPTS.lock(
+        session, [(_SERVER_COUNT_KIND, _SERVER_COUNT_KEY)], now
+    )
+    if row.window_started_at <= now and row.attempts > 0:
+        row.attempts -= 1
+
+
 async def send_confirmation(
     session_factory: async_sessionmaker[AsyncSession],
     mailer: EmailConfirmationMailer,
     config: SwitchConfig,
     user_id: str,
-) -> str:
-    """Mail the account a link confirming its address, returning the address.
+) -> ConfirmationStatus:
+    """Mail the account a link confirming its address, unless one went out
+    less than `RESEND_INTERVAL` ago, or raise `ConfirmationRefused` if a
+    limit holds.
 
-    The send is recorded, under the row's lock, before the relay is talked
-    to, so two requests at once send one link; and put back if the relay
-    refuses, so a link that never went out neither counts against
-    `RESEND_INTERVAL` nor ends the one before it.
+    The send is recorded and counted, under the rows' locks (the account's,
+    then the server's), before the relay is talked to, so two requests at
+    once send one link; and put back if the relay refuses, so a link that
+    never went out neither counts against a limit nor ends the one before it.
     """
     base_url = config.dashboard_base_url
     if base_url is None:
@@ -193,10 +311,24 @@ async def send_confirmation(
         user = await _locked_user(session, user_id)
         if user.email_verified_at is not None:
             raise AlreadyConfirmed(user.email)
+        try:
+            _refuse_for_account(user, now)
+        except ConfirmationRefused:
+            logger.warning(
+                "Refused an email confirmation to user %s: a per-account limit holds",
+                user_id,
+            )
+            raise
         before = user.email_confirmation_sent_at
         if before is not None and now - before < RESEND_INTERVAL:
-            raise SentTooRecently(before + RESEND_INTERVAL - now)
+            return ConfirmationStatus(
+                status="already_sent",
+                email=user.email,
+                retry_after=before + RESEND_INTERVAL - now,
+            )
+        await _count_for_server(session, config, now)
         user.email_confirmation_sent_at = now
+        user.email_confirmations_sent = [*user.email_confirmations_sent, now]
         address = user.email
         await session.commit()
     token = seal_confirmation(
@@ -219,14 +351,20 @@ async def send_confirmation(
             user = await _locked_user(session, user_id)
             if user.email_confirmation_sent_at == now:
                 user.email_confirmation_sent_at = before
+            user.email_confirmations_sent = [
+                at for at in user.email_confirmations_sent if at != now
+            ]
+            await _uncount_for_server(session, now)
             await session.commit()
         raise ConfirmationNotSent(str(err)) from err
     logger.info("Sent an email confirmation to user %s", user_id)
-    return address
+    return ConfirmationStatus(status="sent", email=address, retry_after=RESEND_INTERVAL)
 
 
-class EmailConfirmationSent(BaseModel):
-    sent_to: str
+class EmailConfirmationRequested(BaseModel):
+    status: Literal["sent", "already_sent"]
+    email: str
+    retry_after_seconds: int
 
 
 @router.post("/auth/email/confirmation")
@@ -239,10 +377,11 @@ async def request_email_confirmation(
         EmailConfirmationMailer | None, Depends(get_email_confirmation_mailer)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
-) -> EmailConfirmationSent:
-    """Mail the signed-in account a link confirming its address, once every
-    `RESEND_INTERVAL`. Without a tenant, like accepting an invitation: an
-    account that has not joined a workspace yet is the one that needs it."""
+) -> EmailConfirmationRequested:
+    """Mail the signed-in account a link confirming its address, within the
+    limits above. Asked again within `RESEND_INTERVAL`, it answers that the
+    link already went out. Without a tenant, like accepting an invitation:
+    an account that has not joined a workspace yet is the one that needs it."""
     if mailer is None:
         raise HTTPException(
             status_code=503,
@@ -253,27 +392,31 @@ async def request_email_confirmation(
             ),
         )
     try:
-        address = await send_confirmation(session_factory, mailer, config, caller.id)
+        outcome = await send_confirmation(session_factory, mailer, config, caller.id)
     except AlreadyConfirmed:
         raise HTTPException(
             status_code=409, detail="Your email address is already confirmed."
         ) from None
-    except SentTooRecently as too_soon:
-        minutes = max(math.ceil(too_soon.wait.total_seconds() / 60), 1)
+    except ConfirmationRefused as refused:
         raise HTTPException(
             status_code=429,
-            detail=(
-                "A confirmation link was sent a moment ago. Check your inbox, "
-                f"or send another in {minutes} minute{'' if minutes == 1 else 's'}."
+            detail={"error": refused.reason, "message": refused.message},
+            headers=(
+                None
+                if refused.wait is None
+                else {"Retry-After": str(math.ceil(refused.wait.total_seconds()))}
             ),
-            headers={"Retry-After": str(math.ceil(too_soon.wait.total_seconds()))},
         ) from None
     except ConfirmationNotSent:
         raise HTTPException(
             status_code=502,
             detail="The confirmation link couldn't be sent. Try again in a moment.",
         ) from None
-    return EmailConfirmationSent(sent_to=address)
+    return EmailConfirmationRequested(
+        status=outcome.status,
+        email=outcome.email,
+        retry_after_seconds=math.ceil(outcome.retry_after.total_seconds()),
+    )
 
 
 # ── Confirming ───────────────────────────────────────────────────────────────

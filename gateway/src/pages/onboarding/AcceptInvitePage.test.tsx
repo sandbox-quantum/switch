@@ -73,7 +73,10 @@ describe("AcceptInvitePage", () => {
         403,
         { detail: { error: "email_unverified", message: "Confirm your email address first." } },
       ],
-      "POST /auth/email/confirmation": [200, { sent_to: "ivy@example.com" }],
+      "POST /auth/email/confirmation": [
+        200,
+        { status: "sent", email: "ivy@example.com", retry_after_seconds: 300 },
+      ],
     });
     render(<AcceptInvitePage token="tok" />);
 
@@ -85,6 +88,51 @@ describe("AcceptInvitePage", () => {
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).endsWith("/auth/email/confirmation")),
     ).toBe(true);
+  });
+
+  it("says a link already went out as information, not an error", async () => {
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "POST /auth/email/confirmation": [
+        200,
+        { status: "already_sent", email: "ivy@example.com", retry_after_seconds: 170 },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Send confirmation link" }));
+
+    const info = await screen.findByText(
+      /We sent a link to ivy@example.com; you can send another in 3 minutes\./,
+    );
+    expect(info.className).toContain("bg-background-info");
+    expect(screen.queryByRole("button", { name: "Send confirmation link" })).toBeNull();
+  });
+
+  it("shows why the server won't send another link", async () => {
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "POST /auth/email/confirmation": [
+        429,
+        {
+          detail: {
+            error: "too_many_unanswered",
+            message: "10 confirmation links have been sent to ivy@example.com and none was opened.",
+          },
+        },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Send confirmation link" }));
+
+    expect(await screen.findByText(/none was opened/)).toBeTruthy();
   });
 
   it("shows why an invitation won't work, and offers no accept", async () => {

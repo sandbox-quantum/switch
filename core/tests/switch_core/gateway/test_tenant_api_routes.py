@@ -169,6 +169,7 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    email_confirmations_per_day: int = 500,
     one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     async def _session_dep():
@@ -226,6 +227,7 @@ def _app(
         one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
+        gateway_email_confirmations_per_day=email_confirmations_per_day,
         dashboard_base_url="https://switch.example.com/",
         **QUOTA_DEFAULTS,
     )

@@ -116,6 +116,7 @@ from switch_core.gateway.dependencies import (
 from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.email_verification import (
     ConfirmationNotSent,
+    ConfirmationRefused,
     send_confirmation,
 )
 from switch_core.gateway.hosted_machines import (
@@ -531,7 +532,7 @@ async def signup(
     else:
         try:
             await send_confirmation(session_factory, mailer, config, signed_in.id)
-        except ConfirmationNotSent:
+        except (ConfirmationNotSent, ConfirmationRefused):
             # Logged where raised; the person can send another.
             pass
     return SignupResponse(**signed_in.model_dump(), machine=machine)

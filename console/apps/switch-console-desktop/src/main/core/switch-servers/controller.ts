@@ -73,7 +73,11 @@ import {
   type UpdateTrustSettingsResult,
   type TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
-import type { JoinableWorkspaces, PendingInvitations } from '@shared/core/workspaces/invitations';
+import type {
+  EmailConfirmationRequested,
+  JoinableWorkspaces,
+  PendingInvitations,
+} from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
@@ -787,9 +791,10 @@ export const switchServersController = createRPCController({
 
   /**
    * Mail the signed-in account a link confirming its e-mail address, which
-   * invitations to it and joining by its domain need. Returns the address.
+   * invitations to it and joining by its domain need, or learn that one went
+   * out moments ago.
    */
-  requestEmailConfirmation: async (serverId: string): Promise<string> =>
+  requestEmailConfirmation: async (serverId: string): Promise<EmailConfirmationRequested> =>
     requestEmailConfirmation(await requireReachableServer(serverId)),
 
   /**

@@ -2969,9 +2969,26 @@ export function emailUnverified(err: unknown): boolean {
   return (err.detail as Record<string, unknown>).error === "email_unverified";
 }
 
-/** Mails the signed-in account a link confirming its address. */
-export async function requestEmailConfirmation(): Promise<{ sent_to: string }> {
-  return jsonRequest<{ sent_to: string }>("/auth/email/confirmation", "POST");
+/** `sent`: a link was mailed now. `already_sent`: one went out moments ago,
+ * so none was. Either way another may be asked for in `retry_after_seconds`. */
+export interface EmailConfirmationRequested {
+  status: "sent" | "already_sent";
+  email: string;
+  retry_after_seconds: number;
+}
+
+/** Mails the signed-in account a link confirming its address. A limit on
+ * links refuses with 429 whose `error` is `daily_limit`,
+ * `too_many_unanswered` or `server_limit`, and whose message says what to do. */
+export async function requestEmailConfirmation(): Promise<EmailConfirmationRequested> {
+  return jsonRequest<EmailConfirmationRequested>("/auth/email/confirmation", "POST");
+}
+
+/** "We sent a link to X; you can send another in N minutes", for a link that
+ * went out moments ago. */
+export function alreadySentText(requested: EmailConfirmationRequested): string {
+  const minutes = Math.max(1, Math.ceil(requested.retry_after_seconds / 60));
+  return `We sent a link to ${requested.email}; you can send another in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 }
 
 /** `already_confirmed`: the address was confirmed before this link. */
