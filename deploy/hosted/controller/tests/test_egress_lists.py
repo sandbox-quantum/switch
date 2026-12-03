@@ -1352,6 +1352,37 @@ def test_host_rules_become_squid_rules_first_match_wins() -> None:
     assert HOST_RULES_CONF < "_gate.conf" < "_none.conf" < "box-k1-0000000000000001.conf"
 
 
+def test_digit_prefixed_hosts_become_dstdomain_rules() -> None:
+    from switch_hosted_controller.egress_lists import (
+        HOST_RULES_CONF,
+        SQUID_BOXES_DIR,
+        host_rule_files,
+        parse_host_rules,
+    )
+
+    rules = {
+        "_host_rules": [
+            ["1evil-c2.com", "malware"],
+            [".1evil-c2.com", "malware"],
+            ["3cx.com", "malware"],
+            ["203.0.113.7", "malware"],
+        ],
+        "_host_policy": {"malware": "block"},
+    }
+    files = host_rule_files(parse_host_rules(json.dumps(rules)))
+    assert files[HOST_RULES_CONF].splitlines()[1:] == [
+        "acl switch_box_login proxy_auth REQUIRED",
+        f'acl switch_rule_1 dstdomain -n "{SQUID_BOXES_DIR}/_rules-1.list"',
+        "note switch_category block:malware switch_box_login switch_rule_1",
+        "http_access deny switch_box_login switch_rule_1",
+        f'acl switch_rule_2 dst "{SQUID_BOXES_DIR}/_rules-2.list"',
+        "note switch_category block:malware switch_box_login switch_rule_2 !switch_rule_1",
+        "http_access deny switch_box_login switch_rule_2 !switch_rule_1",
+    ]
+    assert files["_rules-1.list"] == ".1evil-c2.com\n3cx.com\n"
+    assert files["_rules-2.list"] == "203.0.113.7/32\n"
+
+
 def test_no_rules_no_files_and_an_unnamed_category_is_blocked() -> None:
     from switch_hosted_controller.egress_lists import (
         HOST_RULES_CONF,

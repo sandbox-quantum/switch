@@ -377,7 +377,11 @@ def parse_host_rules(text: str) -> HostRules:
 
 
 def _is_address(target: str) -> bool:
-    return target[0].isdigit() or ":" in target
+    try:
+        ipaddress.ip_network(target, strict=False)
+        return True
+    except ValueError:
+        return False
 
 
 def _squid_hosts(hosts: list[str]) -> list[str]:
