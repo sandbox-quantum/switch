@@ -4485,7 +4485,7 @@ describe('agent management calls', () => {
     });
   });
 
-  it("reads whether a machine signs in through a browser, and takes a server's silence for no", async () => {
+  it('reads whether a machine signs in through a browser, and not knowing from a server that does not say', async () => {
     const base = {
       description: null,
       kind: 'ec2',
@@ -4504,7 +4504,7 @@ describe('agent management calls', () => {
     expect(machines.map((machine) => [machine.id, machine.browserSignIn])).toEqual([
       ['new', true],
       ['old-box', false],
-      ['old-server', false],
+      ['old-server', null],
     ]);
   });
 

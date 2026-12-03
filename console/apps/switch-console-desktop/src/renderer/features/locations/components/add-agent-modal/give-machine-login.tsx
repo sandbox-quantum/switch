@@ -147,16 +147,17 @@ function SealingKeyNote({
  * through a browser on the machine first, where its controller can, then
  * what is pasted or read from this computer. `browserNote` says to update a
  * machine whose controller is all that stands in the way of a browser sign-in.
+ * A server too old to say whether the machine can is offered neither: the
+ * machine may be current, and updating it would not help.
  */
 export function machineLoginKinds(
   machine: Pick<OwnedMachine, 'cloud' | 'browserSignIn'>,
   provider: AgentProviderId
 ): { kinds: LoginKindOption[]; browserNote: string | null } {
-  const { kind: browser, note } = browserSignInOffer(
-    provider,
-    machine.cloud,
-    machine.browserSignIn
-  );
+  const { kind: browser, note } =
+    machine.browserSignIn === null
+      ? { kind: null, note: null }
+      : browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
   const pasted = providerLoginKinds(provider, true, machine.cloud);
   return { kinds: browser ? [browser, ...pasted] : pasted, browserNote: note };
 }

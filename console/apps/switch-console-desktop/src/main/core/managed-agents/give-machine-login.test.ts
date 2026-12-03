@@ -65,10 +65,14 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   AgentManagementUnavailableError: class extends Error {},
   GatewayError: class extends Error {
     constructor(
-      readonly status: number,
-      readonly body: string
+      readonly kind: string,
+      message: string,
+      readonly status?: number,
+      readonly detail?: string,
+      readonly code?: string,
+      readonly body?: string
     ) {
-      super(`Gateway request failed (${status})`);
+      super(message);
     }
   },
   deleteAgent: vi.fn(),
@@ -451,7 +455,9 @@ describe('signing a machine in through a browser', () => {
     const body = JSON.stringify({
       error: { code: 'validation_error', message: 'This machine is still starting.' },
     });
-    mocks.startMachineBrowserSignIn.mockRejectedValue(new GatewayError(409, body));
+    mocks.startMachineBrowserSignIn.mockRejectedValue(
+      new GatewayError('http', 'Gateway request failed (409)', 409, undefined, undefined, body)
+    );
     mocks.managementErrorMessage.mockReturnValue('This machine is still starting.');
     await expect(
       managedAgentsController.startMachineBrowserSignIn({

@@ -5299,9 +5299,9 @@ export type ManagementController = {
   version: string | null;
   /**
    * Its controller signs a provider in through a browser on the machine (the
-   * server's `browser_sign_in`); false from a server that does not say.
+   * server's `browser_sign_in`); null from a server too old to say.
    */
-  browserSignIn: boolean;
+  browserSignIn: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -5557,7 +5557,7 @@ export async function fetchManagementControllers(
         }
       : null,
     version: json.version ?? null,
-    browserSignIn: json.browser_sign_in === true,
+    browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,

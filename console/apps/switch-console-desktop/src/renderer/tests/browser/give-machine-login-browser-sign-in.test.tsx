@@ -3,7 +3,8 @@
  * the machine's controller says it can (a Switch Cloud box, say), run on the
  * machine through Switch, with its page opened in the system browser rather
  * than through the link confirmation, which would close the dialog. A machine
- * that can't is not offered it, and is told to update where that would help.
+ * that can't is not offered it, and is told to update where that would help;
+ * one on a server too old to say is neither offered it nor told to update.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
@@ -161,6 +162,8 @@ describe('signing a machine in through a browser', () => {
     // Cursor takes nothing pasted on a cloud box: the browser is its only way in.
     expect(kinds(BOX, 'cursor')).toEqual(['browser']);
     expect(kinds({ ...BOX, browserSignIn: false }, 'cursor')).toEqual([]);
+    expect(kinds({ ...BOX, browserSignIn: null }, 'cursor')).toEqual([]);
+    expect(machineLoginKinds({ ...BOX, browserSignIn: null }, 'claude').browserNote).toBeNull();
     expect(machineLoginKinds({ ...BOX, browserSignIn: false }, 'claude')).toEqual({
       kinds: [
         { value: 'setup-token', label: 'Setup token' },
@@ -237,6 +240,14 @@ describe('signing a machine in through a browser', () => {
     const el = await render(BOX, 'claude');
     await click(byLabel(el, 'Setup token'));
     await until(() => expect(el.textContent).toContain(FINGERPRINT));
+  });
+
+  it('neither offers it nor blames the machine where the server is too old to say', async () => {
+    const el = await render({ ...BOX, browserSignIn: null }, 'claude');
+    expect(el.querySelector('[aria-label="Sign in with browser"]')).toBeNull();
+    expect(byLabel(el, 'Setup token').getAttribute('aria-pressed')).toBe('true');
+    expect(el.textContent).not.toContain(BROWSER_SIGN_IN_UPDATE_NOTE);
+    expect(el.textContent).not.toContain('Start sign-in');
   });
 
   it('does not offer it where the machine cannot, and says to update it', async () => {
