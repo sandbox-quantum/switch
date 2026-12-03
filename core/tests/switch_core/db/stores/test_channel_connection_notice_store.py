@@ -4,6 +4,7 @@ and the bridge posting that notice once, against a real Postgres."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.collaboration_core import (
     CONNECTION_NOTICE,
     CollaborationCore,
+    ConnectionNoticeNotPosted,
 )
 from switch_core.db.models import (
     ChannelConnectionNotice,
@@ -242,8 +244,8 @@ class TestAnnounceConnection:
                 is not None
             )
 
-    async def test_a_notice_that_fails_is_not_recorded_and_is_tried_again(
-        self, session_factory: async_sessionmaker[AsyncSession], caplog: Any
+    async def test_a_notice_that_fails_raises_is_not_recorded_and_is_tried_again(
+        self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
             bridge_id = await _make_bridge(session)
@@ -252,9 +254,10 @@ class TestAnnounceConnection:
         adapter = _Adapter([RuntimeError("channel_not_found"), None, "ts-3"])
         bridge = _bridge(session_factory, bridge_id, adapter)
 
-        await bridge.announce_connection("C1")
-        await bridge.announce_connection("C1")
-        assert "Could not tell slack channel C1" in caplog.text
+        with pytest.raises(RuntimeError, match="channel_not_found"):
+            await bridge.announce_connection("C1")
+        with pytest.raises(ConnectionNoticeNotPosted):
+            await bridge.announce_connection("C1")
         async with session_factory() as session:
             store = ChannelConnectionNoticeStore()
             assert await store.get(session, bridge_id, "C1") is None
@@ -287,6 +290,32 @@ class TestAnnounceConnection:
         await bridge.run()
 
         assert adapter.posts == [("C1", CONNECTION_NOTICE)]
+
+    async def test_the_start_sweep_goes_on_past_a_failure_and_counts_it(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async with session_factory() as session:
+            bridge_id = await _make_bridge(session)
+            for channel in ("C1", "C2"):
+                await _bind(session, bridge_id, channel)
+            await session.commit()
+        monkeypatch.setattr(collaboration_core, "CONNECTION_NOTICE_SPACING_SECONDS", 0)
+        adapter = _Adapter([RuntimeError("channel_not_found"), "ts-2"])
+        bridge = _bridge(session_factory, bridge_id, adapter)
+
+        with caplog.at_level(logging.INFO):
+            await bridge.run()
+
+        assert [channel for channel, _ in adapter.posts] == ["C1", "C2"]
+        assert "Could not tell slack channel C1" in caplog.text
+        assert "told 1 of 2 channel(s)" in caplog.text
+        async with session_factory() as session:
+            assert await ChannelConnectionNoticeStore().unannounced_channels(
+                session, bridge_id
+            ) == ["C1"]
 
     async def test_two_processes_binding_at_once_post_once(
         self, session_factory: async_sessionmaker[AsyncSession]

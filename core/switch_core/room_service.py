@@ -109,6 +109,26 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def _announce_connection(
+    collaboration_core: CollaborationCore, external_channel_id: str, room_id: str
+) -> None:
+    """Tell a channel just bound to a room that it is connected to Switch.
+
+    Best effort: the binding has committed and stands either way, and a
+    notice that did not post stays owed, so the bridge's start-up sweep tells
+    the channel later."""
+    try:
+        await collaboration_core.announce_connection(external_channel_id)
+    except Exception:
+        logger.warning(
+            "Room %s is bound to channel %s, but the channel could not be told "
+            "it is connected to Switch; the bridge tells it when it next starts",
+            room_id,
+            external_channel_id,
+            exc_info=True,
+        )
+
+
 @dataclass(frozen=True)
 class RemovalMiss:
     """Someone a removal did not take out: `not_in_room`, nobody in the room
@@ -1568,7 +1588,7 @@ class RoomService:
                 collaboration_core.end_provisioning(external_channel_id)
 
         if collaboration_core and external_channel_id:
-            await collaboration_core.announce_connection(external_channel_id)
+            await _announce_connection(collaboration_core, external_channel_id, room.id)
 
         # The room row is durably committed above. Everything from here down —
         # channel capture, invites, adding agents/users on the external
@@ -2694,7 +2714,7 @@ class RoomService:
         if external_channel_id:
             self._collab_lifecycle.rooms_changed(bridge_id)
         if collaboration_core and external_channel_id:
-            await collaboration_core.announce_connection(external_channel_id)
+            await _announce_connection(collaboration_core, external_channel_id, room.id)
             await self._ensure_channel_capture(
                 collaboration_core, external_channel_id, channel_type
             )
@@ -3057,7 +3077,7 @@ class RoomService:
             finally:
                 new_bridge.end_provisioning(external_channel_id)
 
-            await new_bridge.announce_connection(external_channel_id)
+            await _announce_connection(new_bridge, external_channel_id, room_id)
             await self._ensure_channel_capture(
                 new_bridge, external_channel_id, resolved_channel_type
             )

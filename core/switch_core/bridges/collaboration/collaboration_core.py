@@ -411,6 +411,10 @@ CONNECTION_NOTICE = (
 )
 
 
+class ConnectionNoticeNotPosted(Exception):
+    """The platform took no post of the connection notice."""
+
+
 def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) -> str:
     """The agentless-room notice, carrying only the invite forms this bridge has.
 
@@ -1539,31 +1543,21 @@ class CollaborationCore:
                 )
 
     async def announce_connection(self, channel_id: str) -> bool:
-        """Tell `channel_id` it is connected to Switch, unless it was told.
+        """Tell `channel_id` it is connected to Switch, unless it was told:
+        True when this call posted the notice, False when it had been told.
 
         Called once a room bound to the channel has committed. Posted as the
         bridge itself and recorded in the same transaction, so a notice that
-        did not post is not recorded and is tried again: at the next bind of
-        the channel, or when the bridge next starts here. Never raises, since
-        the binding it follows has already happened and stands either way.
-        True when the notice was posted by this call.
+        did not post is not recorded and stays owed: to the next bind of the
+        channel, or the sweep when the bridge next starts here. Raises when it
+        did not post (`ConnectionNoticeNotPosted` when the platform took no
+        post); the caller decides whether that may stop it.
         """
         # A session of its own, never one lent to the caller: this one is
         # committed or rolled back on what the platform answers.
-        try:
-            with tenant_scope(self._bridge_tenant_id):
-                async with self._session_factory() as session:
-                    return await self._post_connection_notice(session, channel_id)
-        except Exception:
-            logger.warning(
-                "Could not tell %s channel %s that it is connected to Switch. "
-                "Trying again when the channel is next bound or the bridge "
-                "next starts.",
-                self._bridge_type,
-                channel_id,
-                exc_info=True,
-            )
-            return False
+        with tenant_scope(self._bridge_tenant_id):
+            async with self._session_factory() as session:
+                return await self._post_connection_notice(session, channel_id)
 
     async def _post_connection_notice(
         self, session: AsyncSession, channel_id: str
@@ -1575,14 +1569,10 @@ class CollaborationCore:
         posted = await self._adapter.admin_message(channel_id, CONNECTION_NOTICE)
         if posted is None:
             await session.rollback()
-            logger.warning(
-                "Could not tell %s channel %s that it is connected to Switch: "
-                "the platform took no post. Trying again when the channel is "
-                "next bound or the bridge next starts.",
-                self._bridge_type,
-                channel_id,
+            raise ConnectionNoticeNotPosted(
+                f"{self._bridge_type} took no post of the connection notice "
+                f"in channel {channel_id}"
             )
-            return False
         await session.commit()
         return True
 
@@ -1611,7 +1601,16 @@ class CollaborationCore:
                 for index, channel_id in enumerate(owed):
                     if index:
                         await asyncio.sleep(CONNECTION_NOTICE_SPACING_SECONDS)
-                    told += await self.announce_connection(channel_id)
+                    try:
+                        told += await self.announce_connection(channel_id)
+                    except Exception:
+                        logger.warning(
+                            "Could not tell %s channel %s that it is connected "
+                            "to Switch; trying again at the next start",
+                            self._bridge_type,
+                            channel_id,
+                            exc_info=True,
+                        )
                 logger.info(
                     "%s bridge %s: told %d of %d channel(s) they are connected "
                     "to Switch; the rest are tried again at the next start",

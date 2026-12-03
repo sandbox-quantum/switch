@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -175,6 +176,9 @@ class _FakeCollaborationCore:
         self._events = events
         self._workspace_consumer_transport_user_id = transport_user_id
         self.adapter = _FakeAdapter(events, new_channel_id)
+        # Raised by `announce_connection`, as the real one does when the
+        # notice did not post.
+        self.announce_error: Exception | None = None
 
     def add_room_mapping(
         self,
@@ -199,8 +203,11 @@ class _FakeCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         self._events.append(("end_provisioning", external_channel_id))
 
-    async def announce_connection(self, channel_id: str) -> None:
+    async def announce_connection(self, channel_id: str) -> bool:
         self._events.append(("announce_connection", channel_id))
+        if self.announce_error is not None:
+            raise self.announce_error
+        return True
 
 
 class _FakeLifecycle:
@@ -1278,6 +1285,40 @@ class TestLinkBridgeToRoom:
         )
         assert ("ensure_capture", [("chan-existing", "channel_private")]) in events
         assert ("announce_connection", "chan-existing") in events
+
+    async def test_a_notice_that_did_not_post_does_not_undo_the_binding(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        events: list[Any] = []
+        bridge = _FakeCollaborationCore(events, transport_user_id="@bot:switch.local")
+        bridge.announce_error = RuntimeError("channel_not_found")
+        svc, room_store = _build_service(
+            room=self._room(),
+            agent_ids=[],
+            agent_names={},
+            bridges={"bridge-1": bridge},
+            events=events,
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await svc.link_bridge_to_room(
+                "room-1",
+                "bridge-1",
+                "channel_public",
+                external_channel_id="chan-existing",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
+
+        assert room_store.update_bridge_calls[0]["external_channel_id"] == (
+            "chan-existing"
+        )
+        # What follows the notice still happens.
+        assert ("ensure_capture", [("chan-existing", "channel_public")]) in events
+        warning = next(r for r in caplog.records if "could not be told" in r.message)
+        assert warning.levelno == logging.WARNING
+        assert "room-1" in warning.getMessage()
+        assert "chan-existing" in warning.getMessage()
 
     async def test_capture_follows_the_mapping(self) -> None:
         # Capture must not be established before the room↔channel mapping is
