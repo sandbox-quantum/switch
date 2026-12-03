@@ -43,10 +43,15 @@ describe('pathScope', () => {
 
   it('follows links, a dangling one included, to where they lead', () => {
     symlinkSync(home, join(work, 'up'));
+    symlinkSync(join(home, 'projects'), join(work, 'parent'));
     symlinkSync(join(home, 'not-yet.txt'), join(work, 'dangling.txt'));
+    symlinkSync(join(work, '.git', 'hooks'), join(work, 'hooks'));
     symlinkSync(join(work, 'src'), join(work, 'source'));
     expect(scopeIn(work, 'up/.zshrc')).toBe('outside');
+    expect(scopeIn(work, 'parent/../.zshrc')).toBe('outside');
     expect(scopeIn(work, 'dangling.txt')).toBe('outside');
+    expect(scopeIn(work, 'dangling.txt/../.zshrc')).toBe('outside');
+    expect(scopeIn(work, 'hooks/../config')).toBe('protected');
     expect(scopeIn(work, 'source/a.ts')).toBe('workspace');
   });
 

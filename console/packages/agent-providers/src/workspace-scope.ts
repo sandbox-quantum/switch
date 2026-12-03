@@ -1,5 +1,5 @@
 import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
 /**
  * Where a path a tool names lies, for an adapter that decides file access
@@ -29,8 +29,8 @@ export function pathScope(
   scope: { cwd: string; env: Record<string, string> }
 ): { scope: PathScope; real: string } {
   const { cwd, env } = scope;
-  const home = homeOf(env);
-  const real = realTarget(resolve(cwd, expandHome(path, home)), 0);
+  const home = homeOf(cwd, env);
+  const real = realTarget(cwd, expandHome(path, home), 0);
   if (real === null) return { scope: 'outside', real: resolve(cwd, path) };
   if (!isWithin(cwd, real) || hardLinked(real)) return { scope: 'outside', real };
   if (relative(cwd, real).split(sep).includes('.git')) return { scope: 'protected', real };
@@ -45,16 +45,16 @@ export function isWithin(root: string, target: string): boolean {
   return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
-function homeOf(env: Record<string, string>): string | null {
+function homeOf(cwd: string, env: Record<string, string>): string | null {
   const home = env.HOME || env.USERPROFILE;
   if (!home) return null;
-  return realTarget(home, 0) ?? home;
+  return realTarget(cwd, home, 0) ?? home;
 }
 
 function expandHome(path: string, home: string | null): string {
   if (home === null) return path;
   if (path === '~') return home;
-  if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return join(home, path.slice(2));
+  if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return `${home}${sep}${path.slice(2)}`;
   return path;
 }
 
@@ -103,31 +103,38 @@ function hardLinked(real: string): boolean {
 const MAX_LINKS = 40;
 
 /**
- * `path` with every symbolic link in its existing part followed, a dangling
- * one included, since writing through it creates its target; null if that
- * fails.
+ * `path` resolved from `base` with every symbolic link in its existing part
+ * followed before any `..` segment after it, a dangling link included, since
+ * writing through it creates its target; null if that fails.
  */
-function realTarget(path: string, links: number): string | null {
-  const missing: string[] = [];
-  let current = path;
-  for (;;) {
+function realTarget(base: string, path: string, links: number): string | null {
+  const root = isAbsolute(path) ? parse(path).root : null;
+  let current = root === null ? base : root;
+  const rest = root === null ? path : path.slice(root.length);
+  for (const segment of rest.split(sep === '/' ? '/' : /[/\\]/)) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, segment);
     try {
-      return join(realpathSync.native(current), ...missing);
+      current = realpathSync.native(next);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return null;
-      const link = danglingLink(current);
+      const link = danglingLink(next);
       if (link !== null) {
-        if (links >= MAX_LINKS) return null;
-        const target = realTarget(resolve(dirname(current), link), links + 1);
-        return target === null ? null : join(target, ...missing);
+        if (!link || links >= MAX_LINKS) return null;
+        const target = realTarget(current, link, links + 1);
+        if (target === null) return null;
+        current = target;
+      } else {
+        current = next;
       }
-      const parent = dirname(current);
-      if (parent === current) return null;
-      missing.unshift(basename(current));
-      current = parent;
     }
   }
+  return current;
 }
 
 function danglingLink(path: string): string | null {
