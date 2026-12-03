@@ -917,6 +917,9 @@ def test_the_shipped_cloudflare_entry_signs_in_as_its_mcp_server_requires():
     )
     assert oauth.loopback_ports is None
     assert oauth.revocation_discovered is True
+    # Revoking a sign-in ends its access tokens, and no other sign-in.
+    assert oauth.revocation_ends_tokens is True
+    assert oauth.revocation_ends_grant is False
     assert oauth.prompt is None
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None

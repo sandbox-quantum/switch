@@ -59,9 +59,9 @@ version of their own to them without also giving them a release of their own.
   changes them, as that person, through Cloudflare's API MCP server. Nothing
   is set up on the server: Core registers its own client, and sign-ins come
   back to Switch Console. The account comes from the server's read-only
-  `whoami` tool, as Cloudflare's API refuses the server's tokens. Reading
-  Workers logs needs write access, which Cloudflare's log query asks for.
-  Disconnecting revokes the sign-in at Cloudflare (#828).
+  `whoami` tool, as Cloudflare's API refuses the server's tokens.
+  Disconnecting revokes the sign-in at Cloudflare, which also ends the
+  access agents were given (#828).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which

@@ -21,9 +21,6 @@ Your owner granted this agent their Cloudflare connection. Its tools are on the
   lets them choose permissions when they connect, so the connection may reach
   less, or more, than its access level suggests. Don't rely on a refusal to
   keep you safe: follow the rules below whatever you are allowed to do.
-- **Reading Workers logs needs the write level.** Cloudflare's Workers Logs
-  query is a write permission. On a read-only connection you can still list
-  detected Worker issues and their occurrences.
 - When a call is refused, Cloudflare's error names the permission it needed.
   Tell the user what you could not do and which permission was missing; your
   owner adds it by connecting Cloudflare again. Don't look for another way.
