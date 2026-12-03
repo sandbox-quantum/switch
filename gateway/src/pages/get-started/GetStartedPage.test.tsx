@@ -240,7 +240,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText(/device/i)).toBeNull();
   });
 
-  it("waits on a cloud box getting ready with words, then moves straight on to the AI providers", async () => {
+  it("shows the AI providers while the cloud box is still getting ready, leaving the wait to setting up", async () => {
     device.snapshot = snapshot({
       machine: machine({
         backend: "box",
@@ -250,31 +250,9 @@ describe("GetStartedPage", () => {
       controller: null,
     });
     renderPage();
-    expect(await screen.findByRole("heading", { name: "Setting up your Switch Cloud" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("Getting your cloud box ready…");
-    expect(screen.queryByText(PROVIDER_ASK)).toBeNull();
-    expect(document.title).toBe("Setting up… – Switch");
-
-    setDevice(snapshot({ machine: machine({ backend: "box", start: null }), controller: controller("missing") }));
     expect(await screen.findByText(PROVIDER_ASK)).toBeTruthy();
-  });
-
-  it("brings back a box that was put away with Try again once it takes too long, never saying 'retained'", async () => {
-    device.snapshot = snapshot({
-      machine: machine({
-        backend: "box",
-        state: "provisioning",
-        start: { kind: "wake", since: new Date(Date.now() - 3 * 60_000).toISOString(), waiting_for_room: false },
-      }),
-      controller: null,
-    });
-    renderPage();
-    expect(await screen.findByRole("heading", { name: "Getting your cloud box ready" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe(
-      "Still getting ready. This is taking longer than usual.",
-    );
-    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(screen.queryByText(/retained/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /Claude/, pressed: false })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Setting up your Switch Cloud" })).toBeNull();
   });
 
   it("holds the login until the device runs, then gives it and waits for it to sign in", async () => {
@@ -345,12 +323,12 @@ describe("GetStartedPage", () => {
     expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
     expect(screen.getByLabelText("API key")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     // OpenCode also takes its sign-in file; Cursor and Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
     expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText("Sign-in file")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
       [/Cursor CLI/, /Sign in with your Cursor account/],
       [/Antigravity/, /Sign in with your Google account/],
@@ -358,7 +336,7 @@ describe("GetStartedPage", () => {
       fireEvent.click(await screen.findByRole("button", { name, pressed: false }));
       expect(screen.getByText(hint)).toBeTruthy();
       expect(screen.queryByLabelText("Sign-in file")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+      fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     }
   });
 
@@ -709,8 +687,9 @@ describe("GetStartedPage", () => {
       screen.getByRole("button", { name, pressed: false }) as HTMLButtonElement;
     await screen.findByRole("button", { name: /Antigravity/, pressed: false });
     // Before the device reports: what every cloud device installs can be picked,
-    // and the rest wait for it to start, said once for the page.
-    expect(screen.getByText("Switch Cloud is starting…")).toBeTruthy();
+    // and the rest wait for it to start. Setting up waits for the device, so
+    // this page says nothing of it starting.
+    expect(screen.queryByText("Switch Cloud is starting…")).toBeNull();
     for (const name of [/Claude Code/, /Codex/, /OpenCode/, /Antigravity/, /Cursor CLI/])
       expect(card(name).disabled).toBe(false);
     expect(card(/^Pi/).disabled).toBe(true);
@@ -775,7 +754,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByText(/claude setup-token/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Codex/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     expect(screen.getByRole("button", { name: /Codex/, pressed: false })).toBeTruthy();
     expect(screen.queryByPlaceholderText("Setup token")).toBeNull();
   });
@@ -825,7 +804,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Vertex AI" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose another provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     fireEvent.click(screen.getByRole("button", { name: /OpenCode/, pressed: false }));
     fireEvent.click(screen.getByRole("button", { name: "Sign-in file" }));
     expect(screen.getByText(/opencode\/auth\.json/)).toBeTruthy();

@@ -47,7 +47,7 @@ import {
 } from "@switch-console/chat-ui/primitives/select";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { CircleAlert } from "lucide-react";
+import { ChevronLeft, CircleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { fetchAuthConfig } from "../../data/api";
@@ -98,7 +98,6 @@ import { noteSentToGetStarted } from "./paths";
 import { ProviderIcon } from "./ProviderIcon";
 import BuddyFrame from "../onboarding/BuddyFrame";
 import { type CloudSnapshot, deviceReady, useCloudDevice } from "./useCloudDevice";
-import { type WaitState, waitState } from "./waitStates";
 import { useLocalDevice, localDeviceReady } from "./useLocalDevice";
 
 /** Where Skip goes, so an AI provider can be connected later. */
@@ -214,31 +213,6 @@ export default function GetStartedPage() {
     () => ({ name: user?.name ?? null, email: user?.email ?? null }),
     [user?.name, user?.email],
   );
-  // While the cloud box gets ready, before "Meet switch-buddy": a full page
-  // with words for every moment, never a silent spinner.
-  const openedAt = useRef(Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  const machine = snapshot?.machine ?? null;
-  const waiting =
-    page.kind === "meet" && !useLocal && !buddy ? waitState(machine, now, openedAt.current) : null;
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [waiting]);
-  useTabTitle(waiting !== null);
-  const tryAgain = useCallback(() => {
-    openedAt.current = Date.now();
-    setNow(Date.now());
-    const again =
-      machine?.state === "error"
-        ? cloudMachineLifecycle(machine.machine_id, "retry", machine.revision)
-        : machine?.desired_state === "retained"
-          ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
-          : Promise.resolve();
-    void again.then(refresh, refresh);
-  }, [machine, refresh]);
-
   // Where switch-buddy can be set up straight away, getting started opens on
   // choosing its AI provider; Meet switch-buddy is for everything else (a
   // buddy they already have, no device to run one on yet).
@@ -260,9 +234,7 @@ export default function GetStartedPage() {
 
   return (
     <div className={SHARED_UI_CLASS} style={{ height: "100vh" }}>
-      {waiting ? (
-        <WaitPage exit={exit} state={waiting} onTryAgain={tryAgain} />
-      ) : page.kind === "meet" && !choosingFirst ? (
+      {page.kind === "meet" && !choosingFirst ? (
         <MeetPage
           exit={exit}
           firstName={firstName}
@@ -382,47 +354,6 @@ function useTabTitle(waiting: boolean) {
     document.addEventListener("visibilitychange", restore);
     return () => document.removeEventListener("visibilitychange", restore);
   }, [waiting]);
-}
-
-/** The wait while the cloud box gets ready, in buddy's frame as every other step. */
-function WaitPage({
-  exit,
-  state,
-  onTryAgain,
-}: {
-  exit: WizardExit;
-  state: WaitState;
-  onTryAgain: () => void;
-}) {
-  return (
-    <BuddyFrame
-      step="wait"
-      title={state.title}
-      lines={[state.title]}
-      carriedLineId={null}
-      lastLineId={null}
-      cardDelay={0}
-      exit={exit}
-      actions={state.tryAgain ? <Button onClick={onTryAgain}>Try again</Button> : null}
-      leaving={false}
-    >
-      <div className="flex flex-col items-center gap-3 text-center">
-        {/* Announced once per change; the line is the only thing that changes. */}
-        <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
-          {state.line}
-        </p>
-        {!state.failed && (
-          <div
-            className="h-1 w-48 overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-            aria-label={state.title}
-          >
-            <div className="h-full w-1/3 rounded-full bg-primary motion-safe:animate-pulse" />
-          </div>
-        )}
-      </div>
-    </BuddyFrame>
-  );
 }
 
 /** What buddy asks for, as its last line before the AI provider choices and over them on the next page. */
@@ -823,9 +754,6 @@ function ProviderPage({
       ? (machine.error ?? "Switch Cloud did not start.")
       : null;
   const started = !cloud || deviceReady(snapshot);
-  // Asleep, it starts again once a provider is picked.
-  const starting =
-    !started && !readError && !cloudError && !(machine && needsWaking(machine));
   const cards = providerCards(providers ?? [], controller, deviceName, cloud, started);
   const selected = cards.find((card) => card.id === selectedId && !card.disabled) ?? null;
   // Codex's key: being replaced, being removed, or connected and waiting for the device to say so.
@@ -843,6 +771,10 @@ function ProviderPage({
   const select = (id: string) => {
     if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path });
     setSelectedId(id);
+  };
+  const chooseAnother = () => {
+    reportBuddyStep("choose_another", { provider: selectedId, path });
+    setSelectedId(null);
   };
 
   // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
@@ -904,6 +836,12 @@ function ProviderPage({
             Each workspace has its own cloud box, so sign in to your AI provider once here.
           </p>
         )}
+        {signingIn && !replacing && (
+          <Button variant="outline" size="sm" className="self-start" onClick={chooseAnother}>
+            <ChevronLeft aria-hidden className="size-4" />
+            All providers
+          </Button>
+        )}
         <ul className="grid gap-3 sm:grid-cols-3">
           {shown.map((card) => (
             <ProviderChoiceCard
@@ -914,7 +852,12 @@ function ProviderPage({
               tone={card.tone}
               selected={selected?.id === card.id}
               disabled={card.disabled}
+              // The provider being signed in to, picked again, goes back to them all.
               onSelect={() => {
+                if (signingIn && !replacing) {
+                  chooseAnother();
+                  return;
+                }
                 select(card.id);
                 setKeySaved(false);
                 setCodexLogin("browser");
@@ -943,19 +886,6 @@ function ProviderPage({
             />
           ))}
         </ul>
-        {signingIn && !replacing && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="self-start"
-            onClick={() => {
-              reportBuddyStep("choose_another", { provider: selectedId, path });
-              setSelectedId(null);
-            }}
-          >
-            Choose another provider
-          </Button>
-        )}
         {controller && (
           <RemoveOpenAiKeyDialog
             open={removing}
@@ -966,12 +896,6 @@ function ProviderPage({
             }}
             onClose={() => setRemoving(false)}
           />
-        )}
-        {starting && (
-          <p className="flex items-center gap-2 text-xs text-foreground-muted">
-            <Spinner className="size-3" />
-            Switch Cloud is starting…
-          </p>
         )}
         {(readError || cloudError) && <Alert>{readError ?? cloudError}</Alert>}
         {providers === null && !error && (
@@ -1369,6 +1293,7 @@ function SettingUpPage({
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
   const machine = snapshot?.machine ?? null;
   const up = useLocal ? localDeviceReady(controller) : deviceReady(snapshot);
+  useTabTitle(!up);
   const providerReady = signedIn(controller, provider);
   const deviceName = controller?.name ?? "Switch Cloud";
   const [operation, setOperation] = useState<string | null>(null);
@@ -1402,12 +1327,18 @@ function SettingUpPage({
     }
   }, [long, step]);
 
-  // A cloud device that is asleep, or that its owner stopped, is started again.
-  // A start the server refuses shows its reason; Try again asks again.
+  // A cloud device that is asleep, that its owner stopped, or that was put
+  // away, is started again. A start the server refuses shows its reason; Try
+  // again asks again.
   useEffect(() => {
-    if (useLocal || !machine || woken.current || !needsWaking(machine)) return;
+    if (useLocal || !machine || woken.current) return;
+    const putAway = machine.desired_state === "retained" && !machine.stopped_by_admin;
+    if (!needsWaking(machine) && !putAway) return;
     woken.current = true;
-    wakeCloudMachine(machine)
+    (putAway
+      ? cloudMachineLifecycle(machine.machine_id, "start", machine.revision)
+      : wakeCloudMachine(machine)
+    )
       .then(() => refresh())
       .catch((caught: unknown) => {
         step("device_failed", buddyFailure(caught));
