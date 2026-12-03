@@ -34,7 +34,6 @@ ZERO_WIDTH_SPACE = "\u200b"
 # names may not contain it, so it can be neither forged nor doubled.
 AI_AGENT_LABEL = "(AI agent)"
 _AI_AGENT_SUFFIX = f" {AI_AGENT_LABEL}"
-_WHITESPACE_RUN = re.compile(r"\s+")
 
 
 class InvalidDisplayName(ValueError):
@@ -79,22 +78,30 @@ def validate_display_name(value: str) -> str:
     if any(_is_control_or_line_break(character) for character in candidate):
         _reject("must not contain line breaks or control characters")
 
-    hidden = hidden_character_refusal(candidate)
-    if hidden is not None:
-        raise InvalidDisplayName(hidden)
-
+    # Before the hidden-character check, so a label with a zero-width
+    # character slipped into it is refused as the label it imitates.
     if _folded(AI_AGENT_LABEL) in _folded(candidate):
         _reject(
             f"must not contain {AI_AGENT_LABEL!r}; Switch adds it to every agent post"
         )
 
+    hidden = hidden_character_refusal(candidate)
+    if hidden is not None:
+        raise InvalidDisplayName(hidden)
+
     return candidate
 
 
 def _folded(text: str) -> str:
-    """`text` as a comparison sees it: compatibility forms (fullwidth
-    parentheses, say) folded, case ignored and whitespace runs made one space."""
-    return _WHITESPACE_RUN.sub(" ", unicodedata.normalize("NFKC", text).casefold())
+    """`text` as the label comparison sees it: compatibility forms (fullwidth
+    parentheses, say) folded, case ignored, and whitespace and invisible
+    format characters (zero-width spaces and joiners) taken out, so neither
+    spacing nor a hidden character can make the label read as something
+    else."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(
+        c for c in folded if not c.isspace() and unicodedata.category(c) != "Cf"
+    )
 
 
 def with_ai_agent_label(label: str, max_length: int | None) -> str:
@@ -167,31 +174,37 @@ def agent_label(display_name: str | None, name: str) -> str:
 
     The display name when there is one, otherwise the identifier — defused
     with `defuse_label_markup`, because the caller is putting it into a body
-    that nothing downstream escapes for it.
+    that nothing downstream escapes for it — followed by `AI_AGENT_LABEL`,
+    appended after the defusal so nothing in the name can reach into it.
 
     For text a reader also has to type or copy back, use
     `agent_label_with_identifier`: this one can render a label that addresses
     nothing.
     """
-    return defuse_label_markup(display_name or name)
+    return with_ai_agent_label(defuse_label_markup(display_name or name), None)
 
 
 def agent_label_with_identifier(display_name: str | None, name: str) -> str:
     """How to write an agent where the reader both reads and copies the name.
 
-    ``Switch Dev (`switchdev`)`` — the defused display name, then the
-    identifier that actually routes, so a reader can act on the line as well as
-    read it. The identifier is in backticks because Discord and Slack resolve
+    ``Switch Dev (AI agent) (`switchdev`)`` — the defused display name and
+    `AI_AGENT_LABEL`, then the identifier that actually routes, so a reader can
+    act on the line as well as read it. The identifier is in backticks because Discord and Slack resolve
     no mention inside a code span: it stays copyable without becoming a live
     ping of whoever happens to hold that handle on the platform.
 
-    An agent with no display name renders as the bare identifier; there is
-    nothing to disambiguate, and ``switchdev (`switchdev`)`` reads as noise.
+    An agent with no display name renders as its identifier and the label;
+    there is nothing to disambiguate, and ``switchdev (`switchdev`)`` reads as
+    noise.
+
+    The label is appended after the defusal, so nothing a name carries can
+    reach into it.
     """
     if not display_name:
-        return name
+        return with_ai_agent_label(name, None)
 
-    return f"{defuse_label_markup(display_name)} (`{name}`)"
+    labelled = with_ai_agent_label(defuse_label_markup(display_name), None)
+    return f"{labelled} (`{name}`)"
 
 
 def label_from_name(name: str) -> str:

@@ -199,7 +199,7 @@ class TestAdapterLabelSelection:
         bridge = _bridge(_agent("worker", "Worker Bee"))
         adapter.set_agent_presentation_resolver(bridge._agent_presentation)
 
-        assert await adapter.agent_label_for_body("worker") == "<Worker Bee (AI agent)>"
+        assert await adapter.agent_label_for_body("worker") == "<Worker Bee> (AI agent)"
         assert (
             await adapter.agent_rendering("worker")
         ).field_label == "Worker Bee (AI agent)"
@@ -240,7 +240,7 @@ class TestAdapterLabelSelection:
 
         rendering = await adapter.agent_rendering("worker")
         assert rendering.field_label == "Worker Bee (AI agent)"
-        assert rendering.body_label == "<Worker Bee (AI agent)>"
+        assert rendering.body_label == "<Worker Bee> (AI agent)"
 
     async def test_the_paired_accessor_resolves_the_icon_too(self) -> None:
         adapter = _BareAdapter()

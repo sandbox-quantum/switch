@@ -151,14 +151,14 @@ class TestAliasCommandsRenderDisplayNames:
         await _cmd_set_alias(
             client, _Room(room_id="!m:x"), _event("@switchdev @boss"), False
         )
-        assert "Switch Dev (`switchdev`)" in posted[0]
+        assert "Switch Dev (AI agent) (`switchdev`)" in posted[0]
 
     async def test_set_alias_without_a_display_name_names_it_once(self) -> None:
         client, posted = _build_client(agents=_AGENTS, aliases={}, role_names=[])
         await _cmd_set_alias(
             client, _Room(room_id="!m:x"), _event("@claude-code.alice @boss"), False
         )
-        assert "**claude-code.alice**" in posted[0]
+        assert "**claude-code.alice (AI agent)**" in posted[0]
         assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_set_alias_display_name_cannot_ping_the_channel(self) -> None:
@@ -196,14 +196,14 @@ class TestAliasCommandsRenderDisplayNames:
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
         # The alias itself stays bare and typeable; the agent gets its label.
-        assert "- `boss` → **Switch Dev (`switchdev`)**" in posted[0]
+        assert "- `boss` → **Switch Dev (AI agent) (`switchdev`)**" in posted[0]
 
     async def test_list_aliases_without_a_display_name_names_it_once(self) -> None:
         client, posted = _build_client(
             agents=_AGENTS, aliases={"a1": "boss"}, role_names=[]
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
-        assert "- `boss` → **claude-code.alice**" in posted[0]
+        assert "- `boss` → **claude-code.alice (AI agent)**" in posted[0]
 
     async def test_list_aliases_display_name_cannot_ping_the_channel(self) -> None:
         agents = {"a1": _agent("a1", "switchdev", "@everyone")}

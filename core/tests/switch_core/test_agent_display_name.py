@@ -114,25 +114,36 @@ def test_defuse_label_markup(value: str, expected: str) -> None:
 
 
 def test_agent_label_defuses_markup() -> None:
-    assert agent_label("<!channel>", "bot") == f"<{ZERO_WIDTH_SPACE}!channel>"
+    assert (
+        agent_label("<!channel>", "bot") == f"<{ZERO_WIDTH_SPACE}!channel> (AI agent)"
+    )
     assert (
         agent_label("<https://evil.invalid|login>", "bot")
-        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|login>"
+        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|login> (AI agent)"
     )
-    assert agent_label(None, "bot") == "bot"
-    assert agent_label(None, "<bot>") == f"<{ZERO_WIDTH_SPACE}bot>"
+    assert agent_label(None, "bot") == "bot (AI agent)"
+    assert agent_label(None, "<bot>") == f"<{ZERO_WIDTH_SPACE}bot> (AI agent)"
 
 
 def test_agent_label_with_identifier_defuses_markup() -> None:
     assert (
         agent_label_with_identifier("<!channel> Alert", "bot")
-        == f"<{ZERO_WIDTH_SPACE}!channel> Alert (`bot`)"
+        == f"<{ZERO_WIDTH_SPACE}!channel> Alert (AI agent) (`bot`)"
     )
     assert (
         agent_label_with_identifier("<https://evil.invalid|Click>", "bot")
-        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|Click> (`bot`)"
+        == f"<{ZERO_WIDTH_SPACE}https://evil.invalid|Click> (AI agent) (`bot`)"
     )
-    assert agent_label_with_identifier(None, "bot") == "bot"
+    assert agent_label_with_identifier(None, "bot") == "bot (AI agent)"
+
+
+@pytest.mark.parametrize("name", ["[x", "x [", "@", "<", "x <", "<at>", "]"])
+def test_markup_in_a_name_cannot_reach_into_the_label(name: str) -> None:
+    """The label goes on after the defusal, so it is the same characters
+    whatever the name ends with, and appears exactly once."""
+    for written in (agent_label(name, "bot"), agent_label_with_identifier(name, "bot")):
+        assert written.count(AI_AGENT_LABEL) == 1
+        assert f"{defuse_label_markup(name)} {AI_AGENT_LABEL}" in written
 
 
 @pytest.mark.parametrize(
@@ -145,6 +156,12 @@ def test_agent_label_with_identifier_defuses_markup() -> None:
         # Fullwidth parentheses fold to the ASCII ones.
         "Switch Dev \uff08AI agent\uff09",
         "(AI agent) Switch Dev",
+        # Zero-width and joiner characters slipped into the label.
+        "Switch Dev (AI\u200bagent)",
+        "Switch Dev (AI \u200bagent)",
+        "Switch Dev (\u2060AI agent)",
+        "Switch Dev (A\u200dI agent\ufeff)",
+        "Switch Dev (AIagent)",
     ],
 )
 def test_rejects_a_name_carrying_the_ai_agent_label(value: str) -> None:

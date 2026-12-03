@@ -173,7 +173,7 @@ class TestInviteCommandAddressing:
         )
         assert added == []
         assert posted == [
-            "You can't invite claude-code.alice: it doesn't take requests from "
+            "You can't invite claude-code.alice (AI agent): it doesn't take requests from "
             "you, so you can't bring it into a room either. Ask its owner to "
             "invite it, or to let you address it."
         ]
@@ -222,7 +222,9 @@ class TestInviteCommandDisplayNames:
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@switchdev"), False)
         # Routing still goes by the identifier, whatever it is displayed as.
         assert added == [("room-1", ["switchdev"])]
-        assert "Added **Switch Dev (`switchdev`)** to this room." == posted[0]
+        assert (
+            "Added **Switch Dev (AI agent) (`switchdev`)** to this room." == posted[0]
+        )
 
     async def test_already_present_notice_names_the_agent(self) -> None:
         agent = _agent("a1", "switchdev", "Switch Dev")
@@ -230,7 +232,10 @@ class TestInviteCommandDisplayNames:
             registry={"switchdev": agent}, room_agent_ids=["a1"]
         )
         await _cmd_invite(client, _Room(room_id="!m:x"), _event("@switchdev"), False)
-        assert "**Switch Dev (`switchdev`)** is already in this room." == posted[0]
+        assert (
+            "**Switch Dev (AI agent) (`switchdev`)** is already in this room."
+            == posted[0]
+        )
 
     async def test_no_display_name_names_the_identifier_once(self) -> None:
         client, posted, _added = _build_client(
@@ -239,7 +244,7 @@ class TestInviteCommandDisplayNames:
         await _cmd_invite(
             client, _Room(room_id="!m:x"), _event("@claude-code.alice"), False
         )
-        assert "Added **claude-code.alice** to this room." == posted[0]
+        assert "Added **claude-code.alice (AI agent)** to this room." == posted[0]
         assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_display_name_cannot_ping_the_channel(self) -> None:
