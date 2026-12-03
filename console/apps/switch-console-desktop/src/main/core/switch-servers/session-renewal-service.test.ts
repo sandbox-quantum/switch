@@ -175,6 +175,42 @@ describe('renewing sessions in the background', () => {
     service.stop();
   });
 
+  it.each(['signed_in', 'refused'] as const)(
+    'tries a server that answers but will not renew again on the usual tick, and says so once (%s)',
+    async (probe) => {
+      const { service, deps, sessions } = harness([server('cloud')]);
+      sessions.set('cloud', jwt(START - 2 * HOUR, START + 22 * HOUR));
+      deps.renew.mockResolvedValue(null);
+      deps.probe.mockResolvedValue(probe);
+
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deps.renew).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(RENEWAL_CHECK_MS - 1);
+      expect(deps.renew).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.renew).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(RENEWAL_CHECK_MS * 2);
+      expect(deps.renew).toHaveBeenCalledTimes(4);
+      const declined = deps.log.warn.mock.calls.filter(
+        ([, fields]) => fields.errorCode === 'renewal_declined'
+      );
+      expect(declined).toHaveLength(1);
+      expect(declined[0]![1]).toMatchObject({ serverId: 'cloud', probe });
+      expect(deps.sessionEnded).not.toHaveBeenCalled();
+
+      // A new session that is refused too is said again.
+      sessions.set('cloud', jwt(Date.now() - 2 * HOUR, Date.now() + 22 * HOUR));
+      await vi.advanceTimersByTimeAsync(RENEWAL_CHECK_MS);
+      expect(
+        deps.log.warn.mock.calls.filter(([, fields]) => fields.errorCode === 'renewal_declined')
+      ).toHaveLength(2);
+      service.stop();
+    }
+  );
+
   it('stops renewing a session the server will not extend, and reports it when it ends', async () => {
     // The last day of a sign-in: every renewal ends at the same moment.
     const limit = START + 20 * HOUR;

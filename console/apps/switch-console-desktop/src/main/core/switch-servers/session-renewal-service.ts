@@ -15,8 +15,12 @@ export const RENEW_AFTER_MS = 60 * 60_000;
 /** For a session that does not say when it was issued: renew within this of its expiry. */
 const RENEW_WITHIN_MS_UNDATED = 12 * 60 * 60_000;
 
-/** What asking the server about a session found, after a renewal did not happen. */
-export type SessionProbe = 'signed_in' | 'signed_out' | 'unreachable';
+/**
+ * What asking the server about a session found, after a renewal did not
+ * happen: `refused` when it answered with an error other than 401,
+ * `unreachable` when it did not answer.
+ */
+export type SessionProbe = 'signed_in' | 'signed_out' | 'refused' | 'unreachable';
 
 export type SessionRenewalLog = {
   info: (message: string, fields: Record<string, unknown>) => void;
@@ -76,7 +80,9 @@ type Outcome = 'settled' | 'retry';
  * refuses it, or it expired while Console could not reach it (asleep, quit),
  * the window is told to check the sign-in, which shows the server as signed
  * out and asks for a sign-in. A server that cannot be reached is tried again
- * a minute later, while the session still has time.
+ * a minute later, while the session still has time. One that answers but will
+ * not renew the session is tried again on the usual tick, and said once for
+ * that session.
  *
  * Servers Console runs itself are left alone: it holds their admin password
  * and signs them in again silently whenever their session is gone.
@@ -92,6 +98,8 @@ export class SessionRenewalService {
    * long one sign-in lasts. Not renewed again; it ends when that limit comes.
    */
   private readonly capped = new Map<string, string>();
+  /** The session a reachable server last would not renew, per server, so it is said once. */
+  private readonly declined = new Map<string, string>();
 
   constructor(private readonly deps: SessionRenewalDeps) {}
 
@@ -123,7 +131,7 @@ export class SessionRenewalService {
     try {
       const servers = (await this.deps.listServers()).filter((server) => !server.managed);
       const known = new Set(servers.map((server) => server.id));
-      for (const map of [this.ended, this.capped]) {
+      for (const map of [this.ended, this.capped, this.declined]) {
         for (const serverId of [...map.keys()]) if (!known.has(serverId)) map.delete(serverId);
       }
       const outcomes = await Promise.all(
@@ -161,6 +169,7 @@ export class SessionRenewalService {
     if (jwt === null) {
       this.ended.delete(server.id);
       this.capped.delete(server.id);
+      this.declined.delete(server.id);
       return 'settled';
     }
     if (this.ended.get(server.id) === jwt) return 'settled';
@@ -175,6 +184,7 @@ export class SessionRenewalService {
 
     const renewed = await this.deps.renew(server, jwt);
     if (renewed !== null) {
+      this.declined.delete(server.id);
       const next = sessionClaims(renewed);
       if (next !== null && next.expiresAt <= claims.expiresAt) {
         this.capped.set(server.id, renewed);
@@ -195,7 +205,23 @@ export class SessionRenewalService {
       this.end(server, jwt, 'renewal_refused');
       return 'settled';
     }
-    return 'retry';
+    if (probe === 'unreachable') return 'retry';
+    if (this.declined.get(server.id) !== jwt) {
+      this.declined.set(server.id, jwt);
+      this.deps.log.warn(
+        'This Switch server would not renew its session; trying again on the regular check while it lasts',
+        {
+          event: 'session_renewal_failed',
+          stage: 'renew',
+          errorCode: 'renewal_declined',
+          probe,
+          serverId: server.id,
+          retryInMs: RENEWAL_CHECK_MS,
+          endsAt: new Date(claims.expiresAt).toISOString(),
+        }
+      );
+    }
+    return 'settled';
   }
 
   private end(server: SwitchServer, jwt: string, errorCode: string): void {

@@ -14,6 +14,7 @@ export const sessionRenewal = new SessionRenewalService({
       return 'signed_in';
     } catch (error) {
       if (error instanceof GatewayError && error.kind === 'unauthorized') return 'signed_out';
+      if (error instanceof GatewayError && error.kind === 'http') return 'refused';
       return 'unreachable';
     }
   },
