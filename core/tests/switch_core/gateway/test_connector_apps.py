@@ -516,7 +516,14 @@ class TestOnlyTheOperator:
         ]
         assert apps[BIGQUERY]["needs_public_url"] is True
         # A client Core registers itself is nothing for the operator to set up.
-        assert not {"amplitude", "atlassian", "linear", "notion", "sentry"} & set(apps)
+        assert not {
+            "amplitude",
+            "atlassian",
+            "linear",
+            "notion",
+            "sentry",
+            "trello",
+        } & set(apps)
         assert set(body) == {"public_url", "apps"}
 
     async def test_an_unknown_service_is_not_found(
