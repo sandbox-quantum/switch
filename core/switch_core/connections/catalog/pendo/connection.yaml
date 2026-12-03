@@ -58,10 +58,10 @@ auth:
     # identity in the loader. Revisit also if Pendo starts requiring the
     # resource, or documents a way to get read:me beside the MCP scopes.
     omit_resource: true
-    # Pendo's authorization server metadata names no revocation endpoint.
-    # Nothing is left for the person to do: Switch drops the refresh token, no
-    # one else holds it, and the admin's session limit ends the sign-in.
-    remove_access: null
+    # Pendo's authorization server metadata names no revocation endpoint, but
+    # each sign-in is listed, with a Revoke button, in the person's own user
+    # profile. Until revoked it lasts the admin's OAuth session limit.
+    remove_access: Revoke it in Pendo under your avatar, User profile, Active OAuth tokens.
   # The MCP server has no tool that names the caller, and Pendo offers no
   # introspection or id_token. Userinfo answers with userId, email,
   # firstName and lastName (no sub); userId is the access token's subject.

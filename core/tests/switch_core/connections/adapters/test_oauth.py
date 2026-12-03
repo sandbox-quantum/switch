@@ -805,21 +805,6 @@ class TestDisconnect:
         assert await adapter.revoke_connection(ConnectionSecret({}), "oauth") is False
         assert not any(path == f"{ISSUER}/revoke" for path in vendor.paths)
 
-    async def test_says_only_that_agents_lost_access_where_nothing_is_left_to_do(
-        self, vendor
-    ) -> None:
-        entry = STATIC.replace(
-            "remove_access: Remove Switch under Connected apps in Example.",
-            "remove_access: null",
-        )
-        assert entry != STATIC
-        adapter, _ = _adapter(vendor, entry)
-        secret = await _sign_in(adapter, vendor)
-        with pytest.raises(
-            ConnectionNotRevocable, match="^Agents no longer have access.$"
-        ):
-            await adapter.revoke_connection(secret, "oauth")
-
     async def test_says_it_cannot_revoke_where_the_vendor_offers_no_revocation(
         self, vendor
     ) -> None:

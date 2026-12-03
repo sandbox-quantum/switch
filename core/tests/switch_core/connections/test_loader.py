@@ -2271,11 +2271,11 @@ def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
     assert oauth.omit_resource is True
     [site] = oauth.choices
     assert (site.name, site.secret, site.choices) == ("site", False, PENDO_SITES)
-    # No revocation endpoint is advertised, and nothing is left for people
-    # to do: the admin's session limit ends the sign-in Switch dropped.
+    # No revocation endpoint is advertised, so people are told where to
+    # revoke the sign-in themselves.
     assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
-    assert "remove_access" in oauth.model_fields_set
-    assert oauth.remove_access is None
+    assert oauth.remove_access is not None
+    assert "Active OAuth tokens" in oauth.remove_access
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == (

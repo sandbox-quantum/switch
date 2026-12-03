@@ -1348,10 +1348,9 @@ class OAuthAdapter:
                 f"{pronoun} working."
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
-            told = "Agents no longer have access."
-            if self._oauth.remove_access is not None:
-                told = f"{told} {self._oauth.remove_access}"
-            raise ConnectionNotRevocable(told)
+            raise ConnectionNotRevocable(
+                f"Agents no longer have access. {self._oauth.remove_access}"
+            )
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
         url = (
