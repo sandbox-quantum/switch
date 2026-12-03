@@ -19,6 +19,15 @@ const navigate = vi.hoisted(() => vi.fn());
 const listHosts = vi.hoisted(() => vi.fn());
 const switchCloud = vi.hoisted(() => vi.fn());
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
+// What the build says about Switch Cloud, as the page reads it. The app reads
+// it once per run, so each test sets the answer here rather than through the
+// one shared read.
+const cloud = vi.hoisted(() => ({
+  current: { kind: 'closed' } as
+    | { kind: 'closed' }
+    | { kind: 'open'; url: string }
+    | { kind: 'failed'; headline: string; detail: string | null },
+}));
 const servers = vi.hoisted(() => [] as { id: string; name: string; url?: string }[]);
 
 vi.hoisted(() => {
@@ -30,6 +39,10 @@ vi.hoisted(() => {
 });
 
 const precheckProviders = vi.hoisted(() => vi.fn());
+
+vi.mock('@renderer/features/switch-servers/use-switch-cloud', () => ({
+  useSwitchCloud: () => cloud.current,
+}));
 
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
@@ -131,6 +144,7 @@ beforeEach(() => {
   listHosts.mockResolvedValue([]);
   switchCloud.mockReset();
   switchCloud.mockResolvedValue(null);
+  cloud.current = { kind: 'closed' };
   connectToSwitchCloud.mockReset();
   servers.length = 0;
   onboardingStore.reset();
@@ -444,6 +458,7 @@ describe('the first-run flow with Switch Cloud named', () => {
 
   beforeEach(() => {
     switchCloud.mockResolvedValue({ url: 'https://cloud.example.com' });
+    cloud.current = { kind: 'open', url: 'https://cloud.example.com' };
     servers.push(CLOUD);
     connectToSwitchCloud.mockResolvedValue(CLOUD);
   });
@@ -517,7 +532,11 @@ describe('the first-run flow with Switch Cloud named', () => {
 
 describe('the first-run flow when the Cloud configuration cannot be read', () => {
   it('shows the Cloud as unavailable, says why, and preselects this computer', async () => {
-    switchCloud.mockRejectedValue(new Error('SWITCH_CLOUD_URL is not a URL: nope'));
+    cloud.current = {
+      kind: 'failed',
+      headline: 'Could not read the Switch Cloud configuration.',
+      detail: 'SWITCH_CLOUD_URL is not a URL: nope',
+    };
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
     await act(async () => {});

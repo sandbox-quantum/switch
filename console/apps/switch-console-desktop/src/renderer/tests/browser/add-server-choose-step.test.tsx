@@ -7,7 +7,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SwitchCloudAvailability } from '@renderer/features/switch-servers/use-switch-cloud';
+import type { SwitchCloudAvailability } from '@renderer/features/switch-servers/switch-cloud-store';
 
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
 const cloud = vi.hoisted(() => ({
