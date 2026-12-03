@@ -2268,6 +2268,20 @@ def test_omit_resource_is_for_discovered_endpoints(catalog_copy):
         load_catalog(catalog_copy)
 
 
+def test_loads_an_api_key_entry(catalog_copy):
+    _write_example(catalog_copy, API_KEY_ENTRY)
+    definition = load_catalog(catalog_copy)["example"].definition
+    assert definition.adapter == "api_key"
+    assert definition.access is None
+    sign_in = definition.auth.api_key
+    assert sign_in is not None
+    assert sign_in.choice_names() == {"region"}
+    assert definition.mcp is not None
+    assert definition.mcp.servers[0].headers == {
+        "Authorization": "Token token={api_key}"
+    }
+
+
 def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
     cli = CLI_ENTRY.split("cli:\n", 1)[1].split("access:\n", 1)[0]
     cli = cli.replace(
