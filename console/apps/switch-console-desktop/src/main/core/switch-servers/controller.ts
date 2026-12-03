@@ -57,6 +57,7 @@ import {
   type ServerConnectionStatus,
   type SignupParams,
   type SignupResult,
+  type StoppedForDeletedAccount,
   type SwitchApiKey,
   type SwitchAuthConfig,
   type SwitchServer,
@@ -96,6 +97,7 @@ import {
   updateDecisionSettingsOnServer,
   updateDefaultRoutingOnServer,
 } from './decision-settings';
+import { stopForDeletedAccount } from './deleted-account-agents';
 import {
   getConnectionCatalog,
   getGitHubConnection,
@@ -1051,22 +1053,34 @@ export const switchServersController = createRPCController({
     await deleteApiKey(server, params.keyId);
   },
 
-  /** Delete the signed-in account on the server, then forget its session here. */
-  deleteAccount: async (params: { serverId: string; email: string }): Promise<void> => {
+  /**
+   * Delete the signed-in account on the server, forget its session here, and
+   * stop what this computer ran for it, answering with what was stopped so
+   * the person is told.
+   */
+  deleteAccount: async (params: {
+    serverId: string;
+    email: string;
+  }): Promise<StoppedForDeletedAccount> => {
     const server = await requireReachableServer(params.serverId);
     await deleteMyAccount(server, params.email);
     await forgetSession(params.serverId);
+    return stopForDeletedAccount(params.serverId);
   },
 
   /** Wipe the signed-in test account on the server, then forget its session
-   * here; while the server still waits on a cloud machine, say so and keep it. */
+   * here and stop what this computer ran for it; while the server still waits
+   * on a cloud machine, say so and keep it. */
   resetTestAccount: async (params: {
     serverId: string;
     email: string;
   }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
     const progress = await resetMyTestAccount(server, params.email);
-    if (progress.finished) await forgetSession(params.serverId);
+    if (progress.finished) {
+      await forgetSession(params.serverId);
+      await stopForDeletedAccount(params.serverId);
+    }
     return progress;
   },
 

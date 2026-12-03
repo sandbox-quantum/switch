@@ -599,6 +599,34 @@ describe('EmbeddedControllerService', () => {
     expect(secrets.size).toBe(0);
     expect((await running.overview(SERVER, null)).enrollment).toBeNull();
   });
+  it('stops a controller whose account was deleted, keeps its files, and does not start it again', async () => {
+    const running = await enabled();
+    leaveControllerState();
+
+    expect(await running.stopForDeletedAccount(SERVER)).toBe(true);
+
+    expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
+    expect(management.revoke).not.toHaveBeenCalled();
+    expect(secrets.size).toBe(0);
+    expect(lastPhase()).toEqual({ kind: 'removed', at: '2026-01-01T00:00:00.000Z' });
+    expect(storedRecord()).toMatchObject({ kind: 'removed', controllerId: 'controller-1' });
+    expect(readFileSync(join(dataDir(), 'controller.db'), 'utf8')).toBe('sqlite');
+    expect(readFileSync(join(dataDir(), 'watchers', 'agent-1', 'watch.json'), 'utf8')).toContain(
+      '"enabled":false'
+    );
+
+    await running.dispose();
+    const relaunched = service();
+    await relaunched.initialize();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(calls).toHaveLength(0);
+  });
+
+  it('has nothing to stop for a deleted account on a computer not enrolled', async () => {
+    expect(await service().stopForDeletedAccount(SERVER)).toBe(false);
+    expect(lastPhase()).toBeUndefined();
+  });
+
   it('restarts a running controller at the server’s new API URL', async () => {
     const running = await enabled();
     apiUrl = 'https://moved.example.com';

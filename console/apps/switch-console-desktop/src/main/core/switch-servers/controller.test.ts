@@ -6,6 +6,7 @@ import type * as ServerAddress from './server-address';
 const fetchMe = vi.hoisted(() => vi.fn());
 const probeGateway = vi.hoisted(() => vi.fn());
 const resetMyTestAccount = vi.hoisted(() => vi.fn());
+const deleteMyAccount = vi.hoisted(() => vi.fn());
 const MockGatewayError = vi.hoisted(
   () =>
     class GatewayError extends Error {
@@ -32,6 +33,7 @@ const findServerByUrl = vi.hoisted(() => vi.fn());
 const findServerByWebAddress = vi.hoisted(() => vi.fn());
 const assertServerAddress = vi.hoisted(() => vi.fn());
 const openDashboardPage = vi.hoisted(() => vi.fn());
+const stopForDeletedAccount = vi.hoisted(() => vi.fn());
 const passwordLogin = vi.hoisted(() => vi.fn());
 const signup = vi.hoisted(() => vi.fn());
 const reconcileServerWorkspaces = vi.hoisted(() => vi.fn());
@@ -106,6 +108,7 @@ vi.mock('./backfill-agent-icons', () => ({ backfillAgentIcons: vi.fn() }));
 // Reaches the encrypted secrets store, and through it the database client.
 vi.mock('./managed-claude-credential', () => ({ deleteManagedClaudeCredential: vi.fn() }));
 vi.mock('./dashboard-page', () => ({ openDashboardPage }));
+vi.mock('./deleted-account-agents', () => ({ stopForDeletedAccount }));
 vi.mock('@main/core/feature-flags/feature-flags', () => ({
   featureFlagsService: { current: vi.fn(async () => ({ flags: serverFlags })) },
 }));
@@ -144,6 +147,7 @@ vi.mock('./gateway-client', () => ({
   registerKnownAgent: vi.fn(),
   probeGateway,
   resetMyTestAccount,
+  deleteMyAccount,
   GatewayError: MockGatewayError,
 }));
 vi.mock('./server-address', async (importOriginal) => ({
@@ -1301,12 +1305,13 @@ describe('resetTestAccount', () => {
     getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
   });
 
-  it('forgets the session here once the reset is finished', async () => {
+  it('forgets the session here once the reset is finished, and stops its agents here', async () => {
     resetMyTestAccount.mockResolvedValue({ finished: true, waiting: null });
     await expect(
       switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
     ).resolves.toEqual({ finished: true, waiting: null });
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv');
   });
 
   it('keeps the session while the reset waits on a cloud machine', async () => {
@@ -1316,5 +1321,39 @@ describe('resetTestAccount', () => {
       switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
     ).resolves.toEqual(waiting);
     expect(deleteSessionCookie).not.toHaveBeenCalled();
+    expect(stopForDeletedAccount).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteAccount', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    managedServerHostBlocked.mockReturnValue(null);
+    managedServerStoppedPhase.mockReturnValue(null);
+    getServer.mockResolvedValue(server({ url: 'https://switch.example.com' }));
+  });
+
+  it('forgets the session, then stops what this computer ran for the account and says what', async () => {
+    const stopped = { stopped: ['scout'], failed: [], machine: true };
+    stopForDeletedAccount.mockResolvedValue(stopped);
+
+    await expect(
+      switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).resolves.toEqual(stopped);
+
+    expect(deleteMyAccount).toHaveBeenCalledOnce();
+    expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
+    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv');
+  });
+
+  it('stops nothing when the server refuses the deletion', async () => {
+    deleteMyAccount.mockRejectedValue(new Error('You are the only admin of Acme.'));
+
+    await expect(
+      switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).rejects.toThrow('only admin');
+
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
+    expect(stopForDeletedAccount).not.toHaveBeenCalled();
   });
 });

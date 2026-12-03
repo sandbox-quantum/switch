@@ -122,7 +122,7 @@ describe('DeleteAccountModal', () => {
   });
 
   it('offers to start over once the account is gone', async () => {
-    deleteAccount.mockResolvedValueOnce(undefined);
+    deleteAccount.mockResolvedValueOnce({ stopped: [], failed: [], machine: false });
     const onClose = await render();
     await type('ada@example.test');
     await act(async () => button('Delete my account').click());
@@ -132,6 +132,36 @@ describe('DeleteAccountModal', () => {
     expect(onClose).toHaveBeenCalled();
     expect(rehearse).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith('noServer');
+  });
+});
+
+describe('what deleting the account stopped on this computer', () => {
+  it('names the agents stopped and the ones that could not be, and says they are kept', async () => {
+    deleteAccount.mockResolvedValueOnce({
+      stopped: ['scout', 'reviewer'],
+      failed: [{ name: 'builder', error: 'The host build-box is unreachable.' }],
+      machine: true,
+    });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('scout, reviewer');
+    expect(text).toContain('until you remove them');
+    expect(text).toContain('no longer runs managed agents for Switch Cloud');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'builder: The host build-box is unreachable.'
+    );
+  });
+
+  it('says nothing more when nothing here ran for the account', async () => {
+    deleteAccount.mockResolvedValueOnce({ stopped: [], failed: [], machine: false });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    expect(document.body.textContent).not.toContain('Stopped on this computer');
   });
 });
 

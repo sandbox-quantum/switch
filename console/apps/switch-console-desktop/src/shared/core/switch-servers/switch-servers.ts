@@ -247,6 +247,21 @@ export type SwitchAuthConfig = {
  */
 export type TestAccountResetProgress = { finished: boolean; waiting: string | null };
 
+/**
+ * What this computer stopped once an account was deleted on a server: the
+ * server deleted the account's agents and revoked its machines, so anything
+ * here still running for them would only retry with dead credentials. Nothing
+ * local is deleted.
+ */
+export type StoppedForDeletedAccount = {
+  /** Agents this Console made for the account, stopped and kept, with their folders. */
+  stopped: string[];
+  /** Agents that could not be stopped now, and why. They stay stopped from the next launch. */
+  failed: { name: string; error: string }[];
+  /** Whether this computer's managed-agents machine for the server was stopped. */
+  machine: boolean;
+};
+
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).
  *
  * `version` is null when the server cannot read its own version. Null means
