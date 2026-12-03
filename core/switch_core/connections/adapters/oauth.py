@@ -176,7 +176,8 @@ class AuthorizationEndpoints:
     introspection: str | None
     # The resource the MCP server's metadata names (its URL where it names
     # none), sent as the `resource` of every authorization and token request
-    # (RFC 8707). None where the catalog names the endpoints.
+    # (RFC 8707). None where the catalog names the endpoints, or where it
+    # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
 
@@ -686,7 +687,7 @@ class OAuthAdapter:
                 if introspection is None
                 else _https(introspection, "introspection endpoint")
             ),
-            resource=advertised,
+            resource=None if self._oauth.omit_resource else advertised,
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),

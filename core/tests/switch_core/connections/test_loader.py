@@ -2243,18 +2243,29 @@ def test_the_shipped_datadog_entry_signs_in_at_the_site_people_pick():
     assert "SKILL.md" in CATALOG["datadog"].skill_files
 
 
-def test_loads_an_api_key_entry(catalog_copy):
-    _write_example(catalog_copy, API_KEY_ENTRY)
-    definition = load_catalog(catalog_copy)["example"].definition
-    assert definition.adapter == "api_key"
-    assert definition.access is None
-    sign_in = definition.auth.api_key
-    assert sign_in is not None
-    assert sign_in.choice_names() == {"region"}
-    assert definition.mcp is not None
-    assert definition.mcp.servers[0].headers == {
-        "Authorization": "Token token={api_key}"
-    }
+def test_omit_resource_is_for_discovered_endpoints(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: dynamic\n    omit_resource: true\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.omit_resource is True
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    registration: dynamic\n",
+            "    registration: static\n"
+            "    client_settings: EXAMPLE\n"
+            "    omit_resource: true\n"
+            "    authorization_url: https://example.test/authorize\n"
+            "    token_url: https://example.test/token\n",
+        ),
+    )
+    with pytest.raises(CatalogError, match="omit_resource is for endpoints"):
+        load_catalog(catalog_copy)
 
 
 def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
