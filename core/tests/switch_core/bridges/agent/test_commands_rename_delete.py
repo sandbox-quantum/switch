@@ -384,14 +384,12 @@ class TestDeleteCommand:
 
         assert world.core.deleted == []
 
-    async def test_a_lapsed_ask_does_not_count(
-        self, world: _World, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_a_lapsed_ask_does_not_count(self, world: _World) -> None:
         await _delete(world, "@notes-taker", world.owner_chat)
-        monkeypatch.setattr(
-            "switch_core.clients.command_consumer.DELETE_CONFIRM_SECONDS", 0.0
-        )
-        world.host._pending_deletes = {key: 0.0 for key in world.host._pending_deletes}
+        waiting = world.host._agent_requests._person_deletes
+        assert waiting, "the ask was not kept"
+        for key in waiting:
+            waiting[key] = 0.0
         await _delete(world, "@notes-taker confirm", world.owner_chat)
 
         assert world.core.deleted == []

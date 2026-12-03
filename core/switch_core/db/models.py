@@ -4019,6 +4019,48 @@ class PendingDecision(TenantScoped, Base):
     )
 
 
+class PendingAgentRequest(TenantScoped, Base):
+    """An agent-initiated change or deletion waiting for a person to confirm
+    in a room (`clients/agent_admin.py`, `bridges/agent/agent_change_requests.py`).
+
+    Stored in Postgres rather than process memory so multi-pod deployments can
+    accept the confirmation on any switch-core process and survive restarts.
+    """
+
+    __tablename__ = "pending_agent_requests"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "tenant_id",
+            "room_id",
+            "kind",
+            "target_key",
+            name="pk_pending_agent_requests",
+        ),
+        Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
+        Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_pending_agent_requests_room",
+            ondelete="CASCADE",
+        ),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # "delete", "change" or "person_delete"
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    # agent_id for "delete"; agent_name.lower() for "change"; agent id and
+    # the asking person, a line apart, for "person_delete"
+    target_key: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class AgentRoomRead(TenantScoped, Base):
     """The baseline for an agent's unread count in one room, and who owns it.
 

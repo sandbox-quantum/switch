@@ -219,6 +219,7 @@ EXCLUDED_TABLES: dict[str, str] = {
     "agent_controller_operations": "Commands queued for a device (start or stop an agent) and their results: a queue.",
     "agent_controller_enrollment_codes": "One-time codes a device enrolls with, used or expired within minutes; the devices are in agent_controllers.",
     "role_leases": "Which agent session holds a room role now, renewed while it runs: leases.",
+    "pending_agent_requests": "In-flight agent change and deletion confirmations that lapse after two minutes: transient state.",
     "pending_attachment_groups": "Multi-file posts waiting for their last file before delivery: a queue; the files are in messages.",
     "pending_decisions": "Messages waiting for the router to decide who they are for: a queue.",
     "messaging_event_receipts": "Ids of platform events already handled, to drop repeats: plumbing.",
