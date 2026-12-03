@@ -38,6 +38,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelInUse,
     ChannelType,
     CreatedChannel,
+    PrivateChannelBindRefused,
     PrivateChannelOwnerMissing,
     RetireOutcome,
 )
@@ -714,11 +715,15 @@ class RoomService:
         bridge_id: str,
         external_channel_id: str,
         *,
+        acting_user_id: str | None,
+        acting_is_admin: bool,
         except_room_id: str | None = None,
     ) -> None:
         """Everything asked of a channel named by id before a room is bound to
-        it: it is this bridge's to bind, no other room uses it, and the
-        platform says it exists and the Switch app is in it.
+        it: it is this bridge's to bind, no other room uses it, the platform
+        says it exists and the Switch app is in it, and, for a private
+        channel, the person binding it may read it
+        (`_require_private_channel_access`).
 
         Whose it is comes first. On a connection shared between organisations
         another organisation's channel id is not this bridge's, and asking
@@ -731,6 +736,64 @@ class RoomService:
             bridge_id, external_channel_id, except_room_id=except_room_id
         )
         await adapter.check_channel_usable(external_channel_id)
+        await self._require_private_channel_access(
+            collaboration_core,
+            bridge_id,
+            external_channel_id,
+            acting_user_id=acting_user_id,
+            acting_is_admin=acting_is_admin,
+        )
+
+    async def _require_private_channel_access(
+        self,
+        collaboration_core: CollaborationCore,
+        bridge_id: str,
+        external_channel_id: str,
+        *,
+        acting_user_id: str | None,
+        acting_is_admin: bool,
+    ) -> None:
+        """Refuse to bind a private channel for someone who cannot read it.
+
+        A room bound to a channel receives everything posted there, so binding
+        a private one is reading it. A workspace admin may; anyone else only
+        when an account they linked to Switch and confirmed is in the channel
+        now. Every channel type but a public channel counts as private, and a
+        platform that cannot say who is in a channel leaves it to admins. A
+        lookup that fails refuses the bind with the platform's reason.
+        """
+        if acting_is_admin:
+            return
+        adapter = collaboration_core.adapter
+        channel_type = await adapter.get_channel_type(external_channel_id)
+        if channel_type == "channel_public":
+            return
+        platform = adapter.platform_name
+        if not adapter.checks_channel_membership:
+            raise PrivateChannelBindRefused(
+                f"Only a workspace admin can connect a private {platform} "
+                "channel to a room."
+            )
+        accounts = await self._confirmed_accounts(bridge_id, acting_user_id)
+        if not accounts:
+            raise PrivateChannelBindRefused(
+                f"Only a workspace admin, or a member of the channel, can connect "
+                f"a private {platform} channel to a room, and you have no "
+                f"{platform} account linked to Switch to show you are in it. Link "
+                f"your {platform} account in Switch Console under Settings → "
+                "Messaging apps, or ask a workspace admin."
+            )
+        for account in accounts:
+            if await adapter.is_channel_member(
+                external_channel_id, account.external_user_id
+            ):
+                return
+        raise PrivateChannelBindRefused(
+            f"Only a workspace admin, or a member of the channel, can connect a "
+            f"private {platform} channel to a room, and the {platform} account "
+            "linked to you is not in it. Join the channel first, or ask a "
+            "workspace admin."
+        )
 
     async def _confirmed_accounts(
         self, bridge_id: str, owner_user_id: str | None
@@ -1156,6 +1219,8 @@ class RoomService:
                 collaboration_core,
                 bridge_id,  # type: ignore[arg-type]
                 external_channel_id,
+                acting_user_id=config.acting_user_id,
+                acting_is_admin=config.acting_is_admin,
             )
 
         if (
@@ -2448,6 +2513,9 @@ class RoomService:
         bridge_id: str,
         channel_type: ChannelType,
         external_channel_id: str | None = None,
+        *,
+        acting_user_id: str | None,
+        acting_is_admin: bool,
     ) -> None:
         async with self._session_factory() as session:
             room = await self._room_store.get(session, room_id)
@@ -2476,6 +2544,8 @@ class RoomService:
                 collaboration_core,
                 bridge_id,
                 external_channel_id,
+                acting_user_id=acting_user_id,
+                acting_is_admin=acting_is_admin,
                 except_room_id=room_id,
             )
 
@@ -2723,6 +2793,8 @@ class RoomService:
         bridge_id: str,
         channel_type: ChannelType | None = None,
         external_channel_id: str | None = None,
+        acting_user_id: str | None,
+        acting_is_admin: bool,
     ) -> None:
         """Move a room onto a different collaboration bridge.
 
@@ -2736,7 +2808,9 @@ class RoomService:
         bridge change, so the old one still exists). The caller is responsible
         for the id being a real channel on that bridge whose bridge bot is a
         member, and the bridge refuses one that is not its own to bind
-        (`require_bindable_channel`); agents are still (re-)added to it.
+        (`require_bindable_channel`); agents are still (re-)added to it. A
+        private channel is bound only for a workspace admin or a member of it
+        (``acting_user_id``, ``acting_is_admin``: the person the move is for).
 
         Human users are **not** carried over. A user's identity is
         bridge-specific (a Mattermost account is not the same as a Slack
@@ -2804,7 +2878,12 @@ class RoomService:
             created_channel_name = created.name
         else:
             await self._check_existing_channel(
-                new_bridge, bridge_id, external_channel_id, except_room_id=room_id
+                new_bridge,
+                bridge_id,
+                external_channel_id,
+                acting_user_id=acting_user_id,
+                acting_is_admin=acting_is_admin,
+                except_room_id=room_id,
             )
 
         # One binding for everything from here on: the bridge-column update,

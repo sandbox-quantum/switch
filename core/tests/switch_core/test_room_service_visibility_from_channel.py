@@ -118,6 +118,9 @@ async def test_an_existing_channel_is_asked_what_it_is(world: Any) -> None:
         existing_type="channel_private",
         bridge_id=bridge,
         external_channel_id="chan-existing",
+        # Who may bind a private channel is another test's subject
+        # (`test_room_service_channel_checks`).
+        acting_is_admin=True,
     )
     assert room.channel_type == "channel_private"
     assert room.read_visibility == "private"
@@ -194,6 +197,7 @@ async def test_an_existing_private_channel_cannot_make_a_public_room(
             bridge_id=bridge,
             external_channel_id="chan-existing",
             read_visibility="public",
+            acting_is_admin=True,
         )
 
 

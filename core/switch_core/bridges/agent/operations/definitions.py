@@ -3040,8 +3040,10 @@ async def update_room(
             on a bridge change, so the old one still exists). The id must be a
             real channel on the target bridge whose bridge bot is a member,
             and one the bridge serves: a channel belonging to another Discord
-            server than the bridge's is refused. Ignored unless `bridge_id` is
-            given.
+            server than the bridge's is refused. A private channel is refused
+            unless your owner is a workspace admin or, through the account
+            they linked on that platform, a member of the channel. Ignored
+            unless `bridge_id` is given.
         aliases: Per-room agent aliases to set, keyed by agent name → alias.
             `@<alias>` then addresses that agent in the room like its real
             name. Pass an empty string ("") as the value to clear an agent's
