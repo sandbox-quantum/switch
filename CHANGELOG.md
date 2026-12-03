@@ -6047,6 +6047,15 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Installing Switch's own app turns channel creation on.** A Slack, Discord
+  or Teams workspace connected through the official app now lets Switch create
+  a room's channel from the start, so switch-buddy's private channel and new
+  rooms work without an admin first flipping the setting on the messaging-apps
+  page (Teams still needs its default team). It follows what the platform can
+  do: Telegram, whose bot cannot create a group, stays off. An admin can still
+  turn it off afterwards. Connections installed before keep the setting they
+  have.
+
 - **The Switch skill and room prompt describe rooms' routing modes.**
   Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or
   One agent), set with `!routing` or a default, with the older commands as

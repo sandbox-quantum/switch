@@ -535,11 +535,12 @@ class MessagingInstallService:
                     bridge_type=platform,
                     display_name=grant.workspace_name,
                     connection_config=connection_config,
-                    # Off, though the granted scopes would allow it. Nobody was
-                    # asked: an install has no registration form, and letting
-                    # an app create channels in a customer's workspace is a
-                    # decision someone should make rather than inherit.
-                    channel_creation_enabled=False,
+                    # Installing Switch's own app is the admin choosing to let
+                    # Switch work in that workspace, and making a room's channel
+                    # is part of that work; an admin can turn it off afterwards.
+                    channel_creation_enabled=self._lifecycle.supports_channel_creation(
+                        platform
+                    ),
                     # A person installed the app: this is them connecting their
                     # platform, which is exactly what onboarding measures.
                     preconfigured=False,
@@ -904,7 +905,9 @@ class MessagingInstallService:
                         bridge_type=platform,
                         display_name=claim.grant.workspace_name,
                         connection_config=installer.connection_config(claim.grant),
-                        channel_creation_enabled=False,
+                        channel_creation_enabled=self._lifecycle.supports_channel_creation(
+                            platform
+                        ),
                         # Someone here connected a chat, as with an OAuth install.
                         preconfigured=False,
                     )
