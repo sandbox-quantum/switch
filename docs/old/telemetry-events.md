@@ -1135,7 +1135,9 @@ the requests an agent could act on as they arrived.
 Reported as the person who asked when Switch can name them: a person in Switch
 Console, or a chat account exactly one Switch account has claimed. A person
 asking from a chat account no one has claimed is counted by that chat account;
-an app or an agent asking is nobody's.
+an app or an agent asking is nobody's. It is reported from the agent's
+delivery, after the message was written, so the sender is read there: a
+request from a messaging app says `source` `messaging_app`.
 
 ### Switch Console chats
 

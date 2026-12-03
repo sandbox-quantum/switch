@@ -25,6 +25,7 @@ from switch_core.db.models import (
     Client,
     ClientRoom,
     CollaborationBridge,
+    ExternalUser,
     Room,
     TemplateInstall,
     TemplateInstallResource,
@@ -1746,28 +1747,50 @@ class TestOwnAgents:
     async def test_someone_asking_from_a_chat_account_is_counted_by_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """A person with no Switch account asking from Slack is one person by
-        their chat account; a Switch Console member is never a chat account."""
+        """Read from the sender, not from where it was said: this is reported
+        from the agent's delivery, where nothing names the chat account. A
+        person with no Switch account asking from Slack is one person by their
+        chat account, from the messaging app; an account several people post
+        as (a Slack app) is no one's; a Switch Console member is never a chat
+        account."""
         world, owner, member = await self._owned_world(session_factory)
+        async with session_factory() as session:
+            for human, external_id in zip(
+                world.humans, ("U-stranger", "B0APP"), strict=True
+            ):
+                session.add(
+                    ExternalUser(
+                        bridge_id=world.room.bridge_id,
+                        external_user_id=external_id,
+                        external_username=external_id.lower(),
+                        client_id=human.id,
+                    )
+                )
+            await session.commit()
         sink = _RecordingSink()
         service = _service(sink)
         messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
-        chat = chat_account_key("bridge-1", "U-stranger")
 
-        with attributed("messaging_app", person=None, chat_account=chat):
-            self._ask(messages, world, world.humans[0].transport_user_id)
-        with attributed("console", person=None, chat_account=chat):
-            self._ask(messages, world, member.transport_user_id)
+        self._ask(messages, world, world.humans[0].transport_user_id)
+        self._ask(messages, world, world.humans[1].transport_user_id)
+        self._ask(messages, world, member.transport_user_id)
 
         sent = await _milestones_reported(messages, service, sink)
         received = [r for r in sent if r.name == "switch_core.agent_message_received"]
         pseudonyms = Pseudonyms(bytes(32))
+        assert world.room.bridge_id is not None
+        chat = chat_account_key(world.room.bridge_id, "U-stranger")
         assert [r.identity for r in received] == [
             {"switch_trust.client_id": pseudonyms.chat_device_id(chat)},
+            {},
             {
                 "user_id": pseudonyms.of(owner).user_id,
                 "switch_trust.client_id": pseudonyms.of(owner).device_id,
             },
+        ]
+        assert [r.properties["source"] for r in received[:2]] == [
+            "messaging_app",
+            "messaging_app",
         ]
 
     async def test_an_agent_a_template_made_was_reached_by_template(

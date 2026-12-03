@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.collaboration.platforms import is_shared_account
 from switch_core.chats import CHAT_OPERATION_ID_KEY, MEMBER_CLIENT_TYPE
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
@@ -57,7 +58,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.observability.throttle import WarningThrottle
-from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.attribution import (
+    Attribution,
+    chat_account_key,
+    current_attribution,
+)
 from switch_core.telemetry.buddies import (
     BUDDY_TEMPLATE_ID,
     Buddy,
@@ -293,6 +298,11 @@ class MessageTelemetry:
         )
         self._sender_people: _TtlCache[tuple[str, str], str] = _TtlCache(
             _ROOM_TTL_SECONDS, _CACHE_MAX_ENTRIES
+        )
+        # Each messaging-app sender's chat account (`chat_account_key`) by
+        # transport id, `_NOBODY` for one that is no single person's.
+        self._sender_chat_accounts: _TtlCache[tuple[str, str], str] = _TtlCache(
+            _IDENTITY_TTL_SECONDS, _CACHE_MAX_ENTRIES
         )
         # Who made each workspace, as its earliest member, for the first
         # teammate's post.
@@ -561,6 +571,13 @@ class MessageTelemetry:
             if sender_kind in ("user", "member")
             else _NOBODY
         )
+        chat_account = (
+            await self._sender_chat_account(
+                item.tenant_id, item.sender_transport_user_id
+            )
+            if sender_kind == "user"
+            else None
+        )
         agent = await self._agent_and_owner(item.tenant_id, item.agent_client_id)
         if sender is None or agent is None:
             from_owner = "unknown"
@@ -569,13 +586,15 @@ class MessageTelemetry:
         self._telemetry.emit_as(
             "agent_message_received",
             # The person who asked, when Switch can name them, and the chat
-            # account they asked from, which counts them when it cannot.
+            # account they asked from, which counts them when it cannot. Read
+            # here rather than taken from where it was said: this is reported
+            # from the agent's delivery, after the message was written.
             Attribution(
-                source=item.attribution.source,
+                source="messaging_app"
+                if sender_kind == "user"
+                else item.attribution.source,
                 person=sender or None,
-                chat_account=(
-                    item.attribution.chat_account if sender_kind == "user" else None
-                ),
+                chat_account=chat_account,
             ),
             sender_kind=sender_kind,
             known_agent_type=item.known_agent_type,
@@ -799,6 +818,23 @@ class MessageTelemetry:
                     )
                 )
             ).all()
+            chat_accounts = (
+                await session.execute(
+                    select(
+                        Client.transport_user_id,
+                        ExternalUser.bridge_id,
+                        ExternalUser.external_user_id,
+                        CollaborationBridge.type,
+                    )
+                    .select_from(ExternalUser)
+                    .join(Client, Client.id == ExternalUser.client_id)
+                    .join(
+                        CollaborationBridge,
+                        CollaborationBridge.id == ExternalUser.bridge_id,
+                    )
+                    .where(Client.tenant_id == tenant_id)
+                )
+            ).all()
             buddies = await buddies_by_client(session, tenant_id)
             buddy_members = (
                 (
@@ -895,6 +931,24 @@ class MessageTelemetry:
                 )
         for transport_user_id, user_id in people:
             self._sender_people.put((tenant_id, transport_user_id), user_id or _NOBODY)
+        on_messaging_apps: set[str] = set()
+        for (
+            transport_user_id,
+            bridge_id,
+            external_user_id,
+            bridge_type,
+        ) in chat_accounts:
+            on_messaging_apps.add(transport_user_id)
+            self._sender_chat_accounts.put(
+                (tenant_id, transport_user_id),
+                _chat_account_of(bridge_id, external_user_id, bridge_type),
+            )
+        for transport_user_id, client_type in clients:
+            if (
+                client_type == HUMAN_CLIENT_TYPE
+                and transport_user_id not in on_messaging_apps
+            ):
+                self._sender_chat_accounts.put((tenant_id, transport_user_id), _NOBODY)
         for client_id, agent_id, owner_id in owners:
             self._agent_owners.put(
                 (tenant_id, client_id), (agent_id, owner_id or _NOBODY)
@@ -1255,6 +1309,54 @@ class MessageTelemetry:
         self._sender_people.put(key, person)
         return person
 
+    async def _sender_chat_account(
+        self, tenant_id: str, transport_user_id: str
+    ) -> str | None:
+        """The chat account (`chat_account_key`) behind a messaging-app
+        sender, or None for an account several people post as, or one that
+        could not be read."""
+        key = (tenant_id, transport_user_id)
+        cached = self._sender_chat_accounts.get(key)
+        if cached is not None:
+            return cached or None
+        failure_key = ("chat account", tenant_id, transport_user_id)
+        if not self._may_look_up(failure_key):
+            return None
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                account = (
+                    await session.execute(
+                        select(
+                            ExternalUser.bridge_id,
+                            ExternalUser.external_user_id,
+                            CollaborationBridge.type,
+                        )
+                        .join(Client, Client.id == ExternalUser.client_id)
+                        .join(
+                            CollaborationBridge,
+                            CollaborationBridge.id == ExternalUser.bridge_id,
+                        )
+                        .where(
+                            Client.tenant_id == tenant_id,
+                            Client.transport_user_id == transport_user_id,
+                        )
+                        .limit(1)
+                    )
+                ).first()
+        except Exception:
+            self._lookup_failed(failure_key, "which chat account a sender is")
+            return None
+        self._lookup_answered()
+        chat_account = (
+            _NOBODY
+            if account is None
+            else _chat_account_of(
+                account.bridge_id, account.external_user_id, account.type
+            )
+        )
+        self._sender_chat_accounts.put(key, chat_account)
+        return chat_account or None
+
     async def _agent_route(self, tenant_id: str, agent_id: str) -> str:
         """How a person came to have the agent they used: their switch-buddy
         made it (the audit log names the agent that made it), a template run
@@ -1330,6 +1432,14 @@ class MessageTelemetry:
                 route="none",
                 source=source,
             )
+
+
+def _chat_account_of(bridge_id: str, external_user_id: str, bridge_type: str) -> str:
+    """A chat account's telemetry key, or `_NOBODY` for an account several
+    people post as."""
+    if is_shared_account(bridge_type, external_user_id):
+        return _NOBODY
+    return chat_account_key(bridge_id, external_user_id)
 
 
 def _buddy_message_attribution(said: Attribution, room: _RoomFacts) -> Attribution:
