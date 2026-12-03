@@ -19,11 +19,6 @@ import {
   type TurnActivity,
 } from '../model/activity-join';
 import { agentInitials } from '../model/agent-avatar';
-import {
-  isAgentConfirmNoticeExpired,
-  isAgentConfirmNoticeResolved,
-  parseAgentConfirmNotice,
-} from '../model/agent-confirm-notice';
 import { buddyPresetChatForName } from '../model/buddy-welcome-message';
 import { messageAnchorId, threadChip } from '../model/chat-threads';
 import { cn } from '../model/cn';
@@ -580,68 +575,28 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : message.body.includes('\n') ? (
+              // Multi-line / list system notices (such as held-change confirmations)
+              // render left-aligned in a subtle card so bullets and wrapped lines
+              // align cleanly instead of detaching under text-center.
+              <div
+                id={messageAnchorId(message.messageId)}
+                data-testid="structured-system-notice"
+                className={cn(
+                  'rounded-xl border border-border bg-background-1 px-4 py-3 text-left text-xs leading-relaxed text-foreground-muted',
+                  spacing()
+                )}
+              >
+                <ChatMarkdown>{message.body}</ChatMarkdown>
+              </div>
             ) : (
-              (() => {
-                // Switch's own lines (notices, held-change confirmations) are
-                // written in Markdown. Short one-line notices stay centered;
-                // multi-line / list notices and confirmable requests render
-                // left-aligned in a subtle card so bullets align cleanly and
-                // Console / Web can offer one-click Confirm / Drop buttons.
-                const confirmNotice = parseAgentConfirmNotice(message.body);
-                const structured = confirmNotice !== null || message.body.includes('\n');
-                if (!structured) {
-                  return (
-                    <div
-                      id={messageAnchorId(message.messageId)}
-                      className={cn('text-center text-xs text-foreground-muted', spacing())}
-                    >
-                      <ChatMarkdown>{message.body}</ChatMarkdown>
-                    </div>
-                  );
-                }
-                const actionable =
-                  confirmNotice !== null &&
-                  !isAgentConfirmNoticeExpired(message.sentAt) &&
-                  !isAgentConfirmNoticeResolved(confirmNotice, timeline.messages.slice(index + 1));
-                const confirmPending =
-                  confirmNotice !== null &&
-                  (pendingPrompts.has(confirmNotice.confirmCommand) ||
-                    (confirmNotice.dropCommand !== null &&
-                      pendingPrompts.has(confirmNotice.dropCommand)));
-                return (
-                  <div
-                    id={messageAnchorId(message.messageId)}
-                    data-testid={confirmNotice ? 'agent-confirm-notice' : undefined}
-                    className={cn(
-                      'rounded-xl border border-border bg-background-1 px-4 py-3 text-left text-xs leading-relaxed text-foreground-muted',
-                      spacing()
-                    )}
-                  >
-                    <ChatMarkdown>{message.body}</ChatMarkdown>
-                    {actionable && confirmNotice && (
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          disabled={disabled || confirmPending}
-                          onClick={() => sendPresetPrompt(confirmNotice.confirmCommand)}
-                        >
-                          Confirm
-                        </Button>
-                        {confirmNotice.dropCommand && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={disabled || confirmPending}
-                            onClick={() => sendPresetPrompt(confirmNotice.dropCommand!)}
-                          >
-                            Drop
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()
+              // Short one-line system notices stay centered.
+              <div
+                id={messageAnchorId(message.messageId)}
+                className={cn('text-center text-xs text-foreground-muted', spacing())}
+              >
+                <ChatMarkdown>{message.body}</ChatMarkdown>
+              </div>
             )}
             {(blocksByAnchor.get(message.messageId) ?? []).map(
               ({ activity, turn, withReasoning, last }) => {

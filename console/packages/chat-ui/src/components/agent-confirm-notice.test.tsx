@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../contracts/chats';
 import { ChatHostProvider } from '../host';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
@@ -12,6 +12,18 @@ import { ChatTimelineView } from './chat-timeline';
 afterEach(() => {
   cleanup();
 });
+
+function makeApi(): TimelineApi {
+  return {
+    messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
+    threadMessages: async () => [],
+    upload: async () => {
+      throw new Error('No uploads in this test.');
+    },
+    send: async () => [],
+    newId: () => 'req-1',
+  };
+}
 
 function systemNotice(seq: number, body: string, sentAt = new Date().toISOString()): ChatMessage {
   return {
@@ -35,7 +47,7 @@ function systemNotice(seq: number, body: string, sentAt = new Date().toISOString
   };
 }
 
-describe('ChatTimelineView agent confirmation notice card', () => {
+describe('ChatTimelineView structured system notice formatting', () => {
   const noticeBody = [
     '🛠️ **Switch Buddy** asks to give **Stay on Track** access to a service:',
     '',
@@ -45,18 +57,8 @@ describe('ChatTimelineView agent confirmation notice card', () => {
     'Nothing has changed yet. Only the owner, Alex, can make it so, by sending `!agent-change stay-on-track confirm` here within 2 minutes, or drop it with `!agent-change stay-on-track drop`; otherwise it lapses.',
   ].join('\n');
 
-  it('renders left-aligned with Confirm and Drop buttons and sends the confirm command on click', async () => {
-    const send = vi.fn().mockResolvedValue([]);
-    const api: TimelineApi = {
-      messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
-      threadMessages: async () => [],
-      upload: async () => {
-        throw new Error('No uploads in this test.');
-      },
-      send,
-      newId: () => 'req-1',
-    };
-    const timeline = new ChatTimeline('room-1', api);
+  it('renders multi-line system notices left-aligned in a bordered card', () => {
+    const timeline = new ChatTimeline('room-1', makeApi());
     timeline.apply(systemNotice(1, noticeBody));
 
     render(
@@ -73,34 +75,14 @@ describe('ChatTimelineView agent confirmation notice card', () => {
       </ChatHostProvider>
     );
 
-    const card = screen.getByTestId('agent-confirm-notice');
+    const card = screen.getByTestId('structured-system-notice');
     expect(card).toHaveClass('text-left');
-    expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Drop' })).toBeEnabled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
-    await waitFor(() => {
-      expect(send).toHaveBeenCalledTimes(1);
-    });
-    expect(send.mock.calls[0]?.[1]?.body).toBe('!agent-change stay-on-track confirm');
+    expect(card.textContent).toContain('!agent-change stay-on-track confirm');
   });
 
-  it('hides Confirm and Drop buttons once a later message resolves the request', () => {
-    const api: TimelineApi = {
-      messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
-      threadMessages: async () => [],
-      upload: async () => {
-        throw new Error('No uploads in this test.');
-      },
-      send: async () => [],
-      newId: () => 'req-1',
-    };
-    const timeline = new ChatTimeline('room-1', api);
-    timeline.apply(systemNotice(1, noticeBody));
-    timeline.apply({
-      ...systemNotice(2, '!agent-change stay-on-track confirm'),
-      sender: { clientId: 'u', name: 'Alex', kind: 'human', agentId: null, userId: 'u1' },
-    });
+  it('keeps single-line system notices centered', () => {
+    const timeline = new ChatTimeline('room-1', makeApi());
+    timeline.apply(systemNotice(1, 'Alex Rivera joined the room.'));
 
     render(
       <ChatHostProvider host={stubChatHost()}>
@@ -116,41 +98,8 @@ describe('ChatTimelineView agent confirmation notice card', () => {
       </ChatHostProvider>
     );
 
-    expect(screen.getByTestId('agent-confirm-notice')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Drop' })).not.toBeInTheDocument();
-  });
-
-  it('hides Confirm and Drop buttons once the 2-minute confirmation window has lapsed', () => {
-    const api: TimelineApi = {
-      messages: async () => ({ messages: [], hasMore: false, headSeq: 0 }),
-      threadMessages: async () => [],
-      upload: async () => {
-        throw new Error('No uploads in this test.');
-      },
-      send: async () => [],
-      newId: () => 'req-1',
-    };
-    const timeline = new ChatTimeline('room-1', api);
-    const expiredAt = new Date(Date.now() - 5 * 60_000).toISOString();
-    timeline.apply(systemNotice(1, noticeBody, expiredAt));
-
-    render(
-      <ChatHostProvider host={stubChatHost()}>
-        <ChatTimelineView
-          serverId="s"
-          timeline={timeline}
-          agents={[]}
-          people={[]}
-          activities={[]}
-          onReply={() => {}}
-          entrance={NO_ENTRANCE}
-        />
-      </ChatHostProvider>
-    );
-
-    expect(screen.getByTestId('agent-confirm-notice')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Drop' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('structured-system-notice')).not.toBeInTheDocument();
+    const notice = screen.getByText('Alex Rivera joined the room.').closest('[id]');
+    expect(notice).toHaveClass('text-center');
   });
 });

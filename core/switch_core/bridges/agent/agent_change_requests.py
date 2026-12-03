@@ -200,18 +200,24 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
     if kind == "service_grant":
         broker = protocol.service_broker
         if broker is None:
-            raise ValueError("Service connections are not enabled on this server.")
+            raise ValueError("This Switch server has service connections turned off.")
         agent_id = str(action["agent_id"])
         service = str(action["service"])
         access = action.get("access")
         resources = dict(action.get("resources") or {})
-        from switch_core.db.context import tenant_session
-        from switch_core.services.errors import ServiceError
+        from switch_core.connections.broker import ServiceError
+        from switch_core.db.session_scope import tenant_session
+        from switch_core.gateway.known_agents import known_agent_for
 
         async with tenant_session(protocol.session_factory, tenant_id) as session:
             row = await session.get(Agent, agent_id)
-            if row is None:
+            if row is None or row.owner_id != request.owner_id:
                 raise ValueError(f"Agent not found: {agent_id}")
+            if known_agent_for(row) is None:
+                raise ValueError(
+                    f"{row.name} runs on its own runtime, not one Switch starts, so "
+                    "nothing would start its service tools. It cannot be given services."
+                )
             try:
                 _, warning = await broker.set_grant(
                     session,
@@ -232,6 +238,10 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         agent_id = str(action["agent_id"])
         changes_data = action.get("changes")
         addressing = action.get("addressing")
+        async with protocol.session_factory() as session:
+            target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != request.owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
         if changes_data is not None:
             from switch_core.bridges.agent.operations.agent_management import (
                 management_port,
@@ -261,13 +271,25 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
             management_port,
         )
 
+        spec = _deserialize_new_agent(action["spec"])
+        if not VALID_AGENT_NAME_RE.match(spec.name):
+            raise ValueError(
+                f"Nothing was created: {spec.name!r} is not an agent name: use "
+                "lowercase letters, digits, '.', '-' and '_', starting with a "
+                "letter or digit."
+            )
+        async with protocol.session_factory() as session:
+            if await protocol.agent_store.get_by_name_insensitive(session, spec.name):
+                raise ValueError(
+                    f"Nothing was created: an agent named '{spec.name}' already exists."
+                )
         port = management_port()
         if port is None:
             raise RuntimeError("A new-agent request was held with no agent management")
         await port.create_agent(
             tenant_id,
             request.owner_id,
-            _deserialize_new_agent(action["spec"]),
+            spec,
             protocol,
         )
         return
