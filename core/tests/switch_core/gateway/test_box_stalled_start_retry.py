@@ -22,9 +22,12 @@ from switch_core.gateway.cloud_controllers import (
     ROOM_KEY,
     STALLED_START,
     START_KEY,
+    box_starting,
     start_began,
     start_stalled,
+    start_summary,
 )
+from switch_core.gateway.hosted_machines import _started_over_just_now
 from switch_core.observability.catalogue import HOSTED_MACHINE_EVENTS
 from switch_core.observability.metrics import MetricsRegistry
 from switch_core.visibility.box_provision import (
@@ -65,6 +68,7 @@ def _machine(**values: object) -> SimpleNamespace:
         "desired_state": "running",
         "state": "provisioning",
         "revision": 3,
+        "first_ready_at": None,
         "updated_at": T0 - timedelta(hours=1),
         "heartbeat": {
             START_KEY: {"revision": 3, "case": "wake", "clicked_at": T0.isoformat()}
@@ -103,6 +107,35 @@ def test_a_box_still_starting_stalls_at_the_threshold(state: str) -> None:
 )
 def test_only_a_box_wanted_running_and_still_starting_stalls(values: dict) -> None:
     assert not start_stalled(_machine(**values), T0 + timedelta(hours=1))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {},
+        {"state": "queued"},
+        {"state": "ready"},
+        {"state": "error"},
+        {"desired_state": "stopped"},
+        {"backend": "vm"},
+    ],
+)
+@pytest.mark.parametrize(
+    "ago", [timedelta(seconds=30), STALLED_START, timedelta(hours=1)]
+)
+def test_a_box_with_a_start_to_show_has_one_to_retry(
+    values: dict, ago: timedelta
+) -> None:
+    """The summary shows a start exactly where Retry takes one: stalled, or
+    just started over (a second click of the same Retry). Neither for a box
+    not starting."""
+    machine = _machine(**values)
+    now = T0 + ago
+    starting = box_starting(machine)  # type: ignore[arg-type]
+    assert (start_summary(machine) is not None) == starting  # type: ignore[arg-type]
+    stalled = start_stalled(machine, now)  # type: ignore[arg-type]
+    just_now = _started_over_just_now(machine, now)  # type: ignore[arg-type]
+    assert [stalled, just_now].count(True) == (1 if starting else 0)
 
 
 # ── through the owner's route ──

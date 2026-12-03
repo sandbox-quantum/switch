@@ -635,27 +635,34 @@ def waiting_for_room(machine: CloudMachine) -> bool:
     return isinstance(marked, dict) and marked.get("revision") == machine.revision
 
 
+def box_starting(machine: CloudMachine) -> bool:
+    """Whether a v2 box wanted running is still starting: its own state is
+    `queued` or `provisioning`. The summary's `start` (`start_summary`) and
+    the owner's Retry of a stalled start (`start_stalled`) both ask this, so
+    Console offers Try again exactly where Retry takes it. A box that is up
+    but reads `provisioning` in a workspace (its controller there hasn't
+    reported, or an operator's move holds the agents on v1) is not starting:
+    there is no start to start over."""
+    return (
+        machine.backend == "box"
+        and machine.desired_state == "running"
+        and machine.state in ("queued", "provisioning")
+    )
+
+
 def start_summary(machine: CloudMachine) -> dict | None:
-    """What the owner's summary says about a v2 box still starting, for the
-    Console's "still starting" hint and its Try again: None unless it's a box
-    wanted running whose own state is `queued` or `provisioning`, the start
-    the owner's Retry starts over once it stalls. A box that is up but reads
-    `provisioning` in the workspace (its controller there hasn't reported, or
-    an operator's move holds the agents on v1) has no start to start over, so
-    it says nothing; Console then times the wait itself and offers no Try
-    again. `kind` is `first` until the box has ever been ready, then `wake`; `since`
-    is when the first request that needed this start came in, at the current
-    revision (`note_start_click`'s marker), or None when there's no marker for
-    it. Core doesn't say "slow": the Console works that out from `since`.
+    """What the owner's summary says about a v2 box still starting
+    (`box_starting`), for the Console's "still starting" hint and its Try
+    again, else None; Console then times the wait itself and offers no Try
+    again. `kind` is `first` until the box has ever been ready, then `wake`;
+    `since` is when the first request that needed this start came in, at the
+    current revision (`note_start_click`'s marker), or None when there's no
+    marker for it. Core doesn't say "slow": the Console works that out from `since`.
     `waiting_for_room` is true while the box scaler says the box is waiting
     for room in the cluster (its own, longer, limit), at this revision.
     `from_pool`, on a first start the claim recorded, says whether the box
     was a warm pool box or is being made from scratch."""
-    if (
-        machine.backend != "box"
-        or machine.desired_state != "running"
-        or machine.state not in ("queued", "provisioning")
-    ):
+    if not box_starting(machine):
         return None
     marker = (machine.heartbeat or {}).get(START_KEY)
     since = (
@@ -696,14 +703,9 @@ def start_began(machine: CloudMachine) -> datetime:
 
 
 def start_stalled(machine: CloudMachine, now: datetime) -> bool:
-    """Whether a box wanted running is still starting (`queued` or
-    `provisioning`) `STALLED_START` after its start began."""
-    return (
-        machine.backend == "box"
-        and machine.desired_state == "running"
-        and machine.state in ("queued", "provisioning")
-        and now - start_began(machine) >= STALLED_START
-    )
+    """Whether a box is still starting (`box_starting`) `STALLED_START` after
+    its start began."""
+    return box_starting(machine) and now - start_began(machine) >= STALLED_START
 
 
 def start_segments(

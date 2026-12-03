@@ -1,5 +1,6 @@
 import logging
-from datetime import UTC, datetime
+import math
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -39,10 +40,10 @@ from switch_core.db.stores.hosted_machine_store import (
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     STALLED_START,
+    box_starting,
     forget_missing_box,
     note_start_click,
     revoke_machine_controller,
-    start_began,
     start_stalled,
     start_summary,
     waiting_for_room,
@@ -705,7 +706,17 @@ WAITING_FOR_ROOM = (
     "Your cloud box is waiting for room in Switch Cloud. It starts as soon as "
     "there is room."
 )
-NOT_STALLED = "Your cloud box started less than 2 minutes ago. Give it a moment longer."
+
+
+def _in_minutes(span: timedelta) -> str:
+    minutes = math.ceil(span.total_seconds() / 60)
+    return f"{minutes} minute{'' if minutes == 1 else 's'}"
+
+
+NOT_STALLED = (
+    f"Your cloud box started less than {_in_minutes(STALLED_START)} ago. "
+    "Give it a moment longer."
+)
 
 
 async def _refuse_unless_stalled(
@@ -717,11 +728,7 @@ async def _refuse_unless_stalled(
     machine that isn't a box still starting, a start under `STALLED_START`
     old, one waiting for room (starting over gains nothing), and a box still
     being made (its request has its own expiry)."""
-    if not (
-        machine.backend == "box"
-        and machine.desired_state == "running"
-        and machine.state in ("queued", "provisioning")
-    ):
+    if not box_starting(machine):
         raise refusal(
             "retry",
             "not_in_error",
@@ -738,9 +745,4 @@ async def _refuse_unless_stalled(
 
 def _started_over_just_now(machine: CloudMachine, now: datetime) -> bool:
     """A box whose start began under `STALLED_START` ago and is still on it."""
-    return (
-        machine.backend == "box"
-        and machine.desired_state == "running"
-        and machine.state in ("queued", "provisioning")
-        and now - start_began(machine) < STALLED_START
-    )
+    return box_starting(machine) and not start_stalled(machine, now)
