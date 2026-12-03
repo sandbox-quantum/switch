@@ -667,9 +667,7 @@ async def hold_change(
                 "tenant_id": tenant_id,
                 "agent_id": agent_id,
                 "changes": (
-                    _serialize_managed_changes(changes)
-                    if changes is not None
-                    else None
+                    _serialize_managed_changes(changes) if changes is not None else None
                 ),
                 "addressing": addressing,
             },

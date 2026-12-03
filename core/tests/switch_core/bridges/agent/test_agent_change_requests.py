@@ -426,9 +426,7 @@ class TestHeldChanges:
     def test_format_resources_avoids_raw_python_dict_repr(self) -> None:
         from switch_core.bridges.agent.agent_change_requests import _format_resources
 
-        formatted = _format_resources(
-            {"repositories": ["org/repo-a", "org/repo-b"]}
-        )
+        formatted = _format_resources({"repositories": ["org/repo-a", "org/repo-b"]})
         assert formatted == "repositories: org/repo-a, org/repo-b"
         assert "{" not in formatted
         assert "[" not in formatted
