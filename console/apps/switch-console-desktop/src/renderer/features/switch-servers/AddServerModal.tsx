@@ -1477,7 +1477,16 @@ export const SignInStep = observer(function SignInStep({
   };
 
   // One const for the footer's Back and the pager's back arrow that repeats it.
-  const goBack = signIn.submitting ? null : onBack;
+  // Live while the browser is signing in: going back gives that sign-in up.
+  const waitingOnBrowser =
+    signIn.oidcWaiting !== undefined && (signIn.config?.oidcBrowserHandoff ?? false);
+  const goBack =
+    signIn.submitting && !waitingOnBrowser
+      ? null
+      : () => {
+          signIn.cancelOidc();
+          onBack();
+        };
 
   return (
     <WizardFrame
@@ -1486,7 +1495,7 @@ export const SignInStep = observer(function SignInStep({
       pager={{ pageName: 'Sign in', onBack: goBack, onNext: null }}
       footer={
         <>
-          <Button variant="outline" onClick={onBack} disabled={goBack === null}>
+          <Button variant="outline" onClick={goBack ?? undefined} disabled={goBack === null}>
             Back
           </Button>
           {canUsePassword ? (

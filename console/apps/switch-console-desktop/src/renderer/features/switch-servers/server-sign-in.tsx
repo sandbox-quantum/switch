@@ -5,7 +5,7 @@ import { Label } from '@switch-console/chat-ui/primitives/label';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
 import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -83,6 +83,8 @@ export type ServerSignIn = {
   signInWithOidc: (provider: string | null) => Promise<boolean>;
   /** The sign-in option waiting on the browser, or null; `undefined` for none. */
   oidcWaiting: string | null | undefined;
+  /** Gives up the sign-in this form is waiting on in the browser, if it is
+   * waiting on one. Leaving the form does it too. */
   cancelOidc: () => void;
   /** The email form's action for the current mode; null when not signed in. */
   submitForm: () => Promise<SignedIn | null>;
@@ -133,10 +135,25 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcWaiting, setOidcWaiting] = useState<string | null | undefined>(undefined);
+  // Read when the form goes, where state would be the first render's.
+  const waitingOnBrowser = useRef(false);
 
   useEffect(() => {
     void switchServersStore.ensureAuthConfig(serverId);
   }, [serverId]);
+
+  const cancelOidc = () => {
+    if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+  };
+  // A form left behind (Back, the dialog closed, another page) gives up its
+  // sign-in, which would otherwise finish in the browser with nothing here to
+  // move on, and close the listener the browser comes back to.
+  useEffect(
+    () => () => {
+      if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+    },
+    [serverId]
+  );
 
   const attempt = async (run: () => Promise<boolean>): Promise<boolean> => {
     setSubmitting(true);
@@ -198,14 +215,16 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     signInWithPassword,
     signInWithOidc: async (provider) => {
       setOidcWaiting(provider);
+      waitingOnBrowser.current = true;
       try {
         return await attempt(() => switchServersStore.oidcLogin(serverId, provider));
       } finally {
+        waitingOnBrowser.current = false;
         setOidcWaiting(undefined);
       }
     },
     oidcWaiting,
-    cancelOidc: () => switchServersStore.cancelOidcLogin(serverId),
+    cancelOidc,
     submitForm: async () => {
       if (mode === 'signUp') {
         const machine = await signUp();
