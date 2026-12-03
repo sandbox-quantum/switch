@@ -72,8 +72,8 @@ from switch_core.telemetry import emit_after_commit
 from switch_core.visibility.box_provision import (
     BOX_MISSING,
     ask_for_box,
-    open_provision_machines,
     pool_pick_for,
+    provision_open,
     refill_after_claim,
 )
 from switch_core.visibility.hosted_access import block_reason_in
@@ -732,7 +732,7 @@ async def _refuse_unless_stalled(
         raise refusal("retry", "waiting_for_room", 409, WAITING_FOR_ROOM)
     if not start_stalled(machine, now):
         raise refusal("retry", "not_stalled", 409, NOT_STALLED)
-    if machine.id in await open_provision_machines(session, now):
+    if await provision_open(session, machine.id, now):
         raise refusal("retry", "being_made", 409, STILL_BEING_MADE)
 
 

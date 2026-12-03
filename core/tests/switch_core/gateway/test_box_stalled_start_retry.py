@@ -27,9 +27,15 @@ from switch_core.gateway.cloud_controllers import (
 )
 from switch_core.observability.catalogue import HOSTED_MACHINE_EVENTS
 from switch_core.observability.metrics import MetricsRegistry
+from switch_core.visibility.box_provision import (
+    TTL,
+    open_provision_machines,
+    provision_open,
+)
 from tests.switch_core.gateway.test_box_missing import _app as _hosted_app
 from tests.switch_core.gateway.test_box_missing import (
     _asked,
+    _made,
     keyed_id_key,  # noqa: F401
 )
 from tests.switch_core.gateway.test_box_ready_both_orders import (
@@ -224,6 +230,32 @@ async def test_a_box_still_being_made_is_refused_unchanged(harness: Harness) -> 
         assert refused.status_code == 409, refused.text
         assert "still being made" in refused.json()["detail"]
         assert (await _state(harness, box)).revision == revision
+
+
+async def test_only_the_boxs_own_open_provision_holds_its_retry(
+    harness: Harness,
+) -> None:
+    """Another machine's provision still open, or this box's own answered,
+    doesn't hold the retry: `provision_open` reads this box's own only, and
+    agrees with `open_provision_machines`, the sweep's full set."""
+    owner = await add_member(harness.session_factory, "ada")
+    async with _hosted_app(harness, owner) as hosted, harness.client() as client:
+        box = await _box(harness, owner, hosted, client)
+        await _made(harness, box.machine_id)
+        await _asked(harness, "another-machine")
+        now = datetime.now(UTC)
+        async with harness.session_factory() as session:
+            assert not await provision_open(session, box.machine_id, now)
+            assert await provision_open(session, "another-machine", now)
+            assert not await provision_open(
+                session, "another-machine", now + TTL + timedelta(seconds=1)
+            )
+            every = await open_provision_machines(session, now)
+        assert "another-machine" in every and box.machine_id not in every
+        revision = await _starting(harness, box, STALLED_START + timedelta(minutes=1))
+        retried = await _retry(hosted, box, revision)
+        assert retried.status_code == 200, retried.text
+        assert (await _state(harness, box)).revision == revision + 1
 
 
 async def test_a_ready_box_is_not_retried(harness: Harness) -> None:
