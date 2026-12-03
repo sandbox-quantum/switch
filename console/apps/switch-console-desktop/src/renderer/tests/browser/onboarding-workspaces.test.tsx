@@ -20,6 +20,8 @@ const acceptPendingInvitation = vi.hoisted(() => vi.fn());
 const listJoinableWorkspaces = vi.hoisted(() => vi.fn());
 const joinByDomain = vi.hoisted(() => vi.fn());
 const workspaceCreation = vi.hoisted(() => vi.fn());
+const licenseToAccept = vi.hoisted(() => vi.fn());
+const acceptLicense = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -36,6 +38,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       listPendingInvitations,
       listJoinableWorkspaces,
       workspaceCreation,
+      licenseToAccept,
+      acceptLicense,
       switchCloud: () => Promise.resolve(null),
     },
     embeddedController: { precheckProviders: () => {} },
@@ -104,6 +108,7 @@ vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
 import { runInAction } from 'mobx';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 function workspace(id: string, name: string) {
   return {
@@ -147,6 +152,8 @@ beforeEach(() => {
     organizations: true,
     workspaceId: 'ws-1',
   });
+  licenseToAccept.mockReset().mockResolvedValue(null);
+  acceptLicense.mockReset().mockResolvedValue(undefined);
   onboardingStore.reset();
 });
 
@@ -182,6 +189,20 @@ async function renderFlow(): Promise<HTMLDivElement> {
   await settle();
   return container;
 }
+
+function gatewayError(data: Record<string, unknown>): RpcError {
+  return new RpcError({
+    __switchConsoleRpcError: true,
+    code: 'GatewayError',
+    message: `Switch gateway returned ${String(data.status)}`,
+    data: { kind: 'http', ...data },
+  });
+}
+
+const LICENSE = {
+  version: 'v2',
+  text: 'Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS FOR USE',
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -524,6 +545,107 @@ describe('picking a workspace after signing in', () => {
     expect(setActiveWorkspace).toHaveBeenLastCalledWith('ws-9');
     expect(onboardingStore.page).toBe('meetBuddy');
     expect(onboardingStore.createdOn('srv-1')).toBeNull();
+  });
+});
+
+describe('the license, where the server asks for it before creating', () => {
+  it('asks for it first, records the press, then creates', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    licenseToAccept.mockResolvedValueOnce(LICENSE);
+    createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).toContain('Review the license');
+    expect(el.textContent).toContain('TERMS AND CONDITIONS FOR USE');
+    expect(el.querySelector('input')).toBeNull();
+    // Never accepted on the person's behalf.
+    expect(acceptLicense).not.toHaveBeenCalled();
+
+    await click(el, 'I have reviewed and accept the license');
+
+    expect(acceptLicense).toHaveBeenCalledWith({ serverId: 'srv-1', version: 'v2' });
+    expect(el.textContent).toContain('Create your workspace');
+    await typeName(el, 'Acme');
+    await click(el, 'Create workspace');
+
+    expect(createWorkspace).toHaveBeenCalledWith('srv-1', 'Acme');
+    expect(onboardingStore.page).toBe('meetBuddy');
+  });
+
+  it('shows the form straight away where there is nothing to accept', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+
+    const el = await renderAtPickWorkspace();
+
+    expect(licenseToAccept).toHaveBeenCalledWith('srv-1');
+    expect(el.textContent).not.toContain('Review the license');
+    expect(el.querySelector('input')).not.toBeNull();
+  });
+
+  it('shows the license, not the refusal, when creating is refused for it anyway', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    createWorkspace.mockRejectedValueOnce(
+      gatewayError({
+        status: 409,
+        code: 'license_first',
+        detail: 'Accept the Switch license before setting up your organization.',
+      })
+    );
+
+    const el = await renderAtPickWorkspace();
+    await typeName(el, 'Acme');
+    licenseToAccept.mockResolvedValueOnce(LICENSE);
+    await click(el, 'Create workspace');
+
+    expect(el.textContent).toContain('Review the license');
+    expect(el.textContent).not.toContain('Accept the Switch license before');
+
+    await click(el, 'I have reviewed and accept the license');
+    // The name typed before is still there to create with.
+    expect(el.querySelector('input')!.value).toBe('Acme');
+    expect(el.textContent).not.toContain('Accept the Switch license before');
+    createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
+    await click(el, 'Create workspace');
+
+    expect(onboardingStore.page).toBe('meetBuddy');
+  });
+
+  it('shows the new text, and says why, when the license changed before the press', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    licenseToAccept.mockResolvedValueOnce(LICENSE).mockResolvedValueOnce({
+      version: 'v3',
+      text: 'Apache License\nVersion 2.0, as amended',
+    });
+    acceptLicense.mockRejectedValueOnce(
+      gatewayError({
+        status: 409,
+        detail: 'The license has changed since it was shown. Read it again before accepting.',
+      })
+    );
+
+    const el = await renderAtPickWorkspace();
+    await click(el, 'I have reviewed and accept the license');
+
+    expect(el.textContent).toContain('The license has changed since it was shown.');
+    expect(el.textContent).toContain('as amended');
+    await click(el, 'I have reviewed and accept the license');
+
+    expect(acceptLicense).toHaveBeenLastCalledWith({ serverId: 'srv-1', version: 'v3' });
+  });
+
+  it('says it could not check, and offers to try again, rather than guessing', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    licenseToAccept.mockRejectedValueOnce(new Error('gateway unreachable'));
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('gateway unreachable');
+    expect(el.querySelector('input')).toBeNull();
+    await click(el, 'Retry');
+
+    expect(el.querySelector('input')).not.toBeNull();
   });
 });
 

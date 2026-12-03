@@ -1,14 +1,19 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Field, FieldGroup, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
 import { createWorkspaceFailureText } from '@renderer/features/workspaces/describe-create-failure';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { rpc } from '@renderer/lib/ipc';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { LicensePage } from './license-page';
 import { onboardingStore } from './onboarding-store';
 
 /**
@@ -21,6 +26,10 @@ import { onboardingStore } from './onboarding-store';
  * "let my team join automatically" toggle is gone for the same reason: joining
  * by email domain is a thing no Switch server can do yet, so a switch for it
  * would silently do nothing.
+ *
+ * A server that makes organizations in the account every Switch product shares
+ * creates nothing until the account has accepted the current license, so on
+ * such a server the license is asked for first, as the dashboard does.
  */
 export const CreateWorkspacePage = observer(function CreateWorkspacePage({
   server,
@@ -46,11 +55,17 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
    * rather than this page, so drawing the page again does not lose it.
    */
   const created = onboardingStore.createdOn(server.id);
+  const license = useQuery({
+    queryKey: ['onboarding-license', server.id],
+    queryFn: () => rpc.switchServers.licenseToAccept(server.id),
+    enabled: created === null,
+  });
 
   const trimmed = name.trim();
+  const ready = created !== null || license.data === null;
 
   const submit = async () => {
-    if (submitting || (created === null && trimmed === '')) return;
+    if (submitting || !ready || (created === null && trimmed === '')) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -75,8 +90,25 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
           : failureText(cause, `This window could not be moved into ${opening.name}.`)
       );
       setSubmitting(false);
+      // Asked for before the license was, or since it changed: the license is
+      // what to show, and the server's sentence stays only if it asks for none.
+      if (opening === null && isLicenseFirst(cause)) await license.refetch();
     }
   };
+
+  if (created === null && license.data) {
+    return (
+      <LicensePage
+        server={server}
+        license={license.data}
+        onBack={onBack}
+        recheck={async () => {
+          setError(null);
+          await license.refetch();
+        }}
+      />
+    );
+  }
 
   return (
     <WizardFrame
@@ -100,7 +132,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
           )}
           <ConfirmButton
             onClick={() => void submit()}
-            disabled={submitting || (created === null && trimmed === '')}
+            disabled={submitting || !ready || (created === null && trimmed === '')}
           >
             {created !== null
               ? submitting
@@ -113,29 +145,57 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
         </>
       }
     >
-      <FieldGroup>
-        <Field>
-          <FieldLabel>Name</FieldLabel>
-          <Input
-            value={name || created?.name || ''}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Acme Robotics"
-            autoFocus
-            disabled={created !== null}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void submit();
-            }}
-          />
-          {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
-          {created !== null && (
-            <p className="mt-1 text-xs text-foreground-muted">
-              {created.name} was created on {server.name}, but this window could not be moved into
-              it. Try again — asking for it a second time would only be refused for the name it
-              already has.
-            </p>
-          )}
-        </Field>
-      </FieldGroup>
+      {created === null && license.isPending ? (
+        <p className="flex items-center gap-2 text-sm text-foreground-muted">
+          <Spinner className="size-3.5" />
+          Checking what {server.name} needs first…
+        </p>
+      ) : created === null && license.isError ? (
+        <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-destructive">
+            {failureText(
+              license.error,
+              `Could not ask ${server.name} whether its license has to be accepted first.`
+            )}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void license.refetch()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <FieldGroup>
+          <Field>
+            <FieldLabel>Name</FieldLabel>
+            <Input
+              value={name || created?.name || ''}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Acme Robotics"
+              autoFocus
+              disabled={created !== null}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submit();
+              }}
+            />
+            {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
+            {created !== null && (
+              <p className="mt-1 text-xs text-foreground-muted">
+                {created.name} was created on {server.name}, but this window could not be moved into
+                it. Try again — asking for it a second time would only be refused for the name it
+                already has.
+              </p>
+            )}
+          </Field>
+        </FieldGroup>
+      )}
     </WizardFrame>
   );
 });
+
+/** The server's refusal to create an organization before its license is accepted. */
+function isLicenseFirst(cause: unknown): boolean {
+  return (
+    cause instanceof RpcError &&
+    cause.code === 'GatewayError' &&
+    cause.stringField('code') === 'license_first'
+  );
+}
