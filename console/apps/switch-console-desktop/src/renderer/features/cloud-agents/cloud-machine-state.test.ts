@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { GETTING_READY_LABEL, isMachineAsleep, machinePresentation } from './cloud-machine-state';
+import {
+  FirstSeenStarts,
+  GETTING_READY_LABEL,
+  GETTING_READY_SLOW_MS,
+  gettingReadyNotice,
+  isMachineAsleep,
+  machinePresentation,
+} from './cloud-machine-state';
 
 const sleepingMachine: CloudMachine = {
   machine_id: '3f1c2b4a-0000-4000-8000-000000000001',
@@ -366,5 +373,80 @@ describe('a Switch Cloud box put away or getting ready (10a)', () => {
   it('does not offer Start on a box whose disk is being deleted', () => {
     const shown = present({ ...retainedBox, retain_until: '2026-01-01T00:00:00Z' });
     expect(shown.actions).toEqual([]);
+  });
+});
+
+describe('gettingReadyNotice: the wait under a box getting ready', () => {
+  const starting = (since: string | null, extra: Partial<CloudMachine> = {}) =>
+    machine({
+      backend: 'box',
+      state: 'provisioning',
+      desired_state: 'running',
+      sleeping: false,
+      stop_reason: null,
+      start: { kind: 'wake', since, waiting_for_room: false },
+      ...extra,
+    });
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+  it('is null for a box that is not getting ready', () => {
+    expect(gettingReadyNotice(machine({}), NOW, new FirstSeenStarts())).toBeNull();
+  });
+
+  it('times the wait from the start the server reports, not from when it was first shown', () => {
+    const seen = new FirstSeenStarts();
+    const begunLongAgo = starting(ago(GETTING_READY_SLOW_MS + 1000));
+    // A card drawn for the first time, long into the start, says it is slow at once.
+    expect(gettingReadyNotice(begunLongAgo, NOW, seen)).toEqual({ kind: 'slow', retry: true });
+    expect(gettingReadyNotice(starting(ago(30_000)), NOW, seen)).toEqual({ kind: 'starting' });
+  });
+
+  it('starts the wait again once the start is started over', () => {
+    const seen = new FirstSeenStarts();
+    const slow = starting(ago(GETTING_READY_SLOW_MS));
+    expect(gettingReadyNotice(slow, NOW, seen)?.kind).toBe('slow');
+    const startedOver = {
+      ...slow,
+      revision: slow.revision + 1,
+      start: { ...slow.start!, since: ago(0) },
+    };
+    expect(gettingReadyNotice(startedOver, NOW, seen)).toEqual({ kind: 'starting' });
+  });
+
+  it('says it is waiting for room, with nothing to retry', () => {
+    const waiting = starting(ago(GETTING_READY_SLOW_MS * 3), {
+      start: { kind: 'first', since: ago(GETTING_READY_SLOW_MS * 3), waiting_for_room: true },
+    });
+    expect(gettingReadyNotice(waiting, NOW, new FirstSeenStarts())).toEqual({
+      kind: 'waiting_for_room',
+    });
+  });
+
+  it('without a clock from the server, times it from when this Console first saw it, for the run', () => {
+    const seen = new FirstSeenStarts();
+    const noClock = starting(null);
+    expect(gettingReadyNotice(noClock, NOW, seen)).toEqual({ kind: 'starting' });
+    // Drawn again later (another card, or the same one after navigating away): the same wait.
+    expect(gettingReadyNotice(noClock, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: true,
+    });
+  });
+
+  it('offers no Try again where the server does not report the start', () => {
+    const seen = new FirstSeenStarts();
+    const older = starting(null, { start: undefined });
+    gettingReadyNotice(older, NOW, seen);
+    expect(gettingReadyNotice(older, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: false,
+    });
+    // Waking from stopped: the server does not count it as starting yet.
+    const waking = starting(null, { state: 'stopped', start: null });
+    gettingReadyNotice(waking, NOW, seen);
+    expect(gettingReadyNotice(waking, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: false,
+    });
   });
 });
