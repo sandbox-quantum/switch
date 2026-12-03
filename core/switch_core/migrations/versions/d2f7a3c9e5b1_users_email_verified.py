@@ -19,7 +19,7 @@ columns, and it never changes an address, so the trigger touches nothing it
 writes.
 
 Revision ID: d2f7a3c9e5b1
-Revises: a9c4e2f7b1d3
+Revises: d4f8b2a6c913
 Create Date: 2026-12-03
 
 """
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d2f7a3c9e5b1"
-down_revision: str | None = "a9c4e2f7b1d3"
+down_revision: str | None = "d4f8b2a6c913"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
