@@ -776,6 +776,11 @@ class PlatformAdapter(ABC):
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
 
+    #: Whether `is_channel_member` can tell if a person is in a channel. Where
+    #: it cannot, only a workspace admin may bind a room to an existing
+    #: private channel by id, since nobody else can be shown to be in it.
+    checks_channel_membership: ClassVar[bool] = False
+
     #: Whether this platform renders a link whose scheme is not http(s).
     #:
     #: False for platforms that linkify only the web schemes. It matters
@@ -2207,6 +2212,19 @@ class PlatformAdapter(ABC):
         default.
         """
         return None
+
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """Whether the platform account `external_user_id` is in the channel
+        right now. Asked before a room is bound to an existing private channel
+        for someone who is not a workspace admin: binding it gives the room
+        every message posted there.
+
+        Only where `checks_channel_membership`. A failed lookup raises, so the
+        bind is refused rather than allowed on a guess.
+        """
+        raise NotImplementedError(
+            f"{self.platform_name} cannot tell who is in a channel"
+        )
 
     def can_own_channel(self, external_user_id: str) -> bool:
         """Whether this platform account can be named a private channel's

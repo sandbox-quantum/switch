@@ -14,6 +14,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelInUse,
     ChannelNotUsable,
     CreatedChannel,
+    PrivateChannelBindRefused,
 )
 from switch_core.room_service import RoomService
 
@@ -96,6 +97,7 @@ class _FakeAdapter:
     platform_name = "Fakechat"
     private_channel_needs_owner = False
     adds_creator_to_public_channel = True
+    checks_channel_membership = False
 
     def __init__(self, events: list[Any], new_channel_id: str) -> None:
         self._events = events
@@ -103,6 +105,7 @@ class _FakeAdapter:
         self.not_bindable: set[str] = set()
         self.not_usable: dict[str, str] = {}
         self.owners_refused: set[str] = set()
+        self.private: set[str] = set()
         # Platform ids `add_users_to_channel` reports as not added.
         self.add_refused: set[str] = set()
 
@@ -115,6 +118,9 @@ class _FakeAdapter:
         self._events.append(("check_usable", channel_id))
         if channel_id in self.not_usable:
             raise ChannelNotUsable(self.not_usable[channel_id])
+
+    async def get_channel_type(self, channel_id: str) -> str:
+        return "channel_private" if channel_id in self.private else "channel_public"
 
     def can_own_channel(self, external_user_id: str) -> bool:
         return external_user_id not in self.owners_refused
@@ -336,6 +342,8 @@ class TestChangeBridge:
             "room-1",
             bridge_id="bridge-new",
             channel_type="channel_private",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         # New binding persisted with the requested channel type + new channel id.
@@ -404,7 +412,9 @@ class TestChangeBridge:
 
         _owner_linked(svc)
 
-        await svc.change_bridge("room-1", bridge_id="bridge-new")
+        await svc.change_bridge(
+            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+        )
 
         assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
         assert ("create_channel", "Secret", "d", "channel_private") in events
@@ -434,7 +444,9 @@ class TestChangeBridge:
             events=events,
         )
 
-        await svc.change_bridge("room-1", bridge_id="bridge-new")
+        await svc.change_bridge(
+            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+        )
 
         # No bridge to tear down -> no kick, no remove_room_mapping.
         assert not any(e[0] == "kick" for e in events)
@@ -470,7 +482,9 @@ class TestChangeBridge:
         )
         _owner_linked(svc)
 
-        await svc.change_bridge("room-1", bridge_id="bridge-new")
+        await svc.change_bridge(
+            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+        )
 
         assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
         assert ("create_channel", "Internal", "d", "channel_private") in events
@@ -506,6 +520,8 @@ class TestChangeBridge:
             "room-1",
             bridge_id="bridge-new",
             external_channel_id="chan-reused",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         # No new channel provisioned; the provided id is vouched for, then
@@ -556,6 +572,8 @@ class TestChangeBridge:
                 "room-1",
                 bridge_id="bridge-new",
                 external_channel_id="chan-elsewhere",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
         assert events == [("require_bindable", "chan-elsewhere")]
@@ -596,7 +614,11 @@ class TestChangeBridge:
 
         with pytest.raises(ChannelInUse, match="already used by a room"):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", external_channel_id="chan-taken"
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-taken",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
         # Asked whose it is first; the platform is not asked about it.
@@ -616,8 +638,41 @@ class TestChangeBridge:
 
         with pytest.raises(ChannelNotBindable):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", external_channel_id="chan-theirs"
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-theirs",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
+
+    async def test_a_private_channel_is_moved_onto_only_by_an_admin(self) -> None:
+        """Where the platform cannot say who is in a channel, a private one is
+        bound for a workspace admin and refused for anyone else, before
+        anything is written."""
+        events: list[Any] = []
+        svc, room_store, new_bridge = self._moving(events)
+        new_bridge.adapter.private.add("chan-private")
+
+        with pytest.raises(PrivateChannelBindRefused, match="Only a workspace admin"):
+            await svc.change_bridge(
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-private",
+                acting_user_id="user-1",
+                acting_is_admin=False,
+            )
+        assert room_store.update_bridge_calls == []
+
+        await svc.change_bridge(
+            "room-1",
+            bridge_id="bridge-new",
+            external_channel_id="chan-private",
+            acting_user_id="user-1",
+            acting_is_admin=True,
+        )
+        assert [c["external_channel_id"] for c in room_store.update_bridge_calls] == [
+            "chan-private"
+        ]
 
     async def test_a_channel_this_room_already_uses_is_not_a_conflict(self) -> None:
         events: list[Any] = []
@@ -625,7 +680,11 @@ class TestChangeBridge:
         room_store.bound["chan-mine"] = "room-1"
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", external_channel_id="chan-mine"
+            "room-1",
+            bridge_id="bridge-new",
+            external_channel_id="chan-mine",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-mine"
@@ -639,7 +698,11 @@ class TestChangeBridge:
 
         with pytest.raises(ChannelNotUsable, match="Discord cannot find it"):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", external_channel_id="chan-gone"
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-gone",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
         assert events == [
@@ -662,7 +725,11 @@ class TestChangeBridge:
 
         with pytest.raises(ChannelInUse):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", external_channel_id="chan-raced"
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-raced",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
     async def test_another_database_refusal_is_not_called_a_conflict(self) -> None:
@@ -674,7 +741,11 @@ class TestChangeBridge:
 
         with pytest.raises(IntegrityError):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", external_channel_id="chan-x"
+                "room-1",
+                bridge_id="bridge-new",
+                external_channel_id="chan-x",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
     async def test_a_new_private_channel_is_made_with_the_owner_it_needs(
@@ -686,7 +757,11 @@ class TestChangeBridge:
         _owner_linked(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", channel_type="channel_private"
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_private",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert (
@@ -711,7 +786,11 @@ class TestChangeBridge:
         _owner_linked(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", channel_type="channel_private"
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_private",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert ("create_channel", "Work", "A room", "channel_private") in events
@@ -731,7 +810,11 @@ class TestChangeBridge:
 
         with pytest.raises(BridgeOperationError, match="would not add its owner"):
             await svc.change_bridge(
-                "room-1", bridge_id="bridge-new", channel_type="channel_private"
+                "room-1",
+                bridge_id="bridge-new",
+                channel_type="channel_private",
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -749,7 +832,13 @@ class TestChangeBridge:
         svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
 
         with pytest.raises(BridgeOperationError, match="would not add its owner"):
-            await svc.link_bridge_to_room("room-1", "bridge-new", "channel_private")
+            await svc.link_bridge_to_room(
+                "room-1",
+                "bridge-new",
+                "channel_private",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
 
     async def test_the_owner_is_put_in_a_private_channel_given_to_a_room(
         self,
@@ -760,7 +849,13 @@ class TestChangeBridge:
         _owner_linked(svc)
         svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
 
-        await svc.link_bridge_to_room("room-1", "bridge-new", "channel_private")
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-new",
+            "channel_private",
+            acting_user_id=None,
+            acting_is_admin=True,
+        )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
         assert ("ensure_in_room", "room-1", ["owner-account"]) in events
@@ -774,7 +869,11 @@ class TestChangeBridge:
         _owner_account(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", channel_type="channel_public"
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert ("create_channel", "Work", "A room", "channel_public") in events
@@ -790,7 +889,11 @@ class TestChangeBridge:
         _owner_account(svc, linked=False)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", channel_type="channel_public"
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -807,7 +910,11 @@ class TestChangeBridge:
         _owner_account(svc)
 
         await svc.change_bridge(
-            "room-1", bridge_id="bridge-new", channel_type="channel_public"
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert room_store.update_bridge_calls[0]["external_channel_id"] == "chan-new"
@@ -822,7 +929,13 @@ class TestChangeBridge:
         _owner_account(svc)
         svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
 
-        await svc.link_bridge_to_room("room-1", "bridge-new", "channel_public")
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-new",
+            "channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
+        )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
         assert ("ensure_in_room", "room-1", ["owner-account"]) in events
@@ -837,7 +950,13 @@ class TestChangeBridge:
         _owner_account(svc)
         svc._require_tenant_bridge = _no_check  # type: ignore[method-assign]
 
-        await svc.link_bridge_to_room("room-1", "bridge-new", "channel_public")
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-new",
+            "channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
+        )
 
         assert ("add_users", "chan-new", ["owner-account"]) in events
 
@@ -869,7 +988,9 @@ class TestChangeBridge:
             events=events,
         )
 
-        await svc.change_bridge("room-1", bridge_id="bridge-new")
+        await svc.change_bridge(
+            "room-1", bridge_id="bridge-new", acting_user_id=None, acting_is_admin=True
+        )
 
         assert ("ensure_capture", [("chan-new", "channel_public")]) in events
 
@@ -895,7 +1016,12 @@ class TestChangeBridge:
         )
 
         with pytest.raises(ValueError, match="Bridge not running"):
-            await svc.change_bridge("room-1", bridge_id="bridge-new")
+            await svc.change_bridge(
+                "room-1",
+                bridge_id="bridge-new",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
 
     async def test_raises_when_already_on_target_bridge(self) -> None:
         events: list[Any] = []
@@ -921,7 +1047,12 @@ class TestChangeBridge:
         )
 
         with pytest.raises(ValueError, match="already bound"):
-            await svc.change_bridge("room-1", bridge_id="bridge-x")
+            await svc.change_bridge(
+                "room-1",
+                bridge_id="bridge-x",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
 
     async def test_move_refused_when_the_target_may_not_create_channels(self) -> None:
         # Moving a room to a bridge provisions a channel on it, so a connection
@@ -957,7 +1088,12 @@ class TestChangeBridge:
         )
 
         with pytest.raises(ChannelCreationUnsupported, match="turned off"):
-            await svc.change_bridge("room-1", bridge_id="bridge-new")
+            await svc.change_bridge(
+                "room-1",
+                bridge_id="bridge-new",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
 
         assert room_store.update_bridge_calls == []
         assert events == []
@@ -998,7 +1134,12 @@ class TestChangeBridge:
         svc._collab_lifecycle.channel_creation_blocked_by = "No default team is set"  # type: ignore[attr-defined]
 
         with pytest.raises(ChannelCreationUnsupported, match="No default team"):
-            await svc.change_bridge("room-1", bridge_id="bridge-new")
+            await svc.change_bridge(
+                "room-1",
+                bridge_id="bridge-new",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
 
         assert room_store.update_bridge_calls == []
         assert events == []
@@ -1038,6 +1179,8 @@ class TestLinkBridgeToRoom:
             "bridge-1",
             "channel_private",
             external_channel_id="chan-existing",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         assert not any(e[0] == "create_channel" for e in events)
@@ -1060,7 +1203,12 @@ class TestLinkBridgeToRoom:
         )
 
         await svc.link_bridge_to_room(
-            "room-1", "bridge-1", "channel_public", external_channel_id="chan-existing"
+            "room-1",
+            "bridge-1",
+            "channel_public",
+            external_channel_id="chan-existing",
+            acting_user_id=None,
+            acting_is_admin=True,
         )
 
         map_idx = events.index(("add_room_mapping", "room-1", "chan-existing"))

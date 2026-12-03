@@ -228,7 +228,13 @@ async def test_link_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.link_bridge_to_room(own.room.id, bridge_a, "channel_public")
+            await svc.link_bridge_to_room(
+                own.room.id,
+                bridge_a,
+                "channel_public",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
     assert core_a.calls == []
 
 
@@ -239,7 +245,12 @@ async def test_change_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.change_bridge(own.room.id, bridge_id=bridge_a)
+            await svc.change_bridge(
+                own.room.id,
+                bridge_id=bridge_a,
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
     assert core_a.calls == []
 
 

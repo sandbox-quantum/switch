@@ -777,6 +777,7 @@ class SlackAdapter(PlatformAdapter):
     # Slack routes events to a new Socket Mode connection about a second
     # after it opens; a post in that second would otherwise come a minute late.
     listening_settles_seconds: ClassVar[float] = 5.0
+    checks_channel_membership: ClassVar[bool] = True
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
@@ -3274,6 +3275,32 @@ class SlackAdapter(PlatformAdapter):
                 "to the channel (/invite @Switch, public or private), then "
                 "try again."
             )
+
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """From `conversations.members`, page by page, stopping at the person.
+
+        Needs `channels:read` for a public channel, `groups:read` for a private
+        one, `im:read` / `mpim:read` for a direct or group message."""
+        if not self._web_client:
+            raise RuntimeError("Slack client not connected")
+        cursor: str | None = None
+        try:
+            while True:
+                page = await self._web_client.conversations_members(
+                    channel=channel_id, limit=200, cursor=cursor
+                )
+                if external_user_id in (str(m) for m in page.get("members") or []):
+                    return True
+                cursor = (page.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
+                if not cursor:
+                    return False
+        except SlackApiError as error:
+            reason = str(error.response.get("error") or error)
+            raise BridgeOperationError(
+                f"Slack would not say who is in channel {channel_id}: {reason}."
+            ) from error
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         if not self._web_client:
