@@ -49,6 +49,8 @@ import switch_core
 from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
 from switch_core.db.models import (
     Agent,
+    AgentController,
+    AgentControllerOperation,
     AgentEventRow,
     AgentPositionTicket,
     AgentRuntimeState,
@@ -92,6 +94,7 @@ from switch_core.db.tenant_lookup import (
     tenants_with_agent_events_before,
     tenants_with_approvals_due,
     tenants_with_due_attachment_groups,
+    tenants_with_login_checks_to_sweep,
     tenants_with_open_erasures,
     tenants_with_pending_decisions,
     tenants_with_room_schedules_due,
@@ -141,6 +144,7 @@ _ADDED_SINCE = {
     "tenants_with_agent_events_before": "6ad4b2e3b0ea",
     "tenants_with_approvals_due": "6ad4b2e3b0ea",
     "tenants_with_room_schedules_due": "6ad4b2e3b0ea",
+    "tenants_with_login_checks_to_sweep": "97c3f0f0fe7e",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later
@@ -204,6 +208,58 @@ async def _room_and_agent(harness: RLSHarness, tenant_id: str) -> tuple[str, str
         )
     assert room_id is not None and agent_id is not None
     return room_id, agent_id
+
+
+CHECK = "provider.check_login"
+
+
+async def _extra_tenant(harness: RLSHarness, fixture: _Fixture) -> str:
+    """A third tenant, with only the person who is in both of the others."""
+    tenant_id = f"tenant-c-{uuid.uuid4().hex[:8]}"
+    async with harness.owner() as session:
+        session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
+        await session.flush()
+        session.add(
+            TenantMember(
+                tenant_id=tenant_id, user_id=fixture.user_in_both, role="member"
+            )
+        )
+        await session.commit()
+    return tenant_id
+
+
+async def _login_checks(
+    harness: RLSHarness,
+    user_id: str,
+    checks: list[tuple[str, str, str, dict, datetime]],
+) -> list[str]:
+    """Controller operations, each `(tenant, kind, state, params,
+    created_at)`, on one controller per tenant. Their ids, in order."""
+    controllers: dict[str, str] = {}
+    ids: list[str] = []
+    async with harness.owner() as session:
+        for tenant_id, kind, state, params, created_at in checks:
+            if tenant_id not in controllers:
+                controller = AgentController(
+                    tenant_id=tenant_id, owner_id=user_id, name="box", kind="console"
+                )
+                session.add(controller)
+                await session.flush()
+                controllers[tenant_id] = controller.id
+            operation = AgentControllerOperation(
+                tenant_id=tenant_id,
+                controller_id=controllers[tenant_id],
+                kind=kind,
+                params=params,
+                state=state,
+                created_by=user_id,
+                created_at=created_at,
+            )
+            session.add(operation)
+            await session.flush()
+            ids.append(operation.id)
+        await session.commit()
+    return ids
 
 
 async def _two_populated_tenants(harness: RLSHarness) -> _Fixture:
@@ -681,6 +737,120 @@ class TestWhatTheyAnswer:
 
         assert fixture.tenant_b in found
         assert fixture.tenant_a not in found
+
+    async def test_tenants_with_login_checks_to_sweep_sees_only_those_to_expire_or_cut(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """Tenant A has only checks the sweep leaves alone: one still open
+        inside the window, one finished with its sealed copy already cut, and
+        an open one of another kind. Tenant B has one finished check still
+        carrying its sealed login. A tenant whose only check is open past the
+        cutoff (C, made here) is named too."""
+        fixture = await _two_populated_tenants(rls_harness)
+        tenant_c = await _extra_tenant(rls_harness, fixture)
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(minutes=15)
+        await _login_checks(
+            rls_harness,
+            fixture.user_in_both,
+            [
+                (
+                    fixture.tenant_a,
+                    CHECK,
+                    "pending",
+                    {"provider": "codex", "sealed": {}},
+                    now,
+                ),
+                (fixture.tenant_a, CHECK, "succeeded", {"provider": "codex"}, now),
+                (
+                    fixture.tenant_a,
+                    "agent.restart",
+                    "pending",
+                    {"sealed": {}},
+                    cutoff - timedelta(minutes=1),
+                ),
+                (
+                    fixture.tenant_b,
+                    CHECK,
+                    "failed",
+                    {"provider": "codex", "sealed": {}},
+                    now,
+                ),
+                (
+                    tenant_c,
+                    CHECK,
+                    "claimed",
+                    {"provider": "codex"},
+                    cutoff - timedelta(minutes=1),
+                ),
+            ],
+        )
+
+        found = await tenants_with_login_checks_to_sweep(
+            rls_harness.restricted, CHECK, cutoff
+        )
+
+        assert fixture.tenant_b in found
+        assert tenant_c in found
+        assert fixture.tenant_a not in found
+
+    async def test_the_login_check_sweep_works_as_the_restricted_role(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        """What failed every pass on a box cluster: the sweep, which binds no
+        tenant, cutting a finished check's sealed copy and expiring a stale
+        open one, as a role the policy applies to. Each in its own workspace;
+        the check still inside the window is left as it was."""
+        from switch_core.management.service import (
+            CHECK_LOGIN_KIND,
+            sweep_login_checks,
+        )
+
+        assert CHECK_LOGIN_KIND == CHECK
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        stale = now - timedelta(minutes=16)
+        finished, left_open, fresh = await _login_checks(
+            rls_harness,
+            fixture.user_in_both,
+            [
+                (
+                    fixture.tenant_a,
+                    CHECK,
+                    "succeeded",
+                    {"provider": "codex", "sealed": {"c": 1}},
+                    now,
+                ),
+                (
+                    fixture.tenant_b,
+                    CHECK,
+                    "pending",
+                    {"provider": "codex", "sealed": {"c": 2}},
+                    stale,
+                ),
+                (
+                    fixture.tenant_b,
+                    CHECK,
+                    "pending",
+                    {"provider": "codex", "sealed": {"c": 3}},
+                    now,
+                ),
+            ],
+        )
+
+        await sweep_login_checks(rls_harness.restricted, now)
+
+        async with rls_harness.owner() as session:
+            rows = {
+                row.id: row
+                for row in (
+                    await session.scalars(select(AgentControllerOperation))
+                ).all()
+            }
+        assert rows[finished].params == {"provider": "codex"}
+        assert rows[left_open].state == "expired"
+        assert rows[fresh].state == "pending"
+        assert rows[fresh].params == {"provider": "codex", "sealed": {"c": 3}}
 
     async def test_a_moment_with_no_time_zone_is_refused(
         self, rls_harness: RLSHarness

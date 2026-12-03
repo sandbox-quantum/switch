@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as twenty-four functions.
+"""The whole exemption from row-level security, written out as twenty-five functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -242,6 +242,15 @@ multi-file post is in flight, an agent is working, a person's erasure is
 under way, agents received events, an approval went unanswered, or a schedule
 is set. The sweeps are their only callers.
 
+**`tenants_with_login_checks_to_sweep` is the twenty-fifth**, the same
+question for the hosted sweep's login checks (`sweep_login_checks` in
+`management/service.py`): a controller operation of the kind the caller
+passes that is still open and was created before the cutoff it passes, or
+that is finished and still carries a sealed login. The sweep binds no tenant,
+and its writes to `agent_controller_operations` need one bound, so it binds
+each workspace this names in turn. It discloses which workspaces asked a box
+to check a provider login recently; the sweep is its only caller.
+
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
 version is that returning rows instead of tenant ids would put a second copy
@@ -338,7 +347,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The twenty-four of them. Ordered as the three shapes above: enumeration, then
+# The twenty-five of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -641,6 +650,22 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
+        name="tenants_with_login_checks_to_sweep",
+        arguments=("kind", "cutoff"),
+        query=(
+            "SELECT DISTINCT tenant_id FROM agent_controller_operations "
+            "WHERE kind = p_kind AND ("
+            "(state IN ('pending', 'claimed') AND created_at < p_cutoff::timestamptz) "
+            "OR (state NOT IN ('pending', 'claimed') AND params ? 'sealed')"
+            ") ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a login check left open past the cutoff or a "
+            "finished one still carrying its sealed login, so the hosted "
+            "sweep binds only those."
+        ),
+    ),
+    TenantLookup(
         name="tenant_of_messaging_install",
         arguments=("platform", "external_workspace_id"),
         query=(
@@ -713,12 +738,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the twenty-four names are fixed and known here, so there is nothing
+# at call time: the twenty-five names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a twenty-fifth lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-sixth lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -793,6 +818,10 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenants_with_room_schedules_due": text(
         "SELECT tenant_id FROM tenants_with_room_schedules_due(:now) AS tenant_id"
+    ),
+    "tenants_with_login_checks_to_sweep": text(
+        "SELECT tenant_id FROM tenants_with_login_checks_to_sweep(:kind, :cutoff)"
+        " AS tenant_id"
     ),
 }
 
@@ -913,6 +942,17 @@ async def tenants_with_room_schedules_due(
         session_factory,
         TENANT_LOOKUPS_BY_NAME["tenants_with_room_schedules_due"],
         _instant(now),
+    )
+
+
+async def tenants_with_login_checks_to_sweep(
+    session_factory: async_sessionmaker[AsyncSession], kind: str, cutoff: datetime
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_login_checks_to_sweep"],
+        kind,
+        _instant(cutoff),
     )
 
 

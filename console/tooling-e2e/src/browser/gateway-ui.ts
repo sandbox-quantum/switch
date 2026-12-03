@@ -181,7 +181,7 @@ export class GatewayUi {
     await reloaded;
     await expect.poll(() => this.workspaceId(), { timeout: 15_000 }).toBe(workspace.id);
     await expect
-      .poll(() => this.page.getByRole('main').isVisible(), { timeout: 15_000 })
+      .poll(() => this.mainVisible(), { timeout: 15_000 })
       .toBe(true);
     await this.recordSessionCookie();
     await this.settled();
@@ -237,12 +237,13 @@ export class GatewayUi {
     // Where cloud machines are offered, a first visit to a workspace with no
     // agents opens Get started once, before the page is drawn.
     await expect
-      .poll(() => this.page.getByRole('main').isVisible(), { timeout: 15_000 })
+      .poll(() => this.mainVisible(), { timeout: 15_000 })
       .toBe(true);
     if (this.path() === '/get-started') {
       await this.page.getByRole('button', { name: 'Finish later', exact: true }).click();
     }
     await expect.poll(() => this.path(), { timeout: 15_000 }).toBe(this.landing);
+    await this.closeFreeBeta();
     await this.recordSessionCookie();
     this.signedIn = true;
   }
@@ -319,7 +320,7 @@ export class GatewayUi {
     await this.goto(path);
     // The page's own surface; the rail is not on every page.
     await expect
-      .poll(() => this.page.getByRole('main').isVisible(), {
+      .poll(() => this.mainVisible(), {
         timeout: 15_000,
         message: `the dashboard did not open ${path}`,
       })
@@ -389,9 +390,38 @@ export class GatewayUi {
    */
   async settled(): Promise<void> {
     await this.quiet();
+    await this.closeFreeBeta();
     const alerts = this.page.locator('[role="alert"].MuiAlert-colorError');
     const shown = await alerts.allInnerTexts();
     for (const text of shown) this.problems.push(`${this.path()} shows an error: ${text.trim()}`);
+  }
+
+  /**
+   * Close the Free Beta if it opened by itself. On Switch Cloud it opens the
+   * first time a person reaches the dashboard in a workspace, as this
+   * browser's localStorage remembers it: so in every fresh browser, on each
+   * workspace's first visit, and again after `forgetRemembered`. It is modal,
+   * so until it closes the page behind it is hidden from the accessibility
+   * tree, and from every role-based locator here. It opens from an effect
+   * once the session and capabilities have loaded, hence quiet first.
+   */
+  private async closeFreeBeta(): Promise<void> {
+    await this.quiet();
+    await this.closeFreeBetaIfOpen();
+  }
+
+  private async closeFreeBetaIfOpen(): Promise<void> {
+    const dialog = this.page.getByRole('dialog').filter({ hasText: 'Free Beta for Switch Cloud' });
+    if (!(await dialog.isVisible())) return;
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => dialog.isVisible(), { timeout: 15_000 }).toBe(false);
+  }
+
+  /** Whether the page's own surface shows, closing the Free Beta first if it
+   * opened over it: behind it, `main` is hidden from role-based locators. */
+  private async mainVisible(): Promise<boolean> {
+    await this.closeFreeBetaIfOpen();
+    return this.page.getByRole('main').isVisible();
   }
 
   /**
