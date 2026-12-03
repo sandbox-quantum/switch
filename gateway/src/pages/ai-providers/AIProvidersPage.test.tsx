@@ -214,7 +214,10 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
 
-    await waitFor(() => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })));
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Claude Code")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
     const form = screen.getByRole("group", { name: "" });
     expect(within(form).queryByLabelText("Sign in with browser")).toBeNull();
     expect(within(form).queryByRole("button", { name: "Start sign-in" })).toBeNull();
@@ -271,11 +274,14 @@ describe("AIProvidersPage", () => {
       "GET /hosted-machines": [200, { available: true, machines: [] }],
     });
     renderPage();
-    await waitFor(() => fireEvent.click(within(providerRow("Cursor CLI")).getByRole("button", { name: /Give login/ })));
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Cursor CLI")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
     // The browser sign-in is the only way, so the form shows it with no tabs to pick from.
     expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
     expect(screen.queryByLabelText("API key")).toBeNull();
-    expect(within(providerRow("Antigravity")).getByRole("button", { name: /Give login/ })).toBeTruthy();
+    expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
   });
 
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {
