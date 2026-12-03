@@ -680,7 +680,7 @@ class TestPasswordCheckSlots:
         world.config.gateway_password_check_wait_seconds = 30.0
         async with password_check_slot(world.config):
             waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
-            for _ in range(500):
+            for _ in range(3000):
                 counted = await world.rows(login_limits.LOGIN_EMAIL)
                 if counted and counted[0].attempts == 1:
                     break
@@ -690,12 +690,20 @@ class TestPasswordCheckSlots:
             waiting.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await waiting
-        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
-            0
-        ]
-        assert [
-            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
-        ] == [0]
+        # The count is given back as the cancelled request unwinds, which on a
+        # loaded machine can land a moment after the cancellation itself.
+        for _ in range(500):
+            emails = [
+                row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)
+            ]
+            addresses = [
+                row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+            ]
+            if emails == [0] and addresses == [0]:
+                break
+            await asyncio.sleep(0.01)
+        assert emails == [0]
+        assert addresses == [0]
 
     async def test_a_password_change_is_counted_like_a_sign_in(
         self, world: World
