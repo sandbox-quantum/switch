@@ -23,6 +23,9 @@ function quoted(value: string): string {
 /** One argument of an `ExecStart=` (or other `Exec*=`) command line, quoted. */
 export function systemdExecArgument(value: string): string {
   refuseControlCharacters(value);
+  if (value === ';') {
+    return '\\;';
+  }
   return quoted(value).replace(/\$/g, '$$$$');
 }
 

@@ -13,7 +13,8 @@ describe('systemd unit values', () => {
     expect(systemdExecArgument('/srv/$HOME/${USER}')).toBe('"/srv/$$HOME/$${USER}"');
     expect(systemdExecArgument('say "hi" \\ there')).toBe('"say \\"hi\\" \\\\ there"');
     expect(systemdExecArgument('a b ; c')).toBe('"a b ; c"');
-    expect(systemdExecCommand(['/opt/node', '%i', '$X'])).toBe('"/opt/node" "%%i" "$$X"');
+    expect(systemdExecArgument(';')).toBe('\\;');
+    expect(systemdExecCommand(['/opt/node', ';', '%i', '$X'])).toBe('"/opt/node" \\; "%%i" "$$X"');
   });
 
   it('quotes environment assignments, escaping specifiers but not variables', () => {
