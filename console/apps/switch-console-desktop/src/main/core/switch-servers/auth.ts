@@ -518,6 +518,44 @@ function escapeHtml(text: string): string {
  * server's reason the sign-in did not finish. */
 type BrowserAnswer = { code: string } | { error: string };
 
+const NO_LONGER_WAITING =
+  'Switch Console is no longer waiting for this sign-in. Go back to Switch Console and sign in again.';
+
+/**
+ * Ends on the server the session a browser sign-in brought back after Console
+ * stopped waiting for it, which is not kept: otherwise it would stay signed in
+ * with no copy anywhere. Never throws; a server that does not answer leaves it
+ * to expire.
+ */
+async function endAbandonedSession(server: SwitchServer, response: Response): Promise<void> {
+  const jwt = extractAuthCookie(response.headers.getSetCookie());
+  if (!jwt) return;
+  const fields = { server: server.id };
+  try {
+    const ended = await fetch(gatewayUrl(server, '/auth/logout'), {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Cookie: `${SWITCH_AUTH_COOKIE}=${jwt}`,
+        ...CLIENT_HEADERS,
+        ...(await consoleIdentityHeaders(server)),
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!ended.ok)
+      log.warn('switch-servers: the server would not end a sign-in that came back too late', {
+        ...fields,
+        status: ended.status,
+      });
+  } catch (cause) {
+    log.warn('switch-servers: could not end a sign-in that came back too late', {
+      ...fields,
+      error: String(cause),
+    });
+  }
+}
+
 /**
  * OIDC login in the system browser: the person signs in where their accounts
  * already are, rather than in a window of this app with nothing remembered.
@@ -531,7 +569,9 @@ type BrowserAnswer = { code: string } | { error: string };
  *
  * Cancelled, replaced by a new attempt or waited on too long, the listener
  * stays a while to tell a browser that comes back after all to start again
- * from the app; it trades no code then.
+ * from the app; it trades no code then. One that lands while a code is being
+ * traded keeps nothing of the session that comes back, and ends it on the
+ * server; once that session is being saved, the sign-in finishes instead.
  */
 async function oidcBrowserLogin(
   server: SwitchServer,
@@ -547,6 +587,9 @@ async function oidcBrowserLogin(
   const result = await new Promise<Result<true, LoginError>>((resolve) => {
     let settled = false;
     let answered = false;
+    // The browser's code has been traded and its session is being kept: from
+    // here a cancel or the timeout is too late, and the sign-in finishes.
+    let keeping = false;
     // Said to a browser that comes back once Console has stopped waiting.
     let gaveUp: string | null = null;
     let port = 0;
@@ -620,6 +663,10 @@ async function oidcBrowserLogin(
         return;
       }
       void exchange(answer.code).then((result) => {
+        if (settled) {
+          page(410, gaveUp ?? NO_LONGER_WAITING, res, appReturnUrl());
+          return;
+        }
         page(
           result.success ? 200 : 400,
           result.success
@@ -641,6 +688,11 @@ async function oidcBrowserLogin(
           kind: 'failed',
           message: `${server.url} refused the sign-in with HTTP ${posted.data.status}. Try again.`,
         });
+      if (settled) {
+        await endAbandonedSession(server, posted.data);
+        return err({ kind: 'cancelled', message: 'Sign-in was cancelled.' });
+      }
+      keeping = true;
       const stored = await persistSessionCookie(server, posted.data, 'Sign-in');
       if (stored.success)
         await keepServerUserIdFrom(server.id, await posted.data.json().catch(() => null));
@@ -651,7 +703,8 @@ async function oidcBrowserLogin(
       if (settled) return false;
       settled = true;
       clearTimeout(timer);
-      browserLogins.delete(server.id);
+      // A new attempt may have taken the server's place while this one kept its session.
+      if (browserLogins.get(server.id) === cancel) browserLogins.delete(server.id);
       resolve(result);
       return true;
     };
@@ -660,7 +713,7 @@ async function oidcBrowserLogin(
     };
     /** Stop waiting, and tell a browser that comes back after all `notice`. */
     const giveUp = (result: Result<true, LoginError>, notice: string) => {
-      if (!settle(result)) return;
+      if (keeping || !settle(result)) return;
       gaveUp = notice;
       setTimeout(() => listener.close(), OIDC_BROWSER_LINGER_MS).unref();
     };
@@ -675,12 +728,9 @@ async function oidcBrowserLogin(
         ),
       OIDC_BROWSER_LOGIN_TIMEOUT_MS
     );
-    browserLogins.set(server.id, () =>
-      giveUp(
-        err({ kind: 'cancelled', message: 'Sign-in was cancelled.' }),
-        'Switch Console is no longer waiting for this sign-in. Go back to Switch Console and sign in again.'
-      )
-    );
+    const cancel = () =>
+      giveUp(err({ kind: 'cancelled', message: 'Sign-in was cancelled.' }), NO_LONGER_WAITING);
+    browserLogins.set(server.id, cancel);
 
     listener.on('error', (cause) =>
       finish(err({ kind: 'failed', message: `Could not wait for the browser: ${cause.message}` }))

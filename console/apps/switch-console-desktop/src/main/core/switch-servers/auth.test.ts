@@ -890,6 +890,57 @@ describe('oidcLogin in the system browser', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps no session for a sign-in cancelled while its code was being traded, and ends it on the server', async () => {
+    let answerExchange!: (response: Response) => void;
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/auth/oidc/exchange')
+        ? new Promise<Response>((resolve) => (answerExchange = resolve))
+        : new Response('{"ok":true}', { status: 200 })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(answerExchange).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    answerExchange(
+      new Response('{"user_id":"u-1"}', {
+        status: 200,
+        headers: { 'set-cookie': 'switch_auth=late-jwt; Path=/' },
+      })
+    );
+
+    const late = await page;
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(setSessionCookie).not.toHaveBeenCalled();
+    expect(keepServerUserIdFrom).not.toHaveBeenCalled();
+    const [logoutUrl, logout] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(logoutUrl).toBe('https://switch-api.example.com/gateway/auth/logout');
+    expect(logout.method).toBe('POST');
+    expect((logout.headers as Record<string, string>).Cookie).toBe('switch_auth=late-jwt');
+  });
+
+  it('finishes a sign-in whose session is already being kept when it is cancelled', async () => {
+    let saved!: () => void;
+    setSessionCookie.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = resolve))
+    );
+    fetchMock.mockResolvedValue(
+      new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(saved).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    saved();
+
+    expect(await result).toEqual({ success: true, data: true });
+    expect((await page).status).toBe(200);
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'jwt');
+  });
+
   it('waits long enough for a new account’s sign-up, then gives up and says so', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
