@@ -2740,6 +2740,8 @@ class SlackAdapter(PlatformAdapter):
             # it is in the channel: it is uploaded again later, whole.
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
                 filename,
@@ -2818,6 +2820,8 @@ class SlackAdapter(PlatformAdapter):
         except SlackStillRateLimited:
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
                 len(files),

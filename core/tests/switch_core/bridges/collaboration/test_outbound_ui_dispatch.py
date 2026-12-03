@@ -26,10 +26,6 @@ _CARD = {
 
 
 class _Adapter:
-    @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        return False
-
     def __init__(self, ui_error: Exception | None = None) -> None:
         self.ui_error = ui_error
         self.sent: list[str] = []

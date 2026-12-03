@@ -20,6 +20,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    OutboundAttachment,
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
@@ -1796,6 +1797,34 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert "cat.png" in fake.calls[0]["text"]
     assert fake.calls[0]["username"] == "agent-a (AI agent)"
     assert ref == "C123:999.9"
+
+
+def test_an_upload_to_an_archived_channel_raises_without_the_text_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The fallback post would be refused the same way; the bridge unlinks
+    the room on the first refusal instead."""
+    adapter = _adapter()
+    fake = _FakeUploadWebClient(upload_error="is_archived")
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError):
+        _run(adapter.send_attachment("C123", "agent-a", "cat.png", "image/png", b"x"))
+    with pytest.raises(SlackApiError):
+        _run(
+            adapter.send_attachments(
+                "C123",
+                "agent-a",
+                [
+                    OutboundAttachment(
+                        filename="a.md", mimetype="text/markdown", data=b"x"
+                    )
+                ],
+            )
+        )
+
+    assert fake.calls == []
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
 # ── Code-formatted commands (near-miss intake) ───────────────────────────────
