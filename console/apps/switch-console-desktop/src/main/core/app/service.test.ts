@@ -169,13 +169,31 @@ describe('AppService.openIn', () => {
     expect(mocks.exec).not.toHaveBeenCalled();
   });
 
-  it('refuses a folder name cmd.exe would act on in an unquoted Windows template', async () => {
+  it('refuses a folder name cmd.exe would act on in a Windows template', async () => {
     const risky = join(home, 'x&calc');
     mkdirSync(risky);
 
     await expect(appService.openIn({ app: 'terminal', path: risky })).rejects.toThrow(
       'cannot be opened safely'
     );
+    await expect(appService.openIn({ app: 'vscode', path: risky })).rejects.toThrow(
+      'cannot be opened safely'
+    );
+    await expect(appService.openIn({ app: 'cursor', path: risky })).rejects.toThrow(
+      'cannot be opened safely'
+    );
+    expect(mocks.exec).not.toHaveBeenCalled();
+  });
+
+  it('refuses all Windows cmd metacharacters for {{path}} and {{path_raw}} templates', async () => {
+    for (const char of ['&', '|', '<', '>', '^', '%', '!', '"']) {
+      const dir = join(home, `dir_${char.charCodeAt(0)}_${char}`);
+      mkdirSync(dir, { recursive: true });
+
+      await expect(appService.openIn({ app: 'vscode', path: dir })).rejects.toThrow(
+        'cannot be opened safely'
+      );
+    }
     expect(mocks.exec).not.toHaveBeenCalled();
   });
 

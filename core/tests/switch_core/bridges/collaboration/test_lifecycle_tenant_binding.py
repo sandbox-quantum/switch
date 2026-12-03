@@ -600,8 +600,13 @@ async def test_a_conflict_with_nothing_bound_fails_closed_to_the_non_disclosing_
 
 
 class _RunningBridge:
-    def __init__(self, tenant_id: str) -> None:
+    def __init__(self, tenant_id: str, adapter: Any = None) -> None:
         self.tenant_id = tenant_id
+        self.adapter = adapter
+        self.forgotten: list[tuple[str, str]] = []
+
+    async def forget_human(self, external_user_id: str, transport_user_id: str) -> None:
+        self.forgotten.append((external_user_id, transport_user_id))
 
 
 @pytest.mark.no_ambient_tenant
@@ -618,3 +623,32 @@ def test_get_hands_a_running_bridge_only_to_its_own_tenant(
         assert svc.get("bridge-a") is None
     assert svc.get("bridge-a") is bridge
     assert svc.get("bridge-missing") is None
+
+
+@pytest.mark.no_ambient_tenant
+async def test_get_adapter_hands_a_running_adapter_only_to_its_own_tenant() -> None:
+    svc = _service(MagicMock())
+    adapter = MagicMock()
+    adapter.account_search_hint.return_value = "tenant-a custom hint"
+    bridge = _RunningBridge("tenant-a", adapter=adapter)
+    svc._bridges["bridge-a"] = bridge  # type: ignore[assignment]
+
+    with tenant_scope("tenant-a"):
+        assert svc.get_adapter("bridge-a") is adapter
+        assert (
+            svc.directory_search_hint("bridge-a", "mattermost")
+            == "tenant-a custom hint"
+        )
+    with tenant_scope("tenant-b"):
+        assert svc.get_adapter("bridge-a") is None
+        assert (
+            svc.directory_search_hint("bridge-a", "mattermost")
+            == PlatformAdapter.directory_search_hint
+        )
+        await svc.forget_human("bridge-a", "ext-1", "@u:test")
+        assert bridge.forgotten == []
+    assert svc.get_adapter("bridge-a") is adapter
+    assert svc.get_adapter("bridge-missing") is None
+    with tenant_scope("tenant-a"):
+        await svc.forget_human("bridge-a", "ext-1", "@u:test")
+        assert bridge.forgotten == [("ext-1", "@u:test")]

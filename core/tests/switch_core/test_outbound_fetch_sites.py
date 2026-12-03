@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 import pytest_asyncio
 from aiohttp import web
@@ -305,9 +306,22 @@ class TestSlackFileDownloads:
             "http://files.slack.com/files-pri/T1/x",
             "https://notslack.com/x",
             "https://attacker-slack.com/steal-token",
+            "https://evil-slack.com/file",
+            "https://evilslack.com/file",
             "https://evil-slack-gov.com/file.png",
+            "https://evilslack-gov.com/file.png",
             "https://attacker-slack.com/file.png",
+            "https://malicious-slack-gov.com/file",
             "https://slack.com.evil.com/x",
+            "https://files.slack.com@attacker.com/file",
+            "https://user:pass@files.slack.com/file",
+            "https://user@files.slack.com/file",
+            "https://files.slack.com:8443/file",
+            "https://files.slack.com:80/file",
+            "http://slack.com/file",
+            "ftp://files.slack.com/file",
+            "https:///file",
+            "",
         ],
     )
     async def test_only_slack_is_sent_the_bot_token(self, url: str) -> None:
@@ -318,3 +332,39 @@ class TestSlackFileDownloads:
         )
         with pytest.raises(ValueError, match="not a Slack file URL"):
             await adapter._download_file(url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://files.slack.com/files-pri/T1/x",
+            "https://slack.com/files-pri/T1/x",
+            "https://files.slack-gov.com/files-pri/T1/x",
+            "https://slack-gov.com/files-pri/T1/x",
+            "https://custom.subdomain.slack.com/files-pri/T1/x",
+        ],
+    )
+    async def test_valid_slack_urls_are_accepted(
+        self, url: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_headers: dict[str, str] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_headers.update({k.lower(): v for k, v in request.headers.items()})
+            return httpx.Response(200, content=b"slack-file-content")
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            "switch_core.bridges.collaboration.slack.adapter.httpx.AsyncClient",
+            lambda **kwargs: real_async_client(
+                transport=httpx.MockTransport(handler),
+                **{k: v for k, v in kwargs.items() if k != "transport"},
+            ),
+        )
+        adapter = SlackAdapter(
+            config=SlackConnectionConfig(
+                bot_token="xoxb-test-token", app_token="xapp-test", workspace_id="T1"
+            )
+        )
+        data = await adapter._download_file(url)
+        assert data == b"slack-file-content"
+        assert captured_headers.get("authorization") == "Bearer xoxb-test-token"

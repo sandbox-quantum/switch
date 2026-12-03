@@ -1008,6 +1008,12 @@ describe("GetStartedPage", () => {
         }),
       { timeout: 6000 }
     );
+    // buddy says it is ready for a moment, then its chat opens: waited for, so
+    // the opening is not reported in the test after this one.
+    await waitFor(
+      () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+      { timeout: 5000 },
+    );
   }, 15000);
 
   it("gives provider login to local device when using local path", async () => {
@@ -1045,6 +1051,12 @@ describe("GetStartedPage", () => {
         }),
       { timeout: 6000 }
     );
+    // buddy says it is ready for a moment, then its chat opens: waited for, so
+    // the opening is not reported in the test after this one.
+    await waitFor(
+      () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+      { timeout: 5000 },
+    );
   }, 15000);
 
   it("signs Claude Code in with a browser on a device of your own", async () => {
@@ -1077,6 +1089,12 @@ describe("GetStartedPage", () => {
     setControllers([signedIn]);
     await waitFor(() => expect(onboarding.createBuddy).toHaveBeenCalled(), { timeout: 8000 });
     expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+    // buddy says it is ready for a moment, then its chat opens: waited for, so
+    // the opening is not reported in the test after this one.
+    await waitFor(
+      () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+      { timeout: 5000 },
+    );
   }, 20000);
 
   it("goes back to the providers with the device's reason when the browser sign-in fails", async () => {

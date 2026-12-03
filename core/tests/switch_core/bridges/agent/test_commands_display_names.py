@@ -27,6 +27,8 @@ from switch_core.bridges.agent.commands import (
 _MENTION = re.compile(r"@[A-Za-z0-9._-]+")
 
 _FORGED_LINK = "[here](https://example.invalid)"
+_SLACK_PING = "<!channel>"
+_SLACK_LINK = "<https://example.invalid|here>"
 
 
 class _Room(SimpleNamespace):
@@ -161,6 +163,21 @@ class TestListRoomAgents:
         await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
         assert "](https://example.invalid)" not in posted[0]
 
+    async def test_display_name_cannot_ping_the_channel_via_angle_bracket(self) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)}
+        )
+        await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
+        assert "<!channel>" not in posted[0]
+        assert "switchdev" in posted[0]
+
+    async def test_display_name_cannot_forge_a_link_via_angle_bracket(self) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)}
+        )
+        await _cmd_list_room_agents(client, _Room(room_id="!m:x"), _event("x"), False)
+        assert "<https://example.invalid|here>" not in posted[0]
+
 
 class TestListAllAgents:
     async def test_display_name_precedes_the_identifier(self) -> None:
@@ -190,6 +207,21 @@ class TestListAllAgents:
         )
         await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
         assert "](https://example.invalid)" not in posted[0]
+
+    async def test_display_name_cannot_ping_the_channel_via_angle_bracket(self) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)}
+        )
+        await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
+        assert "<!channel>" not in posted[0]
+        assert "switchdev" in posted[0]
+
+    async def test_display_name_cannot_forge_a_link_via_angle_bracket(self) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)}
+        )
+        await _cmd_list_all_agents(client, _Room(room_id="!m:x"), _event("x"), False)
+        assert "<https://example.invalid|here>" not in posted[0]
 
 
 class TestRoles:
@@ -234,6 +266,28 @@ class TestRoles:
         await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
         assert "](https://example.invalid)" not in posted[0]
 
+    async def test_holder_display_name_cannot_ping_the_channel_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)},
+            roles=[_role("r1", "reviewer")],
+            holders={"r1": ["a1"]},
+        )
+        await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
+        assert "<!channel>" not in posted[0]
+
+    async def test_holder_display_name_cannot_forge_a_link_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)},
+            roles=[_role("r1", "reviewer")],
+            holders={"r1": ["a1"]},
+        )
+        await _cmd_roles(client, _Room(room_id="!m:x"), _event("roles"), False)
+        assert "<https://example.invalid|here>" not in posted[0]
+
 
 class TestListDocuments:
     async def test_creator_is_named_by_its_display_name_alone(self) -> None:
@@ -269,6 +323,26 @@ class TestListDocuments:
         await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
         assert "](https://example.invalid)" not in posted[0]
 
+    async def test_creator_display_name_cannot_ping_the_channel_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_PING)},
+            documents=[_document("d1", "Runbook", "a1")],
+        )
+        await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
+        assert "<!channel>" not in posted[0]
+
+    async def test_creator_display_name_cannot_forge_a_link_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            agents={"a1": _agent("a1", "switchdev", _SLACK_LINK)},
+            documents=[_document("d1", "Runbook", "a1")],
+        )
+        await _cmd_list_documents(client, _Room(room_id="!m:x"), _event("docs"), False)
+        assert "<https://example.invalid|here>" not in posted[0]
+
 
 class TestAgentsGreet:
     async def test_direct_greeting_uses_the_display_name(self) -> None:
@@ -296,6 +370,24 @@ class TestAgentsGreet:
         )
         await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
         assert "](https://example.invalid)" not in posted[0]
+
+    async def test_direct_greeting_display_name_cannot_ping_the_channel_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            this_agent=_agent("a1", "switchdev", _SLACK_PING)
+        )
+        await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
+        assert "<!channel>" not in posted[0]
+
+    async def test_direct_greeting_display_name_cannot_forge_a_link_via_angle_bracket(
+        self,
+    ) -> None:
+        client, posted = _build_client(
+            this_agent=_agent("a1", "switchdev", _SLACK_LINK)
+        )
+        await _cmd_agents_greet(client, _Room(room_id="!m:x"), _event("greet"), True)
+        assert "<https://example.invalid|here>" not in posted[0]
 
     async def test_room_greeting_keeps_the_live_mention_handle(self) -> None:
         # The room greeting exists to teach the reader what to tag, so it stays
