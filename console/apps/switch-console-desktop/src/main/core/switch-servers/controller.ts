@@ -97,7 +97,7 @@ import {
   updateDecisionSettingsOnServer,
   updateDefaultRoutingOnServer,
 } from './decision-settings';
-import { stopForDeletedAccount } from './deleted-account-agents';
+import { agentsOwnedBySignedInAccount, stopForDeletedAccount } from './deleted-account-agents';
 import {
   getConnectionCatalog,
   getGitHubConnection,
@@ -1099,9 +1099,10 @@ export const switchServersController = createRPCController({
     email: string;
   }): Promise<StoppedForDeletedAccount> => {
     const server = await requireReachableServer(params.serverId);
+    const owned = await agentsOwnedBySignedInAccount(server);
     await deleteMyAccount(server, params.email);
     await forgetSession(params.serverId);
-    return stopForDeletedAccount(params.serverId);
+    return stopForDeletedAccount(params.serverId, owned);
   },
 
   /** Wipe the signed-in test account on the server, then forget its session
@@ -1112,10 +1113,12 @@ export const switchServersController = createRPCController({
     email: string;
   }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
+    // Asked on every try: a reset still waiting has deleted none of them yet.
+    const owned = await agentsOwnedBySignedInAccount(server);
     const progress = await resetMyTestAccount(server, params.email);
     if (progress.finished) {
       await forgetSession(params.serverId);
-      await stopForDeletedAccount(params.serverId);
+      await stopForDeletedAccount(params.serverId, owned);
     }
     return progress;
   },

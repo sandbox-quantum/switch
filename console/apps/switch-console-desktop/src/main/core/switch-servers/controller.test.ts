@@ -34,6 +34,9 @@ const findServerByWebAddress = vi.hoisted(() => vi.fn());
 const assertServerAddress = vi.hoisted(() => vi.fn());
 const openDashboardPage = vi.hoisted(() => vi.fn());
 const stopForDeletedAccount = vi.hoisted(() => vi.fn());
+const agentsOwnedBySignedInAccount = vi.hoisted(() =>
+  vi.fn(async (_server: unknown): Promise<ReadonlySet<string>> => new Set(['sw-scout']))
+);
 const passwordLogin = vi.hoisted(() => vi.fn());
 const signup = vi.hoisted(() => vi.fn());
 const reconcileServerWorkspaces = vi.hoisted(() => vi.fn());
@@ -108,7 +111,10 @@ vi.mock('./backfill-agent-icons', () => ({ backfillAgentIcons: vi.fn() }));
 // Reaches the encrypted secrets store, and through it the database client.
 vi.mock('./managed-claude-credential', () => ({ deleteManagedClaudeCredential: vi.fn() }));
 vi.mock('./dashboard-page', () => ({ openDashboardPage }));
-vi.mock('./deleted-account-agents', () => ({ stopForDeletedAccount }));
+vi.mock('./deleted-account-agents', () => ({
+  agentsOwnedBySignedInAccount,
+  stopForDeletedAccount,
+}));
 vi.mock('@main/core/feature-flags/feature-flags', () => ({
   featureFlagsService: { current: vi.fn(async () => ({ flags: serverFlags })) },
 }));
@@ -1335,7 +1341,10 @@ describe('resetTestAccount', () => {
       switchServersController.resetTestAccount({ serverId: 'srv', email: 'ada@example.test' })
     ).resolves.toEqual({ finished: true, waiting: null });
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
-    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv');
+    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv', new Set(['sw-scout']));
+    expect(agentsOwnedBySignedInAccount.mock.invocationCallOrder[0]).toBeLessThan(
+      resetMyTestAccount.mock.invocationCallOrder[0]!
+    );
   });
 
   it('keeps the session while the reset waits on a cloud machine', async () => {
@@ -1367,7 +1376,22 @@ describe('deleteAccount', () => {
 
     expect(deleteMyAccount).toHaveBeenCalledOnce();
     expect(deleteSessionCookie).toHaveBeenCalledWith('srv');
-    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv');
+    // Asked who owns which agent before the account, and its session, are gone.
+    expect(agentsOwnedBySignedInAccount.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteMyAccount.mock.invocationCallOrder[0]!
+    );
+    expect(stopForDeletedAccount).toHaveBeenCalledWith('srv', new Set(['sw-scout']));
+  });
+
+  it('deletes nothing when it cannot tell which agents are the account’s', async () => {
+    agentsOwnedBySignedInAccount.mockRejectedValueOnce(new Error('Could not reach the server.'));
+
+    await expect(
+      switchServersController.deleteAccount({ serverId: 'srv', email: 'ada@example.test' })
+    ).rejects.toThrow('Could not reach the server.');
+
+    expect(deleteMyAccount).not.toHaveBeenCalled();
+    expect(stopForDeletedAccount).not.toHaveBeenCalled();
   });
 
   it('stops nothing when the server refuses the deletion', async () => {

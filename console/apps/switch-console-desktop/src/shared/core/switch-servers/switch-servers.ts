@@ -254,7 +254,7 @@ export type TestAccountResetProgress = { finished: boolean; waiting: string | nu
  * local is deleted.
  */
 export type StoppedForDeletedAccount = {
-  /** Agents this Console made for the account, stopped and kept, with their folders. */
+  /** The account's agents on this computer, stopped and kept, with their folders. */
   stopped: string[];
   /** Agents that could not be stopped now, and why. They stay stopped from the next launch. */
   failed: { name: string; error: string }[];
