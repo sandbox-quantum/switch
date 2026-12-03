@@ -18,7 +18,9 @@ auth:
   oauth:
     # Cloudflare's API MCP server (mcp.cloudflare.com) offers dynamic
     # registration and no client to configure: Core registers its own public
-    # client on first connect, so nothing is set up on the server.
+    # client on first connect, so nothing is set up on the server. A
+    # registration answers with a public client (`token_endpoint_auth_method:
+    # none`), measured.
     registration: dynamic
     # Sign-ins come back to Switch Console's listener. Cloudflare takes a
     # loopback redirect on any port (RFC 8252), so no ports are fixed, and it

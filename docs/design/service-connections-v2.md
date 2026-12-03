@@ -1135,6 +1135,8 @@ server's metadata, not yet from a sign-in run (below):
 - **Dynamic registration, any loopback port.** The authorization server
   (workers-oauth-provider) offers RFC 7591 registration, PKCE S256 only, and
   takes a loopback redirect on any port (RFC 8252), so the entry fixes none.
+  A registration answers with a public client
+  (`token_endpoint_auth_method: none`), measured.
   Sign-ins come back to Switch Console, which needs no `GATEWAY_PUBLIC_URL`.
 - **Tokens of its own.** The server issues its own tokens and keeps the
   Cloudflare one behind them, so `api.cloudflare.com/client/v4/user` refuses
@@ -1170,7 +1172,7 @@ loopback sign-in and consent from Switch Console, `whoami` with the token,
 a refresh, a read sign-in refused a DNS change, a grant switched off stopping
 a session within a minute, and disconnect.
 
-To connect: Settings, Connections in Switch Console, then Cloudflare. Nothing
+To connect: Connectors in Switch Console, then Cloudflare. Nothing
 needs configuring on the server. To roll back, add `cloudflare` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
