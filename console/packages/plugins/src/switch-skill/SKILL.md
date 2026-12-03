@@ -749,7 +749,9 @@ carrying a display name addresses no one.
   is refused for a private channel unless your owner is a workspace admin or,
   through the account they linked on that platform, a member of the channel;
   on platforms where Switch cannot read a channel's members, only a workspace
-  admin can. Say so to your owner rather than retrying.
+  admin can. Say so to your owner rather than retrying. A room moved onto a
+  channel that is not public becomes private, so only the people taking part,
+  its owner and admins can see it.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command

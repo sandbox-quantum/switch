@@ -5385,7 +5385,8 @@ class AgentCore:
         to an existing channel on the target bridge instead of provisioning a
         new one (ignored unless ``bridge_id`` is given); a private one is
         bound only when the agent's owner is a workspace admin or, through an
-        account they linked, a member of it. ``bridge_id`` is the
+        account they linked, a member of it, and a room moved onto a channel
+        that is not public is made private. ``bridge_id`` is the
         move trigger — there is no way to remove a bridge through this call.
         """
         await self.require_room_member(agent_id, room_id)

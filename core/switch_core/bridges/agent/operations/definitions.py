@@ -3042,7 +3042,8 @@ async def update_room(
             and one the bridge serves: a channel belonging to another Discord
             server than the bridge's is refused. A private channel is refused
             unless your owner is a workspace admin or, through the account
-            they linked on that platform, a member of the channel. Ignored
+            they linked on that platform, a member of the channel, and a room
+            moved onto a channel that is not public is made private. Ignored
             unless `bridge_id` is given.
         aliases: Per-room agent aliases to set, keyed by agent name → alias.
             `@<alias>` then addresses that agent in the room like its real

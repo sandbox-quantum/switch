@@ -742,6 +742,63 @@ async def test_a_failed_membership_lookup_refuses_the_bind(
         assert await session.scalar(select(func.count()).select_from(Room)) == 0
 
 
+async def test_a_private_channel_cannot_be_bound_as_a_public_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A member of the channel binds it, but not so the whole workspace can
+    read it: the type the caller gives is not believed, and a public room is
+    refused."""
+    user_id, bridge_id = await _setup(session_factory, linked=[(DIRECTORY_ID, True)])
+    adapter = _PrivateAdapter(members=[DIRECTORY_ID])
+    config = _bind(bridge_id, "C-PRIVATE", user_id=user_id, is_admin=False)
+    config.channel_type = "channel_public"
+    config.read_visibility = "public"
+
+    with pytest.raises(ValueError, match="cannot be public"):
+        await _service(session_factory, bridge_id, adapter).create_room(config)
+
+
+async def test_a_member_binding_a_public_room_to_a_private_channel_makes_it_private(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, bridge_id = await _setup(session_factory, linked=[(DIRECTORY_ID, True)])
+    async with session_factory() as session:
+        room = Room(
+            transport_room_id="!open:test",
+            name="open",
+            description="",
+            read_visibility="public",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    adapter = _PrivateAdapter(members=[DIRECTORY_ID])
+    svc = _service(session_factory, bridge_id, adapter)
+
+    def _stop_after_the_write(*_: Any) -> None:
+        raise _Reached
+
+    svc._collab_lifecycle.get(bridge_id).add_room_mapping = _stop_after_the_write
+
+    with pytest.raises(_Reached):
+        await svc.link_bridge_to_room(
+            room_id,
+            bridge_id,
+            "channel_public",
+            external_channel_id="C-PRIVATE",
+            acting_user_id=user_id,
+            acting_is_admin=False,
+        )
+
+    async with session_factory() as session:
+        reloaded = await session.get(Room, room_id)
+    assert reloaded is not None
+    assert (reloaded.channel_type, reloaded.read_visibility) == (
+        "channel_private",
+        "private",
+    )
+
+
 async def test_binding_an_existing_room_to_a_private_channel_asks_too(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

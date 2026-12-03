@@ -42,6 +42,7 @@ class _FakeRoomStore:
         self._agent_ids = agent_ids
         self.update_bridge_calls: list[dict[str, Any]] = []
         self.created_channel_names: list[tuple[str, str]] = []
+        self.visibility_changes: list[tuple[str, str]] = []
         # Channel id → the id of the room already bound to it.
         self.bound: dict[str, str] = {}
         # Raised by `update_bridge`, standing in for the database refusing it.
@@ -83,6 +84,11 @@ class _FakeRoomStore:
         self, session: Any, room_id: str, channel_name: str
     ) -> None:
         self.created_channel_names.append((room_id, channel_name))
+
+    async def update_fields(
+        self, session: Any, room_id: str, *, read_visibility: str
+    ) -> None:
+        self.visibility_changes.append((room_id, read_visibility))
 
 
 class _FakeAgentStore:
@@ -582,6 +588,7 @@ class TestChangeBridge:
     @staticmethod
     def _moving(events: list[Any]) -> tuple[RoomService, _FakeRoomStore, Any]:
         room = SimpleNamespace(
+            read_visibility="private",
             owner_id=None,
             id="room-1",
             tenant_id="room-tenant",
@@ -673,6 +680,74 @@ class TestChangeBridge:
         assert [c["external_channel_id"] for c in room_store.update_bridge_calls] == [
             "chan-private"
         ]
+
+    @staticmethod
+    def _public_room(events: list[Any]) -> tuple[RoomService, _FakeRoomStore, Any]:
+        room = SimpleNamespace(
+            owner_id=None,
+            id="room-1",
+            tenant_id="room-tenant",
+            name="Work",
+            description="A room",
+            transport_room_id="!mx:switch.local",
+            bridge_id="bridge-old",
+            channel_type="channel_public",
+            read_visibility="public",
+            external_channel_id="chan-old",
+        )
+        new_bridge = _FakeCollaborationCore(
+            events, transport_user_id="@bot-new:switch.local"
+        )
+        old_bridge = _FakeCollaborationCore(
+            events, transport_user_id="@bot-old:switch.local"
+        )
+        svc, room_store = _build_service(
+            room=room,
+            agent_ids=["a1"],
+            agent_names={"a1": "agent.one"},
+            bridges={"bridge-new": new_bridge, "bridge-old": old_bridge},
+            events=events,
+        )
+        return svc, room_store, new_bridge
+
+    async def test_a_public_room_moved_onto_a_private_channel_becomes_private(
+        self,
+    ) -> None:
+        """Even for an admin: left public, the room would show the channel's
+        messages to the whole workspace. The channel's own type is recorded,
+        whatever the caller said it was."""
+        events: list[Any] = []
+        svc, room_store, new_bridge = self._public_room(events)
+        new_bridge.adapter.private.add("chan-private")
+
+        await svc.change_bridge(
+            "room-1",
+            bridge_id="bridge-new",
+            channel_type="channel_public",
+            external_channel_id="chan-private",
+            acting_user_id="user-1",
+            acting_is_admin=True,
+        )
+
+        assert room_store.visibility_changes == [("room-1", "private")]
+        assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
+
+    async def test_a_public_room_moved_onto_a_public_channel_stays_public(
+        self,
+    ) -> None:
+        events: list[Any] = []
+        svc, room_store, _ = self._public_room(events)
+
+        await svc.change_bridge(
+            "room-1",
+            bridge_id="bridge-new",
+            external_channel_id="chan-open",
+            acting_user_id="user-1",
+            acting_is_admin=False,
+        )
+
+        assert room_store.visibility_changes == []
+        assert room_store.update_bridge_calls[0]["channel_type"] == "channel_public"
 
     async def test_a_channel_this_room_already_uses_is_not_a_conflict(self) -> None:
         events: list[Any] = []
@@ -1160,6 +1235,7 @@ class TestLinkBridgeToRoom:
             transport_room_id="!mx:switch.local",
             bridge_id=None,
             channel_type=None,
+            read_visibility="private",
             external_channel_id=None,
         )
 
@@ -1173,6 +1249,8 @@ class TestLinkBridgeToRoom:
             bridges={"bridge-1": bridge},
             events=events,
         )
+
+        bridge.adapter.private.add("chan-existing")
 
         await svc.link_bridge_to_room(
             "room-1",
