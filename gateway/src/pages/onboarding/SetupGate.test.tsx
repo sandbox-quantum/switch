@@ -119,7 +119,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null, asked: false });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    expect(screen.getByText(/Read it, then accept it to get started/)).toBeTruthy();
+    expect(screen.getByText(/First things first – the license/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));

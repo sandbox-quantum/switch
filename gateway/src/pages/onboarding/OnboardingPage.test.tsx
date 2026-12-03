@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import OnboardingPage from "./OnboardingPage";
@@ -71,7 +72,7 @@ describe("OnboardingPage", () => {
     async (isOperator) => {
       const asked = answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
       signedIn(isOperator);
-      render(<OnboardingPage />);
+      render(<OnboardingPage />, { wrapper: MemoryRouter });
 
       expect(await screen.findByText(/Ask a workspace admin for an invite link/)).toBeTruthy();
       await waitFor(() =>
@@ -93,7 +94,7 @@ describe("OnboardingPage", () => {
       ...NO_OFFERS,
     });
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     const notice = await screen.findByText(
       "You're still in Acme Inc, though in none of its workspaces.",
@@ -130,7 +131,7 @@ describe("OnboardingPage", () => {
     });
     const location = captureNavigation();
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByText("Ada invited you as member")).toBeTruthy();
     expect(screen.getByText(/^You can join these\./)).toBeTruthy();
@@ -151,7 +152,7 @@ describe("OnboardingPage", () => {
       ],
     });
     signedIn(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByText("The invitations could not be read.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -183,7 +184,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
       refresh: vi.fn(),
       capabilities: { features: { gateway_onboarding: true } },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(screen.getByText("License").closest("li")?.getAttribute("aria-current")).toBe("step");
@@ -213,7 +214,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
       refresh: vi.fn(),
       capabilities: { features: { gateway_onboarding: true } },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
@@ -255,7 +256,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       ],
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
@@ -289,7 +290,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       return answerOthers(input, init);
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/^Organization name/), {
@@ -304,7 +305,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
   it("refuses a name the account would refuse before asking it", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     fireEvent.change(await screen.findByLabelText(/^Organization name/), {
       target: { value: 'Acme "Labs"' },
@@ -334,7 +335,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
       ],
     });
     signedInHere(true);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     fireEvent.change(await screen.findByLabelText(/^Organization name/), {
       target: { value: "Acme" },
@@ -350,7 +351,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
   it("tells someone who may not create one that they aren't in one yet", async () => {
     answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS });
     signedInHere(false);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "You're not in an organization yet" }),
@@ -379,7 +380,7 @@ describe("OnboardingPage when the shared account's organizations can't be read",
       refresh,
       capabilities: { features: {} },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "Couldn't check your organizations" }),
@@ -407,7 +408,7 @@ describe("OnboardingPage for someone in an organization Switch couldn't connect"
       refresh: vi.fn(),
       capabilities: { features: {} },
     } as unknown as ReturnType<typeof useAuth>);
-    render(<OnboardingPage />);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
 
     expect(
       await screen.findByRole("heading", { name: "Switch Rooms couldn't connect your organization" }),

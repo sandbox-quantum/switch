@@ -424,8 +424,7 @@ describe("signing up", () => {
   };
 
   /** Signs up, accepts the license where the dashboard onboards people, and
-   * names the organization; then loads the page creating it lands on, as the
-   * browser does. */
+   * names the organization, which goes on to the page creating it lands on. */
   async function signUpWithOrganization({ license }: { license: boolean }) {
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Ada" } });
@@ -441,24 +440,12 @@ describe("signing up", () => {
       expect(screen.queryByLabelText("Organization name")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     }
-    const assign = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...originalLocation, assign },
-    });
-    try {
-      fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
-      if (license)
-        expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
-      fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
-      await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
-    }
-    cleanup();
-    renderAt("/");
+    fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
+    if (license)
+      expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    // Made in place: the session is read again and the page goes on, with no reload.
+    await waitFor(() => expect(screen.queryByLabelText("Organization name")).toBeNull());
   }
 
   it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
