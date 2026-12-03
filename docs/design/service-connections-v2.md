@@ -577,12 +577,16 @@ auth:
   type: api_key
   refresh: none                 # a key is used as it is
   api_key:
-    fields:                     # 1 to 4; at least one secret
+    fields:                     # 1 to 5; at least one secret
       - { name: api_key, label: API key, secret: true, help: Where to make it. }
-      - name: site              # not secret: a choice, never free text
+      - name: site              # not secret: a choice among fixed values
         label: Site
         secret: false
         choices: [example.com, eu.example.com]
+      - name: account           # or free text matching a pattern, for a value
+        label: Account          # only the person knows (an account name)
+        secret: false
+        pattern: "^[a-z0-9][a-z0-9-]{0,61}$"
     identity:                   # checks the key, before anything is stored
       method: GET               # or POST, with a JSON body
       url: "https://api.{site}/me"          # a URL names only choices
@@ -603,6 +607,16 @@ tools: { mode: pass_through }
 The loader refuses a template naming an unknown field, a URL naming a secret
 one, a server without headers, an entry naming `access` (a key reaches
 whatever its vendor let it), and a `max_lifetime` other than null.
+
+**Pattern fields.** A field that is neither secret nor a choice gives a
+`pattern`, anchored `^...$`, for a value only the person knows, such as
+Snowflake's account name. Free text in a URL could reshape it, so a template
+may place a pattern field only as whole labels of the host, on the entry's
+fixed domain (`https://{account}.example.com/...`, never `{account}-x` or
+`x{account}`), or as a whole path segment, never in the query; a field is
+exactly one of secret, choices or pattern. Core also holds a submitted value
+to URL-unreserved text without `..`, whatever its pattern allows, so `@`, `/`,
+`\`, `%`, `:` and a trailing dot are refused. Fields are 1 to 5.
 
 **A key is never handed to an agent.** It does not expire and only its vendor
 can revoke it, so whatever ran beside the agent could keep it for good, past a
@@ -656,7 +670,8 @@ one of three shapes. Pick the first that fits:
    `cli`, a pinned release per platform with its SHA-256, and the allow and
    deny lists that keep it to the vendor's own commands.
 3. **A key**: `adapter: api_key`, above, with `mcp` or `cli`. Such an entry
-   is refused today, since a key is never handed to an agent.
+   is refused today, since a key is never handed to an agent (Snowflake is the
+   first, listed with the reason).
 
 Then:
 
@@ -1437,6 +1452,42 @@ operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
 To connect: Settings, Connections in Switch Console, then Salesforce. To roll
 back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
 or remove its app.
+
+## Snowflake
+
+Snowflake's managed MCP server, which an administrator makes in the person's
+account with `CREATE MCP SERVER`, at
+`https://<account>.snowflakecomputing.com/api/v2/databases/<database>/schemas/<schema>/mcp-servers/<name>`.
+It is a key entry (`adapter: api_key`): the person pastes a programmatic access
+token (PAT) and names the account, database, schema and server, each a
+[pattern field](#keys), so no list of accounts is kept.
+
+- **The check.** `GET /api/v2/databases` on the account host, with the PAT as
+  a bearer and `X-Snowflake-Authorization-Token-Type:
+  PROGRAMMATIC_ACCESS_TOKEN`, proves the host and the PAT before anything is
+  stored. The databases listing names no account, so the connection is keyed by
+  the PAT's SHA-256 and named by the account and server.
+- **One level.** A PAT carries a role, not scopes, and the server's tools are
+  whatever the administrator put in it, so the entry has no `access` and the
+  connection is granted at the highest level. Whether it can write depends on
+  the tools (a SQL tool's `read_only` defaults to true, `SELECT` only, and an
+  administrator can set it false) and on the role's privileges. The skill prefers a Cortex Agent
+  tool, `SELECT` by default, asks before DDL and DML, and never uses
+  `ACCOUNTADMIN`.
+- **Revocation is the owner's.** Switch cannot revoke a PAT; disconnecting
+  forgets it and says to remove it in Snowflake (`ALTER USER ... REMOVE
+  PROGRAMMATIC ACCESS TOKEN`). A PAT lasts 15 days unless set otherwise, at
+  most 365, and the account may require a network policy for it.
+- **Not yet connectable.** A key entry is never handed to an agent today
+  (`key_never_expires`), and Snowflake's PAT ends on a date Switch cannot read.
+  The entry is listed and says why. A separate change allows a finite
+  `token.max_lifetime` on a key entry, so a key that lapses can be handed out
+  an hour at a time, as a pasted credential is, and checked again then.
+
+To connect: Connectors in Switch Console, then Snowflake. Setup for the
+person's administrator is [`docs/old/snowflake-setup.md`](../old/snowflake-setup.md).
+To roll back, add `snowflake` to `DISABLED_SERVICES` or set the entry's
+`enabled: false`.
 
 ## Not yet
 

@@ -199,6 +199,9 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   registering the Google Cloud OAuth app, redirect URI, user IAM roles,
   saving it under Connector apps or in `BIGQUERY_CLIENT_CONFIG_PATH`, and
   switching it off
+- `docs/old/snowflake-setup.md` — offering Snowflake: the MCP server object, a
+  least-privileged role, the programmatic access token and its network
+  policy, and revoking it at Snowflake
 - `docs/old/salesforce-setup.md` — offering Salesforce on a self-hosted
   server: the SObject Mutations MCP server, the External Client App, its
   callback URL and scopes, saving it under Connector apps or in

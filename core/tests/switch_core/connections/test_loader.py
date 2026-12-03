@@ -38,7 +38,6 @@ PLACEHOLDERS = {
     "pagerduty",
     "servicenow",
     "shopify",
-    "snowflake",
     "stripe",
     "supabase",
     "vercel",
@@ -64,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "salesforce",
+        "snowflake",
         "trello",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
@@ -81,6 +81,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "salesforce",
         "sentry",
+        "snowflake",
         "trello",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
@@ -2397,6 +2398,32 @@ def test_omit_resource_is_for_discovered_endpoints(catalog_copy):
     )
     with pytest.raises(CatalogError, match="omit_resource is for endpoints"):
         load_catalog(catalog_copy)
+
+
+def test_the_shipped_snowflake_entry_names_its_account_and_server_in_the_url():
+    definition = CATALOG["snowflake"].definition
+    sign_in = definition.auth.api_key
+    assert sign_in is not None
+    assert [f.name for f in sign_in.fields] == [
+        "account",
+        "database",
+        "schema",
+        "server",
+        "pat",
+    ]
+    assert sign_in.pattern_names() == {"account", "database", "schema", "server"}
+    assert definition.mcp is not None
+    [server] = definition.mcp.servers
+    assert server.url == (
+        "https://{account}.snowflakecomputing.com/api/v2/databases/{database}"
+        "/schemas/{schema}/mcp-servers/{server}"
+    )
+    assert server.headers == {
+        "Authorization": "Bearer {pat}",
+        "X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN",
+    }
+    assert definition.access is None
+    assert "SKILL.md" in CATALOG["snowflake"].skill_files
 
 
 def test_loads_an_api_key_entry(catalog_copy):

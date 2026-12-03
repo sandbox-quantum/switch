@@ -53,6 +53,14 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Snowflake connection (listed, not yet connectable).** The catalog
+  entry, skill and setup guide for Snowflake's managed MCP server: a person
+  pastes a programmatic access token and names the account, database, schema
+  and MCP server object; see `docs/old/snowflake-setup.md`. An api_key field
+  may now be free text matching a pattern, which a URL template may place
+  only as whole host labels on a fixed domain or as a whole path segment, and
+  a key entry may have five fields. Keys are still never handed to an agent,
+  so Snowflake says so until that rule changes (#840).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which

@@ -76,6 +76,7 @@ export function serviceName(service: string): string {
     notion: 'Notion',
     salesforce: 'Salesforce',
     sentry: 'Sentry',
+    snowflake: 'Snowflake',
   };
   return names[service] ?? service;
 }
