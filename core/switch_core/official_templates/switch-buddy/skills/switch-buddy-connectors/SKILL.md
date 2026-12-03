@@ -19,11 +19,19 @@ each service's direct web URL (`services[].url`).
 - **Not connected:** say so in the proposal and link where to connect it, then grant it
   once it's "active". Don't create the agent expecting it to find its own way in, and don't
   let it guess.
+  - **Switched off on the workspace (`workspace_enabled: false`):**
+    - If `person.workspace_admin` is true, link straight to the connector's own page
+      (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
+      `[Connectors](switchdash://open/connections)` if there's no web URL): admins get a
+      **Turn on** button right on that page and can connect immediately without a detour
+      through **Settings → Connectors**.
+    - If `person.workspace_admin` is false, tell them it's switched off for the workspace
+      and to ask a workspace admin to turn it on (don't link them to toggle it themselves).
   - Keep **Settings → Connectors** (`switchdash://open/admin?tab=connectors`, where
-    workspace admins switch connectors on/off) distinct from the main **Connectors** page
-    (`server.connectors_url` or `[Connectors](switchdash://open/connections)`, where **Set
-    up** and account sign-in live). Never tell someone to look for "Set up" on the Settings
-    toggle page.
+    workspace admins bulk-toggle connectors on/off) distinct from the main **Connectors**
+    page (`server.connectors_url` or `[Connectors](switchdash://open/connections)`, where
+    **Set up** and account sign-in live). Never tell someone to look for "Set up" on the
+    Settings toggle page.
   - Use `services[].url` from `get_my_context` (or `server.connectors_url` /
     `[Connectors](switchdash://open/connections)` if there's no web URL). **Exception:**
     Atlassian (and any connector whose web page says "Connect from Switch Console") can
