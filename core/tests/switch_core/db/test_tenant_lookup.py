@@ -99,7 +99,8 @@ from switch_core.db.tenant_lookup import (
     tenants_with_pending_decisions,
     tenants_with_room_schedules_due,
 )
-from switch_core.management.service import CHECK_LOGIN_KIND, sweep_login_checks
+from switch_core.management.login_check_sweep import sweep_login_checks
+from switch_core.management.service import CHECK_LOGIN_KIND
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
 

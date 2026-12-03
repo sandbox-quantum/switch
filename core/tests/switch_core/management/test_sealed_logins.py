@@ -527,7 +527,7 @@ class TestCheckingALogin:
     async def test_the_sweep_cuts_a_check_on_a_box_that_never_polls_again(
         self, harness: Harness
     ) -> None:
-        from switch_core.management.service import sweep_login_checks
+        from switch_core.management.login_check_sweep import sweep_login_checks
 
         owner = await add_member(harness.session_factory, "ada")
         key = _b64(32)

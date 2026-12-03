@@ -244,7 +244,7 @@ is set. The sweeps are their only callers.
 
 **`tenants_with_login_checks_to_sweep` is the twenty-fifth**, the same
 question for the hosted sweep's login checks (`sweep_login_checks` in
-`management/service.py`): a controller operation of the kind the caller
+`management/login_check_sweep.py`): a controller operation of the kind the caller
 passes that is still open and was created before the cutoff it passes, or
 that is finished and still carries a sealed login. The sweep binds no tenant,
 and its writes to `agent_controller_operations` need one bound, so it binds
