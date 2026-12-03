@@ -53,6 +53,21 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Metrics for the box image update.** The box operator now tells Core, with
+  each claim, where its image update is: the target image, the stage it's at,
+  how many boxes it has moved per stage and whether they've woken ready, and
+  what is holding it up. Core reports these as
+  `switch.hosted.rollout_target{image}`,
+  `switch.hosted.rollout_stage{stage}`,
+  `switch.hosted.rollout_boxes{stage,state}` and
+  `switch.hosted.rollout_blocked{reason}`. Tags are fixed words and the
+  digest's first 12 characters only. `rollout_stage` is sent for all six
+  stages, 1 for the current one and 0 for the rest. `rollout_boxes` covers
+  only the stages that move boxes (`dropped`, `canary`, `ten_percent`,
+  `rest`), and `waiting_to_wake` counts moved boxes not woken since, which
+  includes one removed since its move. An operator from before sends nothing,
+  and then no rollout metrics are reported. Adds a `rollout` column to
+  `hosted_operator_reports` (expand only).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which

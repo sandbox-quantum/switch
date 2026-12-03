@@ -524,6 +524,99 @@ async def test_the_operators_report_is_kept_and_alerts_near_its_ceiling(app) -> 
     assert row is not None and row.boxes_live is None
 
 
+# ── the operator's image update rollout, for its metrics ──
+
+ROLLOUT = {
+    "image": "a" * 12,
+    "stage": "ten_percent",
+    "boxes": {
+        "canary": {"moved": 1, "waiting_to_wake": 0, "ready": 1},
+        "ten_percent": {"moved": 2, "waiting_to_wake": 2, "ready": 0},
+    },
+    "blocked": ["no_boxes_asleep"],
+}
+
+
+def _rollout_points(rollout) -> dict[str, list[tuple[dict, float]]]:
+    from switch_core.observability.hosted import rollout_readings
+
+    points: dict[str, list[tuple[dict, float]]] = {}
+    for reading in rollout_readings(rollout):
+        points.setdefault(reading.spec.name, []).append(
+            (dict(reading.attributes), reading.value)
+        )
+    return points
+
+
+async def test_the_operators_rollout_summary_is_kept_for_its_metrics(app) -> None:
+    from switch_core.db.stores import hosted_pool_store
+
+    async def claim(body: dict | None) -> int:
+        answer = await app.client.post(
+            "/hosted-provisioner/claim", headers=_bearer(PROVISIONER), json=body
+        )
+        return answer.status_code
+
+    async def stored():  # type: ignore[no-untyped-def]
+        async with app.factory() as session:
+            row = await hosted_pool_store.operator(session)
+        assert row is not None
+        return row.rollout
+
+    assert await claim({"rollout": ROLLOUT}) in (200, 204)
+    points = _rollout_points(await stored())
+    assert points["switch.hosted.rollout_target"] == [({"image": "a" * 12}, 1.0)]
+    assert sorted(points["switch.hosted.rollout_stage"], key=str) == sorted(
+        [
+            ({"stage": s}, 1.0 if s == "ten_percent" else 0.0)
+            for s in ("dropped", "canary", "ten_percent", "rest", "done", "idle")
+        ],
+        key=str,
+    )
+    boxes = {
+        (a["stage"], a["state"]): v for a, v in points["switch.hosted.rollout_boxes"]
+    }
+    assert len(boxes) == 4 * 3
+    assert boxes[("canary", "ready")] == 1.0
+    assert boxes[("ten_percent", "waiting_to_wake")] == 2.0
+    assert boxes[("rest", "moved")] == 0.0
+    assert dict(
+        (a["reason"], v) for a, v in points["switch.hosted.rollout_blocked"]
+    ) == {
+        "paused": 0.0,
+        "stopped_box_not_ready": 0.0,
+        "no_boxes_asleep": 1.0,
+        "waiting_on_canaries": 0.0,
+    }
+    # Every tag is one of the fixed words or the short digest, nothing else.
+    for readings in points.values():
+        for attributes, _ in readings:
+            assert set(attributes) <= {"image", "stage", "state", "reason"}
+
+    # Bad values are refused whole, and the summary kept is left alone.
+    for bad in (
+        {**ROLLOUT, "image": "registry.example/box@sha256:" + "a" * 64},
+        {**ROLLOUT, "image": "A" * 12},
+        {**ROLLOUT, "stage": "agents-box-k1-0123456789abcdef"},
+        {**ROLLOUT, "blocked": ["someone@example.com"]},
+        {**ROLLOUT, "boxes": {"agents-box-k1-0123456789abcdef": {"moved": 1}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": -1}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": 1_000_000}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": "1"}}},
+        {**ROLLOUT, "boxes": {"canary": {"moved": True}}},
+        {**ROLLOUT, "boxes": {"canary": {"asleep": 1}}},
+        {**ROLLOUT, "namespace": "agents-box-k1-0123456789abcdef"},
+        {k: v for k, v in ROLLOUT.items() if k != "stage"},
+    ):
+        assert await claim({"rollout": bad}) == 422, bad
+    assert await stored() == ROLLOUT
+
+    # An operator from before sends none: nothing is recorded for the rollout.
+    assert await claim(None) in (200, 204)
+    assert await stored() is None
+    assert _rollout_points(None) == {}
+
+
 async def test_the_reaper_and_the_remover_hold_separate_powers(app) -> None:
     """A leaked reaper token can't check or report removals, and a leaked
     remover token can't list or report pool boxes."""

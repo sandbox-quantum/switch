@@ -122,6 +122,7 @@ _AFTER_SEVENTEENTH = (
     "a6f3c2d91e07",  # room schedules' skipped runs
     "b8e4d1c7a259",  # a room's run of agents naming agents
     "d4f8b2a6c913",  # agent_controllers.features
+    "e7a2c9f4b816",  # hosted_operator_reports.rollout
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
