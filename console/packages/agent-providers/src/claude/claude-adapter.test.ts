@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderSessionStartInput, RuntimeMode } from '../adapter';
-import { ProviderConversationUnavailableError } from '../adapter';
+import { ProviderConversationUnavailableError, ProviderSessionError } from '../adapter';
 import { EventRecorder } from '../testing/event-recorder';
 import { ClaudeAdapter, installShadowedWarningFilter } from './claude-adapter';
 import type { FakeSdk } from './fake-sdk';
@@ -1834,5 +1837,154 @@ describe('ClaudeAdapter subagent edge cases', () => {
     expect(done.item.status).toBe('failed');
     expect(adapter.hasBackgroundWork(SESSION)).toBe(false);
     await adapter.stopAll();
+  });
+});
+
+describe('ClaudeAdapter attachments', () => {
+  it('sends images inline and names other attachments by path', async () => {
+    const work = await realpath(await mkdtemp(join(tmpdir(), 'claude-work-')));
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    try {
+      await adapter.startSession(startInput({ cwd: work }));
+      const image = join(work, 'shot.png');
+      const pdf = join(work, 'notes.pdf');
+      await writeFile(image, Buffer.from([137, 80, 78, 71]));
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [
+          { path: image, mimeType: 'image/png' },
+          { path: pdf, mimeType: 'application/pdf' },
+        ],
+      });
+      const [sent] = await sdk.latest().waitForSent(1);
+      expect(sent?.message.content).toEqual([
+        { type: 'text', text: 'Look' },
+        {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/png',
+            data: 'iVBORw==',
+          },
+        },
+        {
+          type: 'text',
+          text: `Attached file (application/pdf): ${pdf}`,
+        },
+      ]);
+    } finally {
+      await adapter.stopAll();
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses attachments with paths outside the workspace or path traversal', async () => {
+    const { adapter } = await startSession();
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [{ path: '/etc/passwd', mimeType: 'image/png' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [{ path: '../../../../../etc/shadow', mimeType: 'image/jpeg' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [{ path: '/tmp/switch-claude/../outside.txt', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [{ path: 'invalid\0path.txt', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+    await adapter.stopAll();
+  });
+
+  it('refuses attachments whose symlink target resolves outside the workspace', async () => {
+    const work = await realpath(await mkdtemp(join(tmpdir(), 'claude-work-')));
+    const outsideDir = await realpath(await mkdtemp(join(tmpdir(), 'claude-outside-')));
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    try {
+      await adapter.startSession(startInput({ cwd: work }));
+      const outside = join(outsideDir, 'secret.png');
+      await writeFile(outside, Buffer.from([137, 80, 78, 71]));
+      const linked = join(work, 'symlink.png');
+      await symlink(outside, linked);
+      await expect(
+        adapter.sendTurn({
+          sessionId: SESSION,
+          turnId: 'turn-1',
+          text: 'Look',
+          attachments: [{ path: linked, mimeType: 'image/png' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+    } finally {
+      await adapter.stopAll();
+      await rm(work, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts relative attachment paths within workspace and resolves them against cwd', async () => {
+    const work = await realpath(await mkdtemp(join(tmpdir(), 'claude-work-')));
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    try {
+      await adapter.startSession(startInput({ cwd: work }));
+      const subdir = join(work, 'relative');
+      await mkdir(subdir, { recursive: true });
+      const image = join(subdir, 'shot.png');
+      await writeFile(image, Buffer.from([137, 80, 78, 71]));
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'Look',
+        attachments: [
+          { path: 'relative/shot.png', mimeType: 'image/png' },
+          { path: 'relative/notes.pdf', mimeType: 'application/pdf' },
+        ],
+      });
+      const [sent] = await sdk.latest().waitForSent(1);
+      expect(sent?.message.content).toEqual([
+        { type: 'text', text: 'Look' },
+        {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/png',
+            data: 'iVBORw==',
+          },
+        },
+        {
+          type: 'text',
+          text: `Attached file (application/pdf): ${join(subdir, 'notes.pdf')}`,
+        },
+      ]);
+    } finally {
+      await adapter.stopAll();
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });

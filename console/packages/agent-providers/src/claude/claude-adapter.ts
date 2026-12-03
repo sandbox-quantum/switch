@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -205,6 +205,7 @@ interface TextBlockState {
 
 interface SessionState {
   sessionId: string;
+  cwd: string;
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -410,6 +411,18 @@ function turnStatusMessage(result: SDKResultMessage, outcome: TurnOutcome): stri
   return resultMessageText(result) ?? `Claude turn ended: ${result.subtype}`;
 }
 
+function fold(path: string): string {
+  const resolved = resolve(path);
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+function withinDirectory(root: string, path: string): boolean {
+  const rest = relative(fold(root), fold(path));
+  return rest === '' || (rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest));
+}
+
 /**
  * The settings a session adds to the person's own Claude Code settings.
  *
@@ -576,6 +589,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const session: SessionState = {
       sessionId: input.sessionId,
+      cwd: input.cwd,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -631,10 +645,13 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(session, attachment.path);
+    }
     if (input.model) await this.applyModel(session, input.model);
 
     const uuid = randomUUID();
-    const text = await this.composeText(input);
+    const text = await this.composeText(session, input);
     const message: SDKUserMessage = {
       type: 'user',
       message: { role: 'user', content: text },
@@ -796,7 +813,50 @@ export class ClaudeAdapter implements ProviderAdapter {
     return session;
   }
 
+  private async resolveAttachmentPath(
+    session: SessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    const target = resolve(session.cwd, attachmentPath);
+    if (!withinDirectory(session.cwd, target)) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpath(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return target;
+      }
+      throw error;
+    }
+    const realCwd = await realpath(session.cwd).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return session.cwd;
+      throw error;
+    });
+    if (!withinDirectory(realCwd, real)) {
+      throw new ProviderSessionError(
+        PROVIDER,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace.`
+      );
+    }
+    return real;
+  }
+
   private async composeText(
+    session: SessionState,
     input: ProviderSendTurnInput
   ): Promise<SDKUserMessage['message']['content']> {
     if (!input.attachments?.length) return input.text;
@@ -804,6 +864,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       { type: 'text', text: input.text },
     ];
     for (const attachment of input.attachments) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
       if (
         attachment.mimeType === 'image/png' ||
         attachment.mimeType === 'image/jpeg' ||
@@ -814,13 +875,13 @@ export class ClaudeAdapter implements ProviderAdapter {
           source: {
             type: 'base64',
             media_type: attachment.mimeType,
-            data: (await readFile(attachment.path)).toString('base64'),
+            data: (await readFile(path)).toString('base64'),
           },
         });
       else
         content.push({
           type: 'text',
-          text: `Attached file (${attachment.mimeType}): ${attachment.path}`,
+          text: `Attached file (${attachment.mimeType}): ${path}`,
         });
     }
     return content;
