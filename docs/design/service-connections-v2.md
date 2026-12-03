@@ -1131,6 +1131,49 @@ To roll back: add `google-workspace` to `DISABLED_SERVICES`, set the entry's
 `GOOGLE_WORKSPACE_CLIENT_CONFIG_PATH`). Each lists
 it as unavailable, with its reason, and the next token request fails.
 
+## BigQuery
+
+Google's remote BigQuery MCP server, `https://bigquery.googleapis.com/mcp`,
+with a Web client the operator registers:
+
+- **Its own client per server.** Google offers no dynamic registration, so
+  each server's operator registers a Google app with a Web client
+  (`registration: static`, `BIGQUERY_CLIENT_CONFIG_PATH`, Helm
+  `switchCore.bigqueryClientSecret`; [operator setup](../old/bigquery-setup.md)).
+  It is a setting of its own, not Google Workspace's, so the two consent
+  screens stay apart; one Web client can serve both.
+- **Both ways back.** Core's callback where the server has
+  `GATEWAY_PUBLIC_URL`, so a sign-in can also start in the dashboard, else
+  Switch Console's listener (`redirect: [core, loopback]`). A Web client takes
+  `http://127.0.0.1` redirect URIs and matches the port, so the five ports are
+  fixed, Atlassian's.
+- **Sign-in, refresh and revocation are Google's**, as for Google Workspace:
+  offline access with `prompt: consent select_account`, reusable refresh
+  tokens, hour-long access tokens, the account from userinfo's `sub`, and
+  `revocation_ends_grant` and `revocation_ends_tokens`, since Google ends the
+  account's whole grant to the client. While an External app is in Testing, a
+  refresh token lasts 7 days.
+- **One level, read and write.** The server's protected-resource metadata lists
+  one scope, `bigquery`, and its `execute_sql` runs any SQL, DDL and DML
+  included (`execute_sql_readonly` runs `SELECT` only; its tool annotations say
+  so). Scopes cannot make a connection read-only and OAuth tools pass through,
+  so both levels name the same scopes and Console labels every connection
+  "Read and write". The person's IAM roles narrow it on Google's side. Google
+  lets the person untick `bigquery` on its consent screen; that sign-in is
+  refused, as granting less than a level needs.
+- **Queries cost money.** Every query is billed to the named project as the
+  person, at least 10 MB for each table it reads. The skill steers agents to
+  `execute_sql_readonly`, table metadata first, and `LIMIT`.
+
+Self-hosted servers come first. Switch's hosted service keeps BigQuery off
+through its own deployment settings until Google has verified an app for the
+`bigquery` scope.
+
+To connect: Connectors in Switch Console, then BigQuery. To roll back, add
+`bigquery` to `DISABLED_SERVICES`, remove its client (under Connector apps, or
+by unsetting `BIGQUERY_CLIENT_CONFIG_PATH`), or set the entry's
+`enabled: false`.
+
 ## Notion
 
 Built from sign-in runs against a Notion workspace through Notion's hosted MCP

@@ -33,6 +33,7 @@ from switch_core.connections.app_credentials import (
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import CATALOG, Connection
+from switch_core.connections.oauth_clients import loopback_redirect
 from switch_core.connections.registry import ClientRegistration, build_adapters
 from switch_core.connections.sign_in_flows import SignInFlows
 from switch_core.db.models import (
@@ -76,6 +77,8 @@ GOOGLE = "google-workspace"
 AIRTABLE = "airtable"
 AIRTABLE_CALLBACK = f"{PUBLIC}/gateway/service-connections/{AIRTABLE}/flows/callback"
 AIRTABLE_SECRET = "example-airtable-secret-0000"
+BIGQUERY = "bigquery"
+BIGQUERY_CALLBACK = f"{PUBLIC}/gateway/service-connections/{BIGQUERY}/flows/callback"
 GITHUB_CLIENT_ID = "example-github-client-id"
 GITHUB_SECRET = "example-github-secret-0000"
 
@@ -465,7 +468,14 @@ class TestOnlyTheOperator:
         body = listed.json()
         assert body["public_url"] == PUBLIC
         apps = {entry["slug"]: entry for entry in body["apps"]}
-        assert set(apps) == {"github", GOOGLE, AIRTABLE, "gitlab", "salesforce"}
+        assert set(apps) == {
+            "github",
+            GOOGLE,
+            AIRTABLE,
+            BIGQUERY,
+            "gitlab",
+            "salesforce",
+        }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
         google = f"{PUBLIC}/gateway/service-connections/{GOOGLE}/flows/callback"
@@ -496,6 +506,15 @@ class TestOnlyTheOperator:
             "data.records:write",
             "data.recordComments:write",
         ]
+        # BigQuery has its own Google client, so it has its own callback; its
+        # Web client also lists Switch Console's listener on each fixed port,
+        # for a server without a public URL.
+        assert apps[BIGQUERY]["source"] == "none"
+        assert apps[BIGQUERY]["redirect_uris"] == [
+            *(loopback_redirect(port) for port in range(39231, 39236)),
+            BIGQUERY_CALLBACK,
+        ]
+        assert apps[BIGQUERY]["needs_public_url"] is True
         # A client Core registers itself is nothing for the operator to set up.
         assert not {"amplitude", "atlassian", "linear", "notion", "sentry"} & set(apps)
         assert set(body) == {"public_url", "apps"}

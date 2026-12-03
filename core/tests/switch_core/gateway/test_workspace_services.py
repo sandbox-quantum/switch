@@ -250,6 +250,7 @@ class TestResults:
             "airtable",
             "amplitude",
             "atlassian",
+            "bigquery",
             "datadog",
             "github",
             "gitlab",
