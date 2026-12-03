@@ -3735,6 +3735,21 @@ class CollaborationCore:
             AdminMessageType.MESSAGE_REFUSED,
         )
 
+    @contextlib.asynccontextmanager
+    async def _unlinked_if_archived(self, channel_id: str) -> AsyncIterator[None]:
+        """A post the platform refused because its channel is archived unlinks
+        the room, as the platform's own archive event would have: that event
+        can be missed (the app predates subscribing to it, or no pod was
+        listening), and without this every later message fails the same way."""
+        try:
+            yield
+        except Exception as exc:
+            if not type(self._adapter).refused_as_archived(exc):
+                raise
+            await self._handle_channel_removed(
+                InboundChannelRemoved(channel_id=channel_id, deleted=False)
+            )
+
     async def _handle_channel_removed(self, event: InboundChannelRemoved) -> None:
         """A channel was deleted or archived on the platform: its room is
         unlinked from it, and kept as a room of Switch alone.
@@ -5099,8 +5114,9 @@ class CollaborationCore:
 
         room_id, _ = self._channel_to_room[channel_id]
         with tenant_scope(await self._room_tenant(room_id)):
-            with self._counted_outbound("message"):
-                await self._relay_outbound_message(channel_id, event)
+            async with self._unlinked_if_archived(channel_id):
+                with self._counted_outbound("message"):
+                    await self._relay_outbound_message(channel_id, event)
 
     async def handle_outbound_command(self, room: RoomRef, event: CommandEvent) -> None:
         """Post a room command as the text that types it, so the reply threaded
@@ -5323,8 +5339,9 @@ class CollaborationCore:
 
         room_id, _ = self._channel_to_room[channel_id]
         with tenant_scope(await self._room_tenant(room_id)):
-            with self._counted_outbound("media"):
-                await self._relay_outbound_media(room, channel_id, event, client)
+            async with self._unlinked_if_archived(channel_id):
+                with self._counted_outbound("media"):
+                    await self._relay_outbound_media(room, channel_id, event, client)
 
     async def _is_human_sender(self, sender: str) -> bool:
         """Whether a room message was written by a person on this bridge, so

@@ -1118,6 +1118,14 @@ class PlatformAdapter(ABC):
         return "transient"
 
     @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        """Whether the platform refused a send because the channel is
+        archived. The bridge then unlinks the room, as when the platform
+        reports the archiving itself, instead of failing every message after.
+        False unless the adapter can tell."""
+        return False
+
+    @classmethod
     async def prepare_config(
         cls, connection_config: dict[str, object]
     ) -> dict[str, object]:

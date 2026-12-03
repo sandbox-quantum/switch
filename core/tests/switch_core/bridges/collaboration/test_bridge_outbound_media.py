@@ -68,6 +68,10 @@ def _media_event(
 
 
 class _FakeAdapter:
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        return False
+
     def __init__(self) -> None:
         self.attachments: list[dict[str, Any]] = []
         self.batches: list[dict[str, Any]] = []
@@ -170,6 +174,7 @@ def _fake_bridge(
     ns._relay_outbound_group = CollaborationCore._relay_outbound_group.__get__(ns)
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
+    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )

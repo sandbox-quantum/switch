@@ -816,6 +816,36 @@ def test_a_send_slack_refuses_raises_for_the_caller() -> None:
     assert SlackAdapter.classify_refusal(refused.value) == "transient"
 
 
+def test_a_send_to_an_archived_channel_is_told_apart(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The bridge unlinks the room on it, so it is a warning, not an error."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient("is_archived")  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+    assert SlackAdapter.refused_as_archived(refused.value)
+    assert [r.levelname for r in caplog.records if "refused" in r.message] == [
+        "WARNING"
+    ]
+
+
+@pytest.mark.parametrize(
+    "error", ["channel_not_found", "not_in_channel", "ratelimited"]
+)
+def test_only_is_archived_counts_as_archived(error: str) -> None:
+    """channel_not_found is also what a private channel the app was removed
+    from answers, so it does not unlink the room."""
+    refusal = SlackApiError(error, {"error": error})
+    wrapped = RuntimeError("relay failed")
+    wrapped.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+
+    assert not SlackAdapter.refused_as_archived(refusal)
+    assert SlackAdapter.refused_as_archived(wrapped)
+
+
 def test_a_send_with_no_client_raises() -> None:
     adapter = _adapter()
     adapter._web_client = None
