@@ -181,6 +181,10 @@ spec:
             - name: BIGQUERY_CLIENT_CONFIG_PATH
               value: /etc/switch-bigquery/client.json
             {{- end }}
+            {{- if .Values.switchCore.pagerdutyClientSecret }}
+            - name: PAGERDUTY_CLIENT_CONFIG_PATH
+              value: /etc/switch-pagerduty/client.json
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: GITLAB_CLIENT_CONFIG_PATH
               value: /etc/switch-gitlab/client.json
@@ -269,6 +273,11 @@ spec:
               mountPath: /etc/switch-bigquery
               readOnly: true
             {{- end }}
+            {{- if .Values.switchCore.pagerdutyClientSecret }}
+            - name: pagerduty-client
+              mountPath: /etc/switch-pagerduty
+              readOnly: true
+            {{- end }}
             {{- if .Values.switchCore.gitlabClientSecret }}
             - name: gitlab-client
               mountPath: /etc/switch-gitlab
@@ -330,6 +339,12 @@ spec:
         - name: bigquery-client
           secret:
             secretName: {{ .Values.switchCore.bigqueryClientSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.switchCore.pagerdutyClientSecret }}
+        - name: pagerduty-client
+          secret:
+            secretName: {{ .Values.switchCore.pagerdutyClientSecret | quote }}
             defaultMode: 0400
         {{- end }}
         {{- if .Values.switchCore.gitlabClientSecret }}

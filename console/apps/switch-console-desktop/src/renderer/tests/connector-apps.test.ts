@@ -631,6 +631,37 @@ describe('BigQuery', () => {
   });
 });
 
+const PAGERDUTY_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/pagerduty/flows/callback`;
+
+/** PagerDuty's Scoped OAuth app lists Switch Console's listener and Core's callback. */
+const PAGERDUTY = app({
+  ...AIRTABLE,
+  slug: 'pagerduty',
+  name: 'PagerDuty',
+  configuration_variables: ['PAGERDUTY_CLIENT_CONFIG_PATH'],
+  redirect_uri: LOOPBACK_REDIRECTS[0]!,
+  redirect_uris: [...LOOPBACK_REDIRECTS, PAGERDUTY_CALLBACK],
+  needs_public_url: true,
+  scopes: ['openid', 'incidents.read', 'incidents.write', 'services.read'],
+});
+
+describe('PagerDuty', () => {
+  it('walks App Registration with every redirect URI and the scopes to tick', () => {
+    const steps = setupInstructions(PAGERDUTY, 'internal', PUBLIC_URL);
+    expect(steps).toHaveLength(4);
+    expect(steps[0]!.text).toMatch(/choose Scoped OAuth, not Classic User OAuth/);
+    expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, PAGERDUTY_CALLBACK]);
+    expect(steps[2]!.items).toEqual(['openid', 'incidents.read', 'incidents.write', 'services.read']);
+    expect(steps.at(-1)!.text).toMatch(/Client ID and Client secret/);
+  });
+
+  it('names its Helm value when moving off configuration', () => {
+    expect(moveChecklist(app({ ...PAGERDUTY, source: 'configuration' }))[1]!.text).toBe(
+      "Remove PAGERDUTY_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.pagerdutyClientSecret.",
+    );
+  });
+});
+
 const SALESFORCE_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/salesforce/flows/callback`;
 
 const SALESFORCE = app({

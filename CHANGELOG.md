@@ -152,6 +152,17 @@ version of their own to them without also giving them a release of their own.
   registers a Google Web client and saves it under Connector apps, or names it
   in `BIGQUERY_CLIENT_CONFIG_PATH` (Helm: `switchCore.bigqueryClientSecret`);
   see `docs/old/bigquery-setup.md`.
+- **Agents can work with their owner's PagerDuty, through the PagerDuty
+  connection.** A person connects PagerDuty from Switch Console (or the
+  dashboard, where the server has a public URL), picks the US or EU service
+  region, and a granted agent reads incidents, services, on-call schedules,
+  teams and escalation policies as that person, through PagerDuty's hosted MCP
+  server. A read connection only looks; a write connection also acknowledges,
+  resolves and adds notes to incidents, and no more: no other write scope is
+  asked for. The skill reads before it acts and confirms before it changes an
+  incident. Each server's operator registers a PagerDuty Scoped OAuth app and
+  saves it under Connector apps, or names it in `PAGERDUTY_CLIENT_CONFIG_PATH`
+  (Helm: `switchCore.pagerdutyClientSecret`); see `docs/old/pagerduty-setup.md`.
 - **The product switcher opens the Switch Trust this server pairs with.**
   `TRUST_APP_URL` (`switchCore.trustAppUrl` in the Helm chart) names it, and
   the session tells the dashboard (`trust_url`). Unset, it's the public app,

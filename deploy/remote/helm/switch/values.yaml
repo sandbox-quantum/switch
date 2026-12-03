@@ -249,6 +249,13 @@ switchCore:
   # Without it or one saved under Connectors, BigQuery shows as not set up.
   bigqueryClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # Scoped OAuth app of a PagerDuty app for the PagerDuty connection, with the
+  # redirect URIs http://127.0.0.1:<port>/switch-services/callback for ports
+  # 39231 to 39235, where Switch Console takes the sign-in back, and
+  # <gatewayPublicUrl>/gateway/service-connections/pagerduty/flows/callback.
+  # Without it or one saved under Connectors, PagerDuty shows as not set up.
+  pagerdutyClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # GitLab OAuth application for the GitLab connection, with the scopes mcp,
   # read_user and api, and the redirect URI
   # https://<public URL>/gateway/service-connections/gitlab/flows/callback.

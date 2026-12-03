@@ -1,7 +1,106 @@
 slug: pagerduty
 name: PagerDuty
 category: Observability
-description: Look up and respond to PagerDuty incidents, on-call schedules and services.
-enabled: false
+description: Read PagerDuty incidents, services, on-call schedules, teams and escalation policies, and acknowledge, resolve and add notes to incidents, as you.
+enabled: true
+publisher: PagerDuty
+links:
+  documentation: https://developer.pagerduty.com/docs/pagerduty-mcp-server-integration-guide
+  support: https://support.pagerduty.com/
+  privacy: https://www.pagerduty.com/privacy-policy/
+adapter: oauth
 auth:
   type: oauth
+  # Each refresh returns a new refresh token, to be stored for the next one
+  # (PagerDuty's OAuth guide). Scoped OAuth access tokens live one day and
+  # refresh tokens 30 days, rolling for a year (Private Apps, Token
+  # Lifetimes): documented, not measured against a live account.
+  refresh: rotating
+  oauth:
+    # PagerDuty's hosted MCP server takes no dynamic registration. It lists
+    # Client ID Metadata Documents for clients such as Claude Code and VS
+    # Code, and otherwise a client ID and secret from an app the operator
+    # registers (Scoped OAuth, so the scopes below can be limited). Each
+    # server's operator saves the app under Connector apps, or names it in
+    # PAGERDUTY_CLIENT_CONFIG_PATH. The endpoints are the ones the MCP server
+    # advertises (app.pagerduty.com/global/oauth/...), found from its
+    # metadata: both regions advertise the same ones.
+    registration: static
+    client_settings: PAGERDUTY
+    # Back to Core's callback where the server has GATEWAY_PUBLIC_URL, else to
+    # Switch Console's listener. PagerDuty compares the redirect URI with the
+    # registered ones, port included, and takes up to 10 of them, so the ports
+    # are fixed (BigQuery's).
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # PagerDuty cannot be asked about a made-up code before the client's
+    # redirect URIs and scopes are compared, so Switch cannot see either.
+    unchecked: >-
+      Switch can't check the redirect URIs or the scopes on the app. Connect
+      once to confirm, and look at the scope the consent page lists.
+    # The MCP server advertises a revocation endpoint (app.pagerduty.com/global/
+    # oauth/revoke), found with the rest of its metadata. Whether it ends
+    # access tokens already handed out is not measured, so
+    # revocation_ends_tokens stays off.
+    revocation_discovered: true
+    # An account lives in one service region, which has its own REST API and
+    # MCP server; sign-in is at one address for both.
+    choices:
+      - name: site
+        label: PagerDuty service region
+        secret: false
+        help: "US for accounts at pagerduty.com, EU for accounts at eu.pagerduty.com."
+        choices:
+          - pagerduty.com
+          - eu.pagerduty.com
+  # The signed-in user, from the REST API's own "who am I" call, which a
+  # Scoped OAuth user token with users.read may make (documented, response
+  # shape from the API reference, not recorded from a live account).
+  identity:
+    url: "https://api.{site}/users/me"
+    account_id: user.id
+    label: user.email
+# Scoped OAuth access tokens live 86,400 s (one day), so one handed out never
+# has more than a day left.
+token: { kind: pass_through, max_lifetime: 86400 }
+mcp:
+  servers:
+    # The server's default tool group, the full core catalog. The scopes below
+    # decide what its tools can do: a call needing a scope the sign-in lacks is
+    # refused by PagerDuty, though the server still lists the tool. Its
+    # read-only-tools group is chosen in the URL, which a level cannot change,
+    # so it is not used.
+    - { name: pagerduty, url: "https://mcp.{site}/mcp" }
+access:
+  # Read reaches what the MCP server's browse tools list: incidents with their
+  # alerts, notes and change events, services, schedules and who is on call,
+  # teams, escalation policies and users. Write adds incidents.write, which
+  # acknowledges, resolves, reassigns, adds notes and responders to incidents.
+  # Not asked for at either level: any other write scope, so creating or
+  # changing services, schedules, teams, orchestrations and status pages is
+  # refused, and no delete scope. Both are the person's own permissions too:
+  # a token reaches the intersection of its scopes and what its user may do.
+  read:
+    scopes:
+      - openid
+      - incidents.read
+      - services.read
+      - schedules.read
+      - oncalls.read
+      - teams.read
+      - escalation_policies.read
+      - users.read
+      - change_events.read
+  write:
+    scopes:
+      - openid
+      - incidents.read
+      - incidents.write
+      - services.read
+      - schedules.read
+      - oncalls.read
+      - teams.read
+      - escalation_policies.read
+      - users.read
+      - change_events.read
+tools: { mode: pass_through }

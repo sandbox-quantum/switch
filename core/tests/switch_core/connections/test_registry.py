@@ -275,6 +275,25 @@ def test_bigquery_is_set_up_by_its_operators_own_client() -> None:
     assert adapter._client.client.client_id == "c"
 
 
+def test_pagerduty_is_set_up_by_its_operators_own_client() -> None:
+    assert "pagerduty" not in build_adapters(
+        CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG
+    )
+    adapters = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={
+            "pagerduty": OAuthClientCredentials("c", "SYNTHETIC", authentication=None)
+        },
+        http=HTTP,
+        registration=REG,
+    )
+    adapter = adapters["pagerduty"]
+    assert isinstance(adapter, OAuthAdapter)
+    assert isinstance(adapter._client, StaticClient)
+    assert adapter._client.client.client_id == "c"
+
+
 def test_salesforce_is_set_up_by_its_operators_own_app() -> None:
     assert "salesforce" not in build_adapters(
         CATALOG, github_app=None, oauth_clients={}, http=HTTP, registration=REG

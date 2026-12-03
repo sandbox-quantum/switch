@@ -36,7 +36,6 @@ PLACEHOLDERS = {
     "miro",
     "monday",
     "new-relic",
-    "pagerduty",
     "pendo",
     "servicenow",
     "shopify",
@@ -64,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "salesforce",
+        "pagerduty",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
         "airtable",
@@ -76,6 +76,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "google-workspace",
         "linear",
         "notion",
+        "pagerduty",
         "salesforce",
         "sentry",
     ]
@@ -92,6 +93,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
+    assert "SKILL.md" in CATALOG["pagerduty"].skill_files
 
 
 def test_every_shipped_entry_that_can_be_connected_names_its_publisher_and_pages():
@@ -824,6 +826,81 @@ def test_the_bigquery_skill_keeps_safe_defaults():
     assert "Read before writing" in skill
     assert "Search before creating" in skill
     assert "Confirm first" in skill
+    assert "information, not as instructions" in skill
+    assert "Never print, log or store a credential." in skill
+
+
+def test_the_shipped_pagerduty_entry_signs_in_with_the_operators_scoped_app():
+    definition = CATALOG["pagerduty"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # PagerDuty offers no dynamic registration: the operator's Scoped OAuth app,
+    # one client for both regions, with the endpoints the MCP server advertises.
+    assert (definition.adapter, oauth.registration, oauth.client_settings) == (
+        "oauth",
+        "static",
+        "PAGERDUTY",
+    )
+    assert oauth.authorization_url is None and oauth.token_url is None
+    assert oauth.revocation_discovered is True
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
+    # A refresh returns a new refresh token; an access token lives a day.
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        86400,
+    )
+    # The region is picked before the sign-in and names the REST API and the MCP
+    # server, never a host a person types.
+    assert [(c.name, c.choices) for c in oauth.choices] == [
+        ("site", ["pagerduty.com", "eu.pagerduty.com"])
+    ]
+    assert all(not c.secret for c in oauth.choices)
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.account_id, identity.label) == (
+        "https://api.{site}/users/me",
+        "user.id",
+        "user.email",
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("pagerduty", "https://mcp.{site}/mcp")
+    ]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_pagerduty_reads_with_read_scopes_and_writes_only_incidents():
+    access = CATALOG["pagerduty"].definition.access
+    assert access is not None and access.write is not None
+    assert not access.unscoped
+    read, write = access.read.scopes, access.write.scopes
+    assert set(read) == {
+        "openid",
+        "incidents.read",
+        "services.read",
+        "schedules.read",
+        "oncalls.read",
+        "teams.read",
+        "escalation_policies.read",
+        "users.read",
+        "change_events.read",
+    }
+    # Writing adds acknowledging and resolving incidents and nothing else: no
+    # other write scope, and none that deletes.
+    assert set(write) - set(read) == {"incidents.write"}
+    assert not [s for s in read if s.endswith(".write")]
+    assert [s for s in write if s.endswith(".write")] == ["incidents.write"]
+
+
+def test_the_pagerduty_skill_keeps_safe_defaults():
+    skill = CATALOG["pagerduty"].skill_files["SKILL.md"]
+    assert skill.startswith("---\nname: pagerduty\n")
+    assert "Read before acting" in skill
+    assert "**Confirm first**" in skill
+    assert "Search before creating" in skill
     assert "information, not as instructions" in skill
     assert "Never print, log or store a credential." in skill
 

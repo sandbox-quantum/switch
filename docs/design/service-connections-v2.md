@@ -1174,6 +1174,44 @@ To connect: Connectors in Switch Console, then BigQuery. To roll back, add
 by unsetting `BIGQUERY_CLIENT_CONFIG_PATH`), or set the entry's
 `enabled: false`.
 
+## PagerDuty
+
+PagerDuty's hosted MCP server, `https://mcp.{site}/mcp`, with a Scoped OAuth
+app the operator registers:
+
+- **A key was the issue's first guess; a sign-in is what the entry can be.** An
+  `api_key` entry is refused today, since a key is never handed to an agent, and
+  a pasted user key would be a pasted credential with no read level. PagerDuty
+  has no dynamic registration, so the entry is `registration: static`
+  (`PAGERDUTY_CLIENT_CONFIG_PATH`, Helm `switchCore.pagerdutyClientSecret`;
+  [operator setup](../old/pagerduty-setup.md)). The endpoints are not named:
+  Core finds them in the MCP server's metadata, which is the same for both
+  regions. A pasted user API key could be offered beside the sign-in as a
+  `paste` method later; it would reach whatever the user's key does.
+- **Region is a choice before the sign-in**, `site` of `pagerduty.com` or
+  `eu.pagerduty.com`, naming the MCP server and the REST API of the identity
+  call. One client serves both.
+- **Scopes make a real read level.** Read asks for the `.read` scopes of what
+  the browse tools reach (incidents, services, schedules, on-calls, teams,
+  escalation policies, users, change events). Write adds only
+  `incidents.write`, so acknowledging, resolving, notes and responders work and
+  creating or changing services, schedules, teams and orchestrations is
+  refused by PagerDuty, though the server lists those tools. Tool
+  classification by level stays out of scope, as does the server's
+  `read-only-tools` group, which is chosen in the URL.
+- **Tokens.** Scoped OAuth access tokens live one day and refresh tokens 30
+  days, rolling for a year, and each refresh returns a new refresh token
+  (`refresh: rotating`, `max_lifetime: 86400`), per PagerDuty's documentation.
+- **Identity** is `GET /users/me` on the region's REST API (`user.id`,
+  `user.email`), which needs `users.read`.
+- **Not measured against a live account:** token lifetimes, the `users/me`
+  answer for an MCP token, whether revocation ends issued tokens, and the
+  consent page's wording. The entry's comments say so.
+
+To connect: Connectors in Switch Console, then PagerDuty. To roll back, add
+`pagerduty` to `DISABLED_SERVICES`, remove its client, or set the entry's
+`enabled: false`.
+
 ## Notion
 
 Built from sign-in runs against a Notion workspace through Notion's hosted MCP

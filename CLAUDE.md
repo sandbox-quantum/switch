@@ -195,6 +195,10 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   registering the Google Cloud OAuth app, redirect URI, user IAM roles,
   saving it under Connector apps or in `BIGQUERY_CLIENT_CONFIG_PATH`, and
   switching it off
+- `docs/old/pagerduty-setup.md` — offering PagerDuty on a self-hosted server:
+  registering the Scoped OAuth app, its redirect URLs and scopes, saving it
+  under Connector apps or in `PAGERDUTY_CLIENT_CONFIG_PATH`, and switching it
+  off
 - `docs/old/salesforce-setup.md` — offering Salesforce on a self-hosted
   server: the SObject Mutations MCP server, the External Client App, its
   callback URL and scopes, saving it under Connector apps or in

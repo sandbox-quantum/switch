@@ -57,6 +57,7 @@ export interface SecretField {
 const GOOGLE = 'google-workspace';
 const AIRTABLE = 'airtable';
 const BIGQUERY = 'bigquery';
+const PAGERDUTY = 'pagerduty';
 const GITLAB = 'gitlab';
 const SALESFORCE = 'salesforce';
 
@@ -434,6 +435,34 @@ export function setupInstructions(
       },
     ];
   }
+  if (app.slug === PAGERDUTY)
+    return [
+      {
+        text: 'In PagerDuty, open Integrations, App Registration, and create a new app. Add OAuth 2.0 functionality and choose Scoped OAuth, not Classic User OAuth, so the scopes below can be limited.',
+        copy: [],
+        link: {
+          label: 'How PagerDuty apps work',
+          href: 'https://developer.pagerduty.com/docs/oauth-functionality',
+        },
+        items: [],
+      },
+      redirectStep(
+        'Add each of these as a redirect URL. PagerDuty compares the port too, so add every one:',
+        redirectUris(app)
+      ),
+      {
+        text: "Under Permission Scope, tick exactly these. Leave out every other write scope: without them PagerDuty refuses agents' attempts to create or change services, schedules and teams.",
+        copy: [],
+        link: null,
+        items: app.scopes,
+      },
+      {
+        text: "Save the app, then copy its Client ID and Client secret. One app serves both the US and EU service regions, and an account's own admin may have to install it before people on that account can connect.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
   if (app.slug === BIGQUERY)
     return [
       {
@@ -584,6 +613,7 @@ const HELM_VALUES: Record<string, string> = {
   [GOOGLE]: 'switchCore.googleWorkspaceClientSecret',
   [AIRTABLE]: 'switchCore.airtableClientSecret',
   [BIGQUERY]: 'switchCore.bigqueryClientSecret',
+  [PAGERDUTY]: 'switchCore.pagerdutyClientSecret',
   [GITLAB]: 'switchCore.gitlabClientSecret',
   [SALESFORCE]: 'switchCore.salesforceClientSecret',
 };

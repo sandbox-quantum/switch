@@ -78,6 +78,8 @@ AIRTABLE = "airtable"
 AIRTABLE_CALLBACK = f"{PUBLIC}/gateway/service-connections/{AIRTABLE}/flows/callback"
 AIRTABLE_SECRET = "example-airtable-secret-0000"
 BIGQUERY = "bigquery"
+PAGERDUTY = "pagerduty"
+PAGERDUTY_CALLBACK = f"{PUBLIC}/gateway/service-connections/{PAGERDUTY}/flows/callback"
 BIGQUERY_CALLBACK = f"{PUBLIC}/gateway/service-connections/{BIGQUERY}/flows/callback"
 GITHUB_CLIENT_ID = "example-github-client-id"
 GITHUB_SECRET = "example-github-secret-0000"
@@ -475,6 +477,7 @@ class TestOnlyTheOperator:
             BIGQUERY,
             "gitlab",
             "salesforce",
+            PAGERDUTY,
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -515,6 +518,19 @@ class TestOnlyTheOperator:
             BIGQUERY_CALLBACK,
         ]
         assert apps[BIGQUERY]["needs_public_url"] is True
+        # PagerDuty's Scoped OAuth app lists Switch Console's listener on each
+        # fixed port and Core's callback, and asks for the read scopes plus
+        # incidents.write, no other write scope.
+        assert apps[PAGERDUTY]["source"] == "none"
+        assert apps[PAGERDUTY]["redirect_uris"] == [
+            *(loopback_redirect(port) for port in range(39231, 39236)),
+            PAGERDUTY_CALLBACK,
+        ]
+        assert apps[PAGERDUTY]["needs_public_url"] is True
+        assert "incidents.write" in apps[PAGERDUTY]["scopes"]
+        assert [s for s in apps[PAGERDUTY]["scopes"] if s.endswith(".write")] == [
+            "incidents.write"
+        ]
         # A client Core registers itself is nothing for the operator to set up.
         assert not {"amplitude", "atlassian", "linear", "notion", "sentry"} & set(apps)
         assert set(body) == {"public_url", "apps"}
