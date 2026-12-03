@@ -144,6 +144,8 @@ from switch_core.rooms_yaml import (
     template_json_schema,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.milestones import making_from_template
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_installs import record_install, vouched_source
 from switch_core.template_runs import (
     LISTEN_TIMEOUT_SECONDS,
@@ -964,17 +966,18 @@ async def run_template_document(
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    result = await _run_as_person(
-        rooms_yaml,
-        protocol,
-        user,
-        is_admin,
-        plans=plan.new_agents,
-        document=plan.document,
-        inputs=plan.inputs or None,
-        template_name=body.template_name,
-        room_addressing=plan.room_addressing,
-    )
+    with making_from_template(None if source is None else source.template_id):
+        result = await _run_as_person(
+            rooms_yaml,
+            protocol,
+            user,
+            is_admin,
+            plans=plan.new_agents,
+            document=plan.document,
+            inputs=plan.inputs or None,
+            template_name=body.template_name,
+            room_addressing=plan.room_addressing,
+        )
     if source is not None and isinstance(result, dict):
         await record_install(
             protocol.session_factory,
@@ -986,6 +989,15 @@ async def run_template_document(
             builtins=builtins,
             plans=plan.new_agents,
             created=result["created_agents"],
+            telemetry=protocol.telemetry,
+            created_by_kind="user",
+        )
+    if isinstance(result, dict):
+        report_template_run(
+            protocol.telemetry,
+            template_id=None if source is None else source.template_id,
+            run_by_kind="user",
+            result=result,
         )
     if source is not None and loaded is not None and isinstance(result, dict):
         await _count_run(session, template_store, loaded.id, user.id)
@@ -1670,7 +1682,7 @@ async def post_room_users(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
     try:
-        await room_service.add_users_to_room(room_id, req.user_names)
+        await room_service.add_users_to_room(room_id, req.user_names, via="person")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await session.commit()

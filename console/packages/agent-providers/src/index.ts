@@ -101,6 +101,12 @@ export { execProvider, findOnPath, spawnProvider, stopProvider } from './provide
 export { replaceFile } from './host/replace-file';
 export { IS_PROCESS_ALIVE, isProcessAlive, type PidOrigin } from './process-alive';
 export {
+  systemdEnvironment,
+  systemdExecArgument,
+  systemdExecCommand,
+  systemdText,
+} from './systemd-unit';
+export {
   isStopMessage,
   onStopRequest,
   requestChildStop,
@@ -155,6 +161,7 @@ export {
   hubClientMessageSchema,
   type HubServerMessage,
   openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
 export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';

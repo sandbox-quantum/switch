@@ -20,7 +20,13 @@ request it must refuse, and reads which refusal it chose.
   redirect URI is not registered. What the vendor does not show this way
   (Google and Airtable compare the redirect URI only with a real code, and
   Airtable says nothing of whether the integration is published) is the
-  entry's `unchecked`, said with the result.
+  entry's `unchecked`, said with the result. An entry naming an
+  `introspection_url` is asked there instead, about a made-up token, for a
+  vendor whose token endpoint answers every made-up code the same whatever
+  the client (Salesforce's `unknown_error`): an inactive token or
+  `unsupported_token_type` means the client is right, `invalid_client` that
+  it is not. That way does not see the redirect URI, so the entry's
+  `unchecked` says to confirm it.
 
 What a check cannot prove (whether each installation of a GitHub App has
 accepted its current permissions, a Google app's user type, which APIs are
@@ -362,25 +368,42 @@ async def check_oauth_client(
         ).endpoints(choices)
     except ServiceAdapterError as refused:
         raise VendorUnreachableError(str(refused)) from None
+    # The client authenticates the way the token endpoint takes it, at the
+    # introspection endpoint too: discovery's introspection auth methods are
+    # not read.
     identifying, headers = client_fields(endpoints, client)
+    if oauth.introspection_url is None:
+        url = endpoints.token
+        probe = {
+            "grant_type": "authorization_code",
+            "code": PLACEHOLDER_CODE,
+            "code_verifier": PLACEHOLDER_VERIFIER,
+            "redirect_uri": redirect_uri,
+        }
+    else:
+        url = oauth.introspection_url
+        probe = {"token": PLACEHOLDER_CODE, "token_type_hint": "access_token"}
     response = await _send(
         http,
         name,
         http.build_request(
             "POST",
-            endpoints.token,
-            data={
-                "grant_type": "authorization_code",
-                "code": PLACEHOLDER_CODE,
-                "code_verifier": PLACEHOLDER_VERIFIER,
-                "redirect_uri": redirect_uri,
-                **identifying,
-            },
+            url,
+            data={**probe, **identifying},
             headers={"Accept": "application/json", **headers},
         ),
     )
-    error = _body(response).get("error")
-    if error == "invalid_grant":
+    body = _body(response)
+    error = body.get("error")
+    if oauth.introspection_url is None:
+        accepted = error == "invalid_grant"
+    else:
+        # RFC 7662 answers an unknown token as inactive; Salesforce answers
+        # unsupported_token_type. Either comes only once the client is taken.
+        accepted = error == "unsupported_token_type" or (
+            response.status_code == 200 and body.get("active") is False
+        )
+    if accepted:
         return CheckResult(
             [
                 Check(
@@ -412,7 +435,7 @@ async def check_oauth_client(
             ],
             settings={},
         )
-    if error in ("invalid_client", "unauthorized_client"):
+    if error in ("invalid_client", "invalid_client_id", "unauthorized_client"):
         return CheckResult(
             [
                 Check(

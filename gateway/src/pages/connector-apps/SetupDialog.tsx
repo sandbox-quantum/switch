@@ -31,6 +31,7 @@ import {
 } from "../../data/api";
 import {
   type Audience,
+  asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
   peopleIn,
@@ -152,6 +153,7 @@ export default function SetupDialog({
   const first = mode === "switch" ? 0 : 1;
   const [step, setStep] = useState(first);
   const [audience, setAudience] = useState<Audience>("internal");
+  const [orgAddress, setOrgAddress] = useState("");
   const [clientId, setClientId] = useState(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -256,8 +258,18 @@ export default function SetupDialog({
                   </RadioGroup>
                 </Box>
               )}
+              {asksForOrgAddress(app) && (
+                <TextField
+                  label="Your Salesforce address (optional)"
+                  placeholder="acme.my.salesforce.com"
+                  helperText="Paste any address from your Salesforce tab and the steps below link straight to its Setup pages."
+                  value={orgAddress}
+                  autoComplete="off"
+                  onChange={(event) => setOrgAddress(event.target.value)}
+                />
+              )}
               <Box component="ol" sx={{ pl: 2.5, m: 0 }}>
-                {setupInstructions(app, audience, publicUrl).map((instruction) => (
+                {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
                   <Box component="li" key={instruction.text} sx={{ mb: 1.5 }}>
                     <Typography variant="body1">
                       {instruction.text}

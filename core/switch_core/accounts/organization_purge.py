@@ -263,39 +263,8 @@ class OrganizationPurge:
     revoke_box_controller: RevokeController | None = None
 
     async def find(self, reference: str) -> str:
-        """The id of the organization `reference` names, by id, slug or
-        WorkOS organization id; for one an earlier run already deleted, from
-        that run's record."""
-        for organization_id in await all_organization_ids(self.session_factory):
-            async with organization_session(
-                self.session_factory, organization_id
-            ) as session:
-                organization = await session.get(Organization, organization_id)
-            if organization is not None and reference in (
-                organization.id,
-                organization.slug,
-                organization.workos_organization_id,
-            ):
-                return organization.id
-        async with self.session_factory() as session:
-            started = await session.scalar(
-                select(ServerAuditEvent.target_id)
-                .where(
-                    ServerAuditEvent.action
-                    == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
-                    or_(
-                        ServerAuditEvent.target_id == reference,
-                        ServerAuditEvent.details["slug"].astext == reference,
-                        ServerAuditEvent.details["workos_organization_id"].astext
-                        == reference,
-                    ),
-                )
-                .order_by(ServerAuditEvent.occurred_at.desc())
-                .limit(1)
-            )
-        if started is None:
-            raise PurgeRefused(f"No organization here is {reference!r}.")
-        return started
+        """The id of the organization `reference` names (`find_organization`)."""
+        return await find_organization(self.session_factory, reference)
 
     async def plan(self, organization_id: str) -> PurgePlan:
         """What purging the organization would delete and keep, and why it
@@ -1078,6 +1047,41 @@ class OrganizationPurge:
                 await session.commit()
             return
         outcome.deleted_accounts.append(account)
+
+
+async def find_organization(
+    session_factory: async_sessionmaker[AsyncSession], reference: str
+) -> str:
+    """The id of the organization `reference` names, by id, slug or WorkOS
+    organization id; for one a purge already deleted, from that run's record.
+    Raises `PurgeRefused` when nothing here is `reference`."""
+    for organization_id in await all_organization_ids(session_factory):
+        async with organization_session(session_factory, organization_id) as session:
+            organization = await session.get(Organization, organization_id)
+        if organization is not None and reference in (
+            organization.id,
+            organization.slug,
+            organization.workos_organization_id,
+        ):
+            return organization.id
+    async with session_factory() as session:
+        started = await session.scalar(
+            select(ServerAuditEvent.target_id)
+            .where(
+                ServerAuditEvent.action == ServerAuditAction.ORGANIZATION_PURGE_STARTED,
+                or_(
+                    ServerAuditEvent.target_id == reference,
+                    ServerAuditEvent.details["slug"].astext == reference,
+                    ServerAuditEvent.details["workos_organization_id"].astext
+                    == reference,
+                ),
+            )
+            .order_by(ServerAuditEvent.occurred_at.desc())
+            .limit(1)
+        )
+    if started is None:
+        raise PurgeRefused(f"No organization here is {reference!r}.")
+    return started
 
 
 async def _refuse_newcomers(

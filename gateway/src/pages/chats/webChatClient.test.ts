@@ -15,10 +15,20 @@ describe("callGateway", () => {
     expect(fetchMock).toHaveBeenCalledWith("/gateway/chats/r1/read", {
       method: "PUT",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Switch-Client": "web" },
       body: JSON.stringify({ seq: 4 }),
       signal: undefined,
     });
+  });
+
+  it("names the dashboard on a call with no body too", async () => {
+    const fetchMock = vi.fn(async () => answer(200, []));
+    vi.stubGlobal("fetch", fetchMock);
+    await callGateway("/chats", {});
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/gateway/chats",
+      expect.objectContaining({ headers: { "X-Switch-Client": "web" } }),
+    );
   });
 
   it("raises a coded refusal with its code and the server's sentence", async () => {

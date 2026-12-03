@@ -33,13 +33,17 @@ def _emitted_names() -> set[str]:
     emitter. The shapes in the tree are `telemetry.emit("x", ...)`,
     `telemetry.emit_at("x", at, ...)`, `await telemetry.emit_milestone("x",
     ...)`, `emit_safely(target, "x", {...})`, `emit_safely_at(target, "x",
-    at, {...})` and `emit_after_commit(session, target, "x", {...})`.
+    at, {...})`, `emit_after_commit(session, target, "x", {...})`, and the
+    attributed `telemetry.emit_as("x", attribution, ...)` and
+    `emit_safely_as(target, "x", attribution, {...})`.
     """
     emitters = {
         "emit",
+        "emit_as",
         "emit_at",
         "emit_milestone",
         "emit_safely",
+        "emit_safely_as",
         "emit_safely_at",
         "emit_after_commit",
     }

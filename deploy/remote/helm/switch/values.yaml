@@ -242,11 +242,31 @@ switchCore:
   # Without it, Airtable shows as not set up.
   airtableClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # Web OAuth client of a Google app for the BigQuery connection, registered
+  # with the redirect URIs http://127.0.0.1:<port>/switch-services/callback
+  # for ports 39231 to 39235, where Switch Console takes the sign-in back, and
+  # <gatewayPublicUrl>/gateway/service-connections/bigquery/flows/callback.
+  # Without it or one saved under Connectors, BigQuery shows as not set up.
+  bigqueryClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # GitLab OAuth application for the GitLab connection, with the scopes mcp,
   # read_user and api, and the redirect URI
   # https://<public URL>/gateway/service-connections/gitlab/flows/callback.
   # Without it or one saved under Connectors, GitLab shows as not set up.
   gitlabClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # External Client App for the Salesforce connection (its consumer key and
+  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # callback URL
+  # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
+  # Without it or one saved under Connectors, Salesforce shows as not set up.
+  salesforceClientSecret: ""
+  # Asana MCP app for the Asana connection, with the redirect URLs
+  # https://<public URL>/gateway/service-connections/asana/flows/callback and
+  # http://127.0.0.1:<port>/switch-services/callback for ports 39231, 39232
+  # and 39233, distributed to the workspaces whose members will connect.
+  # Without it or one saved under Connectors, Asana shows as not set up.
+  asanaClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # Web OAuth client of an internal Google app, for the Google Workspace
   # connection. Register <gatewayPublicUrl>/gateway/service-connections/google-workspace/flows/callback
@@ -438,6 +458,10 @@ switchCore:
   # Empty while serveDashboard is on, links to the dashboard use
   # gatewayPublicUrl, and a sign-in lands back on the host that set its cookie.
   frontendBaseUrl: ""
+  # Switch Trust's web app, which the dashboard's product switcher opens.
+  # Empty: the public one (https://app.switchagents.ai). Set it where this
+  # deployment pairs with another Trust, a staging one say.
+  trustAppUrl: ""
   # Public origin (scheme + host, no path) of the gateway HTTP API itself, used
   # to build the switchdash:// deeplink HTTP redirect so the "Open in Switch
   # Console" link is clickable on Discord, Telegram and other http-only

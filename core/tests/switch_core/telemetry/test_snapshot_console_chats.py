@@ -196,3 +196,20 @@ async def test_slack_before_the_period_leaves_console_today_console_only(
     await _console_chat(session_factory, user_id=someone, agent_replies=False)
 
     assert (await _today(session_factory)).console_only_account_active == 1
+
+
+async def test_a_period_counts_the_platform_people_no_account_claims(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Someone talking to an agent from a chat account nobody has linked is
+    unlinked; a linked chat account and a Console chat are not."""
+    linked = await _account(session_factory, f"{uuid.uuid4().hex[:6]}@example.com")
+    in_console = await _account(session_factory, f"{uuid.uuid4().hex[:6]}@example.com")
+    await _chat_account_speaks(session_factory, claimed_by=[linked])
+    await _chat_account_speaks(session_factory, claimed_by=[])
+    await _console_chat(session_factory, user_id=in_console, agent_replies=False)
+
+    counts = await _today(session_factory)
+
+    assert counts.person_identity_active == 3
+    assert counts.unlinked_person_active == 1

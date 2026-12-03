@@ -35,8 +35,9 @@ async function render(play: boolean, onPlayed = () => {}) {
   await act(async () =>
     root!.render(
       <MeetBuddyIntro
-        firstName="Max"
-        here="Console"
+        avatar={false}
+        lastLineId={null}
+        lines={buddyIntroLines('Max', 'Console')}
         play={play}
         onPlayed={onPlayed}
         after={<p data-testid="after">pick</p>}

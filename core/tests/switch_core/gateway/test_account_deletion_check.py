@@ -27,6 +27,7 @@ from switch_core.db.stores.identity_session_store import IdentitySessionStore
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import auth_routes
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.auth_routes import router
@@ -46,6 +47,7 @@ from tests.switch_core.gateway.test_organization_admin_notices import (
 )
 from tests.switch_core.gateway.test_tenant_api_routes import _make_member
 from tests.switch_core.pool_checkouts import PoolCheckouts
+from tests.telemetry_records import recording_telemetry
 
 
 def _app(
@@ -487,3 +489,26 @@ async def test_a_sign_in_workos_wont_revoke_after_a_deletion_is_left_to_the_brow
     assert "session_id=s-stuck-here" in deleted.json()["end_session_url"]
     async with session_factory() as session:
         assert await session.get(User, member) is None
+
+
+async def test_deleting_an_account_is_reported_as_the_person(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without it, people only ever arrive in the counts and never leave."""
+    service, sink = recording_telemetry()
+    monkeypatch.setattr(auth_routes, "current_telemetry", lambda: service)
+    _, member = await _people(session_factory)
+    async with _client(
+        _app(session_factory), member, "leaving@example.invalid"
+    ) as client:
+        deleted = await client.request(
+            "DELETE", "/auth/me", json={"email": "leaving@example.invalid"}
+        )
+
+    assert deleted.status_code == 200, deleted.text
+    (event,) = sink.events("account_deleted")
+    assert event["workspace_count"] == 1
+    assert 0 <= event["age_days"] < 1
+    (record,) = [r for r in sink.sent if r.name == "switch_core.account_deleted"]
+    assert record.identity["user_id"] == service.person_ids(member).user_id  # type: ignore[union-attr]

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CLIENT_HEADER,
   REQUEST_TIMEOUT_MS,
   type SessionSignal,
   WORKSPACE_HEADER,
@@ -61,6 +62,14 @@ describe("the workspace a write names", () => {
     });
     expect(sentHeaders(fetchMock).get("Content-Type")).toBe("application/json");
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
+  });
+});
+
+describe("the dashboard names itself", () => {
+  it.each(["GET", "POST"])("on a %s, so the server knows the request came from the web", async (method) => {
+    const fetchMock = respond(200, {});
+    await gatewayFetch("/gateway/rooms", { method, headers: { "Content-Type": "application/json" } });
+    expect(sentHeaders(fetchMock).get(CLIENT_HEADER)).toBe("web");
   });
 });
 

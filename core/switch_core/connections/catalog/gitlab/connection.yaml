@@ -72,14 +72,12 @@ access:
   # can delete. GitLab's consent page cannot be partly declined, and the
   # tools pass through unclassified.
   #
-  # `read` and `write` are the same on purpose. read_api in place of api
-  # would not make a connection read-only: GitLab's MCP server lets a token
-  # with mcp, read_api and read_user write (a comment through save_note),
-  # and only the REST API refuses it. So `read` repeats the write scopes,
-  # a sign-in that grants less is refused, and a GitLab connection is
-  # always "Read and write", never a read-only one that can still write.
-  read:
-    scopes: [mcp, api, read_user]
+  # No read level. read_api in place of api would not make a connection
+  # read-only: GitLab's MCP server lets a token with mcp, read_api and
+  # read_user write (a comment through save_note), and only the REST API
+  # refuses it. So a sign-in that grants less than these is refused, and a
+  # GitLab connection is always "Read and write", never a read-only one that
+  # can still write.
   write:
     scopes: [mcp, api, read_user]
 tools: { mode: pass_through }

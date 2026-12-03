@@ -7,6 +7,7 @@ import {
   Routes,
   createBrowserRouter,
   useLocation,
+  useNavigate,
 } from "react-router";
 import { AuthProvider, useAuth } from "./data/AuthContext";
 import {
@@ -20,12 +21,13 @@ import PageShell from "./layout/PageShell";
 import { renderRoutes } from "./routes/renderRoutes";
 import { NotFoundPage } from "./routes/StatusPages";
 import BrowserHandoffPage from "./pages/auth/BrowserHandoffPage";
-import LoginPage from "./pages/auth/LoginPage";
+import LoginPage, { signInErrorMessage } from "./pages/auth/LoginPage";
 import AcceptInvitePage from "./pages/onboarding/AcceptInvitePage";
 import InviteCapture from "./pages/onboarding/InviteCapture";
 import OnboardingPage from "./pages/onboarding/OnboardingPage";
 import SetupGate from "./pages/onboarding/SetupGate";
 import WorkspacePickerPage from "./pages/onboarding/WorkspacePickerPage";
+import { ReportPageViews } from "./telemetry/pageRoute";
 
 function FullScreen({ children }: { children: React.ReactNode }) {
   return (
@@ -51,10 +53,34 @@ function ToSignIn() {
   );
 }
 
-/** Signed in on sign-in: on to where it was asked to come back to. */
+/** Signed in on sign-in: on to where it was asked to come back to. A sign-in
+ * that failed while an earlier session still stands (signing in again for a
+ * change to the organization, say) says why first, rather than being dropped
+ * on the way. */
 function FromSignIn() {
   const { search } = useLocation();
-  return <Navigate to={dashboardLocation(new URLSearchParams(search).get("next")) ?? "/"} replace />;
+  const query = new URLSearchParams(search);
+  const onward = dashboardLocation(query.get("next")) ?? "/";
+  const failed = query.get("sign_in_error");
+  if (failed === null) return <Navigate to={onward} replace />;
+  return <SignInStillStands code={failed} onward={onward} />;
+}
+
+function SignInStillStands({ code, onward }: { code: string; onward: string }) {
+  const navigate = useNavigate();
+  return (
+    <FullScreen>
+      <Box sx={{ maxWidth: 520, display: "flex", flexDirection: "column", gap: 2, px: 2 }}>
+        <Alert severity="warning">
+          {signInErrorMessage(code)} You're still signed in as before, so anything that needed
+          the new sign-in hasn't been done.
+        </Alert>
+        <Button variant="contained" onClick={() => navigate(onward, { replace: true })}>
+          Continue
+        </Button>
+      </Box>
+    </FullScreen>
+  );
 }
 
 export function AppRoutes() {
@@ -71,6 +97,7 @@ export function AppRoutes() {
   if (loadError !== null) {
     return (
       <FullScreen>
+
         <Alert
           severity="error"
           action={
@@ -112,6 +139,7 @@ export function AppRoutes() {
         <Routes>
           <Route path="/invite" element={<InviteCapture />} />
           <Route path="/" element={screen} />
+          <Route path="/login" element={<FromSignIn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <DevRoleCorner />
@@ -138,17 +166,20 @@ function Root() {
   // layouts, beside the sign-in page: it reads its code off the address before
   // anything else runs, and replaces whatever session this browser holds.
   return (
-    <Routes>
-      <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
-      <Route
-        path="*"
-        element={
-          <AuthProvider>
-            <AppRoutes />
-          </AuthProvider>
-        }
-      />
-    </Routes>
+    <>
+      <ReportPageViews />
+      <Routes>
+        <Route path="/auth/handoff" element={<BrowserHandoffPage />} />
+        <Route
+          path="*"
+          element={
+            <AuthProvider>
+              <AppRoutes />
+            </AuthProvider>
+          }
+        />
+      </Routes>
+    </>
   );
 }
 

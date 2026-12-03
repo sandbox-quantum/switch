@@ -100,9 +100,11 @@ from switch_core.gateway.service_connections import (
 )
 from switch_core.gateway.service_flows import router as service_flows_router
 from switch_core.gateway.stream_caps import GatewayStreamCaps
+from switch_core.gateway.support import router as support_router
 from switch_core.gateway.suspension import router as suspension_router
 from switch_core.gateway.team_survey import router as team_survey_router
 from switch_core.gateway.teams_placements import router as teams_placements_router
+from switch_core.gateway.telemetry_events import router as telemetry_events_router
 from switch_core.gateway.template_runs import router as template_runs_router
 from switch_core.gateway.templates import router as templates_router
 from switch_core.gateway.tenants import router as tenants_router
@@ -342,6 +344,7 @@ def create_gateway_app(
     app.include_router(browser_handoff_router, tags=["auth"])
     app.include_router(oidc_router, tags=["auth"])
     app.include_router(team_survey_router, tags=["auth"])
+    app.include_router(telemetry_events_router, tags=["telemetry"])
     app.include_router(license_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
@@ -380,6 +383,9 @@ def create_gateway_app(
     if config.decision_routing_enabled:
         app.include_router(decision_settings_router, tags=["decision-settings"])
     app.include_router(feature_flags_router, tags=["feature-flags"])
+    # The dashboard's Contact support dialog, for Switch Cloud's own users.
+    if config.deployment_kind == "switch_cloud":
+        app.include_router(support_router, tags=["support"])
     app.include_router(
         messaging_installs_router,
         prefix="/messaging-apps",

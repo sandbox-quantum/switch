@@ -9,10 +9,11 @@ Presence anywhere in the doc, backticked, rather than under the right heading:
 the doc describes events in tables, prose and shared value sets, and a check
 that knew its layout would fail on every rewrite of it.
 
-Only what follows the platform registry is left out: the platform names
+Only what follows a registry in code is left out: the platform names
 `bridge_platform` accepts and the `connector_<platform>_count` snapshot keys,
-so adding a platform stays a change to that platform alone; the doc covers them
-generically. `bridge_platform`'s fixed values are checked like any other.
+and the official template and service connection slugs, so adding one stays a
+change to it alone; the doc covers them generically. The fixed values beside
+them are checked like any other.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from switch_core.telemetry.catalogue import (
     _Number,
     _OneOf,
     _Optional,
+    _Registered,
     _RegisteredPlatform,
 )
 
@@ -38,7 +40,7 @@ def _closed_values(spec: PropertyType) -> frozenset[str]:
         return _closed_values(spec.kind)
     if isinstance(spec, _OneOf):
         return spec.values
-    if isinstance(spec, _RegisteredPlatform):
+    if isinstance(spec, _RegisteredPlatform | _Registered):
         return spec.extra
     if isinstance(spec, _Number | _Boolean):
         return frozenset()

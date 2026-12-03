@@ -25,6 +25,7 @@ from switch_core.db.stores.identity_session_store import (
     IdentitySessionConflict,
     IdentitySessionStore,
 )
+from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.user_store import (
     OidcIdentityConflictError,
     OidcIdentityRaceError,
@@ -37,6 +38,7 @@ from switch_core.gateway.auth import (
     set_session_cookie,
     signed_in_now,
     signup_refused_by_edge,
+    tenants_with_invitations_for,
 )
 from switch_core.gateway.authkit_sign_in import (
     authkit_identity,
@@ -52,7 +54,9 @@ from switch_core.gateway.dependencies import (
     get_session_factory,
     get_system_session,
     get_user_store,
+    telemetry_user_id,
 )
+from switch_core.gateway.email_domains import email_kind
 from switch_core.gateway.hosted_machines import hosted_settings, warm_after_sign_in
 from switch_core.gateway.sign_in_events import record_sign_in, sign_in_failed
 from switch_core.gateway.sign_in_flow import (
@@ -61,9 +65,15 @@ from switch_core.gateway.sign_in_flow import (
     SignInError,
     challenge_of,
 )
-from switch_core.gateway.workspace_creation import ensure_default_workspace
+from switch_core.gateway.workspace_creation import (
+    ensure_default_workspace,
+    link_directory_organization,
+)
 from switch_core.keys import Keyring
-from switch_core.observability.catalogue import WORKOS_WORKSPACE_SETUP_FAILED
+from switch_core.observability.catalogue import (
+    WORKOS_LINK_FAILED,
+    WORKOS_WORKSPACE_SETUP_FAILED,
+)
 from switch_core.observability.metrics import metrics
 from switch_core.organization_directory import (
     DirectoryUnavailable,
@@ -76,6 +86,8 @@ from switch_core.organization_mirror import (
 )
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import attributed, current_attribution
+from switch_core.telemetry.catalogue import HEARD_FROM
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -220,8 +232,9 @@ async def _bring_in_organizations(
     can't be read nor a failure writing Switch's rows stops the sign-in:
     authorization reads Switch's rows, each organization's change commits on
     its own, and an organization left behind is caught up at the next
-    sign-in. Both are logged. Then each linked organization's workspace is set
-    up (`_ensure_workspace`)."""
+    sign-in. Both are logged. Then it links each directory organization of
+    theirs that no organization here follows (`_link_organizations`), and sets
+    up each linked organization's workspace (`_ensure_workspace`)."""
     try:
         memberships = await organization_directory.memberships_at_sign_in(subject)
     except DirectoryUnavailable as error:
@@ -235,7 +248,7 @@ async def _bring_in_organizations(
     if memberships is None:
         return
     try:
-        listed = await bring_in_memberships(session_factory, user.id, memberships)
+        found = await bring_in_memberships(session_factory, user.id, memberships)
     except SQLAlchemyError:
         logger.exception(
             "Could not bring user %s's organizations up to date at sign-in; "
@@ -243,10 +256,59 @@ async def _bring_in_organizations(
             user.id,
         )
         return
+    listed = found.listed
+    if await _link_organizations(
+        session_factory, organization_directory, found.unfollowed
+    ):
+        try:
+            listed = (
+                await bring_in_memberships(session_factory, user.id, memberships)
+            ).listed
+        except SQLAlchemyError:
+            logger.exception(
+                "Could not bring user %s into the organizations linked at "
+                "sign-in; the next sign-in tries again",
+                user.id,
+            )
     for organization_id in listed:
         await _ensure_workspace(
             session_factory, client_lifecycle, user_store, user, organization_id
         )
+
+
+async def _link_organizations(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_directory: OrganizationDirectory,
+    workos_organization_ids: list[str],
+) -> bool:
+    """Link each of `workos_organization_ids` that Switch may link
+    (`linkable_organization`). Returns True if an organization here may now
+    follow one. The next sign-in retries a failure."""
+    linked = False
+    for workos_organization_id in workos_organization_ids:
+        try:
+            organization = await organization_directory.linkable_organization(
+                workos_organization_id
+            )
+            if organization is None:
+                logger.warning(
+                    "WorkOS organization %s is not applicable and was not linked",
+                    workos_organization_id,
+                )
+                continue
+            await link_directory_organization(
+                session_factory, OrganizationStore(), organization
+            )
+        except (DirectoryUnavailable, SQLAlchemyError, HTTPException) as error:
+            logger.warning(
+                "Could not link WorkOS organization %s at sign-in: %s",
+                workos_organization_id,
+                error,
+            )
+            metrics().increment(WORKOS_LINK_FAILED, {})
+            continue
+        linked = True
+    return linked
 
 
 async def _ensure_workspace(
@@ -328,10 +390,17 @@ _LOGGED_AS = {
 }
 
 
-def _sign_in_failed(config: SwitchConfig, error: SignInError) -> RedirectResponse:
-    """Back to the sign-in page, saying why, rather than a bare error. The page
-    then waits to be asked rather than handing off again."""
-    query = urlencode({"sign_in_error": error.code})
+def _sign_in_failed(
+    config: SwitchConfig, error: SignInError, landing: str | None
+) -> RedirectResponse:
+    """Back to the sign-in page, saying why, rather than a bare error, and
+    where the sign-in was to land (`landing`, when it got far enough to know),
+    so the page can go back there. The page then waits to be asked rather than
+    handing off again."""
+    fields = {"sign_in_error": error.code}
+    if landing is not None:
+        fields["next"] = landing
+    query = urlencode(fields)
     return RedirectResponse(
         url=_on_dashboard(config, f"/login?{query}"), status_code=303
     )
@@ -390,11 +459,13 @@ async def oidc_login(
     challenge: str | None = None,
     next: str | None = None,
     restart: str | None = None,
+    referral: str | None = None,
 ):
     """Start a sign-in. `provider` picks one of the configured login options;
     `return_to`, `state` and `challenge` together hand the result back to an
     app on this computer rather than setting a cookie in this browser; `next`
-    is where on the dashboard to land.
+    is where on the dashboard to land; `referral`, where the link that brought
+    the person here came from, for product telemetry if this makes an account.
 
     Under WorkOS AuthKit this is also the application's Initiate login URI:
     WorkOS sends a sign-in that did not start here (an invitation, a password
@@ -409,6 +480,10 @@ async def oidc_login(
     pending = Pending(
         _handoff_from(return_to, state, challenge), _dashboard_location(next)
     )
+    if referral is not None and referral in HEARD_FROM.values:
+        request.session[_REFERRAL_SESSION_KEY] = referral
+    else:
+        request.session.pop(_REFERRAL_SESSION_KEY, None)
     if config.gateway_workos_sign_in:
         return authkit_login(
             request,
@@ -434,6 +509,9 @@ async def oidc_login(
 # ── The generic OIDC client ──────────────────────────────────────────────────
 
 _NEXT_SESSION_KEY = "oidc_next"
+# Where the link that started a sign-in came from, as a `HEARD_FROM` category
+# the dashboard sent, kept with the browser until the sign-in comes back.
+_REFERRAL_SESSION_KEY = "signup_referral"
 
 
 async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
@@ -591,8 +669,6 @@ async def _provision(
             logger.warning("Sign-in identity resolution raced: %s", exc)
             raise SignInError("unavailable") from exc
         await session.commit()
-    if created:
-        emit_safely(current_telemetry(), "account_created", {"method": "oidc"})
     return user, created
 
 
@@ -647,6 +723,7 @@ async def oidc_callback(
     if not config.gateway_sso_enabled:
         raise HTTPException(status_code=404, detail="OIDC login is not configured")
     method = "authkit" if config.gateway_workos_sign_in else "oidc"
+    landing: str | None = None
     try:
         if config.gateway_workos_sign_in:
             outcome = await authkit_identity(request)
@@ -655,7 +732,9 @@ async def oidc_callback(
             identity, pending = outcome
         else:
             pending = _oidc_pending(request)
+            landing = pending.next
             identity = await _oidc_identity(request, config)
+        landing = pending.next
         _require_verified(config, identity)
         user, created = await _provision(request, config, session, user_store, identity)
         identity_session = await _record_identity_session(
@@ -669,7 +748,36 @@ async def oidc_callback(
             user_id=None,
             tenant_id=None,
         )
-        return _sign_in_failed(config, error)
+        return _sign_in_failed(config, error, landing)
+    referral = request.session.pop(_REFERRAL_SESSION_KEY, None)
+    # A sign-in Switch Console started is Console's, though the provider sent
+    # it back through the browser.
+    with attributed(
+        "console" if pending.handoff is not None else current_attribution().source,
+        person=user.id,
+    ):
+        if created:
+            emit_safely(
+                current_telemetry(),
+                "account_created",
+                {
+                    "method": method,
+                    "email_kind": email_kind(user.email),
+                    "with_invitation": bool(
+                        await tenants_with_invitations_for(session_factory, user.email)
+                    ),
+                    "referral": referral
+                    if isinstance(referral, str) and referral in HEARD_FROM.values
+                    else "none",
+                },
+            )
+            if config.gateway_signup_mode == "default_tenant":
+                emit_safely(
+                    current_telemetry(),
+                    "workspace_member_joined",
+                    {"via": "default_workspace", "role": "member"},
+                )
+        emit_safely(current_telemetry(), "signed_in", {"method": method})
     await _bring_in_organizations(
         session_factory,
         organization_directory,
@@ -773,7 +881,9 @@ async def oidc_exchange(
     if user is None:
         raise refuse("unknown_account")
     identity_session = payload.get("isid")
-    response = JSONResponse({"ok": True})
+    response = JSONResponse(
+        {"ok": True, "telemetry_user_id": telemetry_user_id(user.id)}
+    )
     set_session_cookie(
         response,
         user,

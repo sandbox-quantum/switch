@@ -3,12 +3,15 @@
 The hosted service shares one WorkOS environment with other products. A
 customer is one organization there, and a product may give it organizations
 of its own beneath that one. A Switch organization follows exactly one WorkOS
-organization, the one its `workos_organization_id` names, and an operator
-sets that link (`workos_linking.py`); nothing a WorkOS organization says about
-itself, its metadata included, links it to Switch, because any product in the
-environment may write that. So only memberships of that one organization count
-here: an `org_admin` of some other organization of the same customer is
-nothing in Switch until they are made one in the linked organization.
+organization, the one its `workos_organization_id` names. Sign-in links each
+WorkOS organization the person belongs to that no Switch organization
+follows, if its `external_id` has the tenant id format and equals
+`metadata.tenant_id` (`applicable_customer_id`). Metadata alone never links
+one, because any product in the environment may write it. Switch reads
+`external_id` only when it links. An operator can also link one
+(`workos_linking.py`). Only memberships of that one organization count here:
+an `org_admin` of some other organization of the same customer is nothing in
+Switch until they are made one in the linked organization.
 
 WorkOS holds who belongs to a linked organization and who is its `org_admin`;
 Switch holds which workspaces, and the roles there. At sign-in the person's
@@ -27,8 +30,8 @@ organization can be. A change WorkOS doesn't need is not sent. Adding someone st
 the organization yet. Where no members service is configured, those that
 grant are refused, and those that take away (a removal, a demotion) change
 only Switch, so an Org Admin can end access WorkOS has already ended, until
-WorkOS is read again. An organization nobody has linked is Switch's own, as
-under the local directory, and that is what a new organization is until then.
+WorkOS is read again. An organization with no link is Switch's own, as under
+the local directory.
 """
 
 from __future__ import annotations
@@ -72,12 +75,22 @@ WORKOS_TIMEOUT_SECONDS = 10.0
 _PAGE = 100
 # The metadata key a customer's organizations carry its id under. Recorded as
 # `organizations.customer_id` when an organization is linked, never trusted
-# to link one.
+# alone to link one.
 CUSTOMER_ID_KEY = "tenant_id"
+# A customer's id is "ten_" and a hyphenated UUID, compared in lowercase.
+TENANT_ID_PATTERN = re.compile(
+    r"ten_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
 
 NOT_FROM_SWITCH_YET = (
     "This organization's members are managed in your organization's account "
     "settings, not here yet."
+)
+# Joining a linked organization through Switch, by a workspace invitation or
+# its domain, for someone it does not have: the organization's own
+# invitation, sent by e-mail, is how they join it.
+ACCEPT_THE_ORGANIZATION_INVITATION = (
+    "Accept the email invitation to this organization first."
 )
 NOT_IN_THE_ACCOUNT = (
     "They are not a member of your organization's account; add them there first."
@@ -106,6 +119,20 @@ def customer_id_of(organization: dict[str, Any]) -> str | None:
     metadata = organization.get("metadata")
     value = metadata.get(CUSTOMER_ID_KEY) if isinstance(metadata, dict) else None
     return value if isinstance(value, str) and value else None
+
+
+def applicable_customer_id(organization: dict[str, Any]) -> str | None:
+    """The customer a WorkOS organization belongs to, in lowercase, if its
+    `external_id` has the tenant id format and equals its `metadata.tenant_id`.
+    Otherwise None, and Switch does not link it."""
+    external_id = organization.get("external_id")
+    customer_id = customer_id_of(organization)
+    if not isinstance(external_id, str) or customer_id is None:
+        return None
+    external_id = external_id.lower()
+    if not TENANT_ID_PATTERN.fullmatch(external_id):
+        return None
+    return external_id if external_id == customer_id.lower() else None
 
 
 def switch_role(workos_role: str) -> str:
@@ -360,10 +387,28 @@ class WorkOSDirectory:
         return data
 
     async def organization(self, workos_organization_id: str) -> dict[str, Any]:
-        """The WorkOS organization `workos_organization_id`, read when an
-        operator links it and when the mirror copies its name."""
+        """The WorkOS organization `workos_organization_id`, read when it is
+        linked and when the mirror copies its name."""
         return await self._get(
             f"/organizations/{quote(workos_organization_id, safe='')}", {}
+        )
+
+    async def linkable_organization(
+        self, workos_organization_id: str
+    ) -> DirectoryOrganization | None:
+        """The WorkOS organization `workos_organization_id` as sign-in links
+        it, or None if Switch must not link it (`applicable_customer_id`)."""
+        organization = await self.organization(workos_organization_id)
+        customer_id = applicable_customer_id(organization)
+        if customer_id is None:
+            return None
+        name = organization.get("name")
+        if not isinstance(name, str) or not name:
+            raise _unreadable("an organization with no name")
+        return DirectoryOrganization(
+            workos_organization_id=workos_organization_id,
+            customer_id=customer_id,
+            name=name,
         )
 
     async def users_with_email(self, email: str) -> list[dict[str, Any]]:
@@ -438,8 +483,8 @@ class WorkOSDirectory:
         return True
 
     def keeps_members_of(self, organization: Organization) -> bool:
-        """Only an organization an operator linked follows WorkOS; any other
-        is still Switch's own."""
+        """Only a linked organization follows WorkOS. Any other is Switch's
+        own."""
         return organization.workos_organization_id is not None
 
     async def create_organization(
@@ -524,7 +569,7 @@ class WorkOSDirectory:
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
         if organization.workos_organization_id is None:
             return None
-        raise DirectoryRefusal(NOT_FROM_SWITCH_YET)
+        raise DirectoryRefusal(ACCEPT_THE_ORGANIZATION_INVITATION)
 
     async def set_role(
         self,

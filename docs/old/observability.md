@@ -468,7 +468,8 @@ the moment the hold changes hands. It also counts
 Switch organization follows it. `switch.workos.workspace_setup_failed`
 counts linked organizations whose workspace setup failed, by `stage`:
 `sign_in` from any process that signs people in, `daily_check` from the
-mirror's full check. What each means is in `docs/old/workos-directory.md`.
+mirror's full check. `switch.workos.link_failed` counts WorkOS organizations
+that sign-in could not read or link. What each means is in `docs/old/workos-directory.md`.
 
 ## Data retention and erasure
 

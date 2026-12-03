@@ -1084,7 +1084,8 @@ async def test_an_open_card_offers_a_button_for_every_option_it_lists() -> None:
 async def test_the_body_does_not_repeat_what_the_buttons_already_say() -> None:
     """A phone shows a few lines at a time, and the options printed above the
     buttons offering them are the lines that push the rest of the card off the
-    screen. Typing still answers it — the numbers are on the buttons."""
+    screen. The card says to press one, and typing still answers it — the
+    numbers are on the buttons."""
     adapter = _adapter()
 
     await adapter.post_rich(CHANNEL, "my-agent", await _card(), None)
@@ -1094,8 +1095,8 @@ async def test_the_body_does_not_repeat_what_the_buttons_already_say() -> None:
     assert "2. Deny" not in text
     # A group bot sees replies to its messages, so the card says to reply to it.
     assert (
-        "Reply to this message with <code>R7</code> and your choice, e.g. <code>R7 1</code>."
-        in text
+        "Press a button, or reply to this message with <code>R7</code> and the "
+        "button's number, e.g. <code>R7 1</code>." in text
     )
 
 

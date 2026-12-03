@@ -232,6 +232,12 @@ ROUTES: dict[str, Case] = {
         json={"company_size": "not a choice"},
         why="Your own: refused, the answers not being among the choices.",
     ),
+    "POST /gateway/support/requests": post(
+        f"{G}/support/requests",
+        anyone(ok=422),
+        json={"subject": "", "message": "hello"},
+        why="Anyone signed in may write to support: refused, the subject being empty.",
+    ),
     "GET /gateway/auth/me/license": get(f"{G}/auth/me/license", SELF),
     "PUT /gateway/auth/me/license": put(
         f"{G}/auth/me/license",
@@ -1636,6 +1642,9 @@ UNAUTHENTICATED: dict[str, str] = {
         "its holder's."
     ),
     "POST /gateway/auth/signup": "Signing up.",
+    "POST /gateway/telemetry/events": (
+        "The dashboard's product events, which the sign-in page sends too."
+    ),
     "GET /gateway/docs": "The API's own documentation.",
     "GET /gateway/docs/oauth2-redirect": "The API's own documentation.",
     "GET /gateway/openapi.json": "The API's own documentation.",
@@ -1691,6 +1700,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /gateway/hosted-network/report": (
         "The box cluster's egress reporter's, with its own token; no session reaches it."
+    ),
+    "POST /gateway/hosted-network/threat": (
+        "The box cluster's egress reporter's threat-list hits, with their own token; no session reaches it."
     ),
     "GET /gateway/hosted-controller/pool": (
         "The hosted controller's, with its own token; no session reaches it."

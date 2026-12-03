@@ -213,7 +213,7 @@ class TestWhoMayCall:
 
 
 class TestRequests:
-    @pytest.mark.parametrize("service", ["nowhere", "asana"])
+    @pytest.mark.parametrize("service", ["nowhere", "monday"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -248,7 +248,10 @@ class TestResults:
         services = _by_slug(listed)
         assert set(services) == {
             "airtable",
+            "amplitude",
+            "asana",
             "atlassian",
+            "bigquery",
             "datadog",
             "github",
             "gitlab",
@@ -257,6 +260,7 @@ class TestResults:
             "notion",
             "pendo",
             "sentry",
+            "salesforce",
         }
         assert services["datadog"] == {
             "slug": "datadog",

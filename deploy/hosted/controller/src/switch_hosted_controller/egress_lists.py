@@ -299,14 +299,15 @@ def parse_egress(
 # ---- host rules: one ordered list of hosts and addresses by category, and what each category gets ----
 
 HOST_RULES_KEY = "_host_rules"  # [[host or address, category], ...], first match wins
-HOST_POLICY_KEY = (
-    "_host_policy"  # {category: "block" | "watch" | "allow"}; a category it doesn't name is blocked
-)
+HOST_POLICY_KEY = "_host_policy"  # {category: "block" | "halt" | "watch" | "allow"}; a category it doesn't name is blocked
 HOST_RULES_CONF = (
     "_categories.conf"  # sorts before every box's file (and `_gate`, `_none`), so it applies first
 )
 CATEGORY_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
-POLICIES = ("block", "watch", "allow")
+# `halt` is `block` for a threat list: refused the same, and each hit also halts the box (the network reporter posts it
+# to Core, which suspends the box's owner as the operator and stops the box).
+POLICIES = ("block", "halt", "watch", "allow")
+REFUSING_POLICIES = ("block", "halt")
 MAX_HOST_RULES = 20_000  # squid-boxes is one ConfigMap, at most 1 MiB with every box's files
 MAX_RULE_RUNS = 64  # each run is an acl excluding every earlier one
 
@@ -343,7 +344,7 @@ def _rule_target(value: object) -> str | None:
 def parse_host_rules(text: str) -> HostRules:
     """`_host_rules` and `_host_policy` from the operator's egress settings. Repeats and overlaps are fine: a request
     takes the category of the first entry that matches it. Refused whole if an entry isn't a host or address with a
-    category, or a policy isn't block, watch or allow, like the rest of the settings."""
+    category, or a policy isn't block, halt, watch or allow, like the rest of the settings."""
     try:
         raw = json.loads(text)
     except ValueError:
@@ -399,7 +400,8 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
     consecutive entries with the same category and kind (hosts or addresses). Each run's acl excludes every
     earlier run's, so a request has the category of its first matching entry; squid tags it
     `<policy>:<category>` (`switch_category`, the last field of its box log) and refuses it where the policy
-    says block. They apply after a box's login and before any box's own rules. Nothing without rules."""
+    says block or halt. Only a request with a box's login is tagged or refused by them. They apply after a box's
+    login and before any box's own rules. Nothing without rules."""
     if not rules.entries:
         return {}
     runs: list[tuple[str, bool, list[str]]] = []
@@ -427,9 +429,11 @@ def host_rule_files(rules: HostRules) -> dict[str, str]:
         policy = rules.policy_of(category)
         conf += [
             f'acl switch_rule_{n} {kind} "{SQUID_BOXES_DIR}/{name}"',
-            f"note switch_category {policy}:{category} switch_rule_{n}{earlier}",
+            # Only a request with a box's login is tagged: one refused before it (squid's login challenge, or an
+            # earlier rule) names no box, and a `halt` tag on it would page for nothing to halt.
+            f"note switch_category {policy}:{category} switch_box_login switch_rule_{n}{earlier}",
         ]
-        if policy == "block":
+        if policy in REFUSING_POLICIES:
             conf.append(f"http_access deny switch_box_login switch_rule_{n}{earlier}")
         earlier += f" !switch_rule_{n}"
     files[HOST_RULES_CONF] = "\n".join(conf) + "\n"

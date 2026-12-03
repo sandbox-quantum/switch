@@ -341,6 +341,9 @@ class FakeOAuthServer:
     ) -> None:
         self.rotating = rotating
         self.lifetime = lifetime
+        # A vendor that revokes only on each customer's own host, as
+        # Salesforce does: tokens name it, and the shared host redirects there.
+        self.instance_url: str | None = None
         # Where it answers: `mcp.<site>`, `auth.<site>` and `api.<site>`.
         self.site = site
         self.mcp_url = f"https://mcp.{site}/v1/mcp"
@@ -447,6 +450,9 @@ class FakeOAuthServer:
             "refresh_token": refresh,
             "scope": " ".join(scopes),
             **self.token_extras,
+            **(
+                {} if self.instance_url is None else {"instance_url": self.instance_url}
+            ),
         }
 
     # ── HTTP ─────────────────────────────────────────────────────────────────
@@ -478,7 +484,12 @@ class FakeOAuthServer:
             return self._token(request)
         if where == f"{self.issuer}/register" and request.method == "POST":
             return self._register(request)
-        if where == f"{self.issuer}/revoke" and request.method == "POST":
+        if self.instance_url is not None and where == f"{self.issuer}/revoke":
+            return httpx.Response(302, headers={"location": self.instance_url})
+        if (
+            where in (f"{self.issuer}/revoke", f"{self.instance_url}/revoke")
+            and request.method == "POST"
+        ):
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
             self.revoked.append(form)
             self.live_refresh.pop(form.get("token", ""), None)

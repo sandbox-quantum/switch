@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.gateway import service_connections
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
@@ -58,6 +59,7 @@ from tests.switch_core.management.harness import (
     bearer,
     cookies_for,
 )
+from tests.telemetry_records import recording_telemetry
 
 
 @pytest.fixture
@@ -146,14 +148,14 @@ class TestConnections:
         assert entries["atlassian"]["mcp_urls"] == ["https://mcp.atlassian.com/v2/mcp"]
         # No workspace switch on this server: nobody decided, it reads as on.
         assert (github["organization_locked"], github["decided_by"]) == (False, None)
-        asana = entries["asana"]
-        assert (asana["pass_through"], asana["token_lifetime"]) == (False, None)
-        assert asana["configured"] is False
-        assert asana["unavailable_code"] == "coming_soon"
-        assert asana["enabled"] is False
-        assert asana["connectable"] is False
-        assert asana["status"] == "not_connected"
-        assert (asana["method"], asana["choices"]) == (None, None)
+        monday = entries["monday"]
+        assert (monday["pass_through"], monday["token_lifetime"]) == (False, None)
+        assert monday["configured"] is False
+        assert monday["unavailable_code"] == "coming_soon"
+        assert monday["enabled"] is False
+        assert monday["connectable"] is False
+        assert monday["status"] == "not_connected"
+        assert (monday["method"], monday["choices"]) == (None, None)
         atlassian = entries["atlassian"]
         assert (atlassian["pass_through"], atlassian["token_lifetime"]) == (
             True,
@@ -162,13 +164,15 @@ class TestConnections:
         assert atlassian["loopback_ports"] == [39231, 39232, 39233, 39234, 39235]
         # Their own connection is theirs to disconnect; there is nothing to
         # disconnect where they have none.
-        assert (github["can_revoke"], asana["can_revoke"]) == (True, False)
+        assert (github["can_revoke"], monday["can_revoke"]) == (True, False)
         assert atlassian["agent_access_note"] is None
         assert "hour after each sign-in" in entries["sentry"]["agent_access_note"]
 
     async def test_disconnecting_deletes_grants_and_revokes_the_sign_in(
-        self, harness: Harness, vendor: FakeVendor
+        self, harness: Harness, vendor: FakeVendor, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(service_connections, "current_telemetry", lambda: telemetry)
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
         await connect(harness.session_factory, owner.id)
@@ -197,6 +201,11 @@ class TestConnections:
         async with harness.session_factory() as session:
             assert await STORE.list_grants(session, agent_id) == []
         assert (await _actions(harness))[-1] == AuditAction.SERVICE_DISCONNECTED
+        # Counted once, for the disconnect that happened, with how long it
+        # had been connected (moments).
+        (disconnected,) = sink.events("service_disconnected")
+        assert disconnected["service"] == "github"
+        assert 0 <= disconnected["age_days"] < 1
 
 
 class TestGrants:
@@ -326,11 +335,11 @@ class TestGrants:
         owner = await add_member(harness.session_factory, "ada")
         agent_id, _ = await agent_with_key(harness.session_factory, owner, "builder")
 
-        asana = await _put(harness, owner, agent_id, {"resources": {}}, "asana")
+        monday = await _put(harness, owner, agent_id, {"resources": {}}, "monday")
         unknown = await _put(harness, owner, agent_id, {"resources": {}}, "nowhere")
 
-        assert asana.status_code == 422
-        assert asana.json()["detail"] == "Not available yet."
+        assert monday.status_code == 422
+        assert monday.json()["detail"] == "Not available yet."
         assert unknown.status_code == 404
 
     async def test_tools_and_resources_outside_the_grant(
@@ -760,7 +769,7 @@ class TestYourAgents:
         response = await _agents(harness, member)
         assert (response.status_code, response.json()) == (200, [])
 
-    @pytest.mark.parametrize("service", ["nowhere", "asana"])
+    @pytest.mark.parametrize("service", ["nowhere", "monday"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:

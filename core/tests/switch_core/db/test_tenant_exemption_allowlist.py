@@ -141,6 +141,11 @@ _ALLOWED_MODULES = {
     # holds no membership. Everything it then reads or deletes in a workspace
     # is bound to that workspace.
     "switch_core.accounts.organization_purge",
+    # The operator exporting an organization: which workspaces it has, asked
+    # with no tenant bound just before and just after its snapshot is taken,
+    # as the purge asks. Every read in the snapshot binds the workspace or
+    # organization it reads.
+    "switch_core.accounts.organization_export",
     # The operator taking an account out of every room of a workspace names
     # the workspace by id, holding no membership of it: whether that id is a
     # workspace is asked with nothing bound, and everything after is bound to
@@ -314,6 +319,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Its own reads are the per-tenant fan-out above; this is the one global
     # read beside them, the deployment's user count.
     "switch_core.telemetry.snapshot",
+    # A person's milestones: a claim in `telemetry_milestones`, as above,
+    # and how old the person's account is, from `users`, which is global too.
+    "switch_core.telemetry.milestones",
     # This process's lease in `switch_core_processes`, a table with no tenant
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
@@ -351,6 +359,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's organization export records itself in the server's
+    # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
+    # workspace and organization it reads is bound on its snapshot.
+    "switch_core.accounts.organization_export",
     # Deleting an account counts the server's other platform operators, a
     # read of `users` alone (`rls_ddl.GLOBAL_TABLES`); every workspace and
     # organization the account leaves is bound.

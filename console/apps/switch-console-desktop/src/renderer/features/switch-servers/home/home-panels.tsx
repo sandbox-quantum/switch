@@ -42,8 +42,12 @@ const SUGGESTIONS_TIMEOUT_MS = 8_000;
 
 type HomeAction = RendererTelemetryEvents['home_action'];
 
-function reportHomeAction(action: HomeAction['action'], chip: HomeAction['chip']): void {
-  report('home_action', { action, chip });
+function reportHomeAction(
+  action: HomeAction['action'],
+  chip: HomeAction['chip'],
+  serverId: string
+): void {
+  report('home_action', { action, chip }, serverId);
 }
 
 /** Signed out: the account's state, and the server's own ways to sign in. */
@@ -100,7 +104,7 @@ export function ConnectAiPanel({
   const available = offered && workspaceId !== null;
   const connect = () => {
     if (workspaceId === null) return;
-    reportHomeAction('connect_ai', 'none');
+    reportHomeAction('connect_ai', 'none', serverId);
     showModal('buddySetupModal', {
       serverId,
       workspaceId,
@@ -204,7 +208,7 @@ export function AskBuddyPanel({
   chips: HomeChipId[];
 }) {
   const ask = async (body: string, chip: HomeChipId | null): Promise<void> => {
-    reportHomeAction(chip === null ? 'message' : 'chip', chip ?? 'none');
+    reportHomeAction(chip === null ? 'message' : 'chip', chip ?? 'none', serverId);
     try {
       await askBuddy(serverId, buddy, body);
     } catch (cause) {
