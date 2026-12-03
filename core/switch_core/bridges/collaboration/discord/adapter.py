@@ -4400,11 +4400,7 @@ class DiscordAdapter(PlatformAdapter):
         it, so a name that is a URL renders as a clickable link. Cosmetic
         rather than a forgery — the link goes where the name says it does."""
         return discord.utils.escape_markdown(
-            discord.utils.escape_mentions(
-                super()
-                .escape_label_for_body(label)
-                .replace("<", "<" + _ZERO_WIDTH_SPACE)
-            ),
+            discord.utils.escape_mentions(super().escape_label_for_body(label)),
             ignore_links=False,
         )
 

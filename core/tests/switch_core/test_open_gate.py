@@ -249,12 +249,15 @@ async def test_an_open_that_goes_away_while_waiting_leaves_no_slot_taken() -> No
     leaving.cancel()
     await _settle()
     assert app.calls == 1  # cancelling b must not prematurely grant slot to c
+    assert gate._running == 1
 
     app.answers[0].set()
     await _settle()
     assert app.calls == 2  # "c" has the slot "b" would have had
 
     await _answer_all(app, [running, staying])
+    assert gate._running == 0
+    assert not gate._waiting
     # And with every open done, the slot is free for the next.
     nxt = asyncio.create_task(_open(gate, _scope("d")))
     await _settle()

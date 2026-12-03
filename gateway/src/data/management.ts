@@ -603,7 +603,7 @@ export async function cloudMachineLifecycle(
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */
 export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** The enroll options for a machine's name and description, when given (blank is left out: the name then defaults to the host name). */

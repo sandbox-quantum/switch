@@ -129,7 +129,9 @@ export function definitionProblem(
     return `The agent name '${entry.definition.name}' cannot be used as a workspace directory name; set a directory.`;
   if (entry.definition.directory !== null) {
     const directory = expandHome(entry.definition.directory);
-    if (isAbsolute(directory) && insideDataDir(context.dataDir, directory))
+    if (!isAbsolute(directory))
+      return `The working directory '${entry.definition.directory}' is not an absolute path.`;
+    if (insideDataDir(context.dataDir, directory))
       return `The working directory ${directory} is inside this controller's data directory ${context.dataDir}, which holds its credentials. Choose another directory.`;
   }
   const unallowed = unallowedDirectory(entry, context);
