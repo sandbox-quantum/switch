@@ -1,4 +1,5 @@
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { unverifiedJwtPayload } from './jwt-payload';
 
 /** How often every signed-in server's session is looked at. */
 export const RENEWAL_CHECK_MS = 15 * 60_000;
@@ -46,21 +47,12 @@ type Claims = { expiresAt: number; issuedAt: number | null };
 
 /** `exp` and `iat` (as ms) from a JWT, unverified: only used to decide when to renew. */
 export function sessionClaims(jwt: string): Claims | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as {
-      exp?: unknown;
-      iat?: unknown;
-    };
-    if (typeof payload.exp !== 'number') return null;
-    return {
-      expiresAt: payload.exp * 1000,
-      issuedAt: typeof payload.iat === 'number' ? payload.iat * 1000 : null,
-    };
-  } catch {
-    return null;
-  }
+  const payload = unverifiedJwtPayload(jwt);
+  if (typeof payload?.exp !== 'number') return null;
+  return {
+    expiresAt: payload.exp * 1000,
+    issuedAt: typeof payload.iat === 'number' ? payload.iat * 1000 : null,
+  };
 }
 
 function renewalDue(claims: Claims, now: number): boolean {

@@ -178,6 +178,7 @@ import { extractAuthCookie, reauthenticateManagedServer, refreshSession } from '
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { asDeploymentKind } from './deployment-kinds';
+import { unverifiedJwtPayload } from './jwt-payload';
 import { describeNetworkFailure } from './network-failure';
 import { NoManagementApiError, RedirectedAddressError } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
@@ -200,16 +201,8 @@ const SESSION_REFRESH_LEEWAY_MS = 60 * 60 * 1000;
  * through to the normal 401 path.
  */
 function decodeJwtExpMs(jwt: string): number | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      exp?: unknown;
-    };
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
-  } catch {
-    return null;
-  }
+  const exp = unverifiedJwtPayload(jwt)?.exp;
+  return typeof exp === 'number' ? exp * 1000 : null;
 }
 
 /**
@@ -224,16 +217,8 @@ function decodeJwtExpMs(jwt: string): number | null {
  * addressed, or whether a switch has to happen first.
  */
 export function decodeJwtTenantId(jwt: string): string | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      tenant_id?: unknown;
-    };
-    return typeof payload.tenant_id === 'string' ? payload.tenant_id : null;
-  } catch {
-    return null;
-  }
+  const tenantId = unverifiedJwtPayload(jwt)?.tenant_id;
+  return typeof tenantId === 'string' ? tenantId : null;
 }
 
 /** Dedupe concurrent renewals per server so a burst of authenticated calls
