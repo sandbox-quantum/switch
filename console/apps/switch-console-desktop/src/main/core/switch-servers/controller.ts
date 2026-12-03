@@ -426,12 +426,29 @@ function cloudMachineFailureOf(error: unknown): TelemetryCloudMachineFailure {
   return 'error';
 }
 
+/**
+ * The last warm-up reported per server. A form waiting on a cloud machine asks
+ * for it every few seconds, so each ask reported would count one wait as many
+ * warm-ups: a warm-up is reported again only when its outcome changes, or
+ * once `WARM_REPORT_EVERY_MS` has passed.
+ */
+const lastWarmReport = new Map<
+  string,
+  { failureReason: TelemetryCloudMachineFailure; at: number }
+>();
+const WARM_REPORT_EVERY_MS = 10 * 60 * 1000;
+
 function reportCloudMachine(
   serverId: string,
   action: TelemetryCloudMachineAction,
   failureReason: TelemetryCloudMachineFailure
 ): void {
   const at = Date.now();
+  if (action === 'warm') {
+    const last = lastWarmReport.get(serverId);
+    if (last && last.failureReason === failureReason && at - last.at < WARM_REPORT_EVERY_MS) return;
+    lastWarmReport.set(serverId, { failureReason, at });
+  }
   void serverKindById(serverId).then((server_kind) =>
     trackEventAt(
       'cloud_machine_action',

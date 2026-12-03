@@ -1223,7 +1223,8 @@ describe('cloud machines', () => {
   });
   it('reports a warm-up the server does not offer, as not offered', async () => {
     serverFlags['hosted_agents'] = false;
-    await expect(switchServersController.ensureCloudMachine('srv')).rejects.toThrow();
+    // A server of its own: the warm-up just refused above is already reported.
+    await expect(switchServersController.ensureCloudMachine('srv-off')).rejects.toThrow();
 
     await vi.waitFor(() =>
       expect(trackEventAt).toHaveBeenCalledWith(
@@ -1235,9 +1236,32 @@ describe('cloud machines', () => {
           failure_reason: 'not_offered',
         },
         expect.any(Number),
-        { serverId: 'srv' }
+        { serverId: 'srv-off' }
       )
     );
+  });
+});
+
+describe('reporting cloud machine warm-ups', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    serverFlags['hosted_agents'] = true;
+  });
+
+  it('counts a wait that asks again and again as one warm-up until the outcome changes', async () => {
+    ensureCloudMachine.mockResolvedValue({ machine_id: 'm' });
+    for (let i = 0; i < 3; i++) await switchServersController.ensureCloudMachine('srv-warm');
+    await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+    const warmed = () =>
+      trackEventAt.mock.calls.filter(
+        ([event, props]) => event === 'cloud_machine_action' && props.action === 'warm'
+      );
+    expect(warmed()).toHaveLength(1);
+
+    ensureCloudMachine.mockRejectedValue(new Error('boom'));
+    await expect(switchServersController.ensureCloudMachine('srv-warm')).rejects.toThrow();
+    await vi.waitFor(() => expect(warmed()).toHaveLength(2));
+    expect(warmed()[1][1]).toMatchObject({ outcome: 'failure' });
   });
 });
 
