@@ -1647,14 +1647,11 @@ export async function fetchInstalledApps(): Promise<InstalledApp[]> {
 
 // Answers with a URL rather than redirecting, because the install has to begin
 // in a top-level window on the platform's own domain — a redirect returned to
-// this fetch would be followed by the fetch. `returnTo` is the dashboard page
-// Switch sends the browser back to once the platform is done
-// (`installReturn.ts`).
-export async function beginAppInstall(platform: string, returnTo: string): Promise<string> {
+// this fetch would be followed by the fetch.
+export async function beginAppInstall(platform: string): Promise<string> {
   const res = await jsonRequest<{ authorize_url: string }>(
     `/messaging-apps/${platform}/install`,
     "POST",
-    { return_to: returnTo },
   );
   return res.authorize_url;
 }

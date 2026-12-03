@@ -70,6 +70,12 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   manageLinkedAccounts: () => void;
   /** Opens the hand-off channel in its chat app, `label` naming the app. */
   openChannel: (url: string, label: string) => void;
+  /**
+   * The web address offered beside Open, for an app that cannot tell whether
+   * the chat app is installed and so opens its desktop app; null where Open
+   * picks the desktop app or the web page itself.
+   */
+  channelInBrowser: (url: string) => string | null;
   /** The tile for staying in this app's own chat, and what choosing it says in the chat. */
   stay: { icon: ReactNode; name: string; message: string };
   /** Whether the person already said they stay here. */
@@ -129,8 +135,6 @@ export type BuddySetupSteps<B extends RemoteBridge = RemoteBridge> =
       /** The app's connect screen for `platform`, as dialog content. */
       renderConnect: (args: {
         platform: BuddyPlatform;
-        /** Said above the screen: why the person is back on it, e.g. the install was cancelled. */
-        notice: string | null;
         onConnected: (bridgeId: string) => void;
         onClose: () => void;
         /** Holds the dialog open while a connect is under way. */
@@ -142,20 +146,7 @@ export type BuddySetupSteps<B extends RemoteBridge = RemoteBridge> =
         onLinked: () => void;
         setGuarded: (guarded: boolean) => void;
       }) => ReactNode;
-      /** An install that just came back to this page, to pick the dialog up from; null for none. */
-      installReturn: BuddyInstallReturn | null;
-      /** Called once the cards have taken `installReturn`, so it is not taken again. */
-      onInstallReturnSeen: () => void;
     };
-
-/**
- * How an install the platform's own page finished came back to the page that
- * started it: the dialog opens again where it left off.
- */
-export type BuddyInstallReturn =
-  | { kind: 'connected'; platform: BuddyPlatform; bridgeId: string | null }
-  | { kind: 'cancelled'; platform: BuddyPlatform }
-  | { kind: 'failed'; platform: BuddyPlatform; message: string };
 
 /** What `BuddySetupServices.report` hears. */
 export type BuddySetupAction =
@@ -202,30 +193,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const [walkGuarded, setWalkGuarded] = useState(false);
   // Between a connect finishing and the re-read that moves the dialog on.
   const [advancing, setAdvancing] = useState(false);
-  const [connectNotice, setConnectNotice] = useState<string | null>(null);
 
   const bridgesQuery = services.useBridges();
   const ids = services.useIdentities();
 
-  const installReturn = services.steps.kind === 'dialog' ? services.steps.installReturn : null;
-  const onInstallReturnSeen =
-    services.steps.kind === 'dialog' ? services.steps.onInstallReturnSeen : null;
-  useEffect(() => {
-    if (installReturn === null || onInstallReturnSeen === null) return;
-    setPicked(installReturn.platform);
-    setWalking(installReturn.platform);
-    if (installReturn.kind === 'connected') {
-      if (installReturn.bridgeId !== null) setChosenBridgeId(installReturn.bridgeId);
-      setConnectNotice(null);
-    } else {
-      setConnectNotice(
-        installReturn.kind === 'cancelled'
-          ? `${PLATFORM_NAMES[installReturn.platform]} wasn’t added: the install was cancelled on ${PLATFORM_NAMES[installReturn.platform]}’s page.`
-          : installReturn.message
-      );
-    }
-    onInstallReturnSeen();
-  }, [installReturn, onInstallReturnSeen]);
   const resumeBridges = buddyResumeBridges(bridgesQuery.data, ids.identities);
   const accountIds = (bridgeId: string) =>
     (ids.identities ?? [])
@@ -331,10 +302,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     }
   };
 
-  const walk = (app: BuddyPlatform) => {
-    setConnectNotice(null);
-    setWalking(app);
-  };
+  const walk = (app: BuddyPlatform) => setWalking(app);
   const openLink = (bridge: B) => {
     if (services.steps.kind === 'dialog') walk(bridge.type as BuddyPlatform);
     else services.steps.linkAccount(bridge);
@@ -342,12 +310,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const closeWalk = () => {
     setWalking(null);
     setWalkGuarded(false);
-    setConnectNotice(null);
     ids.refresh();
     void bridgesQuery.refetch();
   };
   const connected = async (bridgeId: string) => {
-    setConnectNotice(null);
     setChosenBridgeId(bridgeId);
     setAdvancing(true);
     ids.refresh();
@@ -375,7 +341,6 @@ export function BuddySetupCards<B extends RemoteBridge>({
             label={label}
             agentName={agentName}
             services={services}
-            connectNotice={connectNotice}
             connectedBridges={connectedBridges}
             creating={creating}
             createError={createError}
@@ -392,6 +357,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
               told('opened_app');
               services.openChannel(url, label);
             }}
+            onOpenChannelInBrowser={() => told('opened_app')}
             onRetry={retry}
             setGuarded={setWalkGuarded}
             onClose={closeWalk}
@@ -415,16 +381,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
             there.
           </span>
           {doneRoomId && channelUrl && (
-            <Button
+            <OpenChannel
               size="sm"
-              onClick={() => {
+              label={label}
+              browserUrl={services.channelInBrowser(channelUrl)}
+              onOpen={() => {
                 told('opened_app');
                 services.openChannel(channelUrl, label);
               }}
-            >
-              Open {label}
-              <ArrowRight />
-            </Button>
+              onOpenInBrowser={() => told('opened_app')}
+            />
           )}
           <Button
             size="sm"
@@ -737,16 +703,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
               {roomQuery.data?.channelName ?? `Private ${label} channel`} ready
             </span>
             {channelUrl ? (
-              <Button
+              <OpenChannel
                 size="sm"
-                onClick={() => {
+                label={label}
+                browserUrl={services.channelInBrowser(channelUrl)}
+                onOpen={() => {
                   told('opened_app');
                   services.openChannel(channelUrl, label);
                 }}
-              >
-                Open {label}
-                <ArrowRight />
-              </Button>
+                onOpenInBrowser={() => told('opened_app')}
+              />
             ) : (
               <span className="text-foreground-muted">
                 {roomQuery.isPending
@@ -875,6 +841,43 @@ function StatusRow({ className, children }: { className?: string; children: Reac
   );
 }
 
+/** Open, and the web address beside it when Open launches a desktop app that may be missing. */
+function OpenChannel({
+  size,
+  className,
+  label,
+  browserUrl,
+  onOpen,
+  onOpenInBrowser,
+}: {
+  size: 'sm' | 'default';
+  className?: string;
+  label: string;
+  browserUrl: string | null;
+  onOpen: () => void;
+  onOpenInBrowser: () => void;
+}) {
+  return (
+    <span className={cn('flex shrink-0 items-center gap-2', className)}>
+      <Button size={size} onClick={onOpen}>
+        Open {label}
+        <ArrowRight />
+      </Button>
+      {browserUrl && (
+        <a
+          href={browserUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onOpenInBrowser}
+          className="text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
+        >
+          or open in browser
+        </a>
+      )}
+    </span>
+  );
+}
+
 function PlatformCard({
   icon,
   title,
@@ -916,7 +919,6 @@ function WalkThroughStep<B extends RemoteBridge>({
   label,
   agentName,
   services,
-  connectNotice,
   connectedBridges,
   creating,
   createError,
@@ -926,6 +928,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   onLinked,
   onCreate,
   onOpenChannel,
+  onOpenChannelInBrowser,
   onRetry,
   setGuarded,
   onClose,
@@ -935,7 +938,6 @@ function WalkThroughStep<B extends RemoteBridge>({
   label: string;
   agentName: string;
   services: BuddySetupServices<B>;
-  connectNotice: string | null;
   connectedBridges: B[];
   creating: boolean;
   createError: string | null;
@@ -945,6 +947,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   onLinked: () => void;
   onCreate: (bridge: B) => void;
   onOpenChannel: (url: string) => void;
+  onOpenChannelInBrowser: () => void;
   onRetry: () => void;
   setGuarded: (guarded: boolean) => void;
   onClose: () => void;
@@ -953,7 +956,6 @@ function WalkThroughStep<B extends RemoteBridge>({
     case 'connect':
       return steps.renderConnect({
         platform: step.platform,
-        notice: connectNotice,
         onConnected,
         onClose,
         setGuarded,
@@ -1048,10 +1050,14 @@ function WalkThroughStep<B extends RemoteBridge>({
           onClose={onClose}
         >
           {channel.url ? (
-            <Button className="self-start" onClick={() => onOpenChannel(channel.url as string)}>
-              Open {label}
-              <ArrowRight />
-            </Button>
+            <OpenChannel
+              size="default"
+              className="self-start"
+              label={label}
+              browserUrl={services.channelInBrowser(channel.url)}
+              onOpen={() => onOpenChannel(channel.url as string)}
+              onOpenInBrowser={onOpenChannelInBrowser}
+            />
           ) : (
             <p className="text-sm text-foreground-muted">
               {channel.pending

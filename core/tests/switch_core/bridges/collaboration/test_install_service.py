@@ -308,16 +308,11 @@ async def _fixture(harness: RLSHarness, *, tokenless: bool = False) -> _Fixture:
     return fixture
 
 
-async def _begin(
-    factory: async_sessionmaker,
-    fixture: _Fixture,
-    tenant_id: str,
-    return_to: str | None = None,
-) -> str:
+async def _begin(factory: async_sessionmaker, fixture: _Fixture, tenant_id: str) -> str:
     """Start an install as `tenant_id` and return the state it minted."""
     async with tenant_session(factory, tenant_id) as session:
         url = await fixture.service.begin(
-            session, platform="slack", user_id=fixture.user_id, return_to=return_to
+            session, platform="slack", user_id=fixture.user_id
         )
         await session.commit()
     return parse_qs(urlparse(url).query)["state"][0]
@@ -473,7 +468,6 @@ class TestWhatTheCallbackWillNotDo:
                 tenant_id=fixture.tenant_b,
                 state_id=state_id,
                 platform="slack",
-                return_to=None,
             ),
             keyring=_KEYRING,
         )
@@ -502,7 +496,6 @@ class TestWhatTheCallbackWillNotDo:
                 tenant_id=fixture.tenant_a,
                 state_id="whatever",
                 platform="teams",
-                return_to=None,
             ),
             keyring=_KEYRING,
         )
@@ -678,37 +671,6 @@ class TestTheCallbackConnects:
             await _land(fixture, state)
         assert fixture.installer.redeem_calls == []
         assert fixture.lifecycle.registered == []
-
-
-class TestWhereTheBrowserReturns:
-    """The dashboard URL rides in the signed state, and is read back from it
-    without spending it."""
-
-    async def test_the_state_carries_the_return_url(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        url = "https://dash.example/settings/messaging?tab=apps"
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a, url)
-
-        assert fixture.service.return_to(state) == url
-        # Reading it spends nothing: the install still lands.
-        assert (await _land(fixture, state)).status == INSTALL_ACTIVE
-
-    async def test_a_state_started_without_one_names_none(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
-
-        assert fixture.service.return_to(state) is None
-
-    async def test_an_unsigned_state_names_nowhere(
-        self, rls_harness: RLSHarness
-    ) -> None:
-        fixture = await _fixture(rls_harness)
-
-        assert fixture.service.return_to("v1.aaa.bbb") is None
 
 
 class TestDisconnecting:

@@ -6,14 +6,6 @@ redirect from an XHR the operator's dashboard made would be followed by the
 XHR, not by the window. Handing the URL back and letting the page navigate is
 the shape that works.
 
-**Where the browser comes back to is decided here too.** A dashboard page
-starting an install names itself (`return_to`, a path), and the callback sends
-the browser back to that path on the dashboard's origin when it is done. The
-origin is the request's `Origin`, accepted only when it is one of the server's
-own (`origin_check.own_origin`), so nobody can start an install that ends on
-someone else's site. Switch Console names no page: it opens the system
-browser, and there is nothing to return to.
-
 **Who may act depends on how the platform installs.** An OAuth install creates
 a connection, and connections are a tenant admin's. A claim-based platform
 (Telegram) shares one connection per organisation across every chat claimed, so
@@ -33,7 +25,7 @@ import logging
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,32 +33,17 @@ from switch_core import room_policy
 from switch_core.authz import Action, Principal, can
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
-from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import MessagingInstall, Room, User, require_tenant_id
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallNotFound,
 )
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
-from switch_core.gateway.dependencies import (
-    get_config,
-    get_install_service,
-    get_session,
-)
-from switch_core.gateway.origin_check import allowed_origins, own_origin
+from switch_core.gateway.dependencies import get_install_service, get_session
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-#: The longest dashboard path an install may return to.
-_RETURN_TO_MAX = 2048
-
-
-class InstallRequest(BaseModel):
-    """Where on the dashboard the callback sends the browser back to."""
-
-    return_to: str
 
 
 class InstallStart(BaseModel):
@@ -153,46 +130,6 @@ def _require_installs(
             ),
         )
     return service
-
-
-def _return_url(request: Request, config: SwitchConfig, return_to: str) -> str:
-    """The absolute dashboard URL for `return_to`, or a 400 saying why not.
-
-    A path and nothing else: one leading slash, so it cannot name another host
-    (`//host`) or carry a scheme, no backslash, which browsers read as a slash,
-    and no control characters. Put on the request's own origin, and only one
-    of the server's own, which is what keeps the callback's redirect from
-    being an open one.
-    """
-    if (
-        not return_to.startswith("/")
-        or return_to.startswith("//")
-        or "\\" in return_to
-        or len(return_to) > _RETURN_TO_MAX
-        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in return_to)
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "return_to must be a path on the dashboard: starting with a "
-                f"single '/', at most {_RETURN_TO_MAX} characters, with no "
-                "backslash or control characters."
-            ),
-        )
-    origin = own_origin(
-        request.headers.get("origin"),
-        allowed_origins(config),
-        request.headers.get("host"),
-    )
-    if origin is None:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "return_to needs the request's Origin to be one of this Switch "
-                "server's own origins, and it is missing or is not one."
-            ),
-        )
-    return f"{origin}{return_to}"
 
 
 def _require_tenant_admin(is_admin: bool) -> None:
@@ -285,20 +222,15 @@ async def begin_claim(
 @router.post("/{platform}/install")
 async def begin_install(
     platform: str,
-    request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    # Absent from Switch Console, which has no page to return to.
-    body: Annotated[InstallRequest | None, Body()] = None,
 ) -> InstallStart:
     _require_tenant_admin(is_admin)
-    return_url = None if body is None else _return_url(request, config, body.return_to)
     try:
         authorize_url = await _require_installs(service).begin(
-            session, platform=platform, user_id=user.id, return_to=return_url
+            session, platform=platform, user_id=user.id
         )
     except MessagingInstallError as failure:
         raise HTTPException(status_code=404, detail=str(failure)) from failure

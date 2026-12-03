@@ -70,8 +70,6 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
     finishSetup: vi.fn(async () => {}),
     openAgent: vi.fn(),
     startFromTemplate: () => {},
-    addExternalAgent: null,
-    showExternalAgentOption: true,
     addDevice: vi.fn(),
     setCloseGuard: vi.fn(),
     onClose: vi.fn(),
@@ -219,19 +217,12 @@ describe('NewAgentDialog', () => {
     );
   });
 
-  it('puts the other ways to add an agent in the footer, the one for an agent elsewhere behind its flag', () => {
-    const addExternalAgent = vi.fn();
+  it('offers to start from a template in the footer', () => {
     const startFromTemplate = vi.fn();
-    show(hostWith({ startFromTemplate, addExternalAgent, showExternalAgentOption: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add an agent that runs elsewhere' }));
-    expect(addExternalAgent).toHaveBeenCalled();
+    show(hostWith({ startFromTemplate }));
+    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Start from a template' }));
     expect(startFromTemplate).toHaveBeenCalled();
-    cleanup();
-
-    show(hostWith({ addExternalAgent, showExternalAgentOption: false }));
-    expect(screen.getByRole('button', { name: 'Start from a template' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
   });
 
   it('asks no Run location where the agent always runs on Switch Cloud', async () => {
