@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     AgentController,
     ApiKey,
     CloudMachine,
@@ -30,6 +31,7 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     workspace_on,
 )
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway import cloud_controllers
 from switch_core.gateway.cloud_controllers import (
     revoke_machine_controller,
@@ -44,7 +46,7 @@ from tests.switch_core.gateway.test_cloud_controller_machines import (
     _update,
     _workspace,
 )
-from tests.switch_core.hosted_machine_helpers import add_tenant
+from tests.switch_core.hosted_machine_helpers import add_tenant, no_revoke
 from tests.switch_core.management.harness import Harness, add_member, build_harness
 from tests.telemetry_records import RecordingSink, recording_telemetry
 
@@ -73,7 +75,7 @@ async def _claim(
     factory: async_sessionmaker[AsyncSession],
     owner: User,
     revoke: RevokeController | None = revoke_machine_controller,
-    backend: Literal["vm", "box"] = "vm",
+    backend: Literal["vm", "box"] = "box",
 ) -> CloudMachine:
     async with factory() as session:
         await lock_claims(session)
@@ -83,10 +85,15 @@ async def _claim(
             owner_id=owner.id,
             capacity=5,
             now=datetime.now(UTC),
-            revoke=revoke,
-            backend=backend,
+            revoke=revoke or no_revoke,
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         machine = claimed.machine
+        if backend == "vm":
+            # A v1 machine from before the freeze: no claim makes one now.
+            machine.backend = "vm"
         await session.commit()
         return machine
 
@@ -107,7 +114,7 @@ async def _enrolled_machine(
     harness: Harness, owner: User, backend: Literal["vm", "box"] = "vm"
 ) -> tuple[str, str]:
     """A machine whose controller enrolled: (machine id, controller id). A
-    box needs v2 on to be prepared."""
+    box needs a box cluster to be prepared."""
     factory = harness.session_factory
     machine = await _claim(factory, owner, backend=backend)
     async with _hosted_app(factory, owner) as hosted:
@@ -117,7 +124,6 @@ async def _enrolled_machine(
     return machine.id, str(enrolled["controller_id"])
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     harness: Harness,
 ) -> None:
@@ -139,7 +145,8 @@ async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     assert revived.backend == "box"  # box provisioning makes its box
     assert revived.state == "queued" and revived.desired_state == "running"
     assert revived.revision > old_revision
-    assert revived.heartbeat is None and revived.error_code is None
+    # Nothing old: only the mark that its new box is made from scratch.
+    assert revived.heartbeat == {"from_pool": False} and revived.error_code is None
     async with factory() as session:
         machines = list(
             await session.scalars(
@@ -175,7 +182,6 @@ async def test_a_cleaned_up_machine_comes_back_with_its_id_and_nothing_old(
     assert fresh["id"] is None and fresh["enrollment_code"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_paused_owner_revives_nothing(harness: Harness) -> None:
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
@@ -209,13 +215,15 @@ async def test_a_revived_machine_is_claimed_as_new(harness: Harness) -> None:
             capacity=5,
             now=datetime.now(UTC),
             revoke=revoke_machine_controller,
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         await session.commit()
     assert claimed.machine.id == machine_id
     assert claimed.change == "new"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_revived_box_is_ready_as_new_and_timed_from_its_revival(
     harness: Harness, reported: RecordingSink
 ) -> None:
@@ -252,15 +260,6 @@ async def test_a_revived_box_is_ready_as_new_and_timed_from_its_revival(
         assert row is not None and row.first_ready_at is not None
 
 
-async def test_without_v0_a_new_row_is_made_as_before(harness: Harness) -> None:
-    factory = harness.session_factory
-    owner = await add_member(factory, "ada")
-    machine_id, _controller_id = await _enrolled_machine(harness, owner)
-    await _cleaned_up(factory, machine_id)
-    fresh = await _claim(factory, owner, revoke=None)
-    assert fresh.id != machine_id
-
-
 async def test_another_owners_cleaned_up_machine_is_never_revived(
     harness: Harness,
 ) -> None:
@@ -289,7 +288,9 @@ async def test_a_workspace_the_owner_left_loses_its_row(harness: Harness) -> Non
                 TenantMember(tenant_id="tenant-b", user_id=owner.id, role="member")
             )
             await session.commit()
-    machine = await _claim(factory, owner)
+    # A box serves one workspace, so the second workspace's row comes from a
+    # v1 machine that served both, cleaned up and revived as a box.
+    machine = await _claim(factory, owner, backend="vm")
     with tenant_scope("tenant-b"):
         joined = await _claim(factory, owner)
     assert joined.id == machine.id
@@ -313,7 +314,50 @@ async def test_a_workspace_the_owner_left_loses_its_row(harness: Harness) -> Non
     assert (await _workspace(factory, machine.id)).machine_id == machine.id
 
 
-async def test_a_v0_claim_marks_a_new_machine_as_a_box(harness: Harness) -> None:
+async def test_a_revived_box_drops_a_left_workspaces_row_it_no_longer_serves(
+    harness: Harness,
+) -> None:
+    """An older box whose `tenant_id` names one workspace but still has a row
+    in another the owner has left: the revival drops that row too, rather
+    than skipping it as a row the box doesn't serve."""
+    factory = harness.session_factory
+    owner = await add_member(factory, "ada")
+    async with factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            session.add(
+                TenantMember(tenant_id="tenant-b", user_id=owner.id, role="member")
+            )
+            await session.commit()
+    machine = await _claim(factory, owner, backend="vm")
+    with tenant_scope("tenant-b"):
+        await _claim(factory, owner)
+    await _cleaned_up(factory, machine.id)
+    async with factory() as session:
+        row = await session.get(CloudMachine, machine.id)
+        assert row is not None
+        row.backend = "box"
+        row.tenant_id = TENANT_ZERO_ID
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            await session.execute(
+                delete(TenantMember).where(
+                    TenantMember.tenant_id == "tenant-b",
+                    TenantMember.user_id == owner.id,
+                )
+            )
+            await session.commit()
+
+    revived = await _claim(factory, owner)
+
+    assert revived.id == machine.id
+    assert await tenants_of_cloud_machine(factory, machine.id) == [TENANT_ZERO_ID]
+
+
+async def test_a_claim_marks_a_new_machine_as_a_box(harness: Harness) -> None:
     factory = harness.session_factory
     owner = await add_member(factory, "ada")
     async with factory() as session:
@@ -325,14 +369,13 @@ async def test_a_v0_claim_marks_a_new_machine_as_a_box(harness: Harness) -> None
             capacity=5,
             now=datetime.now(UTC),
             revoke=revoke_machine_controller,
-            backend="box",
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         machine = claimed.machine
         await session.commit()
     assert machine.backend == "box"
-    # Without box provisioning, a new machine is a v1 one, as every row before it.
-    other = await add_member(factory, "bob")
-    assert (await _claim(factory, other, revoke=None)).backend == "vm"
 
 
 async def _expire_retention(harness: Harness, machine_id: str) -> None:
@@ -364,7 +407,6 @@ async def _expire_retention(harness: Harness, machine_id: str) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_has_its_controller_revoked(
     harness: Harness,
 ) -> None:
@@ -418,7 +460,6 @@ async def test_a_box_deleted_at_retention_has_its_controller_revoked(
         assert controller is not None and controller.revoked_at == first_revoked_at
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_with_its_controller_already_revoked(
     harness: Harness,
 ) -> None:
@@ -452,7 +493,6 @@ async def test_a_box_deleted_at_retention_with_its_controller_already_revoked(
         assert controller.revoked_by is None  # the pause's mark is cleared
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_v1_machine_deleted_at_retention_keeps_its_controller_as_before(
     harness: Harness,
 ) -> None:
@@ -483,7 +523,6 @@ async def test_a_v1_machine_deleted_at_retention_keeps_its_controller_as_before(
     assert await _box_to_remove(factory) == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_box_deleted_at_retention_and_at_zero_is_revived_on_the_next_claim(
     harness: Harness,
 ) -> None:
@@ -544,6 +583,8 @@ async def _report_stopped(
             # Read only for a missing box, never on a `stopped` report.
             config=None,  # type: ignore[arg-type]
             settings=None,  # type: ignore[arg-type]
+            # No box bearer is configured here, so `token` sees every machine.
+            scope=None,
         )
 
 

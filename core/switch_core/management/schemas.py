@@ -14,6 +14,7 @@ same files.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
@@ -22,12 +23,12 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
-    PrivateAttr,
     StrictBool,
     field_validator,
     model_validator,
 )
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import ControllerRelease
 from switch_core.db.models import (
     Agent,
@@ -74,11 +75,29 @@ class _ControllerBody(BaseModel):
 MAX_MEMINFO_BYTES = 2**50
 # No box runs anywhere near this many agent hosts: a count past it is refused.
 MAX_VALVE_HOSTS = 1000
-# The provider gateway's daily calls: the controller's own
-# ceiling on the cap (`MAX_CAP` in gateway-usage.ts), so no honest figure is refused.
-MAX_GATEWAY_CALLS = 1_000_000_000
-# The memory guard's note codes (status extras): Console words them.
-MEMORY_NOTE_CODES = ("unexplained", "sustained")
+# The provider gateway's refusals since its controller started: far past any
+# honest count, so none is refused.
+MAX_GATEWAY_REFUSED = 1_000_000_000
+# What boxes made before the daily call cap and the memory guard were removed
+# still report. Taken out of a report before it is read, so it is neither
+# stored nor refused, and nothing is logged for it.
+RETIRED_MACHINE_STATUS_FIELDS = (
+    "gateway_calls_today",
+    "gateway_capped",
+    "gateway_daily_cap",
+    "gateway_cap_source",
+    "guard_stops",
+    "memory_note",
+    "memory_note_box_bytes",
+    "memory_note_shmem_bytes",
+)
+RETIRED_AGENT_STATUS_FIELDS = ("ai_calls_today",)
+
+
+def _without(data: Any, names: tuple[str, ...]) -> Any:
+    if not isinstance(data, dict):
+        return data
+    return {key: value for key, value in data.items() if key not in names}
 
 
 class _StatusBody(BaseModel):
@@ -98,6 +117,35 @@ class Platform(_StatusBody):
     os_version: str
 
 
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_SKILLS = 16
+MAX_SKILL_BYTES = 64 * 1024
+
+
+class SkillV1(_GatewayBody):
+    """A template/agent skill installed as `<name>/SKILL.md`."""
+
+    name: str
+    content: str
+
+    @field_validator("name")
+    @classmethod
+    def _name_is_safe(cls, value: str) -> str:
+        if not _SKILL_NAME_RE.match(value):
+            raise ValueError(
+                "skill name must start with a lowercase letter or digit and "
+                "contain only lowercase letters, digits, '-' or '_' (max 64 chars)"
+            )
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def _content_fits(cls, value: str) -> str:
+        if len(value.encode()) > MAX_SKILL_BYTES:
+            raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
+        return value
+
+
 class DefinitionV1(_GatewayBody):
     """The v1 agent definition, as a person's client submits it."""
 
@@ -107,6 +155,8 @@ class DefinitionV1(_GatewayBody):
     # `advanced_config`.
     advanced_config: dict[str, Any] = Field(default_factory=dict)
     instructions: str = ""
+    # Template/agent skills (`{name, content}`), installed as `<name>/SKILL.md`.
+    skills: list[SkillV1] = Field(default_factory=list)
     # The provider's own automatic review: safe actions run, risky ones still
     # ask. A body without it gets its provider's default for a new agent
     # (`_auto_mode_from_provider`); the False here only stands in for a body
@@ -139,6 +189,16 @@ class DefinitionV1(_GatewayBody):
     @classmethod
     def _directory_is_a_place_to_work(cls, value: str | None) -> str | None:
         return None if value is None else check_directory(value)
+
+    @field_validator("skills")
+    @classmethod
+    def _skills_fit(cls, value: list[SkillV1]) -> list[SkillV1]:
+        if len(value) > MAX_SKILLS:
+            raise ValueError(f"skills must contain at most {MAX_SKILLS} entries")
+        names = [s.name for s in value]
+        if len(names) != len(set(names)):
+            raise ValueError("skill names must be unique")
+        return value
 
     @model_validator(mode="after")
     def _advanced_config_fits_the_provider(self) -> DefinitionV1:
@@ -278,66 +338,29 @@ class MachineStatus(_StatusBody):
     valve_hosts_joined: int | None = Field(
         default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
     )
-    # The provider gateway: agents it fronts and calls it refused, and,
-    # where a daily cap is set, today's calls, whether the cap is reached and the
-    # cap itself (Your cloud's "40 of 200 today"). Declared and
-    # bounded so a box can't store anything else under these names.
+    # The provider gateway: agents it fronts and calls it refused. Declared
+    # and bounded so a box can't store anything else under these names.
     gateway_agents: int | None = Field(
         default=None, ge=0, le=MAX_VALVE_HOSTS, strict=True
     )
     gateway_refused: int | None = Field(
-        default=None, ge=0, le=MAX_GATEWAY_CALLS, strict=True
+        default=None, ge=0, le=MAX_GATEWAY_REFUSED, strict=True
     )
-    gateway_calls_today: int | None = Field(
-        default=None, ge=0, le=MAX_GATEWAY_CALLS, strict=True
-    )
-    gateway_capped: bool | None = Field(default=None, strict=True)
-    gateway_daily_cap: int | None = Field(
-        default=None, ge=1, le=MAX_GATEWAY_CALLS, strict=True
-    )
-    # Which number set today's cap: the operator's own
-    # setting, or the workspace's daily cap held to the gateway's bounds.
-    gateway_cap_source: Literal["local", "workspace"] | None = None
-    # Since the controller started: agents its memory guard stopped, and
-    # sessions its box valve parked. Bounded ints, so a report can't put
-    # anything else in the hosted metrics. Absent where the guard or valve is
-    # off, and from older controllers.
-    guard_stops: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
+    # Since the controller started: sessions its box valve parked. A bounded
+    # int, so a report can't put anything else in the hosted metrics. Absent
+    # where the valve is off, and from older controllers.
     valve_parks: int | None = Field(default=None, ge=0, le=1_000_000, strict=True)
-    # The memory guard's note while the box is high and no agent explains it:
-    # a fixed code, never text, with the box's reading and its shared-memory
-    # part in bytes. Console builds the wording. An older controller's
-    # free-text note is dropped, never stored (see `_drop_old_memory_note`).
-    memory_note: Literal["unexplained", "sustained"] | None = None
-    memory_note_box_bytes: int | None = Field(
-        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
-    )
-    memory_note_shmem_bytes: int | None = Field(
-        default=None, ge=0, le=MAX_MEMINFO_BYTES, strict=True
-    )
-    # Set when an older controller's free-text `memory_note` was dropped, so
-    # the service can count it without the text ever being kept or logged.
-    _dropped_old_note: bool = PrivateAttr(default=False)
+    # How busy the box's processors were since its previous report, as a
+    # share of the processors it sees, from its /proc/stat. The box can make this up
+    # (its owner's agents run there), like its memory and disk: for
+    # dashboards only, never billing, limits or placement. Absent where the
+    # controller can't read it, and from controllers older than this field.
+    cpu_used_percent: float | None = Field(default=None, ge=0, le=100)
 
-    @model_validator(mode="wrap")
+    @model_validator(mode="before")
     @classmethod
-    def _drop_old_memory_note(
-        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
-    ) -> Self:
-        """An older controller sends the guard's note as a sentence. Refusing it
-        would refuse that box's whole report, so a note that isn't one of the
-        codes is dropped instead, and only counted."""
-        dropped = False
-        if (
-            isinstance(data, dict)
-            and data.get("memory_note") is not None
-            and data["memory_note"] not in MEMORY_NOTE_CODES
-        ):
-            data = {key: value for key, value in data.items() if key != "memory_note"}
-            dropped = True
-        model = handler(data)
-        model._dropped_old_note = dropped
-        return model
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_MACHINE_STATUS_FIELDS)
 
 
 class ProviderStatus(_StatusBody):
@@ -382,12 +405,6 @@ class AgentStatus(_StatusBody):
     session: Literal["active", "waking", "parked"] | None = None
     restarts_10m: int
     oom_kills: int
-    # This agent's AI calls today through the gateway, where the box has a daily
-    # cap. Display only: each rise is filed under the agent's
-    # client id, and nothing in Core enforces from it.
-    ai_calls_today: int | None = Field(
-        default=None, ge=0, le=MAX_GATEWAY_CALLS, strict=True
-    )
     # The absolute working directory the agent runs in; null before the
     # controller resolved one, absent from a controller older than this field.
     directory: str | None = None
@@ -399,6 +416,11 @@ class AgentStatus(_StatusBody):
     # Whether any of its sessions is mid-turn (working versus idle). Strictly a
     # boolean, so a box can't put anything else there; absent when its host doesn't report it.
     busy: StrictBool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        return _without(data, RETIRED_AGENT_STATUS_FIELDS)
 
     @model_validator(mode="after")
     def _failure_has_a_reason(self) -> AgentStatus:
@@ -418,44 +440,18 @@ class StatusReport(_StatusBody):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _as_upstream_while_v2_is_off(
+    def _as_before_boxes_without_a_box_cluster(
         cls, data: Any, handler: ModelWrapValidatorHandler[Self]
     ) -> Self:
-        """The v1/v2 switch (sweep row 8): with hosted agents v2 off, a report
-        is read as upstream reads it. The fields v2 declared are kept as sent,
-        as upstream's `extra="allow"` keeps them, and none can refuse it."""
-        from switch_core.hosted_v2 import process_hosted_v2
-
-        if cls is StatusReport and not process_hosted_v2():
-            return _V1StatusReport.model_validate(data)  # type: ignore[return-value]
+        """Without a box cluster, a report is read as it was before boxes: the
+        fields boxes declared are kept as sent, as `extra="allow"` keeps any
+        undeclared one, nothing is dropped, and none of them can refuse it."""
+        if cls is StatusReport and not box_cluster_on():
+            return _BeforeBoxesStatusReport.model_validate(data)  # type: ignore[return-value]
         return handler(data)
 
 
-# Every field hosted agents v2 declared on a status report, read as upstream
-# reads an undeclared one while v2 is off: any value, kept as sent.
-V2_MACHINE_STATUS_FIELDS = (
-    "mem_anon_bytes",
-    "mem_cached_bytes",
-    "valve_memory",
-    "disk_scope",
-    "valve_hosts",
-    "valve_hosts_joined",
-    "gateway_agents",
-    "gateway_refused",
-    "gateway_calls_today",
-    "gateway_capped",
-    "gateway_daily_cap",
-    "gateway_cap_source",
-    "guard_stops",
-    "valve_parks",
-    "memory_note",
-    "memory_note_box_bytes",
-    "memory_note_shmem_bytes",
-)
-V2_AGENT_STATUS_FIELDS = ("session", "ai_calls_today", "let_go", "busy")
-
-
-class _V1MachineStatus(MachineStatus):
+class _BeforeBoxesMachineStatus(MachineStatus):
     mem_anon_bytes: Any = None
     mem_cached_bytes: Any = None
     valve_memory: Any = None
@@ -464,47 +460,69 @@ class _V1MachineStatus(MachineStatus):
     valve_hosts_joined: Any = None
     gateway_agents: Any = None
     gateway_refused: Any = None
-    gateway_calls_today: Any = None
-    gateway_capped: Any = None
-    gateway_daily_cap: Any = None
-    gateway_cap_source: Any = None
-    guard_stops: Any = None
     valve_parks: Any = None
-    memory_note: Any = None
-    memory_note_box_bytes: Any = None
-    memory_note_shmem_bytes: Any = None
+    cpu_used_percent: Any = None
 
-    @model_validator(mode="wrap")
+    @model_validator(mode="before")
     @classmethod
-    def _drop_old_memory_note(
-        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
-    ) -> Self:
-        # As upstream: a note is kept as sent, never dropped.
-        return handler(data)
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
 
     @field_validator("disk_scope", mode="before")
     @classmethod
     def _disk_scope_or_unknown(cls, value: object) -> Any:
-        # As upstream: any value, kept as sent.
+        # As before boxes: any value, kept as sent.
         return value
 
 
-class _V1AgentStatus(AgentStatus):
+class _BeforeBoxesAgentStatus(AgentStatus):
     session: Any = None
-    ai_calls_today: Any = None
     let_go: Any = None
     busy: Any = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data: Any) -> Any:
+        # As before boxes: kept as sent, never dropped.
+        return data
 
-class _V1StatusReport(StatusReport):
-    machine: _V1MachineStatus
-    # Pydantic's v1 view of the same report: the narrower element type is the
-    # point, so list's invariance check doesn't apply here.
-    agents: list[_V1AgentStatus]  # type: ignore[assignment]
+
+class _BeforeBoxesStatusReport(StatusReport):
+    machine: _BeforeBoxesMachineStatus
+    # The narrower element type is the point, so list's invariance check
+    # doesn't apply here.
+    agents: list[_BeforeBoxesAgentStatus]  # type: ignore[assignment]
+
+
+class BrowserSignInProgress(_ControllerBody):
+    """Where a browser sign-in stands on the machine: the page to open, the
+    code to type there when the provider shows one (a device code), and
+    whether the CLI waits for a code pasted back from the page."""
+
+    url: str = Field(max_length=2048, pattern=r"^https://[^\s]+$")
+    user_code: str | None = Field(default=None, max_length=64)
+    needs_code: StrictBool
 
 
 class ProgressRequest(_ControllerBody):
-    message: str
+    message: str = Field(max_length=500)
+    sign_in: BrowserSignInProgress | None = None
+
+
+# What a sign-in page shows to paste back: printable ASCII on one line.
+SIGN_IN_CODE_PATTERN = r"^[\x21-\x7e]{1,2048}$"
+
+
+# Not strict, as the onboarding's new bodies are not: a field it does not know
+# is ignored rather than refused, so adding it raises no gateway-api revision.
+class SignInCodeRequest(BaseModel):
+    code: str = Field(pattern=SIGN_IN_CODE_PATTERN)
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 class OperationFailure(_ControllerBody):
@@ -723,6 +741,7 @@ def assignment_entry(
     stopped = workspace_archived or agent.suspended_at is not None
     return {
         "agent_id": row.agent_id,
+        "owner_id": row.owner_id,
         "revision": row.revision,
         "desired_state": "stopped" if stopped else row.desired_state,
         "definition": {
@@ -733,6 +752,7 @@ def assignment_entry(
             "model": definition.get("model"),
             "advanced_config": definition.get("advanced_config", {}),
             "instructions": definition.get("instructions", ""),
+            **({"skills": definition["skills"]} if definition.get("skills") else {}),
             "auto_mode": definition.get("auto_mode", False),
             "auto_approve": definition.get("auto_approve", False),
             "directory": definition.get("directory"),
@@ -757,16 +777,18 @@ def operation_wire(operation: AgentControllerOperation) -> dict[str, Any]:
 
 
 def operation_view(operation: AgentControllerOperation) -> dict[str, Any]:
-    """An operation as its owner sees it in the gateway: everything, state included."""
+    """An operation as its owner sees it in the gateway: everything, state
+    included, but a sealed login it carries for its controller alone."""
     return {
         "id": operation.id,
         "controller_id": operation.controller_id,
         "agent_id": operation.agent_id,
         "kind": operation.kind,
-        "params": operation.params,
+        "params": {k: v for k, v in (operation.params or {}).items() if k != "sealed"},
         "state": operation.state,
         "lease_expires_at": wire_time_or_none(operation.lease_expires_at),
         "result": operation.result,
+        "progress": operation.progress,
         "created_by": operation.created_by,
         "created_at": wire_time(operation.created_at),
         "updated_at": wire_time(operation.updated_at),

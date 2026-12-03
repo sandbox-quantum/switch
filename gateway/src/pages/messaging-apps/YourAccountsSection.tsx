@@ -1,6 +1,4 @@
-import AddLinkOutlined from "@mui/icons-material/AddLinkOutlined";
-import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
-import ScheduleOutlined from "@mui/icons-material/ScheduleOutlined";
+import { Clock, ExternalLink, Link } from "lucide-react";
 import { Alert, Box, Button, Chip, CircularProgress, Divider, Stack, Typography } from "@mui/material";
 import { Fragment, useEffect, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -296,7 +294,7 @@ function AppAccounts({
             <Button
               size="small"
               color="inherit"
-              startIcon={<OpenInNewOutlined fontSize="small" />}
+              startIcon={<ExternalLink size={18} />}
               href={app.home_url}
               target="_blank"
               rel="noreferrer noopener"
@@ -309,7 +307,7 @@ function AppAccounts({
             ref={linkButton}
             variant={lines.length === 0 ? "outlined" : "text"}
             size="small"
-            startIcon={<AddLinkOutlined fontSize="small" />}
+            startIcon={<Link size={18} />}
             disabled={unavailable !== null}
             aria-label={counting ? `Link another account in ${app.display_name}` : `Link account in ${app.display_name}`}
             onClick={onLink}
@@ -376,7 +374,7 @@ function AccountRow({
   return (
     <Stack direction="row" spacing={1} alignItems="center" sx={{ py: 0.5 }} data-testid="account-line">
       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, flexGrow: 1 }}>
-        {line.kind === "pending" && <ScheduleOutlined sx={{ fontSize: 14, color: "text.secondary" }} />}
+        {line.kind === "pending" && <Clock size={14} style={{ color: "var(--mui-palette-text-secondary)" }} />}
         <Typography variant="body2" color="text.secondary" noWrap>
           {line.kind === "pending"
             ? `${handle} · Waiting for confirmation${line.requestedBy ? ` · started by ${line.requestedBy}` : ""}`

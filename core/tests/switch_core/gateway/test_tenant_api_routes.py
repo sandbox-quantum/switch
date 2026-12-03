@@ -84,6 +84,7 @@ from switch_core.gateway.auth import (
     create_jwt,
     decode_jwt,
 )
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.gateway.invite_mail import (
     InviteEmail,
     InviteEmailFailed,
@@ -167,6 +168,7 @@ def _app(
     signup_mode: str = "default_tenant",
     mailer: InviteMailer | None = None,
     invite_emails_per_day: int = 50,
+    one_organization_one_workspace: bool = True,
 ) -> FastAPI:
     async def _session_dep():
         async with session_factory() as session:
@@ -198,6 +200,7 @@ def _app(
         client_lifecycle or _FakeClientLifecycle(session_factory)
     )
     app.state.sign_in_flows = SignInFlows(session_factory, _KEYRING)
+    app.state.identity_sessions = IdentitySessions(session_factory, None, _KEYRING)
     app.state.service_broker = ServiceBroker(
         session_factory=session_factory,
         keyring=_KEYRING,
@@ -217,6 +220,9 @@ def _app(
         gateway_cookie_secure=False,
         gateway_tenant_choice_enabled=False,
         gateway_max_workspaces_per_user=max_workspaces_per_user,
+        organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
+        one_organization_one_workspace=one_organization_one_workspace,
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
         dashboard_base_url="https://switch.example.com/",
@@ -274,6 +280,7 @@ def _token(user_id: str, email: str, tenant_id: str | None) -> str:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
 
 
@@ -446,7 +453,9 @@ class TestCreateTenant:
         )
         token = _token(user_id, "second-founder@example.invalid", TENANT_A)
 
-        async with _client(_app(session_factory), token) as client:
+        async with _client(
+            _app(session_factory, one_organization_one_workspace=False), token
+        ) as client:
             first = await client.post("/tenants", json={"name": "Widgets Inc"})
             assert first.status_code == 201, first.text
             second = await client.post("/tenants", json={"name": "Widgets Inc"})
@@ -492,6 +501,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         app = _app(session_factory, signup_mode="invite_only")
@@ -518,6 +528,7 @@ class TestCreateTenant:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         lifecycle = ClientLifecycleService(
             provisioning=MagicMock(),
@@ -620,7 +631,11 @@ class TestWorkspaceCreationLimit:
         )
         token = _token(user_id, "serial-founder@example.invalid", TENANT_A)
 
-        app = _app(session_factory, max_workspaces_per_user=2)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=2,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, token) as client:
             assert (
                 await client.post("/tenants", json={"name": "First"})
@@ -667,7 +682,11 @@ class TestWorkspaceCreationLimit:
         )
         token = _token(user_id, "hand-off@example.invalid", TENANT_A)
 
-        app = _app(session_factory, max_workspaces_per_user=1)
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=1,
+            one_organization_one_workspace=False,
+        )
         async with _client(app, token) as client:
             first = await client.post("/tenants", json={"name": "Handed Over"})
             async with session_factory() as session:
@@ -818,6 +837,7 @@ class TestWorkspaceCreationLimit:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(
@@ -1058,6 +1078,37 @@ class TestInvitationLifecycle:
             membership = await session.get(TenantMember, (TENANT_A, invitee_id))
             assert membership is not None
             assert membership.role == "admin"
+
+    async def test_someone_who_created_an_organization_still_joins_another(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """One organization each is what a person creates; invitations are
+        how they join more."""
+        await _make_tenant(session_factory, TENANT_A)
+        admin_id = await _make_member(
+            session_factory, name="host", tenant_id=TENANT_A, role="admin"
+        )
+        _id, token = await self._mint(
+            session_factory, tenant_id=TENANT_A, admin_id=admin_id, role="member"
+        )
+        await _make_tenant(session_factory, TENANT_B)
+        founder_id = await _make_member(
+            session_factory, name="founder", tenant_id=TENANT_B, role="admin"
+        )
+        async with session_factory() as session:
+            founder = await session.get(User, founder_id)
+            assert founder is not None
+            founder.organizations_created = 1
+            await session.commit()
+        caller_token = _token(founder_id, "founder@example.invalid", TENANT_B)
+
+        async with _client(_app(session_factory), caller_token) as client:
+            refused = await client.post("/tenants", json={"name": "Another"})
+            joined = await client.post("/invitations/accept", json={"token": token})
+
+        assert refused.status_code == 409, refused.text
+        assert joined.status_code == 200, joined.text
+        assert joined.json()["id"] == TENANT_A
 
     async def test_the_service_account_cannot_accept_an_admin_invitation(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1900,8 +1951,9 @@ class TestCurrentTenantRoute:
         statement_counts: StatementCounts,
     ) -> None:
         """Checking a member's role reads their membership row, and the
-        organization only when that row does not answer, so a workspace in an
-        organization costs a member no more statements than one without."""
+        organization's members only when that row does not answer. The
+        organization row is read once more, to say whether it takes its
+        members from a directory."""
         tenant_id = f"tenant-{uuid.uuid4().hex[:8]}"
         organization_id = f"org-{uuid.uuid4().hex[:8]}"
         async with session_factory() as session:
@@ -1941,7 +1993,7 @@ class TestCurrentTenantRoute:
         assert response.status_code == 200, response.text
         statements = statement_counts.scopes[-1].statements
         assert sum("organization_members" in s for s in statements) == 1
-        assert len(statements) <= 8, statements
+        assert len(statements) <= 9, statements
 
     async def test_a_member_is_told_the_workspace_they_are_bound_to(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1971,6 +2023,7 @@ class TestCurrentTenantRoute:
             "administers": False,
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     @pytest.mark.parametrize(
@@ -2065,6 +2118,7 @@ class TestOrganizationAdmins:
             # membership of their own.
             "can_delete": False,
             "can_manage_data_protection": False,
+            "members_from_directory": False,
         }
 
     async def test_an_org_admin_is_offered_and_may_switch_to_every_workspace_of_it(
@@ -2117,6 +2171,7 @@ class TestOrganizationAdmins:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         claims = decode_jwt(token, _KEYRING)
         claims["auth_time"] = int(signed_in.timestamp())
@@ -3135,7 +3190,6 @@ class TestBudgetRoutes:
                 )
             )
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_each_budget_change_is_recorded_with_before_and_after(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3185,7 +3239,6 @@ class TestBudgetRoutes:
         assert rows[1].details == {"before": terms, "after": after}
         assert rows[2].details == {"before": after}
 
-    @pytest.mark.usefixtures("hosted_v2_on")
     async def test_a_budget_change_that_fails_records_nothing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -3210,17 +3263,24 @@ class TestBudgetRoutes:
         rows = await self._budget_audit(session_factory)
         assert [r.action for r in rows] == ["budget.created"]
 
-    @pytest.mark.usefixtures("hosted_v2_on")
-    async def test_the_daily_ai_cap_is_set_as_a_budget_and_nudges_after_commit(
+    async def test_a_daily_ai_cap_can_t_be_set_but_an_old_one_still_reads(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """The admin sets the daily AI cap; the route bumps the
-        workspace's hosted controllers and nudges them only after the commit.
-        Changing it to anything but a day is refused."""
+        """The daily AI cap is gone: a new `hosted_ai_calls` budget is refused.
+        One a workspace set before it went still lists and can be removed."""
         _, token = await self._admin(session_factory, "daily-cap-admin")
+        async with tenant_session(session_factory, TENANT_A) as session:
+            old = await BudgetStore().create(
+                session,
+                tenant_id=TENANT_A,
+                agent_id=None,
+                metric=UsageMetric.HOSTED_AI_CALLS,
+                model="",
+                amount_limit=300,
+                period_hours=24,
+            )
+            await session.commit()
         app = _app(session_factory)
-        nudged: list[tuple[str, str, int]] = []
-        app.state.assignment_nudge = lambda t, c, r: nudged.append((t, c, r))
         async with _client(app, token) as client:
             created = await client.post(
                 f"/tenants/{TENANT_A}/budgets",
@@ -3232,102 +3292,26 @@ class TestBudgetRoutes:
                     "period_hours": 24,
                 },
             )
-            assert created.status_code == 201, created.text
-            budget_id = created.json()["id"]
-            stretched = await client.put(
-                f"/tenants/{TENANT_A}/budgets/{budget_id}",
-                json={"amount_limit": 300, "period_hours": 720},
-            )
-            lowered = await client.put(
-                f"/tenants/{TENANT_A}/budgets/{budget_id}",
-                json={"amount_limit": 200, "period_hours": 24},
-            )
-            weekly = await client.post(
-                f"/tenants/{TENANT_A}/budgets",
-                json={
-                    "agent_id": None,
-                    "metric": "hosted_ai_calls",
-                    "model": "",
-                    "amount_limit": 300,
-                    "period_hours": 168,
-                },
-            )
-        assert stretched.status_code == 422
-        assert lowered.status_code == 200
-        assert weekly.status_code == 422
-        # No hosted controllers in this workspace here: nothing to nudge, and no error.
-        assert nudged == []
-
-    async def test_with_v2_off_its_budgets_are_refused_and_nothing_is_audited(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The v1/v2 switch: with hosted agents v2 off, the daily
-        AI cap and awake-time budgets don't exist (422, as an unknown metric
-        before v2), a v1 budget is made as before with no Activity entry or
-        nudge, and the audit log is upstream's, with no name keys."""
-        from switch_core import hosted_v2
-        from switch_core.db.audit import AuditAction, record_audit_event
-
-        monkeypatch.setattr(hosted_v2, "_process_on", False)
-        user_id, token = await self._admin(session_factory, "budget-v2-off")
-        app = _app(session_factory)
-        nudged: list[tuple[str, str, int]] = []
-        app.state.assignment_nudge = lambda t, c, r: nudged.append((t, c, r))
-        terms = {"agent_id": None, "model": "", "amount_limit": 300, "period_hours": 24}
-        async with _client(app, token) as client:
-            refused = [
-                await client.post(
-                    f"/tenants/{TENANT_A}/budgets", json={**terms, "metric": metric}
-                )
-                for metric in ("hosted_ai_calls", "awake_minutes")
-            ]
-            made = await client.post(
-                f"/tenants/{TENANT_A}/budgets", json={**terms, "metric": "turns"}
-            )
-            async with tenant_session(session_factory, TENANT_A) as session:
-                await record_audit_event(
-                    session,
-                    tenant_id=TENANT_A,
-                    actor_user_id=user_id,
-                    action=AuditAction.MEMBER_ROLE_CHANGED,
-                    target_type="user",
-                    target_id=user_id,
-                    details={},
-                )
-                await session.commit()
-            audit = await client.get(f"/tenants/{TENANT_A}/audit-events")
-        for response in refused:
-            assert response.status_code == 422, response.text
-            assert response.json()["detail"][0]["loc"] == ["body", "metric"]
-        assert made.status_code == 201, made.text
-        assert await self._budget_audit(session_factory) == []
-        assert nudged == []
-        assert audit.status_code == 200, audit.text
-        # Upstream's entry exactly: no name keys at all.
-        [entry] = audit.json()
-        assert set(entry) == {
-            "id",
-            "occurred_at",
-            "actor_user_id",
-            "action",
-            "target_type",
-            "target_id",
-            "details",
-        }
+            listed = await client.get(f"/tenants/{TENANT_A}/budgets")
+            removed = await client.delete(f"/tenants/{TENANT_A}/budgets/{old.id}")
+        assert created.status_code == 422, created.text
+        assert listed.status_code == 200, listed.text
+        assert [(b["metric"], b["amount_limit"]) for b in listed.json()] == [
+            ("hosted_ai_calls", 300)
+        ]
+        assert removed.status_code == 204, removed.text
 
     async def test_with_v2_on_the_audit_log_names_the_workspaces_members(
         self,
         session_factory: async_sessionmaker[AsyncSession],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The v1/v2 switch: with hosted agents v2 on, each entry carries the
+        """The box-cluster switch: with a box cluster, each entry carries the
         member names over HTTP, not just in the handler's return value."""
-        from switch_core import hosted_v2
+        from switch_core import box_cluster
         from switch_core.db.audit import AuditAction, record_audit_event
 
-        monkeypatch.setattr(hosted_v2, "_process_on", True)
+        monkeypatch.setattr(box_cluster, "_process_on", True)
         user_id, token = await self._admin(session_factory, "audit-v2-on")
         async with _client(_app(session_factory), token) as client:
             async with tenant_session(session_factory, TENANT_A) as session:
@@ -3871,6 +3855,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
 
         async with _client(_app(session_factory), operator) as client:
@@ -3907,6 +3892,7 @@ class TestRetentionRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         async with _client(_app(session_factory), admin) as client:
             set_by_admin = await client.put(
@@ -4367,6 +4353,7 @@ class TestErasureRoutes:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
         person_id = await self._person(session_factory, "ana")
 

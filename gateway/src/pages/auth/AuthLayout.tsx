@@ -15,9 +15,23 @@ export const TEXT_LINK =
 
 const WIDTH = { md: "max-w-[420px]", lg: "max-w-[640px]", xl: "max-w-[920px]" } as const;
 
+/** The page behind every first-run step, from sign-in to buddy's chat. */
+export const FIRST_RUN_BACKGROUND =
+  "bg-[linear-gradient(180deg,#b9d6e5_0%,#cfdfe8_32%,#e6e9ea_64%,#f3ddd3_100%)] dark:bg-[linear-gradient(180deg,#0e3946_0%,#16313b_35%,#22292f_65%,#3a2826_100%)]";
+
+/** Switch AI's wordmark, where every first-run page has it. */
+export function FirstRunHeader() {
+  return (
+    <header className="flex h-10 items-center">
+      <img src="/switch_ai_wordmark.svg" alt="Switch AI" width={148} height={24} className="dark:invert" />
+    </header>
+  );
+}
+
 /**
- * The frame of the sign-in, sign-up and first-run pages: a soft gradient
- * filling the window, Switch's logo, a heading, and a translucent card.
+ * The frame of the sign-in and sign-up pages, and of first-run pages buddy
+ * doesn't talk through: the first-run background and Switch AI's wordmark,
+ * where buddy's pages have them, a heading, and a translucent card.
  */
 export default function AuthLayout({
   heading,
@@ -34,18 +48,10 @@ export default function AuthLayout({
 }) {
   return (
     <div
-      className={`${SHARED_UI_CLASS} flex min-h-screen flex-col items-center bg-[linear-gradient(to_top_right,#ff9370_0%,#f0a98f_28%,#c9bcb6_55%,#a5c9d3_78%,#8ecbdc_100%)] px-4 pb-6 pt-16 text-foreground dark:bg-[linear-gradient(to_top_right,#4b2419_0%,#3a2826_30%,#22292f_58%,#16313b_80%,#0e3946_100%)]`}
+      className={`${SHARED_UI_CLASS} flex min-h-screen flex-col items-center px-4 pb-6 pt-10 text-foreground ${FIRST_RUN_BACKGROUND}`}
     >
-      <img src="/switch_logo_dark.svg" alt="Switch" width={44} height={44} className="dark:hidden" />
-      <img
-        src="/switch_logo_light.svg"
-        alt=""
-        aria-hidden
-        width={44}
-        height={44}
-        className="hidden dark:block"
-      />
-      <h1 className="mt-6 text-center text-2xl font-semibold tracking-tight text-neutral-900 dark:text-white">
+      <FirstRunHeader />
+      <h1 className="mt-12 text-center text-2xl font-semibold tracking-tight text-neutral-900 dark:text-white">
         {heading}
       </h1>
       {subheading && (
@@ -67,9 +73,9 @@ export default function AuthLayout({
   );
 }
 
-const SIGN_UP_STEPS = ["Account", "Workspace", "Team", "License"];
+const SIGN_UP_STEPS = ["Account", "License", "Organization", "Team"];
 
-/** Where a new person is in signing up: account, workspace, team, license. */
+/** Where a new person is in signing up: account, license, organization, team. */
 export function SignUpSteps({ active }: { active: number }) {
   return (
     <ol className="mb-6 flex items-center gap-2 text-xs" aria-label="Sign-up steps">

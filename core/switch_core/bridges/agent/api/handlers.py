@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
     BulkRegisterResult,
     ConnectionPlacementsRequest,
@@ -78,7 +79,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     evicted_session_warning,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
-from switch_core.bridges.agent.protocol.event_buffer import TICKET_FLOOR, Reader
+from switch_core.bridges.agent.protocol.event_buffer import (
+    TICKET_FLOOR,
+    Reader,
+    transient_failure,
+)
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS, Position
 from switch_core.bridges.agent.protocol.stream import (
     KEEPALIVE,
@@ -89,6 +94,7 @@ from switch_core.bridges.agent.protocol.stream import (
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     REGISTRATION_KEY_TYPES,
+    acting_owner_id,
     resolve_registration_owner_id,
 )
 from switch_core.budgets import BudgetExceeded
@@ -97,9 +103,8 @@ from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
-from switch_core.feature_flags import V2_ONLY_FLAGS
+from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
-from switch_core.hosted_v2 import hosted_v2_on
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
 from switch_core.request_validation import public_errors
@@ -216,6 +221,7 @@ async def register_agent_endpoint(
             metadata=req.metadata or None,
             owner_id=owner_id,
             overwrite=req.overwrite,
+            current_api_key=req.current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -237,6 +243,7 @@ async def _register_known(
     options_raw: dict,
     parent_agent_id: str | None,
     overwrite: bool,
+    current_api_key: str | None,
     owner_id: str,
     protocol: AgentCore,
 ) -> tuple[str, str]:
@@ -278,6 +285,7 @@ async def _register_known(
             owner_id=owner_id,
             parent_agent_id=parent_agent_id,
             overwrite=overwrite,
+            current_api_key=current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -290,11 +298,17 @@ async def _register_known(
 
 
 async def _require_own_parent(
-    session: AsyncSession, protocol: AgentCore, parent_agent_id: str, owner_id: str
+    session: AsyncSession,
+    protocol: AgentCore,
+    parent_agent_id: str,
+    owner_id: str,
+    parent_api_key: str | None,
 ) -> Agent:
     """Load the parent a registration names, refusing one the registering
     user does not own: a child inherits its parent's name and settings, so
-    naming someone else's agent would read and impersonate it."""
+    naming someone else's agent would read and impersonate it. A parent added
+    with the shared registration token also needs `parent_api_key`, its own
+    key, since every holder of that token owns it on record."""
     parent = await protocol.agent_store.get(session, parent_agent_id)
     if parent is None:
         raise HTTPException(
@@ -304,6 +318,16 @@ async def _require_own_parent(
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register agents under it.",
+        )
+    shared = await acting_owner_id(session, parent) is None
+    if shared and not await protocol.is_current_key(session, parent, parent_api_key):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "The parent agent was added with the shared registration token, "
+                "so registering agents under it needs its current API key "
+                "(parent_api_key)."
+            ),
         )
     return parent
 
@@ -316,7 +340,9 @@ async def register_known_agent_endpoint(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RegisterAgentResponse:
     if req.parent_agent_id is not None:
-        await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+        await _require_own_parent(
+            session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+        )
         # Not held across registration, which opens its own session.
         await session.commit()
     agent_id, api_key = await _register_known(
@@ -328,6 +354,11 @@ async def register_known_agent_endpoint(
         options_raw=req.options,
         parent_agent_id=req.parent_agent_id,
         overwrite=req.overwrite,
+        current_api_key=(
+            req.current_api_key
+            if req.current_api_key is not None
+            else req.parent_api_key
+        ),
         owner_id=owner_id,
         protocol=protocol,
     )
@@ -351,7 +382,9 @@ async def register_known_agents_bulk_endpoint(
     if not req.subagents:
         raise HTTPException(status_code=400, detail="No subagents provided")
 
-    parent = await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+    parent = await _require_own_parent(
+        session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+    )
 
     # Subagents inherit the parent's operational settings unless the caller
     # overrides them: they should run in the same channels mode and use the
@@ -420,6 +453,7 @@ async def register_known_agents_bulk_endpoint(
             options_raw=options,
             parent_agent_id=req.parent_agent_id,
             overwrite=req.overwrite,
+            current_api_key=req.parent_api_key,
             owner_id=owner_id,
             protocol=protocol,
         )
@@ -1218,7 +1252,10 @@ async def connection_socket(
             )
         try:
             if failure is not None:
-                await websocket.close(code=1011)
+                # A stream that gave up on the database closes as a restart
+                # does, so its client comes back at its spread-out restart
+                # pace rather than with every other agent at once.
+                await websocket.close(code=1012 if transient_failure(failure) else 1011)
             else:
                 await websocket.close(code=close_code, reason=close_reason)
         except RuntimeError:
@@ -1772,15 +1809,15 @@ async def list_feature_flags(
     """List every feature flag and whether this deployment turned it on.
 
     Any authenticated agent may read them. Flags are set at deploy time
-    (`FEATURE_FLAGS_ENABLED`); nothing can change them through the API. With
-    hosted agents v2 off, v2's own flags are left out, so the list is
-    upstream's exactly, as the gateway's is.
+    (`FEATURE_FLAGS_ENABLED`); nothing can change them through the API.
+    Without a box cluster, hosted agents' own flags are left out, so the list
+    is as before boxes, as the gateway's is.
     """
-    v2 = hosted_v2_on(config)
+    boxes = box_cluster_on()
     return FeatureFlagListResponse(
         flags=[
             FeatureFlagInfo(key=k, enabled=v)
             for k, v in config.feature_flags.items()
-            if v2 or k not in V2_ONLY_FLAGS
+            if boxes or k not in BOX_CLUSTER_ONLY_FLAGS
         ]
     )

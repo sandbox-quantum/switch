@@ -76,6 +76,11 @@ _ALLOWED_MODULES = {
     # workspace: enumerate, then read each one's connections under its own
     # policy, the same shape as service-token upkeep above.
     "switch_core.gateway.connector_apps",
+    # The room routing migration's dry run reports on every workspace's rooms
+    # for the operator: enumerate, then read each one's rooms under its own
+    # policy in a read-only transaction, the same shape as the Connectors
+    # page above.
+    "switch_core.routing_migration_dryrun",
     # Data retention deletes what each workspace no longer keeps, hourly:
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
@@ -136,6 +141,11 @@ _ALLOWED_MODULES = {
     # holds no membership. Everything it then reads or deletes in a workspace
     # is bound to that workspace.
     "switch_core.accounts.organization_purge",
+    # The operator exporting an organization: which workspaces it has, asked
+    # with no tenant bound just before and just after its snapshot is taken,
+    # as the purge asks. Every read in the snapshot binds the workspace or
+    # organization it reads.
+    "switch_core.accounts.organization_export",
     # The operator taking an account out of every room of a workspace names
     # the workspace by id, holding no membership of it: whether that id is a
     # workspace is asked with nothing bound, and everything after is bound to
@@ -218,6 +228,10 @@ _ALLOWED_MODULES = {
     # in audit_log). Reached only from `require_operator` routes and the
     # operator worker's bearer.
     "switch_core.visibility.operator_actions",
+    # The rooms-by-routing gauge counts every workspace's rooms for one
+    # server-wide reading: enumerate, then count each one's rooms under its
+    # own policy, the same shape as the usage snapshot.
+    "switch_core.decision.routing_gauge",
     # The platform operator's server commands run with no caller to take a
     # tenant from: `switch-orgs list` enumerates every organization and its
     # workspaces to print them, and `switch-promote-org-admin` resolves the
@@ -230,6 +244,8 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Making the first workspace asks whether the organization has any, before one is bound.
+    "switch_core.gateway.workspace_creation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
@@ -303,6 +319,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Its own reads are the per-tenant fan-out above; this is the one global
     # read beside them, the deployment's user count.
     "switch_core.telemetry.snapshot",
+    # A person's milestones: a claim in `telemetry_milestones`, as above,
+    # and how old the person's account is, from `users`, which is global too.
+    "switch_core.telemetry.milestones",
     # This process's lease in `switch_core_processes`, a table with no tenant
     # and no policy (`rls_ddl.GLOBAL_TABLES`): a process serves every tenant,
     # so its lease belongs to none. It touches only that table.
@@ -340,6 +359,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # (`rls_ddl.GLOBAL_TABLES`); every workspace and organization it touches
     # is bound.
     "switch_core.accounts.organization_purge",
+    # The operator's organization export records itself in the server's
+    # audit log (`server_audit_events`, in `rls_ddl.GLOBAL_TABLES`); every
+    # workspace and organization it reads is bound on its snapshot.
+    "switch_core.accounts.organization_export",
     # Deleting an account counts the server's other platform operators, a
     # read of `users` alone (`rls_ddl.GLOBAL_TABLES`); every workspace and
     # organization the account leaves is bound.
@@ -362,6 +385,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # and reads `oidc_identities` to match people, both global
     # (`rls_ddl.GLOBAL_TABLES`); every organization it changes is bound.
     "switch_core.workos_mirror",
+    # The identity-provider sessions gateway sign-ins stand on
+    # (`identity_sessions`, in `rls_ddl.GLOBAL_TABLES`): one sign-in serves
+    # every workspace the person is in, so following it, and retention's pruning
+    # of it, binds no tenant. Neither touches any other table.
+    "switch_core.gateway.identity_sessions",
+    "switch_core.retention.service",
     #
     # ── The OAuth client Core registers for itself at a vendor that offers
     # no other (`service_oauth_clients`, in `rls_ddl.GLOBAL_TABLES`). The
@@ -403,6 +432,14 @@ _RAW_SESSION_FACTORY_MODULES = {
     # tables with no tenant and no policy. Each workspace's part goes through
     # the store's lookup and `tenant_session`.
     "switch_core.visibility.hosted_migration",
+    # The box update sweep: its unbound sessions touch only
+    # `box_update_records` (what Core did about each box's update),
+    # `server_audit_events` (who was told, what was stopped) and
+    # `cloud_machines` (the boxes behind, and stopping one), all tables with
+    # no tenant and no policy (`GLOBAL_TABLES`). A box's workspace comes from
+    # the store's `workspaces_on`; the owner notice reads the person and
+    # workspace in its own module.
+    "switch_core.visibility.box_updates",
     #
     # ── Factories handed in as `factory`. The check below only
     # saw calls named `session_factory` until it was widened to bare
@@ -418,6 +455,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # with no tenant and no policy. Each workspace a box serves is read on a
     # session with that workspace bound (`tenant_scope`).
     "switch_core.gateway.hosted_controller",
+    # The box cluster's network reporter: its credential's session is opened
+    # under `no_tenant()` and only reads `cloud_machines` (box to machine and
+    # owner), a table with no tenant and no policy. Its events are log-only.
+    "switch_core.gateway.hosted_network",
     # Core's own hosted sweep loop: each pass opens one session under
     # `no_tenant()` and does nothing but call `sweep_hosted_machines`, the
     # sweep the operator controller's poll runs, which touches only
@@ -425,6 +466,12 @@ _RAW_SESSION_FACTORY_MODULES = {
     # workspaces a box serves, and revoking a deleted box's controllers) runs
     # on `tenant_session`, with that workspace bound.
     "switch_core.gateway.hosted_sweep",
+    # Cloud controllers: the first-reply list's refresh opens one session
+    # under `no_tenant()` and reads only `cloud_machines` (the ready boxes'
+    # start marks), a table with no tenant and no policy. Each box's agents
+    # are read per workspace on `tenant_session`, and the reply itself on
+    # `tenant_session` with the agent's own workspace.
+    "switch_core.gateway.cloud_controllers",
     # The provisioner routes: its credential's session is opened under
     # `no_tenant()` and touches only `cloud_machines` and `server_audit_events`
     # (the claim and the result, through box_provision). The pause and
@@ -460,6 +507,13 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.operator_commands",
     "switch_core.accounts_admin",
     "switch_core.connector_apps_admin",
+    # The operator's auto-route switch (`server_settings`, in
+    # `rls_ddl.GLOBAL_TABLES`): one row for the whole server, written by
+    # `switch-auto-route` with its server audit event, and re-read by every
+    # process's decision gate, each in a session bound to none under
+    # `no_tenant()`. Neither reads anything in a workspace.
+    "switch_core.auto_route_admin",
+    "switch_core.decision.gate",
 }
 
 # Calls that end in `session_factory` but hand one back rather than open a

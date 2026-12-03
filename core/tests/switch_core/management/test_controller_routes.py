@@ -12,7 +12,9 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from fastapi import APIRouter, FastAPI
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
@@ -35,7 +37,14 @@ from switch_core.management.bindings import (
     reconcile_bindings,
 )
 from switch_core.management.controller_routes import ASSIGNMENT_FORMAT
-from switch_core.management.errors import ManagementError
+from switch_core.management.errors import (
+    INVALID_LOG_KEYS,
+    INVALID_LOG_WINDOW_S,
+    ManagementError,
+    ManagementRoute,
+    _InvalidRequestLog,
+    invalid_request_log,
+)
 from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
@@ -58,6 +67,7 @@ from tests.switch_core.management.harness import (
     platform,
     provider,
     report_status,
+    report_status_only,
     set_archived,
     status_report,
 )
@@ -66,6 +76,24 @@ from tests.switch_core.management.harness import (
 @pytest.fixture
 def harness(session_factory: async_sessionmaker[AsyncSession]) -> Harness:
     return build_harness(session_factory)
+
+
+async def _report_row(
+    harness: Harness, controller: EnrolledController
+) -> tuple[int | None, datetime | None, str]:
+    """The controller's stored report sequence, when it was received, and the
+    row's version (`xmin`), which any rewrite of the row changes."""
+    async with harness.session_factory() as session:
+        row = (
+            await session.execute(
+                select(
+                    AgentController.status_seq,
+                    AgentController.last_seen_at,
+                    literal_column("xmin::text"),
+                ).where(AgentController.id == controller.controller_id)
+            )
+        ).one()
+    return row[0], row[1], row[2]
 
 
 async def _code(harness: Harness, owner_cookies: dict[str, str]) -> str:
@@ -323,6 +351,143 @@ class TestEnrollmentByCode:
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "validation_error"
 
+    async def test_a_malformed_body_is_logged_by_shape_never_by_value(
+        self, harness: Harness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A refused enrolment says which field failed and how, so a client
+        retrying a bad body can be told from a real refusal; the code it sent
+        never reaches the log."""
+        body = _enroll_body("swce_secret_value_never_logged")
+        body["controller"]["platform"] = "plan9"
+        invalid_request_log.reset()
+        caplog.set_level("WARNING", logger="switch_core.management.errors")
+        async with harness.client() as client:
+            response = await client.post("/v1/management/controllers/enroll", json=body)
+        assert response.status_code == 422
+        (record,) = [
+            r for r in caplog.records if r.name == "switch_core.management.errors"
+        ]
+        message = record.getMessage()
+        assert message.startswith(
+            "Management request refused as invalid (422): "
+            "POST /v1/management/controllers/enroll: body.controller.platform: "
+        )
+        assert "swce_secret_value_never_logged" not in message
+        assert "plan9" not in message
+
+
+class _Inner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int
+
+
+class _Probe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cursors: dict[str, int] = {}
+    items: list[_Inner] = []
+    name: str = "x"
+
+
+def _probe_app() -> FastAPI:
+    router = APIRouter(route_class=ManagementRoute)
+
+    @router.post("/v1/management/probe/{probe_id}")
+    async def probe(probe_id: int, body: _Probe) -> dict:
+        return {}
+
+    app = FastAPI()
+    app.include_router(router)
+    return app
+
+
+@pytest.mark.parametrize(
+    ("body", "logged"),
+    [
+        ({"forged\nline": 1}, "body.<extra>: extra_forbidden"),
+        (
+            {"cursors": {"client key\r\nINFO forged": "x"}},
+            "body.cursors.<extra>: int_parsing",
+        ),
+        (
+            {"items": [{"count": 1}, {"count": "x"}]},
+            "body.items.<index>.count: int_parsing",
+        ),
+        (
+            {"items": [{"count": 1, "junk key": 2}]},
+            "body.items.<index>.<extra>: extra_forbidden",
+        ),
+        ({"name": 5}, "body.name: string_type"),
+    ],
+)
+async def test_an_invalid_request_logs_no_key_the_client_chose(
+    caplog: pytest.LogCaptureFixture, body: dict, logged: str
+) -> None:
+    """Only a field the route declares, at that place, is logged by name: a
+    key the client chose (an unknown field, a map's key) is `<extra>`, a list
+    position `<index>`, and no control character gets through."""
+    invalid_request_log.reset()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_probe_app()), base_url="http://t"
+    ) as client:
+        response = await client.post("/v1/management/probe/1", json=body)
+    assert response.status_code == 422
+    (record,) = [r for r in caplog.records if r.name == "switch_core.management.errors"]
+    message = record.getMessage()
+    assert message == (
+        "Management request refused as invalid (422): "
+        f"POST /v1/management/probe/{{probe_id}}: {logged}"
+    )
+    for chosen in ("forged", "client key", "junk key", "\n", "\r"):
+        assert chosen not in message
+
+
+async def test_a_bad_path_parameter_is_logged_by_its_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    invalid_request_log.reset()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_probe_app()), base_url="http://t"
+    ) as client:
+        response = await client.post("/v1/management/probe/not-a-number", json={})
+    assert response.status_code == 422
+    (record,) = [r for r in caplog.records if r.name == "switch_core.management.errors"]
+    assert record.getMessage().endswith(
+        "POST /v1/management/probe/{probe_id}: path.probe_id: int_parsing"
+    )
+    assert "not-a-number" not in record.getMessage()
+
+
+def test_the_cap_remembers_a_bounded_number_of_shapes() -> None:
+    log = _InvalidRequestLog()
+    for n in range(INVALID_LOG_KEYS + 50):
+        log.note("POST", "/r", f"shape {n}", 0.0)
+    assert len(log._last) == INVALID_LOG_KEYS
+    assert ("POST", "/r", "shape 0") not in log._last
+    assert ("POST", "/r", f"shape {INVALID_LOG_KEYS + 49}") in log._last
+
+
+def test_a_repeated_invalid_request_is_logged_once_a_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A client repeating the same bad body gets one line per window, the next
+    carrying how many went unlogged; another shape is its own line."""
+    log = _InvalidRequestLog()
+    caplog.set_level("WARNING", logger="switch_core.management.errors")
+    route = "/v1/management/controllers/enroll"
+    for second in range(5):
+        log.note("POST", route, "body.proof: missing", float(second))
+    log.note("POST", route, "body.controller: missing", 5.0)
+    log.note("POST", route, "body.proof: missing", INVALID_LOG_WINDOW_S + 1)
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines == [
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing",
+        f"Management request refused as invalid (422): POST {route}: body.controller: missing",
+        f"Management request refused as invalid (422): POST {route}: body.proof: missing"
+        " (and 4 more since the last line)",
+    ]
+
 
 class TestTokenExchange:
     async def test_the_credential_buys_an_access_token(self, harness: Harness) -> None:
@@ -562,6 +727,85 @@ class TestStatus:
         assert online.json()[0]["state"] == "online"
         assert online.json()[0]["status"]["seq"] == 5
         assert stale.json()[0]["state"] == "online"
+
+    async def test_an_unchanged_report_from_an_attached_controller_writes_nothing(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            # A full status interval after the socket attached: stored, and from
+            # here on an unchanged report need not be.
+            await report_status(client, controller, 2)
+            settled = await _report_row(harness, controller)
+            harness.clock.advance(seconds=60)
+            # Only what moves on every report moved.
+            report = status_report(3)
+            report["observed_at"] = "2026-01-01T00:02:00Z"
+            report["machine"]["disk_free_bytes"] -= 1
+            unchanged = await client.put(
+                f"/v1/management/controllers/{controller.controller_id}/status",
+                json=report,
+                headers=controller.headers,
+            )
+            after_unchanged = await _report_row(harness, controller)
+            changed = await report_status(
+                client, controller, 4, providers=[provider("codex")]
+            )
+            after_changed = await _report_row(harness, controller)
+        assert unchanged.status_code == 200, unchanged.text
+        assert unchanged.json() == {
+            "assignment_revision": 0,
+            "report_within_s": 60,
+            "controller_release": None,
+        }
+        # The same row version: the report did not rewrite the row.
+        assert after_unchanged == settled
+        assert changed.status_code == 200, changed.text
+        assert after_changed[0] == 4
+        assert after_changed[2] != settled[2]
+
+    async def test_an_unchanged_report_is_stored_once_the_stored_one_is_old(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status(client, controller, 2)
+            harness.clock.advance(seconds=5 * 60)
+            await report_status(client, controller, 3)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (3, harness.clock.now)
+
+    async def test_every_report_is_stored_until_one_a_status_interval_after_attaching(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=30)
+            await report_status(client, controller, 2)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (2, harness.clock.now)
+
+    async def test_every_report_is_stored_without_an_attached_socket(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status_only(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status_only(client, controller, 2)
+            harness.clock.advance(seconds=60)
+            await report_status_only(client, controller, 3)
+            row = await _report_row(harness, controller)
+        assert row[:2] == (3, harness.clock.now)
 
     async def test_an_older_seq_is_ignored_but_answered(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")
@@ -1263,7 +1507,6 @@ class TestAnArchivedWorkspace:
         assert live.running is True
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheRestartNotice:
     """The box's controller tells a room, as its agent, that a
     restart cut a turn off. Core posts its own text under `restart:<turn>`, so
@@ -1447,7 +1690,6 @@ class TestTheRestartNotice:
         assert response.json()["error"]["code"] == "forbidden"
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestNoticeKeysArePlain:
     """What goes into a sender's key and the audit record is
     plain characters only, for the restart notice's `turn_id` and the reset
@@ -1524,7 +1766,6 @@ class TestNoticeKeysArePlain:
         ]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestRestNotice:
     """The controller has Switch tell a room that background processes the
     agent left running were stopped when it went to rest.
@@ -1651,7 +1892,6 @@ class TestRestNotice:
         assert {item["client_txn_id"] for item in sent} == {"rest:wake-1"}
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 class TestTheResetRefusedLine:
     """A `!reset` Switch relayed to a controller without announcing it,
     which the box had no session to take, is answered with Core's own

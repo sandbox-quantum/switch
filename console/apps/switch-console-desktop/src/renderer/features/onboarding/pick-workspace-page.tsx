@@ -16,7 +16,10 @@ import {
   useJoinableWorkspaces,
   usePendingInvitations,
 } from '@renderer/features/workspaces/pending-invitations';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
+import {
+  workspaceCreationKey,
+  workspacesStore,
+} from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { report } from '@renderer/lib/telemetry/report';
@@ -25,6 +28,7 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { onboardingStore } from './onboarding-store';
+import { reportOnboardingAction } from './onboarding-telemetry';
 
 /**
  * Which of the server's workspaces the window should be scoped to.
@@ -41,6 +45,10 @@ import { onboardingStore } from './onboarding-store';
  * a claim it never made. The third kind of row, workspaces open to the domain
  * of the account's address, is joined the same way and left out on the same
  * terms.
+ *
+ * Creating one is offered unless the server says the account may not, as the
+ * workspace switcher does: someone who already created their organization
+ * joins others by invitation.
  */
 export const PickWorkspacePage = observer(function PickWorkspacePage({
   server,
@@ -65,21 +73,33 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
   const joinable = listedJoinable(joinableQuery.data);
+  const creation = useQuery({
+    queryKey: workspaceCreationKey(server.id, null),
+    queryFn: () => rpc.switchServers.workspaceCreation(server.id),
+  });
+  const canCreate = creation.data?.canCreate ?? true;
 
   const open = useCallback(
-    async (workspace: Workspace) => {
+    async (workspace: Workspace, automatic: boolean) => {
+      const action = automatic ? 'workspace_opened_automatically' : 'workspace_opened';
       setOpening(workspace.id);
       setOpenError(null);
       try {
         await workspacesStore.setActive(workspace.id);
+        reportOnboardingAction(action, server.id);
         onPicked();
       } catch (cause) {
+        reportOnboardingAction(action, server.id, 'failure');
         setOpenError(failureText(cause, `Could not open ${workspace.name}.`));
         setOpening(null);
       }
     },
-    [onPicked]
+    [onPicked, server.id]
   );
+  // A list that could not be read, once per failure: the page stops here.
+  useEffect(() => {
+    if (query.isError) reportOnboardingAction('workspaces_load_failed', server.id, 'failure');
+  }, [query.isError, server.id]);
 
   const accept = useCallback(
     async (invitation: PendingInvitation) => {
@@ -124,24 +144,41 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
   const offersFailed = invitationsQuery.isError || joinableQuery.isError;
   useEffect(() => {
-    if (workspaces === null || offersPending || settled.current) return;
+    if (workspaces === null || offersPending || creation.isPending || settled.current) return;
     settled.current = true;
     onboardingStore.resolved(workspaces, offers);
     const shown = () =>
-      report('onboarding_page', {
-        page: 'choose_workspace',
-        path: onboardingStore.via,
-      });
+      report(
+        'onboarding_page',
+        {
+          page: 'choose_workspace',
+          path: onboardingStore.via,
+          rehearsal: onboardingStore.rehearsal,
+        },
+        server.id
+      );
     if (offersFailed || offers > 0) {
       shown();
       return;
     }
     // A question with one answer is not a question, and with none there is
     // nothing here to answer it with.
-    if (workspaces.length === 0) onCreate();
-    else if (workspaces.length === 1) void open(workspaces[0]!);
+    if (workspaces.length === 0 && canCreate) {
+      reportOnboardingAction('sent_to_create_workspace', server.id);
+      onCreate();
+    } else if (workspaces.length === 1) void open(workspaces[0]!, true);
     else shown();
-  }, [workspaces, offers, offersPending, offersFailed, open, onCreate]);
+  }, [
+    workspaces,
+    offers,
+    offersPending,
+    offersFailed,
+    creation.isPending,
+    canCreate,
+    open,
+    onCreate,
+    server.id,
+  ]);
 
   return (
     <WizardFrame
@@ -172,7 +209,14 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
           <p className="text-sm text-destructive">
             {failureText(query.error, `Could not ask ${server.name} which workspaces you’re in.`)}
           </p>
-          <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              reportOnboardingAction('workspaces_retry', server.id);
+              void query.refetch();
+            }}
+          >
             Retry
           </Button>
         </div>
@@ -185,7 +229,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 workspace={workspace}
                 opening={opening === workspace.id}
                 disabled={opening !== null}
-                onOpen={() => void open(workspace)}
+                onOpen={() => void open(workspace, false)}
               />
             ))}
             {invitations.map((invitation) => (
@@ -244,21 +288,31 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
 
           {openError && <p className="text-sm text-destructive">{openError}</p>}
 
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-border" />
-            <span className="text-xs text-foreground-muted">or</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
+          {canCreate ? (
+            <>
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-border" />
+                <span className="text-xs text-foreground-muted">or</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
 
-          <button
-            type="button"
-            onClick={onCreate}
-            disabled={opening !== null}
-            className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
-          >
-            <Plus className="size-4" />
-            Create your own workspace
-          </button>
+              <button
+                type="button"
+                onClick={onCreate}
+                disabled={opening !== null}
+                className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
+              >
+                <Plus className="size-4" />
+                Create your own workspace
+              </button>
+            </>
+          ) : (
+            (workspaces ?? []).length + offers === 0 && (
+              <p className="text-sm text-foreground-muted">
+                You’re not in a workspace here yet. Ask a workspace admin to invite you.
+              </p>
+            )
+          )}
         </div>
       )}
     </WizardFrame>

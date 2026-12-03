@@ -32,11 +32,13 @@ from sqlalchemy import select
 
 from switch_core.attachments import parse_attachment_group
 from switch_core.authz import ORGANIZATION_ADMIN_TENANT_ROLE, TENANT_ADMIN_ROLES
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import (
     AGENT_GREETING_KEY,
     AGENT_GREETINGS,
     COMMANDS_BY_NAME,
     _addressed_by_name_or_role,
+    _dashboard_url,
     dispatch_command,
 )
 from switch_core.bridges.agent.protocol.message_events import (
@@ -100,7 +102,6 @@ from switch_core.gateway.cloud_controllers import (
     wake_lifted_machine,
 )
 from switch_core.gateway.known_agents import known_agent_for
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.observability.catalogue import OBSERVER_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.observability.throttle import WarningThrottle
@@ -135,6 +136,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.room_role_store import RoomRoleStore
     from switch_core.db.stores.room_store import RoomStore
     from switch_core.delivery.conversation import ConversationDecision
+    from switch_core.telemetry import TelemetryService
     from switch_core.telemetry.messages import MessageTelemetry
 
 logger = logging.getLogger(__name__)
@@ -220,6 +222,9 @@ class RecipientServices:
     connections: AgentConnectionRegistry
     frontend_base_url: str | None
     message_telemetry: MessageTelemetry
+    # What a room command reports about itself (`session_control`); None
+    # where nothing is wired.
+    telemetry: TelemetryService | None
     # The process's announcer, through which the router announces the rows it
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
@@ -245,21 +250,20 @@ class ClientNames(Protocol):
     ) -> Client | None: ...
 
 
+_OFFLINE_MESSAGE = (
+    "I'm offline right now, so I can't answer yet. I'll reply once I'm back "
+    "online. If I stay offline, my owner needs to check on me."
+)
+
 _UNAVAILABLE_MESSAGES = {
-    "always_on": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "always_on": _OFFLINE_MESSAGE,
     "session_addressable": (
-        "I'm not in an active session right now. "
-        "I'll see this when I next connect to the room."
+        "I'm not connected to this room right now. I'll see this the next time "
+        "I connect to it."
     ),
     # auto_session with no watcher reporting in: same honest "offline" story as
     # always_on — nothing is going to spin a session up right now.
-    "auto_session": (
-        "I'm currently offline — my connector isn't reporting in. "
-        "I'll respond once it reconnects."
-    ),
+    "auto_session": _OFFLINE_MESSAGE,
 }
 
 
@@ -271,8 +275,8 @@ _STARTING_SESSION_MESSAGE = "Starting a session to handle this — one moment."
 # Fallback, for an agent with no known-agent spec, when it has a session bound
 # to this room that is not reporting as live.
 _CONNECTED_NOT_LIVE_MESSAGE = (
-    "I have a session connected to this room, but it isn't reporting as live, "
-    "so I'm not receiving messages — my owner may need to restart it."
+    "I'm set up in this room but not responding right now, so I'm not getting "
+    "messages. My owner may need to restart me."
 )
 
 
@@ -327,15 +331,14 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
     """The reply for a session_passive agent addressed in a room.
 
     Such an agent never receives room messages in real time, so it is not
-    told it has no session; the owner has to trigger it to read the room, and
-    is mentioned so they are notified.
+    told it has no session; the owner has to ask it to read the room, and is
+    mentioned so they are notified.
     """
     actor = _owner_actor(owner_handle, asker_handle)
-    verb = "have" if actor == "you" else "has"
+    verb = "ask" if actor == "you" else "asks"
     return (
-        f"I read room messages asynchronously, not in real time — {actor} {verb} "
-        "to trigger me to pull the latest messages, either from a session I "
-        "already have open or by starting a new one."
+        "I don't follow this room as messages arrive, so I won't see this "
+        f"until {actor} {verb} me to catch up on it."
     )
 
 
@@ -368,21 +371,21 @@ def _start_from_console_message(
     )
     if connected_not_live:
         return (
-            "I have a session connected to this room, but it isn't reporting as "
-            "live, so I'm not receiving messages. "
-            f"{sentence_actor} can restart it by {console}. {sign_in}"
+            "I'm set up in this room but not responding right now, so I'm not "
+            "getting messages. "
+            f"{sentence_actor} can restart me by {console}. {sign_in}"
         )
     if other_room_names:
         return (
-            "I don't have a session in this room right now, but I'm working in "
+            "I'm not running in this room right now, but I'm working in "
             f"{_join_room_names(other_room_names)}, so you can ask me there. "
-            f"Or {actor} can start one connected to **{room_name}** by {console}. "
+            f"Or {actor} can start me in **{room_name}** by {console}. "
             f"{sign_in}"
         )
     return (
-        "I don't have a session connected to this room. "
-        f"{sentence_actor} can start one connected to **{room_name}** by "
-        f"{console}. {sign_in}"
+        "I'm not running in this room right now. "
+        f"{sentence_actor} can start me in **{room_name}** by {console}. "
+        f"{sign_in}"
     )
 
 
@@ -482,7 +485,7 @@ class CloudMachineState:
     admin_stopped: bool
     #: Whether the machine is meant to run now: woken by this message, or already up.
     starting: bool = False
-    #: A v2 box (`backend` "box"), not a v1 machine.
+    #: A box (`backend` "box"), not a v1 machine.
     box: bool = False
 
     @classmethod
@@ -513,9 +516,7 @@ def _waking_notice_once(
     controller_name: str,
 ) -> str | None:
     """The waking line, once per room for each start: the next messages just
-    wait with it. A function on the recipient's notice set, not a method, so
-    the reply path with hosted agents v2 off calls nothing on the recipient
-    that it didn't before v2."""
+    wait with it."""
     notice = (meta.room_id, machine.revision)
     if notice in notices:
         return None
@@ -575,10 +576,19 @@ def _cloud_machine_admin_stopped_message(machine: str) -> str:
     )
 
 
-def _machine_removed_message(machine: str, owner_handle: str | None) -> str:
+def _machine_removed_message(
+    machine: str, owner_handle: str | None, settings_url: str | None
+) -> str:
+    """`settings_url` is the agent's settings in the dashboard, where its
+    device is changed; None where no dashboard address is configured."""
+    move = (
+        f"[move me to another device]({settings_url})"
+        if settings_url
+        else "move me to another device"
+    )
     removed = (
         f"my device, **{machine}**, has been removed from Switch, so nothing "
-        "runs me. My owner has to move me to another device to bring me back."
+        f"runs me. My owner has to {move} to bring me back."
     )
     if owner_handle:
         return f"@{owner_handle} — {removed}"
@@ -607,9 +617,8 @@ class _GateOutcome(NamedTuple):
 def _elsewhere_message(room_names: list[str], holds_role_here: bool) -> str:
     where = ", ".join(f"**{name}**" for name in room_names)
     return (
-        f"I hold a role in this room, but the session that assumed it is "
-        f"active in {where} right now — I'll pick this up when it "
-        f"reconnects here."
+        f"I hold a role in this room, but I'm working in {where} right now. "
+        "I'll pick this up when I'm back here."
     )
 
 
@@ -668,6 +677,7 @@ class AgentRecipient:
         self._external_user_store = services.external_user_store
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
+        self.telemetry = services.telemetry
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -967,9 +977,7 @@ class AgentRecipient:
             return
         if controllers.is_revoked(binding.controller_id):
             # Only a lifted pause or turn-off wakes it (`_controller_unavailable_reply`).
-            # With hosted agents v2 off, as before v2: nothing.
-            if process_hosted_v2():
-                await self._wake_lifted_box(binding.controller_id)
+            await self._wake_lifted_box(binding.controller_id)
             return
         await self._wake_cloud_machine(binding.controller_id)
 
@@ -1010,11 +1018,12 @@ class AgentRecipient:
                     unavailable = await self._reply_when_unavailable_here(
                         session, agent, meta, self._sender_handle(event)
                     )
-            elif process_hosted_v2() and self._connections.controllers.is_bound(
+            elif box_cluster_on() and self._connections.controllers.is_bound(
                 self.agent.id
             ):
                 # Connected is not the same as able to answer: the
-                # controller may have given up on this agent's host.
+                # controller may have given up on this agent's host. Only
+                # where hosted agents run: without a box cluster, as before.
                 async with self.session_factory() as session:
                     unavailable = await self._controller_host_failed_reply(
                         session, agent, meta
@@ -1075,7 +1084,8 @@ class AgentRecipient:
         lead: InboundMedia,
         complete: bool,
         message_key: str,
-        follow: ConversationDecision | None = None,
+        follow: ConversationDecision | None,
+        routed_reason: Literal["decided", "fallback"] | None,
     ) -> Delivery:
         """Whether a post of one or more files is one of the agent's own
         events, delivered as one message carrying every file.
@@ -1084,6 +1094,11 @@ class AgentRecipient:
         given only when no file of the post named any agent in the room: the
         post is then delivered as a follow-up would be (`decide_follow_up`),
         quietly, with no refusal for a sender the policy turns away.
+
+        `routed_reason` is given for a post that named nobody and was routed
+        to the agent once it had committed (`delivery/decision.py`), as
+        `decide_routed` does a message: as quiet as a follow-up, and marked
+        routed.
 
         `files` are the post's rows, in the order they were written; a file
         still being written is given as it will be stored, and replaced by
@@ -1108,6 +1123,13 @@ class AgentRecipient:
         if named:
             agent = await self._fresh_agent(session)
             gate = await self._gate_addressed(session, agent, anchor, meta)
+        elif routed_reason is not None:
+            agent = await self._fresh_agent(session)
+            # Quiet: a refusal is not posted, and the router's decision
+            # record says why the post reached nobody.
+            followed = (
+                await self._gate_addressed(session, agent, anchor, meta)
+            ).addressed
         elif follow is not None:
             followed = await self._follows(session, anchor, follow)
             if followed:
@@ -1170,6 +1192,7 @@ class AgentRecipient:
                 sender_role=sender_role,
                 mid_turn_delivery=self._mid_turn_delivery(),
                 switch_notice=switch_notice,
+                routed_reason=routed_reason if followed else None,
                 follow_up=follow_up,
             )
             if logger.isEnabledFor(logging.DEBUG):
@@ -1666,6 +1689,15 @@ class AgentRecipient:
             )
         return await self._unavailable_reply(session, meta, agent, asker_handle)
 
+    def _agent_settings_url(self) -> str | None:
+        """This agent's settings in the dashboard, or None with no dashboard address."""
+        if self._frontend_base_url is None:
+            return None
+        page = _dashboard_url(
+            self._frontend_base_url, self.tenant_id, f"/agents/{self.agent.id}"
+        )
+        return f"{page}&section=settings"
+
     async def _controller_unavailable_reply(
         self, session: AsyncSession, agent: Agent, meta: RoomMeta, asker_handle: str
     ) -> str | None:
@@ -1683,9 +1715,6 @@ class AgentRecipient:
         owner = await self.owner_handle_in(session, agent, meta.bridge_id)
         if not binding.running:
             return _stopped_owner_message(owner, asker_handle)
-        if controllers.is_revoked(binding.controller_id) and not process_hosted_v2():
-            # The v1/v2 switch: with v2 off, exactly as before v2.
-            return _machine_removed_message(binding.controller_name, owner)
         if controllers.is_revoked(binding.controller_id):
             # A hosted box whose controller an operator's pause or an admin's
             # turn-off revoked: once that's lifted, a message
@@ -1703,7 +1732,9 @@ class AgentRecipient:
                 or machine.state == "error"
                 or machine.owner_stopped
             ):
-                return _machine_removed_message(binding.controller_name, owner)
+                return _machine_removed_message(
+                    binding.controller_name, owner, self._agent_settings_url()
+                )
             return _waking_notice_once(
                 self._cloud_waking_notices, meta, machine, binding.controller_name
             )
@@ -1711,19 +1742,13 @@ class AgentRecipient:
             machine = await self._wake_cloud_machine(binding.controller_id)
             if machine is not None and machine.admin_stopped:
                 return _cloud_machine_admin_stopped_message(binding.controller_name)
-            if not process_hosted_v2() and (
-                machine is None or machine.state == "error" or machine.box
-            ):
-                # The v1/v2 switch: with v2 off, as before v2. A v2 box stays
-                # stopped, so it reads as offline rather than waking.
-                return _machine_offline_message(binding.controller_name, owner)
             if machine is None:
                 # An agent on its owner's own machine: named as today.
                 return _machine_offline_message(binding.controller_name, owner)
             if machine.state == "error":
                 # A hosted box Switch can't reach: the agreed line, the same words the
-                # owner's Console shows for `cant_reach`.
-                # A v1 machine keeps upstream's offline line, whatever the switch says.
+                # owner's Console shows for `cant_reach`. A v1 machine keeps its
+                # offline line.
                 if not machine.box:
                     return _machine_offline_message(binding.controller_name, owner)
                 return room_line(StopReason.CANT_REACH, owner)
@@ -2042,10 +2067,7 @@ class AgentRecipient:
         """
         # Paused, or turned off in this workspace: the message
         # isn't kept for later, and the room is told at most once an hour.
-        # With hosted agents v2 off, as before v2: no such check.
-        blocked = (
-            await self._hosted_block(session, agent) if process_hosted_v2() else None
-        )
+        blocked = await self._hosted_block(session, agent)
         if blocked is not None:
             if self._triggered_by_auto_reply(event) or not _hosted_block_notice_due(
                 meta.room_id, blocked
@@ -2069,44 +2091,12 @@ class AgentRecipient:
             except BudgetExceeded as exc:
                 refusal = str(exc)
             else:
-                capped = (
-                    await self._daily_cap_refusal(session, agent, meta)
-                    if process_hosted_v2()
-                    else None
-                )
-                if capped is None:
-                    return _GateOutcome(addressed=True, refusal=None)
-                refusal = capped
+                return _GateOutcome(addressed=True, refusal=None)
         else:
             refusal = decision.refusal
         if self._triggered_by_auto_reply(event):
             return _GateOutcome(addressed=False, refusal=None)
         return _GateOutcome(addressed=False, refusal=refusal)
-
-    async def _daily_cap_refusal(
-        self, session: AsyncSession, agent: Agent, meta: RoomMeta
-    ) -> str | None:
-        """The cap line while this agent's box reports its daily AI limit used up, or None.
-
-        As with a budget, Core refuses the message rather than
-        letting the agent start a turn its gateway would refuse, so no provider error reaches
-        the room. It reads only this agent's own controller's last report, and a report it
-        can't read never blocks a message.
-
-        A courtesy, not the limit: the box's gateway is what enforces the cap. The
-        report comes from the box itself, so a box that over-reports only stops its own owner's
-        messages, and one that under-reports still has every call refused at its gateway."""
-        binding = self._connections.controllers.binding(self.agent.id)
-        if binding is None:
-            return None
-        controller = await session.get(AgentController, binding.controller_id)
-        status = (controller.status or {}) if controller is not None else {}
-        machine = status.get("machine") if isinstance(status, dict) else None
-        if not isinstance(machine, dict) or machine.get("gateway_capped") is not True:
-            return None
-        owner = await self.owner_handle_in(session, agent, meta.bridge_id)
-        # The gateway counts calls per UTC day, so the cap resets at the next 00:00 UTC.
-        return room_line(StopReason.DAILY_CAP_REACHED, owner)
 
     async def _hosted_block(self, session: AsyncSession, agent: Agent) -> str | None:
         """The pause or turn-off code blocking this agent, for an agent run on a Switch cloud
@@ -2123,6 +2113,8 @@ class AgentRecipient:
                 MachineWorkspace.tenant_id == self.tenant_id,
                 MachineWorkspace.controller_id == binding.controller_id,
                 CloudMachine.state != "deleted",
+                # Box powers only: a v1 machine's agents are never blocked.
+                CloudMachine.backend == "box",
             )
         )
         if owner_id is None:
@@ -2167,6 +2159,7 @@ class AgentRecipient:
             self._message_telemetry.agent_addressed(
                 tenant_id=self.tenant_id,
                 room_id=meta.room_id,
+                agent_client_id=self.agent.client_id,
                 sender_transport_user_id=event.sender,
                 from_platform=PLATFORM_MARKER in event.content,
                 from_app=event.content.get(SENDER_IS_APP_MARKER) is True,

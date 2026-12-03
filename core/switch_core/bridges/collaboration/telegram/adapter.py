@@ -23,6 +23,7 @@ from telegram import (
     InputMediaDocument,
     InputMediaPhoto,
     LinkPreviewOptions,
+    ReactionTypeCustomEmoji,
     ReactionTypeEmoji,
     ReplyParameters,
     Update,
@@ -63,6 +64,7 @@ from switch_core.bridges.collaboration.models import (
     AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
     ChannelType,
@@ -162,6 +164,9 @@ _ALLOWED_UPDATES = [
     "edited_channel_post",
     "my_chat_member",
     "callback_query",
+    # Telegram sends these only to a bot that is an administrator of the
+    # group; elsewhere asking for them is harmless and nothing comes.
+    "message_reaction",
 ]
 
 # What a press on a card's button hands back. Telegram allows 64 bytes for the
@@ -688,6 +693,29 @@ class TelegramAdapter(PlatformAdapter):
             return "network"
         if isinstance(exc, TelegramError):
             return "platform_error"
+        return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Telegram answers a bot removed from a chat, or blocked by the
+        person, with 403 `Forbidden`: that one chat refused the bot, whose
+        token still works, so `forbidden`; a token Telegram rejects is
+        `InvalidToken`. A chat that no longer exists is a `BadRequest` saying
+        so, the only way it is told apart, and a group upgraded to a
+        supergroup is `ChatMigrated`: the chat addressed is gone. `BadRequest`
+        is a `NetworkError` here, so it is read first."""
+        if isinstance(exc, InvalidToken):
+            return "auth"
+        if isinstance(exc, Forbidden):
+            return "forbidden"
+        if isinstance(exc, RetryAfter):
+            return "rate_limited"
+        if isinstance(exc, ChatMigrated):
+            return "not_found"
+        if isinstance(exc, BadRequest):
+            return "not_found" if "chat not found" in str(exc).lower() else None
+        if isinstance(exc, NetworkError):
+            return "network"
         return None
 
     supports_channel_creation: ClassVar[bool] = False
@@ -2911,6 +2939,11 @@ class TelegramAdapter(PlatformAdapter):
             await self._handle_edit(edited)
             return
 
+        reaction = getattr(update, "message_reaction", None)
+        if reaction is not None:
+            await self._handle_reaction(reaction)
+            return
+
         message = getattr(update, "message", None) or getattr(
             update, "channel_post", None
         )
@@ -2936,6 +2969,46 @@ class TelegramAdapter(PlatformAdapter):
                 or ""
             ),
         )
+
+    async def _handle_reaction(self, update: Any) -> None:
+        """Someone changed their reactions on a message. Telegram sends the
+        whole set before and after, so each reaction added or taken off is
+        told apart here; a server's own emoji arrives as an id, not a
+        character, and is counted as custom. Telegram sends these only to a
+        bot that is an administrator of the group, and never for a bot's own
+        reactions. An anonymous admin reacts as the group itself."""
+        user = getattr(update, "user", None)
+        actor = user or getattr(update, "actor_chat", None)
+        if actor is None or (user is not None and user.id == self._bot_user_id):
+            return
+        old = self._reaction_keys(update.old_reaction)
+        new = self._reaction_keys(update.new_reaction)
+        chat_id = str(update.chat.id)
+        message_ref = f"{update.chat.id}:{update.message_id}"
+        for added, keys in ((True, new - old), (False, old - new)):
+            for custom, reaction in sorted(keys):
+                await self.report_reaction(
+                    chat_id,
+                    message_ref,
+                    sender_id=str(actor.id),
+                    reaction=reaction,
+                    custom=custom,
+                    added=added,
+                )
+
+    @staticmethod
+    def _reaction_keys(reactions: Any) -> set[tuple[bool, str]]:
+        """(custom, what to read) for each reaction: a standard emoji by its
+        character, a custom one by its id, which is never sent on. A paid
+        star reaction is not one anyone picks to say something, so it is
+        left out."""
+        keys: set[tuple[bool, str]] = set()
+        for reaction in reactions or ():
+            if isinstance(reaction, ReactionTypeEmoji):
+                keys.add((False, reaction.emoji))
+            elif isinstance(reaction, ReactionTypeCustomEmoji):
+                keys.add((True, reaction.custom_emoji_id))
+        return keys
 
     async def _handle_callback_query(self, query: Any) -> None:
         """Someone pressed a button on a card or a status this bridge posted.
@@ -3294,6 +3367,7 @@ class TelegramAdapter(PlatformAdapter):
             "edited_channel_post",
             "my_chat_member",
             "callback_query",
+            "message_reaction",
         ):
             payload = getattr(update, field, None)
             if payload is None:
@@ -3793,32 +3867,24 @@ class TelegramAdapter(PlatformAdapter):
                     size,
                     cap,
                 )
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{size} bytes exceeds the {cap} byte limit",
-                    )
-                )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             try:
                 bot = self._require_bot()
                 handle = await bot.get_file(file_id)
                 data = bytes(await handle.download_as_bytearray())
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to download Telegram attachment %s", filename)
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename, reason=f"download failed: {exc}"
-                    )
-                )
+                failures.append(AttachmentFailure.not_downloaded(filename, "Telegram"))
                 continue
             if len(data) > cap:
-                failures.append(
-                    AttachmentFailure(
-                        filename=filename,
-                        reason=f"{len(data)} bytes exceeds the {cap} byte limit",
-                    )
+                logger.info(
+                    "Telegram attachment %s downloaded as %d bytes, over the %d cap",
+                    filename,
+                    len(data),
+                    cap,
                 )
+                failures.append(AttachmentFailure.too_large(filename, cap))
                 continue
             attachments.append(
                 Attachment(filename=filename, mimetype=mimetype, data=data)

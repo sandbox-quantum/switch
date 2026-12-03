@@ -440,6 +440,96 @@ class TestIntrospection:
         assert vendor.introspections == []
 
 
+class TestRevocationDomain:
+    """From #1747: a vendor that revokes only on each customer's own host."""
+
+    INSTANCE = "https://acme.my.example.test"
+    ENTRY = STATIC.replace(
+        "    registration: static\n",
+        "    registration: static\n"
+        f"    revocation_url: {ISSUER}/revoke\n"
+        "    revocation_domain: example.test\n",
+    )
+    SHARED = STATIC.replace(
+        "    registration: static\n",
+        f"    registration: static\n    revocation_url: {ISSUER}/revoke\n",
+    )
+
+    async def test_revokes_on_the_customers_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        assert secret.values["instance_url"] == self.INSTANCE
+        assert await adapter.revoke_connection(secret, "oauth") is True
+        assert [r["token"] for r in vendor.revoked] == [secret.values["refresh_token"]]
+
+    async def test_keeps_the_host_through_a_refresh_that_names_none(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = None
+        renewed = await adapter.refresh(secret)
+        assert renewed.values["instance_url"] == self.INSTANCE
+
+    @pytest.mark.parametrize(
+        ("instance", "says"),
+        [
+            ("https://attacker.test", "outside example.test"),
+            ("https://example.test.attacker.test", "outside example.test"),
+            ("http://acme.my.example.test", "https"),
+            ("https://attacker.test\\.example.test", "outside example.test"),
+            ("https://attacker.test%2F.example.test", "outside example.test"),
+        ],
+        ids=[
+            "another domain",
+            "the domain as a prefix",
+            "plain http",
+            "a backslash in the host",
+            "an escaped slash in the host",
+        ],
+    )
+    async def test_refuses_any_other_host_at_sign_in(
+        self, vendor, instance: str, says: str
+    ) -> None:
+        vendor.instance_url = instance
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        with pytest.raises(ServiceAdapterError, match=says):
+            await _sign_in(adapter, vendor)
+
+    async def test_refuses_a_refresh_that_names_another_host(self, vendor) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        vendor.instance_url = "https://attacker.test"
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.refresh(secret)
+
+    async def test_sends_nothing_to_a_stored_host_outside_the_domain(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.ENTRY)
+        secret = await _sign_in(adapter, vendor)
+        tampered = ConnectionSecret(
+            {**secret.values, "instance_url": "https://attacker.test"}
+        )
+        with pytest.raises(ServiceAdapterError, match="outside example.test"):
+            await adapter.revoke_connection(tampered, "oauth")
+        assert vendor.revoked == []
+
+    async def test_a_redirect_from_the_shared_host_is_not_a_revocation(
+        self, vendor
+    ) -> None:
+        vendor.instance_url = self.INSTANCE
+        adapter, _ = _adapter(vendor, self.SHARED)
+        secret = await _sign_in(adapter, vendor)
+        with pytest.raises(ServiceAdapterError, match="302"):
+            await adapter.revoke_connection(secret, "oauth")
+        assert vendor.revoked == []
+
+
 class TestRefresh:
     async def test_a_rotating_refresh_spends_the_old_token(self, vendor) -> None:
         adapter, _ = _adapter(vendor)
@@ -1118,23 +1208,24 @@ class TestTheShippedGitLabEntry:
             ),
             httpx.AsyncClient(transport=httpx.MockTransport(gitlab)),
         )
-        for level in (definition.access.read, definition.access.write):
-            url = await adapter.authorization_url(
-                redirect_uri=REDIRECT,
-                state="s",
-                code_challenge=s256("verifier"),
-                scopes=level.scopes,
-                choices={},
-            )
-            query = parse_qs(urlsplit(url).query)
-            assert url.startswith("https://gitlab.com/oauth/authorize?")
-            assert query["scope"] == [" ".join(level.scopes)]
-            assert "resource" not in query
+        scopes = definition.access.write.scopes
+        assert scopes is not None
+        url = await adapter.authorization_url(
+            redirect_uri=REDIRECT,
+            state="s",
+            code_challenge=s256("verifier"),
+            scopes=scopes,
+            choices={},
+        )
+        query = parse_qs(urlsplit(url).query)
+        assert url.startswith("https://gitlab.com/oauth/authorize?")
+        assert query["scope"] == [" ".join(scopes)]
+        assert "resource" not in query
         signed_in = await adapter.exchange_code(
             code="example-code",
             verifier="verifier",
             redirect_uri=REDIRECT,
-            scopes=definition.access.read.scopes,
+            scopes=scopes,
             choices={},
         )
         await adapter.refresh(signed_in.secret)

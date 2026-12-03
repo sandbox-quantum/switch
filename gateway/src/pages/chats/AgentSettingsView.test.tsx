@@ -5,6 +5,7 @@ import { Link, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagedAgentView } from "@switch-console/chat-ui/client/agents-client";
 import type { AgentDetail } from "../../data/api";
+import type { WorkspaceManagedAgent } from "../../data/management";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 
 const api = vi.hoisted(() => ({
@@ -31,11 +32,11 @@ vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({ capabilities: { features: features.value } }),
 }));
 
-vi.mock("../agents/AddressingPolicySection", () => ({
+vi.mock("../agents/AgentAddressingSetting", () => ({
   default: () => <div>Who can talk to your agent</div>,
 }));
-vi.mock("../agents/ServiceAccessSection", () => ({
-  default: () => <div data-testid="service-access">Service access</div>,
+vi.mock("../agents/AgentConnectorsTab", () => ({
+  default: ({ agentName }: { agentName: string }) => <div data-testid="service-access">Connectors of {agentName}</div>,
 }));
 vi.mock("@switch-console/chat-ui/host", () => ({
   AgentAvatar: ({ name }: { name: string }) => <div>Avatar: {name}</div>,
@@ -106,7 +107,12 @@ const PROVIDERS = [
 const onMove = vi.fn();
 const onManagedChanged = vi.fn();
 
-function renderSettings(agent: AgentDetail, managedAgent: ManagedAgentView | null, move: (() => void) | null = onMove) {
+function renderSettings(
+  agent: AgentDetail,
+  managedAgent: ManagedAgentView | null,
+  move: (() => void) | null = onMove,
+  runForOwner: WorkspaceManagedAgent | null = null,
+) {
   api.fetchAgent.mockResolvedValue(agent);
   const router = createMemoryRouter(
     [
@@ -118,6 +124,7 @@ function renderSettings(agent: AgentDetail, managedAgent: ManagedAgentView | nul
             <AgentSettingsView
               agentId="agent-1"
               managedAgent={managedAgent}
+              runForOwner={runForOwner}
               onManagedChanged={onManagedChanged}
               onMove={move}
             />
@@ -319,10 +326,68 @@ describe("AgentSettingsView", () => {
   it("is read-only for someone who cannot change the agent", async () => {
     renderSettings(detail({ can_manage: false, can_change_manage_agents: false }), null);
     expect(await screen.findByText(/only its owner and this workspace's admins can change it/)).toBeTruthy();
+    expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit display name" })).toBeNull();
     expect(screen.getByRole("switch", { name: "Steer messages sent while it works" }).hasAttribute("data-disabled")).toBe(true);
     expect(screen.getByRole("switch", { name: "Can manage agents" }).hasAttribute("data-disabled")).toBe(true);
+  });
+});
+
+describe("AgentSettingsView for a workspace admin and someone else's agent", () => {
+  const theirs = { can_manage: true, can_change_manage_agents: false, owner_id: "u2", owner_name: "Bob" };
+  const runForBob: WorkspaceManagedAgent = {
+    agent_id: "agent-1",
+    name: "pm-agent",
+    display_name: null,
+    provider: "claude",
+    controller_id: "device-2",
+    controller_name: "bob-laptop",
+    controller_kind: "daemon",
+    controller_state: "online",
+    desired_state: "running",
+    process: "running",
+    process_reason: null,
+    process_detail: null,
+    updating: false,
+    owner_id: "u2",
+    owner_name: "Bob",
+    can_edit: false,
+    can_delete: true,
+  };
+
+  it("says how a managed agent runs is its owner's, and offers only what an admin may do", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail(theirs), null, null, runForBob);
+    expect(
+      await screen.findByText(
+        "This agent runs on Bob's device bob-laptop. Only its owner can see and change how it runs.",
+      ),
+    ).toBeTruthy();
+    expect(await screen.findByText("Claude Code")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
+    expect(screen.queryByText("Directory")).toBeNull();
+    expect(screen.getByRole("switch", { name: "Can manage agents" }).hasAttribute("data-disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Edit description" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Delete agent…" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+    expect(agentsClient.getManagedAgent).not.toHaveBeenCalled();
+  });
+
+  it("names Switch rather than a device for a managed agent placed on none", async () => {
+    renderSettings(detail(theirs), null, null, { ...runForBob, controller_id: null, controller_name: null });
+    expect(
+      await screen.findByText("Switch runs this agent for Bob. Only its owner can see and change how it runs."),
+    ).toBeTruthy();
+  });
+
+  it("shows an agent Switch does not run with every setting Switch holds, and no note", async () => {
+    renderSettings(detail(theirs), null, null, null);
+    expect(await screen.findByRole("button", { name: "Edit description" })).toBeTruthy();
+    expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
+    expect(screen.queryByText(/only its owner and this workspace's admins can change it/)).toBeNull();
+    expect(screen.queryByText("Danger zone")).toBeNull();
   });
 });
 
@@ -335,7 +400,7 @@ describe("AgentConnectorsView", () => {
         <AgentConnectorsView agentId="agent-1" />
       </QueryClientProvider>,
     );
-    expect(await screen.findByTestId("service-access")).toBeTruthy();
+    expect((await screen.findByTestId("service-access")).textContent).toBe("Connectors of pm-agent");
     expect(screen.queryByText("General")).toBeNull();
   });
 });

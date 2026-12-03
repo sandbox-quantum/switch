@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core import hosted_v2
+from switch_core import box_cluster
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.stores.hosted_machine_store import CloudMachineStore
 from switch_core.gateway.cloud_controllers import (
@@ -22,6 +22,7 @@ from switch_core.gateway.cloud_controllers import (
 from switch_core.observability.catalogue import HOSTED_START_SECONDS
 from switch_core.observability.hosted import (
     START_CASES,
+    START_POOL,
     START_STAGES,
     record_start_stage,
 )
@@ -54,7 +55,12 @@ def _stages(registry: MetricsRegistry) -> dict[tuple[str, str], tuple[int, float
             continue
         for point in payload.histograms:
             attributes = dict(point.attributes)
-            assert set(attributes) == {"case", "stage"}  # nothing else, ever
+            assert set(attributes) == {
+                "case",
+                "stage",
+                "from_pool",
+            }  # nothing else, ever
+            assert attributes["from_pool"] in START_POOL
             found[(attributes["case"], attributes["stage"])] = (
                 point.count,
                 point.total,
@@ -86,13 +92,14 @@ def test_stages_add_up_to_the_clock_to_the_last_stage() -> None:
 
 
 def test_only_the_fixed_words_are_recorded(hosted_metrics: MetricsRegistry) -> None:  # noqa: F811
-    assert HOSTED_START_SECONDS.attributes == frozenset({"case", "stage"})
-    record_start_stage("first_start", "total", 5.0)
-    record_start_stage("someone@example.test", "total", 5.0)
-    record_start_stage("wake", "machine-1234", 5.0)
-    record_start_stage("wake", "total", -1.0)
+    assert HOSTED_START_SECONDS.attributes == frozenset({"case", "stage", "from_pool"})
+    record_start_stage("first_start", "total", 5.0, "yes")
+    record_start_stage("someone@example.test", "total", 5.0, "yes")
+    record_start_stage("wake", "machine-1234", 5.0, "none")
+    record_start_stage("wake", "total", -1.0, "none")
+    record_start_stage("wake", "ready", 2.0, "someone@example.test")  # read as none
     found = _stages(hosted_metrics)
-    assert found == {("first_start", "total"): (1, 5.0)}
+    assert found == {("first_start", "total"): (1, 5.0), ("wake", "ready"): (1, 2.0)}
     assert set(START_CASES) == {"first_start", "wake"}
     assert "total" in START_STAGES and "since_box_request" in START_STAGES
 
@@ -137,7 +144,6 @@ async def _click(harness: Harness, machine_id: str, at: datetime) -> None:
         await session.commit()
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_first_start_is_timed_from_the_click_in_stages_that_add_up(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -172,7 +178,6 @@ async def test_a_first_start_is_timed_from_the_click_in_stages_that_add_up(
     assert not [key for key in found if key[0] == "wake"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_wake_is_timed_without_provision_stages(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -216,7 +221,6 @@ async def test_a_wake_is_timed_without_provision_stages(
     assert abs(sum(parts) - found[("wake", "total")][1]) < 0.01
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_first_click_on_a_box_already_ready_is_a_first_start_of_nothing(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811
@@ -237,8 +241,10 @@ async def test_a_first_click_on_a_box_already_ready_is_a_first_start_of_nothing(
     assert machine.heartbeat is not None and FIRST_CLICK_KEY in machine.heartbeat
 
 
-async def test_with_v2_off_no_clock_is_kept(harness: Harness, monkeypatch) -> None:
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
+async def test_without_a_box_cluster_no_clock_is_kept(
+    harness: Harness, monkeypatch
+) -> None:
+    monkeypatch.setattr(box_cluster, "_process_on", False)
     owner = await add_member(harness.session_factory, "ada")
     async with (
         _hosted_app(harness.session_factory, owner) as hosted,

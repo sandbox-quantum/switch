@@ -1,12 +1,15 @@
-"""Core's own run of the hosted sweep, with hosted agents v2 on.
+"""Core's own run of the hosted sweep, on a server with cloud machines.
 
-The sweep (`hosted_controller.sweep_hosted_machines`) also runs on every poll
-of `GET /hosted-controller/machines`, but nothing guarantees a poll: with no
-box provisioner or controller service deployed, a claimed box would wait for
-its box for ever. So Core runs it itself, about once a minute, as owned work:
-one process holds it at a time, as with the other sweeps. It's registered only
-with v2 on, so a v1 server starts no loop and takes no lease for it. Each pass
-is independent: one that fails logs a fixed line and the next runs as usual.
+The sweep (`hosted_controller.sweep_hosted_machines`) is the only place
+Switch's own lifecycle changes to cloud machines are made. It runs here, as
+owned work: one process holds it at a time, as with the other sweeps, so it
+costs one pass every `HOSTED_SWEEP_EVERY_SECONDS` however many controllers
+poll `GET /hosted-controller/machines` and however often, and it runs when
+none does (with no box provisioner or controller service deployed, a claimed
+box would otherwise wait for its box for ever). It's registered only on a
+server with a hosted controller config or a box cluster, so any other server
+starts no loop and takes no lease for it. Each pass is independent: one that
+fails logs a fixed line and the next runs as usual.
 """
 
 from __future__ import annotations
@@ -14,13 +17,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.ownership import Fence, OwnedKind, Ownership
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import no_tenant
@@ -29,7 +32,16 @@ logger = logging.getLogger(__name__)
 
 HOSTED_SWEEP_KIND = "hosted_sweep"
 HOSTED_SWEEP_KEY = "all"
-HOSTED_SWEEP_EVERY_SECONDS = 60.0
+# Often enough for the sweep's shortest clock, a warm pool bind's 30 seconds,
+# and for a refill or a box a cap held back to be asked for promptly.
+HOSTED_SWEEP_EVERY_SECONDS = 15.0
+
+# More work for each pass, handed in by the wiring (agent management's sweep
+# of login checks): run in a transaction of its own, after the machines'.
+AlsoSweep = Callable[[AsyncSession, datetime], Awaitable[None]]
+# And work that holds no session of its own while it runs (it opens its own,
+# and may wait on a mail relay): the box image update sweep. Last in a pass.
+AfterSweep = Callable[[datetime], Awaitable[object]]
 
 
 async def sweep_once(
@@ -37,14 +49,16 @@ async def sweep_once(
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    also: AlsoSweep | None = None,
+    after: AfterSweep | None = None,
 ) -> bool:
-    """One pass, on a session with no tenant bound, as the controller's poll
-    runs it. Nothing without v2 on or without the hosted controller config
-    (then no box can be claimed). True when it ran."""
+    """One pass, on a session with no tenant bound, then `also` in a
+    transaction of its own, with a box cluster only. Nothing without a hosted
+    controller config. True when it ran."""
     from switch_core.gateway.hosted_controller import sweep_hosted_machines
 
     current = settings()
-    if not process_hosted_v2() or current is None:
+    if current is None:
         return False
     with no_tenant():
         async with session_factory() as session:
@@ -52,6 +66,13 @@ async def sweep_once(
                 session, session_factory, config, current, now()
             )
             await session.commit()
+        if also is not None and box_cluster_on():
+            # Its own transaction: a failure here leaves the machines' pass done.
+            async with session_factory() as session:
+                await also(session, now())
+                await session.commit()
+        if after is not None:
+            await after(now())
     return True
 
 
@@ -60,12 +81,14 @@ async def hosted_sweep_loop(
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
     every_seconds: float = HOSTED_SWEEP_EVERY_SECONDS,
+    also: AlsoSweep | None = None,
+    after: AfterSweep | None = None,
 ) -> None:
     """The sweep about once a minute, for as long as this process holds it."""
     while True:
         await asyncio.sleep(every_seconds)
         try:
-            await sweep_once(session_factory, config, settings)
+            await sweep_once(session_factory, config, settings, also=also, after=after)
         except Exception as exc:
             # A fixed line: no request, machine or error text.
             logger.error("Hosted sweep pass failed (%s)", type(exc).__name__)
@@ -76,14 +99,18 @@ def own_hosted_sweep(
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
+    after: AfterSweep | None = None,
 ) -> OwnedKind:
     """Register the sweep as owned work, wanted by this process; it runs here
-    only while it holds it. Call only with hosted agents v2 on."""
+    only while it holds it. Call only on a server with cloud machines."""
     running: dict[str, asyncio.Task[None]] = {}
 
     def launch(key: str) -> None:
         task = asyncio.create_task(
-            hosted_sweep_loop(session_factory, config, settings),
+            hosted_sweep_loop(
+                session_factory, config, settings, also=also, after=after
+            ),
             name="hosted-sweep",
         )
         running[key] = task
@@ -112,14 +139,19 @@ def own_hosted_sweep(
 
 
 def start_hosted_sweep(
-    v2: bool,
+    hosted: bool,
     ownership: Ownership,
     session_factory: async_sessionmaker[AsyncSession],
     config: SwitchConfig,
     settings: Callable[[], HostedControllerSettings | None],
+    also: AlsoSweep | None = None,
+    after: AfterSweep | None = None,
 ) -> OwnedKind | None:
-    """What boot calls: the sweep registered with v2 on, and nothing at all
-    (no loop, no kind, no lease) with it off."""
-    if not v2:
+    """What boot calls: the sweep registered on a server with cloud machines (a
+    hosted controller config, or a box cluster), and nothing at all (no loop,
+    no kind, no lease) on any other."""
+    if not hosted:
         return None
-    return own_hosted_sweep(ownership, session_factory, config, settings)
+    return own_hosted_sweep(
+        ownership, session_factory, config, settings, also=also, after=after
+    )

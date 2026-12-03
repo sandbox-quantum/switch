@@ -44,6 +44,7 @@ from switch_core.db.audit import (
     record_organization_audit_event,
 )
 from switch_core.db.models import (
+    Organization,
     OrganizationMember,
     Tenant,
     User,
@@ -56,13 +57,20 @@ from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user, rebind_if_left
+from switch_core.gateway.auth import (
+    get_current_user,
+    open_workspaces_of,
+    rebind_if_left,
+    refuse_if_linked,
+)
 from switch_core.gateway.dependencies import (
+    current_telemetry,
     get_agent_store,
     get_api_key_store,
     get_config,
     get_invitation_store,
     get_invite_mailer,
+    get_organization_directory,
     get_organization_store,
     get_protocol,
     get_session,
@@ -99,7 +107,9 @@ from switch_core.gateway.tenants import (
 )
 from switch_core.gateway.workspace_creation import refuse_a_workspace_name_taken
 from switch_core.organization_access import AccessRevocation
+from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_schedules import skip_missed_runs
+from switch_core.telemetry.people import report_workspace_join
 
 router = APIRouter()
 
@@ -107,15 +117,22 @@ logger = logging.getLogger(__name__)
 
 WORKSPACE = "/organizations/current/workspaces/{workspace_id}"
 NOT_IN_ORGANIZATION = "That workspace isn't in this organization."
+ALREADY_OPEN = (
+    "This organization already has an open workspace, and it can have only one."
+)
 
 
 class Acting:
-    """An `org_admin` about to act on one of the organization's workspaces:
-    how they got in, and where the request was made from, read while the
-    request's own workspace is still the one bound (`made_from`)."""
+    """An `org_admin` about to act on one of the organization's workspaces.
+    Holds how they got in, the organization, and where the request was made
+    from (`made_from`), read while the request's own workspace is still the
+    one bound."""
 
-    def __init__(self, access: OrganizationAccess, user: User) -> None:
+    def __init__(
+        self, access: OrganizationAccess, organization: Organization, user: User
+    ) -> None:
         self.access = access
+        self.organization = organization
         self.user = user
         self.made_from = made_from(access)
 
@@ -132,7 +149,10 @@ async def acting_org_admin(
     access = await require_organization_admin(
         session, user_store, organization_store, user, operator_restores=False
     )
-    acting = Acting(access, user)
+    organization = await session.get(Organization, access.organization_id)
+    if organization is None:
+        raise RuntimeError(f"Organization {access.organization_id} is not visible here")
+    acting = Acting(access, organization, user)
     await session.commit()
     return acting
 
@@ -170,12 +190,16 @@ async def rename_organization_workspace(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> TenantRenameResponse:
     """Rename one of the organization's workspaces, as its own General page
     does (`tenants.rename_workspace`), recorded in both audit logs. Refused,
     409, for a name another of its workspaces has in any case."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     await refuse_a_workspace_name_taken(
         session,
         session_factory,
@@ -208,6 +232,9 @@ async def set_organization_workspace_admins(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> WorkspaceAdminsResponse:
     """Make exactly `req.user_ids` the workspace's admins among its members
@@ -218,6 +245,7 @@ async def set_organization_workspace_admins(
     (`tenants.change_member_role`): never its last admin demoted. Someone
     named who is not such a member is refused, 400, with nothing changed."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     wanted = set(req.user_ids)
     async with in_organization_workspace(session_factory, acting, workspace_id) as (
         bound,
@@ -280,6 +308,9 @@ async def add_organization_member_to_workspace(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> OrganizationMemberWorkspace:
     """Add someone already in the organization to one of its workspaces, as
@@ -288,6 +319,7 @@ async def add_organization_member_to_workspace(
     archived workspace; and for making the registration service account an
     admin. Recorded in the workspace's audit log and the organization's."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     organization_id = acting.access.organization_id
     async with in_organization_workspace(session_factory, acting, workspace_id) as (
         bound,
@@ -314,6 +346,13 @@ async def add_organization_member_to_workspace(
             user_id=req.user_id,
             role=req.role,
             organization_role="member",
+        )
+        report_workspace_join(
+            bound,
+            current_telemetry(),
+            via="admin_added",
+            role=req.role,
+            person=req.user_id,
         )
         await record_audit_event(
             bound,
@@ -356,6 +395,9 @@ async def change_organization_workspace_member_role(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> OrganizationMemberWorkspace:
     """Change someone's role in one of the organization's workspaces, as its
@@ -363,6 +405,7 @@ async def change_organization_workspace_member_role(
     organization's audit log too."""
     role = validated_member_role(req.role)
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     async with in_organization_workspace(session_factory, acting, workspace_id) as (
         bound,
         tenant,
@@ -421,6 +464,9 @@ async def remove_organization_workspace_member(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     api_key_store: Annotated[ApiKeyStore, Depends(get_api_key_store)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
@@ -435,6 +481,7 @@ async def remove_organization_workspace_member(
     audit log in the removal's own transaction, so neither commits without
     the other."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     revocation = AccessRevocation(
         agent_store=agent_store,
         api_key_store=api_key_store,
@@ -513,6 +560,9 @@ async def invite_to_organization_workspace(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     mailer: Annotated[InviteMailer | None, Depends(get_invite_mailer)],
@@ -522,6 +572,7 @@ async def invite_to_organization_workspace(
     Users page does (`tenants.mint_invitation`): the Organization › Users
     page's Invite, for the workspace and role chosen there."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     async with in_organization_workspace(session_factory, acting, workspace_id) as (
         bound,
         _,
@@ -600,6 +651,9 @@ async def archive_organization_workspace(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> WorkspaceArchiveResponse:
     """Archive one of the organization's workspaces: closed, with nothing in
@@ -612,6 +666,7 @@ async def archive_organization_workspace(
     again, so a call that failed part way is finished by repeating it."""
     blocked = archive_blocked_reason(workspace_id, require_tenant_id())
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    refuse_if_linked(organization_directory, acting.organization)
     if blocked is not None:
         raise HTTPException(status_code=409, detail=blocked)
     response = await _set_archived(session_factory, acting, workspace_id, archived=True)
@@ -630,6 +685,9 @@ async def restore_organization_workspace(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> WorkspaceArchiveResponse:
     """Restore one of the organization's archived workspaces: its members may
@@ -638,9 +696,25 @@ async def restore_organization_workspace(
     meanwhile skipped in the same commit. As archiving, done again when
     repeated."""
     acting = await acting_org_admin(session, user_store, organization_store, user)
+    if organization_directory.keeps_members_of(acting.organization):
+        # Locked to the commit, as deleting one is, so two of its workspaces
+        # restored at once can't each see none open and leave it two.
+        await session.scalar(
+            select(Organization)
+            .where(Organization.id == acting.access.organization_id)
+            .with_for_update(key_share=True)
+        )
+        if any(
+            tenant_id != workspace_id
+            for tenant_id in await open_workspaces_of(
+                session_factory, acting.access.organization_id
+            )
+        ):
+            raise HTTPException(status_code=409, detail=ALREADY_OPEN)
     response = await _set_archived(
         session_factory, acting, workspace_id, archived=False
     )
+    await session.commit()
     await request.app.state.workspace_archive.reopened(workspace_id)
     logger.info("User %s restored workspace %s", user.id, workspace_id)
     return response

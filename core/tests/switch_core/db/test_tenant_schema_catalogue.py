@@ -105,11 +105,15 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
         """
         assert set(GLOBAL_TABLES) == {
             "cloud_machines",
+            # What Core did about one box's pending image update: told its
+            # owner, stopped it. Belongs to the box's machine row, as global.
+            "box_update_records",
             # A person's move from their v1 machine to a v2 box: one row per
             # person, of that same one machine, naming no workspace.
             "hosted_migrations",
             "users",
             "oidc_identities",
+            "identity_sessions",
             # Facts about the installation, not about anything in it: which
             # deployment this is to the analytics relay and when it was
             # installed, which once-ever milestones it has reported, and when
@@ -162,6 +166,10 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # row, and the box operator's last report about itself.
             "hosted_pool_boxes",
             "hosted_operator_reports",
+            # What the operator turns on or off for the whole server while it
+            # runs (auto-route's kill switch): one row per setting, naming no
+            # workspace.
+            "server_settings",
         }
 
     async def test_the_history_tables_are_exactly_these(self) -> None:

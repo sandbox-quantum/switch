@@ -67,6 +67,7 @@ from switch_core.bridges.agent.protocol.agent_detail import (
 from switch_core.bridges.agent.protocol.agent_management import ManagedAgentChanges
 from switch_core.bridges.agent.protocol.instructions import build_room_instructions
 from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFeedback
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session
@@ -76,6 +77,8 @@ from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.telemetry.milestones import making_from_template
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
 from switch_core.template_installs import InstallSource, record_install, source_of
 from switch_core.template_runs import (
@@ -1033,7 +1036,11 @@ async def create_room(
             addresses); their Switch name does not resolve. Your
             owner's usernames are in `get_my_context` (`messaging_apps`,
             `your_usernames`). Only meaningful for bridged rooms; to put your
-            owner in an internal-only room, use `include_owner`.
+            owner in an internal-only room, use `include_owner`. On a bridged
+            room your owner owns the room but is put in its channel only when
+            none of these people can be, or where the platform needs them
+            there (a private Teams channel, which they own); name them here
+            to have them in it anyway.
         channel_type: One of "channel_public", "channel_private", or "direct".
             Omitted, a new channel is private.
             Use "direct" to open a 1:1 DM room — exactly one entry in
@@ -1649,12 +1656,16 @@ async def list_bridges() -> list[dict[str, Any]]:
         "channel_private" can be asked for there. Where
         `private_channel_needs_linked_account` is true, the room's owner,
         your owner when you create it, must have linked and confirmed their
-        account on that platform: Switch puts them in the private channel
-        through it (on Teams, as its owner), and refuses the room when they
-        have not, since nobody could get into it otherwise. A new public
-        channel puts them in too when they have such an account (not on
-        Teams, where that would add them to the whole team), and is made
-        without them when they have none.
+        account on that platform when the room is for nobody else: Switch
+        puts them in the private channel through it, and refuses the room
+        when they have not, since nobody could get into it otherwise. When
+        you name people in `user_names`, they are who is put in, and your
+        owner is added only if none of them could be, so no linked account
+        is needed up front. Teams is the exception: a private channel there
+        is always made with your owner's linked account as its owner. A new
+        public channel puts your owner in on the same terms when they have
+        such an account (never on Teams, where that would add them to the
+        whole team).
     """
     protocol = get_protocol()
     return await protocol.list_bridges()
@@ -1992,7 +2003,8 @@ async def _acting_for() -> ActingFor:
         agent = await protocol.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
-        owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+        owner_id = await acting_owner_id(session, agent)
+        owner = await session.get(User, owner_id) if owner_id else None
         if owner is None:
             raise ValueError(
                 f"Agent {agent_id} has no owner and cannot provision rooms"
@@ -2301,9 +2313,11 @@ async def run_template(
     problem with its reason code. If the rooms then fail, the agents created
     are deleted again. Confirm what will be created with the person asking
     first: it starts real agents on their machines. An agent with bypass mode
-    on, or ``permissionMode: bypassPermissions`` in its ``advanced_config``,
-    is refused (``needs_owner_confirmation``): your owner confirms those, so
-    create it with ``create_agent`` or ask them to run the template.
+    on, ``permissionMode: bypassPermissions`` in its ``advanced_config``,
+    ``can_manage_agents: true``, ``addressing: anyone`` or any
+    ``connections`` is refused (``needs_owner_confirmation``): your owner
+    confirms those, so ask them to run the template, or create the agent
+    without them with ``create_agent``.
 
     Args:
         template_id: The id from ``list_templates``.
@@ -2339,6 +2353,12 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
+        )
+        report_template_run(
+            protocol.telemetry,
+            template_id=template.id,
+            run_by_kind="agent",
+            result=result,
         )
         await _count_run(template.id)
         return result
@@ -2396,13 +2416,14 @@ async def _run_document(
         machines=await _owners_machines(),
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
-    result = await _provision_as_agent(
-        plan.document,
-        plan.inputs or None,
-        template_name=template_name,
-        new_agents=plan.new_agents,
-        room_addressing=plan.room_addressing,
-    )
+    with making_from_template(None if source is None else source.template_id):
+        result = await _provision_as_agent(
+            plan.document,
+            plan.inputs or None,
+            template_name=template_name,
+            new_agents=plan.new_agents,
+            room_addressing=plan.room_addressing,
+        )
     if source is not None:
         await record_install(
             protocol.session_factory,
@@ -2414,6 +2435,8 @@ async def _run_document(
             builtins=builtins,
             plans=plan.new_agents,
             created=result.get("created_agents") or [],
+            telemetry=protocol.telemetry,
+            created_by_kind="agent",
         )
     return result
 

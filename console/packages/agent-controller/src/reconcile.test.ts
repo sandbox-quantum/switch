@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,7 +16,7 @@ import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
 import { LAUNCH_GRACE_MS } from './status';
 import { ControllerStore } from './store';
-import { FakeRuntime } from './testing/fake-runtime';
+import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
 
 const RELAY = 'http://127.0.0.1:43210';
 
@@ -541,5 +541,83 @@ describe('the providers offered', () => {
       "This controller does not run the provider 'pi'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
+  });
+});
+
+describe('skills on a split box', () => {
+  it('sends the skills with the launch and writes none from the controller', async () => {
+    runtime.skillsAtLaunch = true;
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-split');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launches = runtime.calls.filter((call) => call.kind === 'launch');
+    expect(launches).toHaveLength(1);
+    expect((launches[0] as Extract<RuntimeCall, { kind: 'launch' }>).options.skills).toEqual(
+      skills
+    );
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
+  });
+
+  it('elsewhere writes the skills itself and sends none with the launch', async () => {
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-here');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launch = runtime.calls.find((call) => call.kind === 'launch') as Extract<
+      RuntimeCall,
+      { kind: 'launch' }
+    >;
+    expect(launch.options.skills).toBeUndefined();
+    expect(
+      existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'))
+    ).toBe(true);
+  });
+});
+
+describe('syncDefinitionSkills', () => {
+  it('writes skills to <cwd>/.switch/skills/<name>/SKILL.md with .gitignore and prunes removed skills', async () => {
+    const { mkdtemp, readFile, readdir, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { syncDefinitionSkills } = await import('./reconcile');
+
+    const dir = await mkdtemp(join(tmpdir(), 'switch-skills-'));
+    try {
+      // Empty skills on a fresh workspace leaves no .switch folder behind.
+      await syncDefinitionSkills(dir, []);
+      expect(await readdir(dir)).toEqual([]);
+
+      // Writing two skills creates .switch/.gitignore and both SKILL.md files.
+      await syncDefinitionSkills(dir, [
+        { name: 'switch-buddy', content: '# Router\n' },
+        { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
+      ]);
+      expect(await readFile(join(dir, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
+      expect(
+        await readFile(join(dir, '.switch', 'skills', 'switch-buddy', 'SKILL.md'), 'utf8')
+      ).toBe('# Router\n');
+      expect(
+        await readFile(
+          join(dir, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'),
+          'utf8'
+        )
+      ).toBe('# Onboarding\n');
+
+      // Dropping one skill prunes its directory while keeping the other.
+      await syncDefinitionSkills(dir, [{ name: 'switch-buddy', content: '# Router v2\n' }]);
+      expect(await readdir(join(dir, '.switch', 'skills'))).toEqual(['switch-buddy']);
+      expect(
+        await readFile(join(dir, '.switch', 'skills', 'switch-buddy', 'SKILL.md'), 'utf8')
+      ).toBe('# Router v2\n');
+
+      // Dropping the last skill prunes it cleanly too.
+      await syncDefinitionSkills(dir, []);
+      expect(await readdir(join(dir, '.switch', 'skills'))).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

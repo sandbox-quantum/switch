@@ -41,10 +41,13 @@ from sqlalchemy import exists, func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.connections.adapters import (
     AccessToken,
     ConnectionNotRevocable,
     ConnectionSecret,
+    GrantResourceAdapter,
+    GrantResources,
     IssuedToken,
     IssueRequest,
     PastingAdapter,
@@ -953,11 +956,11 @@ class ServiceBroker:
             raise ServiceError(
                 403, FORBIDDEN, "This agent is suspended.", retryable=False
             )
-        if agent.owner_id is None:
+        owner_id = await acting_owner_id(session, agent)
+        if owner_id is None:
             raise ServiceError(
                 403, FORBIDDEN, "This agent has no owner to act for.", retryable=False
             )
-        owner_id = agent.owner_id
         if not await stands_in(session, tenant_id, owner_id):
             raise ServiceError(
                 403,
@@ -1700,7 +1703,6 @@ class ServiceBroker:
 
     async def _revoker(
         self,
-        session: AsyncSession,
         service: str,
         oauth_client_id: str | None,
         choices: dict[str, str],
@@ -1713,7 +1715,10 @@ class ServiceBroker:
         with what the person can do, when neither is."""
         entry = self._catalog.get(service)
         name = service if entry is None else entry.definition.name
-        here = await self._here(session, service)
+        # Read in a session of its own: callers revoke after their change has
+        # committed, and revoke_pending refuses a session left in a transaction.
+        async with tenant_session(self._session_factory, require_tenant_id()) as own:
+            here = await self._here(own, service)
         server = self._adapters.get(service)
         if here is None and server is None:
             raise ServiceUnavailableError(
@@ -2277,6 +2282,100 @@ class ServiceBroker:
             resources=checked,
         )
 
+    async def list_grant_resources(
+        self, session: AsyncSession, *, owner_id: str, service: str
+    ) -> GrantResources | None:
+        """Selectable resources the owner can grant for `service`, or None when
+        grants for `service` reach the whole connected account. Ends `session`'s
+        transaction; never exposes credentials."""
+        terms = await self._grant_terms(
+            session,
+            owner_id=owner_id,
+            service=service,
+            access=None,
+            tool_mode=None,
+            tools=None,
+        )
+        await session.commit()
+        if not isinstance(terms.adapter, GrantResourceAdapter):
+            return None
+        owner_token = await self._access_token(
+            owner_id, service, terms.adapter, reader="owner"
+        )
+        try:
+            return await terms.adapter.list_grant_resources(
+                owner_token.token, pasted=terms.pasted
+            )
+        except ReauthorizationRequiredError as error:
+            raise await self._needs_reauthorization(
+                owner_id, service, error, reader="owner"
+            ) from None
+        except ServiceUnavailableError as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        except ServiceAdapterError as error:
+            raise ServiceError(
+                422, VALIDATION_ERROR, str(error), retryable=False
+            ) from None
+
+    async def check_grant(
+        self,
+        session: AsyncSession,
+        *,
+        agent: Agent,
+        actor_id: str,
+        service: str,
+        access: AccessLevel | None,
+        tool_mode: Literal["allow", "deny"] | None,
+        tools: list[str] | None,
+        resources: dict[str, Any],
+    ) -> tuple[_GrantTerms, dict[str, Any]]:
+        """The grant `set_grant` would make, checked with the vendor, and the
+        resources it would reach; raises its refusal. Grants nothing. Ends
+        `session`'s transaction."""
+        if agent.owner_id != actor_id:
+            raise ServiceError(404, NOT_FOUND, "Agent not found.", retryable=False)
+        terms = await self._grant_terms(
+            session,
+            owner_id=actor_id,
+            service=service,
+            access=access,
+            tool_mode=tool_mode,
+            tools=tools,
+        )
+        adapter, level_name, reach = terms.adapter, terms.access, terms.reach
+        await session.commit()
+
+        owner_token = await self._access_token(
+            actor_id, service, adapter, reader="owner"
+        )
+        try:
+            resolved_resources = (
+                await adapter.resolve_grant_resources(
+                    owner_token.token, resources, pasted=terms.pasted
+                )
+                if resources and isinstance(adapter, GrantResourceAdapter)
+                else resources
+            )
+            request = IssueRequest(
+                service=service,
+                access=level_name,
+                reach=reach,
+                resources=resolved_resources,
+                pasted=terms.pasted,
+            )
+            checked = await adapter.check_grant(owner_token.token, request)
+        except ReauthorizationRequiredError as error:
+            raise await self._needs_reauthorization(
+                actor_id, service, error, reader="owner"
+            ) from None
+        except ServiceUnavailableError as error:
+            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
+        except ServiceAdapterError as error:
+            raise ServiceError(
+                422, VALIDATION_ERROR, str(error), retryable=False
+            ) from None
+        return terms, checked
+
     async def set_grant(
         self,
         session: AsyncSession,
@@ -2298,47 +2397,22 @@ class ServiceBroker:
         issued under the old one, and the warning says when some of it could
         not be revoked yet.
         """
-        if agent.owner_id != actor_id:
-            raise ServiceError(404, NOT_FOUND, "Agent not found.", retryable=False)
-        terms = await self._grant_terms(
+        terms, checked = await self.check_grant(
             session,
-            owner_id=actor_id,
+            agent=agent,
+            actor_id=actor_id,
             service=service,
             access=access,
             tool_mode=tool_mode,
             tools=tools,
+            resources=resources,
         )
-        name, adapter = terms.name, terms.adapter
-        level_name, reach, mode, chosen = (
+        name, level_name, mode, chosen = (
+            terms.name,
             terms.access,
-            terms.reach,
             terms.tool_mode,
             terms.tools,
         )
-        await session.commit()
-
-        owner_token = await self._access_token(
-            actor_id, service, adapter, reader="owner"
-        )
-        request = IssueRequest(
-            service=service,
-            access=level_name,
-            reach=reach,
-            resources=resources,
-            pasted=terms.pasted,
-        )
-        try:
-            checked = await adapter.check_grant(owner_token.token, request)
-        except ReauthorizationRequiredError as error:
-            raise await self._needs_reauthorization(
-                actor_id, service, error, reader="owner"
-            ) from None
-        except ServiceUnavailableError as error:
-            raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
-        except ServiceAdapterError as error:
-            raise ServiceError(
-                422, VALIDATION_ERROR, str(error), retryable=False
-            ) from None
 
         try:
             await self._store.lock_connection(session, actor_id, service)
@@ -2553,7 +2627,7 @@ class ServiceBroker:
         ):
             try:
                 adapter = await self._revoker(
-                    session, service, replaced.oauth_client_id, replaced.choices
+                    service, replaced.oauth_client_id, replaced.choices
                 )
                 async with asyncio.timeout(VENDOR_CALL_SECONDS):
                     revoked = await adapter.revoke_connection(
@@ -2639,7 +2713,6 @@ class ServiceBroker:
                 "that could also end a connection Switch keeps."
             )
         return await self._revoke_unkept(
-            session,
             service,
             secret,
             oauth_client_id,
@@ -2649,7 +2722,6 @@ class ServiceBroker:
 
     async def _revoke_unkept(
         self,
-        session: AsyncSession,
         service: str,
         secret: ConnectionSecret,
         oauth_client_id: str | None,
@@ -2669,7 +2741,7 @@ class ServiceBroker:
         if not beside_kept:
             unrevoked += f" Remove Switch from your {name} account's connected apps."
         try:
-            adapter = await self._revoker(session, service, oauth_client_id, choices)
+            adapter = await self._revoker(service, oauth_client_id, choices)
             async with asyncio.timeout(VENDOR_CALL_SECONDS):
                 await adapter.revoke_connection(secret, "oauth")
         except ConnectionNotRevocable as error:
@@ -3027,7 +3099,7 @@ class ServiceBroker:
             name = service if entry is None else entry.definition.name
             try:
                 adapter = await self._revoker(
-                    session, service, signed_in.oauth_client_id, signed_in.choices
+                    service, signed_in.oauth_client_id, signed_in.choices
                 )
             except ServiceUnavailableError as error:
                 logger.warning("%s sign-in not revoked: %s", service, error)

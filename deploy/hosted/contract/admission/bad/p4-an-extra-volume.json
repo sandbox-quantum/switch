@@ -75,7 +75,7 @@
               "env": [
                 {
                   "name": "SWITCH_SERVER",
-                  "value": "https://192.0.2.10"
+                  "value": "https://switch-core.example.net"
                 },
                 {
                   "name": "SWITCH_MACHINE_NAME",
@@ -131,28 +131,32 @@
                   }
                 },
                 {
+                  "name": "NODE_USE_ENV_PROXY",
+                  "value": "1"
+                },
+                {
                   "name": "HTTPS_PROXY",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "https_proxy",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "HTTP_PROXY",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "http_proxy",
-                  "value": "http://squid.egress-proxy.svc:3128"
+                  "value": "http://203.0.113.53:3128"
                 },
                 {
                   "name": "NO_PROXY",
-                  "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "no_proxy",
-                  "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -215,6 +219,7 @@
                 "--",
                 "switch-agent-controller",
                 "launcher",
+                "--box",
                 "--data-dir",
                 "/data/agents",
                 "--workspaces",
@@ -269,11 +274,11 @@
                 },
                 {
                   "name": "NO_PROXY",
-                  "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "no_proxy",
-                  "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                  "value": ".svc,.cluster.local,localhost,127.0.0.1"
                 },
                 {
                   "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -531,7 +536,7 @@
                 "env": [
                   {
                     "name": "SWITCH_SERVER",
-                    "value": "https://192.0.2.10"
+                    "value": "https://switch-core.example.net"
                   },
                   {
                     "name": "SWITCH_MACHINE_NAME",
@@ -587,28 +592,32 @@
                     }
                   },
                   {
+                    "name": "NODE_USE_ENV_PROXY",
+                    "value": "1"
+                  },
+                  {
                     "name": "HTTPS_PROXY",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "https_proxy",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "HTTP_PROXY",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "http_proxy",
-                    "value": "http://squid.egress-proxy.svc:3128"
+                    "value": "http://203.0.113.53:3128"
                   },
                   {
                     "name": "NO_PROXY",
-                    "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "no_proxy",
-                    "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -671,6 +680,7 @@
                   "--",
                   "switch-agent-controller",
                   "launcher",
+                  "--box",
                   "--data-dir",
                   "/data/agents",
                   "--workspaces",
@@ -725,11 +735,11 @@
                   },
                   {
                     "name": "NO_PROXY",
-                    "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "no_proxy",
-                    "value": "192.0.2.10,.svc,.cluster.local,localhost,127.0.0.1"
+                    "value": ".svc,.cluster.local,localhost,127.0.0.1"
                   },
                   {
                     "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -1047,47 +1057,6 @@
         },
         "spec": {
           "egress": [
-            {
-              "ports": [
-                {
-                  "port": 53,
-                  "protocol": "UDP"
-                },
-                {
-                  "port": 53,
-                  "protocol": "TCP"
-                }
-              ],
-              "to": [
-                {
-                  "namespaceSelector": {
-                    "matchLabels": {
-                      "kubernetes.io/metadata.name": "kube-system"
-                    }
-                  },
-                  "podSelector": {
-                    "matchLabels": {
-                      "k8s-app": "kube-dns"
-                    }
-                  }
-                }
-              ]
-            },
-            {
-              "ports": [
-                {
-                  "port": 443,
-                  "protocol": "TCP"
-                }
-              ],
-              "to": [
-                {
-                  "ipBlock": {
-                    "cidr": "192.0.2.10/32"
-                  }
-                }
-              ]
-            },
             {
               "ports": [
                 {

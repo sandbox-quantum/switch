@@ -29,6 +29,9 @@ class RegisterAgentRequest(BaseModel):
     models: list[ModelSpec] = []
     metadata: dict[str, Any] = {}
     overwrite: bool = False
+    # The agent's own key, which overwriting one added with the shared
+    # registration token needs (`AgentCore.register_agent`).
+    current_api_key: str | None = None
 
 
 class RegisterAgentResponse(BaseModel):
@@ -47,6 +50,10 @@ class RegisterKnownAgentRequest(BaseModel):
     # Claude Code subagent under the user's main agent). None = top-level.
     parent_agent_id: str | None = None
     overwrite: bool = False
+    current_api_key: str | None = None
+    # The parent's own key, which registering under a parent added with the
+    # shared registration token needs (`_require_own_parent`).
+    parent_api_key: str | None = None
 
 
 class BulkSubagentSpec(BaseModel):
@@ -75,6 +82,7 @@ class RegisterKnownAgentBulkRequest(BaseModel):
     options: dict[str, Any] = {}
     subagents: list[BulkSubagentSpec] = Field(max_length=SUBAGENTS_MAX)
     overwrite: bool = False
+    parent_api_key: str | None = None
 
 
 class BulkRegisterResult(BaseModel):

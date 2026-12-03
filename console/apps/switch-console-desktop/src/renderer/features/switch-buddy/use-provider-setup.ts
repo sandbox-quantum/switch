@@ -90,24 +90,33 @@ export function useProviderSetup({
    * renders, which is after the handler has already decided.
    */
   const attempt = useRef<string | null>(null);
+  /** The provider that attempt signs in to, for reporting how it ended. */
+  const attemptProvider = useRef<string | null>(null);
   /** The provider whose install last failed, so its card offers a way on. */
   const [installFailed, setInstallFailed] = useState<string | null>(null);
   /** What the last Check again found, when it found nothing new: said, not left blank. */
   const [checked, setChecked] = useState<string | null>(null);
 
   const checkAgain = useCallback(async () => {
-    reportBuddyStep('check_again', null);
+    reportBuddyStep('check_again', null, serverId);
     setWorking('check');
     setError(null);
     setChecked(null);
     try {
-      setChecked(await recheck());
+      const nothingNew = await recheck();
+      reportBuddyStep(
+        nothingNew === null ? 'check_again_found' : 'check_again_none',
+        null,
+        serverId
+      );
+      setChecked(nothingNew);
     } catch (cause) {
+      reportBuddyStep('check_again_failed', null, serverId);
       setError(failureText(cause, 'Could not check this computer again.'));
     } finally {
       setWorking(null);
     }
-  }, [recheck, setError]);
+  }, [recheck, setError, serverId]);
 
   // Someone who installed a CLI in a terminal comes back to this window: look
   // again then, so the card does not keep saying it is missing.
@@ -138,6 +147,11 @@ export function useProviderSetup({
     const offExit = events.on(providerLoginExitChannel, ({ attemptId, exitCode, error: why }) => {
       if (attempt.current !== attemptId) return;
       attempt.current = null;
+      reportBuddyStep(
+        exitCode === 0 && why === null ? 'sign_in_succeeded' : 'sign_in_failed',
+        attemptProvider.current,
+        serverId
+      );
       setLogin((current) =>
         current?.attemptId === attemptId
           ? { ...current, ended: { ok: exitCode === 0 && why === null, error: why } }
@@ -149,24 +163,26 @@ export function useProviderSetup({
       offLine();
       offExit();
     };
-  }, [checkAgain]);
+  }, [checkAgain, serverId]);
 
   useEffect(() => () => void rpc.providers.cancelLogin(), []);
 
   const signIn = async (provider: BuddyProvider) => {
-    reportBuddyStep('sign_in', provider.id);
+    reportBuddyStep('sign_in', provider.id, serverId);
     setError(null);
     try {
       const { attemptId } = await rpc.providers.startLogin(provider.id);
       attempt.current = attemptId;
+      attemptProvider.current = provider.id;
       setLogin({ attemptId, providerId: provider.id, lines: [], ended: null });
     } catch (cause) {
+      reportBuddyStep('sign_in_failed', provider.id, serverId);
       setError(failureText(cause, `Could not start signing in to ${provider.name}.`));
     }
   };
 
   const install = async (provider: BuddyProvider) => {
-    reportBuddyStep('install', provider.id);
+    reportBuddyStep('install', provider.id, serverId);
     setWorking('install');
     setError(null);
     setInstallFailed(null);
@@ -194,6 +210,7 @@ export function useProviderSetup({
   const sendSignInCode = async (code: string) => {
     if (!login) return;
     setError(null);
+    reportBuddyStep('sign_in_code_sent', login.providerId, serverId);
     try {
       await rpc.providers.loginInput({ attemptId: login.attemptId, line: code });
     } catch (cause) {
@@ -202,6 +219,8 @@ export function useProviderSetup({
   };
 
   const cancelSignIn = () => {
+    if (attempt.current !== null)
+      reportBuddyStep('sign_in_cancelled', attemptProvider.current, serverId);
     attempt.current = null;
     void rpc.providers.cancelLogin();
     setLogin(null);

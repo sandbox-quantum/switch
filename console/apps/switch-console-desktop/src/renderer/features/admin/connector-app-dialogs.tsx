@@ -1,5 +1,6 @@
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DialogContentArea,
   DialogFooter,
@@ -27,6 +28,7 @@ import {
   type Audience,
   type SecretField,
   UPDATE_SECRET_NOTE,
+  asksForOrgAddress,
   asksWhoConnects,
   confirmBeforeCheck,
   menuLabel,
@@ -39,7 +41,6 @@ import {
   vendorName,
 } from './connector-apps';
 import { useReloadConnectorApps, useRememberChecks } from './connector-apps-queries';
-import { CopyButton } from './copy-button';
 
 export type SetupMode = 'set_up' | 'switch' | 'enter_again';
 
@@ -203,6 +204,7 @@ export function ConnectorAppSetupDialog({
   const steps = STEPS[mode];
   const [step, setStep] = useState<Step>(steps[0]);
   const [audience, setAudience] = useState<Audience>('internal');
+  const [orgAddress, setOrgAddress] = useState('');
   const [clientId, setClientId] = useState(
     mode === 'enter_again' ? (app.saved_client_id ?? '') : ''
   );
@@ -307,8 +309,27 @@ export function ConnectorAppSetupDialog({
                 </RadioGroup>
               </fieldset>
             )}
+            {asksForOrgAddress(app) && (
+              <div className="space-y-1">
+                <FieldLabel htmlFor="connector-app-org-address">
+                  Your Salesforce address (optional)
+                </FieldLabel>
+                <Input
+                  id="connector-app-org-address"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="acme.my.salesforce.com"
+                  value={orgAddress}
+                  onChange={(event) => setOrgAddress(event.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">
+                  Paste any address from your Salesforce tab and the steps below link straight to
+                  its Setup pages.
+                </p>
+              </div>
+            )}
             <ol className="list-decimal space-y-3 pl-5 text-sm">
-              {setupInstructions(app, audience, publicUrl).map((instruction) => (
+              {setupInstructions(app, audience, publicUrl, orgAddress).map((instruction) => (
                 <li key={instruction.text}>
                   {instruction.text}
                   {instruction.link && (

@@ -191,6 +191,18 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   registering and publishing the Airtable OAuth integration, its redirect
   URL and scopes, saving it under Connector apps or in
   `AIRTABLE_CLIENT_CONFIG_PATH`, and switching it off
+- `docs/old/asana-setup.md` — offering Asana on a self-hosted server:
+  registering the Asana MCP app, its redirect URLs and distribution, saving
+  it under Connector apps or in `ASANA_CLIENT_CONFIG_PATH`, and switching it
+  off
+- `docs/old/bigquery-setup.md` — offering BigQuery on a self-hosted server:
+  registering the Google Cloud OAuth app, redirect URI, user IAM roles,
+  saving it under Connector apps or in `BIGQUERY_CLIENT_CONFIG_PATH`, and
+  switching it off
+- `docs/old/salesforce-setup.md` — offering Salesforce on a self-hosted
+  server: the SObject Mutations MCP server, the External Client App, its
+  callback URL and scopes, saving it under Connector apps or in
+  `SALESFORCE_CLIENT_CONFIG_PATH`, and switching it off
 - `docs/old/GATEWAY_OIDC_SETUP.md` — configuring the gateway's bring-your-own
   OIDC browser sign-in (variables, redirect URI, WorkOS Connect setup)
 - `docs/old/workos-directory.md` — keeping organizations in WorkOS
@@ -211,8 +223,9 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   to turn it on: the metric catalogue and why attributes are declared, the
   split between the liveness and readiness routes and why only the database
   gates readiness, what the process reports in place of an infrastructure
-  agent, and what tracing still needs. Dashboards and alerts live in
-  `deploy/observability/`.
+  agent, and what tracing still needs. Monitors and dashboards are not in
+  this repository: they are maintained with the deployment's infrastructure.
+  Add a new metric to the catalogue here, and its monitors and panels there.
 - `docs/old/multi-tenancy.md` — why Switch is multi-tenant the way it is: the
   tenant model, sign-in and onboarding, one official messaging app per
   platform, and the phased plan the work follows. Phases 0 and 1 are built,

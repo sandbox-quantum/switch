@@ -49,6 +49,7 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.routing import RoutingMode
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.messages.notify import MessageListener
 from switch_core.ownership import Ownership
@@ -98,7 +99,7 @@ async def _process(
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=MagicMock(),
+        config=MagicMock(extra_rooms_at_once=4),
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),
@@ -144,10 +145,10 @@ async def _process(
         decision_availability=DecisionAvailability(
             enabled=False,
             server=ServerDefault(
-                endpoint_url=None, api_key=None, bedrock_enabled=False
+                endpoint_url=None, api_key=None, endpoint_allowed=True
             ),
             store=DecisionSettingsStore(),
-            rooms_on_by_default=False,
+            default_routing=RoutingMode.FOLLOW_UPS,
         ),
     )
     lease = process_lease_on(session_factory)

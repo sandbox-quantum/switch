@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from switch_core.bridges.collaboration.adapter import PlatformThrottled
 from switch_core.clients.actor import Actor, ClientConfig
 from switch_core.clients.consumer import Consumer
 from switch_core.events import CommandEvent
 from switch_core.logging_context import log_context
-from switch_core.transport import InboundMedia, InboundMessage, RoomRef
+from switch_core.transport import (
+    DeliveryDeferred,
+    InboundMedia,
+    InboundMessage,
+    RoomRef,
+)
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -28,7 +36,15 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
     from the platform and posts the rest to it. Its actor is the bridge's own
     identity in the room; it writes nothing, because the people on the
     platform write through their own `HumanActor`s.
+
+    It posts to several channels at once (`ROOMS_AT_ONCE`), each in order, so
+    a channel the platform is slow with or throttling holds up only itself.
+    A post the platform went on throttling is handed back to the transport
+    (`DeliveryDeferred`) to be posted again later, ahead of the room's later
+    messages, rather than counted as handled.
     """
+
+    ROOMS_AT_ONCE = 8
 
     def __init__(
         self,
@@ -51,8 +67,11 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
             room.room_id,
             event.sender,
         )
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._collaboration_core.handle_outbound_message(room, event)
 
@@ -62,13 +81,30 @@ class WorkspaceConsumer(Consumer[Actor[WorkspaceConsumerConfig]]):
             room.room_id,
             event.sender,
         )
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._collaboration_core.handle_outbound_media(room, event, self)
 
     async def on_command(self, room: RoomRef, event: CommandEvent) -> None:
-        with log_context(
-            bridge="collaboration", platform=self._collaboration_core.bridge_type
+        with (
+            log_context(
+                bridge="collaboration", platform=self._collaboration_core.bridge_type
+            ),
+            _deferred_while_throttled(),
         ):
             await self._collaboration_core.handle_outbound_command(room, event)
+
+
+@contextmanager
+def _deferred_while_throttled() -> Iterator[None]:
+    """A post the platform went on throttling, nothing of which went out, is
+    not handled yet: the transport hands it over again once the wait the
+    platform asked for has passed."""
+    try:
+        yield
+    except PlatformThrottled as throttled:
+        raise DeliveryDeferred(throttled.retry_after) from throttled

@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.connections.adapters import ConnectionSecret
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG, with_access_profiles
 from switch_core.connections.organization_apps import OrganizationApps
@@ -21,6 +22,7 @@ from switch_core.db.models import (
     OrganizationAppCredential,
     OrganizationAuditEvent,
     OrganizationMember,
+    ServiceConnection,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -33,6 +35,7 @@ from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.organization_connector_apps import (
     router as organization_connector_apps_router,
 )
+from switch_core.tenant_context import tenant_scope
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_ID,
@@ -512,3 +515,78 @@ class TestTheServersAppAlongside:
 
         assert google(serving)["server_app"] is True
         assert google(off)["server_app"] is False
+
+
+class TestDisconnecting:
+    async def test_a_sign_in_through_an_organizations_app_disconnects(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies_for(operator)
+            )
+            world.google.client_id = "organization-client"
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/{GOOGLE}",
+                json=_google_body(client_id="organization-client"),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            await _connected(session_factory, "ada", "default", "organization-client")
+            async with session_factory() as session:
+                ada = await session.scalar(select(User).where(User.name == "ada"))
+            assert ada is not None
+            disconnected = await client.delete(
+                f"{CONNECTIONS}/{GOOGLE}", cookies=cookies_for(ada)
+            )
+        assert disconnected.status_code == 200, disconnected.text
+        async with session_factory() as session:
+            assert await session.scalar(select(ServiceConnection)) is None
+
+    async def test_a_reconnect_revokes_a_sign_in_made_through_an_organizations_app(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            await client.put(
+                f"{APPS}/{GOOGLE}", json=_google_body(), cookies=cookies_for(operator)
+            )
+            world.google.client_id = "organization-client"
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/{GOOGLE}",
+                json=_google_body(client_id="organization-client"),
+                cookies=cookies_for(admin),
+            )
+        assert saved.status_code == 200, saved.text
+        await _connected(session_factory, "ada", "default", "organization-client")
+        async with session_factory() as session:
+            ada = await session.scalar(select(User).where(User.name == "ada"))
+            tenant_id = await _tenant_id(session, "default")
+        assert ada is not None
+        broker: ServiceBroker = world.harness.gateway_app.state.service_broker
+        # Signing in to another account replaces the sign-in, and revokes the
+        # old one through the organization's app once the change has committed.
+        with tenant_scope(tenant_id):
+            async with tenant_session(session_factory, tenant_id) as session:
+                await broker.connect(
+                    session,
+                    user_id=ada.id,
+                    service=GOOGLE,
+                    consent="read",
+                    granted_scopes=[],
+                    account_id="account-ada-other",
+                    external_identity="ada-other@example.invalid",
+                    secret=ConnectionSecret({"access_token": "new-access"}),
+                    oauth_client_id="organization-client",
+                    method="oauth",
+                    choices={},
+                )
+        async with session_factory() as session:
+            connection = await session.scalar(select(ServiceConnection))
+        assert connection is not None
+        assert connection.account_id == "account-ada-other"

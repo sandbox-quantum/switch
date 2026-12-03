@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import re
 import time
@@ -28,8 +29,19 @@ from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from uuid import UUID
 
+from . import server_endpoint as endpoint
+from .box_image_rollout import (
+    DEFAULT_READY_WITHIN_S,
+    STAGES,
+    Moved,
+    Rollout,
+    RolloutKube,
+    RolloutSettings,
+    rollout_pass,
+)
 from .box_names import (
     BOX_NAMESPACE_RE,
+    KNOWN_BOX_NAMESPACE_RE,
     REMOVALS_SECRET,
     USER_LABEL,
     box_namespace,
@@ -122,9 +134,62 @@ class BoxSize:
     memory_limit: str
 
 
+# Box namespaces at most in the update pass's canary list: a handful of test boxes, not a batch.
+MAX_CANARY_BOXES = 50
+# The longest a moved box may take to come ready after its wake before the rollout stops: a day.
+MAX_READY_WITHIN_S = 24 * 3600.0
+
+
+@dataclass(frozen=True)
+class RolloutConfig:
+    """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, and how long a moved
+    box may take to come ready after its next wake before the rollout stops."""
+
+    paused: bool = False
+    canary: frozenset[str] = frozenset()
+    ready_within_s: float = DEFAULT_READY_WITHIN_S
+
+
+def rollout_config_from(raw: Any) -> RolloutConfig:
+    """`rollout:`, refused whole if anything in it is off. Absent: the pass runs, with no canary boxes."""
+    if raw is None:
+        return RolloutConfig()
+    if not isinstance(raw, dict):
+        raise ConfigError("rollout must be an object")
+    unknown = set(raw) - {"paused", "canary", "ready_within_s"}
+    if unknown:
+        raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
+    paused = raw.get("paused", False)
+    if not isinstance(paused, bool):
+        raise ConfigError("rollout.paused must be true or false")
+    canary = raw.get("canary", [])
+    if (
+        not isinstance(canary, list)
+        or len(canary) > MAX_CANARY_BOXES
+        or not all(isinstance(ns, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(ns) for ns in canary)
+        or len(set(canary)) != len(canary)
+    ):
+        raise ConfigError(
+            f"rollout.canary must be a list of at most {MAX_CANARY_BOXES} distinct box namespaces"
+        )
+    ready = raw.get("ready_within_s", DEFAULT_READY_WITHIN_S)
+    if (
+        not isinstance(ready, (int, float))
+        or isinstance(ready, bool)
+        or not 60 <= ready <= MAX_READY_WITHIN_S
+    ):
+        raise ConfigError(
+            f"rollout.ready_within_s must be a number of seconds from 60 to {int(MAX_READY_WITHIN_S)}"
+        )
+    return RolloutConfig(paused=paused, canary=frozenset(canary), ready_within_s=float(ready))
+
+
 @dataclass(frozen=True)
 class OperatorConfig:
-    server_ip: str
+    server_host: str  # Core's host name: its URL, and NO_PROXY
+    server_cidrs: tuple[
+        str, ...
+    ]  # the private ranges it resolves to: the box's one direct route out, on 443
     server_url: str
     image: str
     storage_class: str
@@ -144,6 +209,8 @@ class OperatorConfig:
     # was then (a CA renewal changes the bundle). Without the earlier one listed, a renewal would make every box made
     # before it "not ours" on re-claim.
     earlier_box_cas: tuple[str, ...] = ()
+    # The update pass: moving asleep boxes to `image` (`box_image_rollout`).
+    rollout: RolloutConfig = field(default_factory=lambda: RolloutConfig())
 
     def image_allowed(self, image: Any) -> bool:
         return (
@@ -176,18 +243,20 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
     if not isinstance(raw, dict):
         raise ConfigError("the configuration must be an object")
     known = {
-        "server_ip", "server_url", "image", "storage_class", "proxy_host", "proxy_port", "zones", "sizes",
-        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas",
+        "server_host", "server_cidrs", "server_url", "image", "storage_class", "proxy_host", "proxy_port", "zones", "sizes",
+        "ceiling", "default_size", "split", "allowed_images", "earlier_box_cas", "rollout",
     }  # fmt: skip
+    if "server_ip" in raw:
+        raise ConfigError("server_ip is no longer read: give server_host and server_cidrs instead")
     unknown = set(raw) - known
     if unknown:
         raise ConfigError(f"unknown configuration keys: {sorted(unknown)}")
-    server_ip = raw.get("server_ip")
-    if not isinstance(server_ip, str) or not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", server_ip):
-        raise ConfigError("server_ip must be an IPv4 address")
-    server_url = raw.get("server_url")
-    if not isinstance(server_url, str) or not server_url.startswith("https://"):
-        raise ConfigError("server_url must be an https URL")
+    try:
+        server_host = endpoint.server_host(raw.get("server_host"))
+        server_cidrs = endpoint.server_cidrs(raw.get("server_cidrs"))
+        server_url = endpoint.check_server_url(raw.get("server_url"), server_host)
+    except endpoint.EndpointError as exc:
+        raise ConfigError(str(exc)) from None
     image = raw.get("image")
     if not isinstance(image, str) or not DIGEST_IMAGE_RE.fullmatch(image):
         raise ConfigError("image must be pinned by its full sha256 digest")
@@ -277,8 +346,9 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
     if not managed_settings.lstrip().startswith("{"):
         raise ConfigError("the managed settings file must hold a JSON object")
     return OperatorConfig(
-        server_ip=server_ip,
-        server_url=server_url.rstrip("/"),
+        server_host=server_host,
+        server_cidrs=server_cidrs,
+        server_url=server_url,
         image=image,
         storage_class=storage_class,
         proxy_host=proxy_host,
@@ -292,6 +362,7 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
         split=split,
         allowed_images=frozenset([image, *allowed_raw]),
         earlier_box_cas=tuple(earlier_cas),
+        rollout=rollout_config_from(raw.get("rollout")),
     )
 
 
@@ -434,7 +505,8 @@ PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
 # waiting pool boxes made at an older one.
-TEMPLATE_VERSION = "t3"  # t2: the starter container, the code read-only to the pod group, safe-to-evict; t3: memory held whole
+TEMPLATE_VERSION = "t4"  # t2: the starter container, the code read-only to the pod group, safe-to-evict; t3: memory held whole;
+# t4: the agents container's launcher in box mode (`--box`), which the box image requires
 
 
 def template_revision(config: OperatorConfig) -> str:
@@ -452,6 +524,117 @@ def template_revision(config: OperatorConfig) -> str:
         ]
     )
     return f"{TEMPLATE_VERSION}-{hashlib.sha256(made_of.encode()).hexdigest()[:12]}"
+
+
+AGENT_EGRESS = "agent-egress"
+#: How often every live box's `agent-egress` is checked against the operator's current configuration (a woken box
+#: runs with the rule it was made with until then; a stale one only ever reaches less, never more).
+EGRESS_RECHECK_S = 300.0
+# How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
+ROLLOUT_RECHECK_S = 60.0
+# Where the update pass's progress is kept, so a restarted operator carries on: a ConfigMap in the home namespace,
+# never on a box. It holds image digests, box namespaces and ages, nothing about a person.
+ROLLOUT_CONFIGMAP = "box-rollout"
+ROLLOUT_KEY = "state"
+# The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
+MAX_ROLLOUT_MOVED = 10_000
+
+
+def rollout_to_json(state: Rollout, now: float, wall: float) -> str:
+    """The update pass's progress as saved: each moved box's age rather than its time (the operator's clock is
+    monotonic and starts again with it), and the wall-clock time it was saved."""
+    return json.dumps(
+        {
+            "image": state.image,
+            "stopped": state.stopped,
+            "saved_at": wall,
+            "moved": [
+                {
+                    "namespace": m.namespace,
+                    "stage": m.stage,
+                    "age_s": max(0.0, now - m.at),
+                    "ready": m.ready,
+                }
+                for m in sorted(state.moved.values(), key=lambda m: m.namespace)
+            ],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
+    """Saved progress read back, refused whole (ValueError) if anything in it is off. A moved box's age counts the
+    time the operator was away too, so a box that didn't come ready meanwhile isn't given the time over again."""
+    raw = json.loads(text)
+    if not isinstance(raw, dict) or set(raw) != {"image", "stopped", "saved_at", "moved"}:
+        raise ValueError("not the update pass's saved progress")
+    image, stopped, saved_at, moved = raw["image"], raw["stopped"], raw["saved_at"], raw["moved"]
+    if not isinstance(image, str) or (image and not DIGEST_IMAGE_RE.fullmatch(image)):
+        raise ValueError("the saved image isn't pinned by digest")
+    if stopped is not None and not (
+        isinstance(stopped, str) and KNOWN_BOX_NAMESPACE_RE.fullmatch(stopped)
+    ):
+        raise ValueError("the saved stop names no box")
+    if not isinstance(saved_at, (int, float)) or isinstance(saved_at, bool):
+        raise ValueError("the saved time isn't a number")
+    if not isinstance(moved, list) or len(moved) > MAX_ROLLOUT_MOVED:
+        raise ValueError("the saved boxes aren't a list")
+    away = max(0.0, wall - float(saved_at))
+    state = Rollout(image=image, stopped=stopped)
+    for entry in moved:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"namespace", "stage", "age_s", "ready"}
+            or not isinstance(entry["namespace"], str)
+            or not KNOWN_BOX_NAMESPACE_RE.fullmatch(entry["namespace"])
+            or entry["stage"] not in STAGES
+            or not isinstance(entry["age_s"], (int, float))
+            or isinstance(entry["age_s"], bool)
+            or entry["age_s"] < 0
+            or not isinstance(entry["ready"], bool)
+        ):
+            raise ValueError("a saved box is off")
+        ns = entry["namespace"]
+        state.moved[ns] = Moved(
+            ns, entry["stage"], now - float(entry["age_s"]) - away, entry["ready"]
+        )
+    return state
+
+
+#: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
+#: migration runner's to set aside and put back then, never the operator's.
+ENFORCE_LABEL = "pod-security.kubernetes.io/enforce"
+
+
+def egress_policy(ns: str, config: OperatorConfig) -> dict:
+    """A box's one rule out (`agent-egress`), from the operator's configuration alone: DNS, the Switch server's
+    ranges on 443, and the egress proxy."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": AGENT_EGRESS, "namespace": ns},
+        "spec": {
+            "podSelector": {},
+            "policyTypes": ["Egress"],
+            # Only squid. No DNS: squid resolves every name a box asks for, Core's host included (it isn't in the box's
+            # NO_PROXY), so no lookup leaves the box and every way out is the proxy's (a lookup is a way out that
+            # nothing else watches).
+            "egress": [
+                {
+                    "to": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
+                            },
+                            "podSelector": {"matchLabels": {"app": "squid"}},
+                        }
+                    ],
+                    "ports": [{"protocol": "TCP", "port": config.proxy_port}],
+                },
+            ],
+        },
+    }
 
 
 def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[str, dict]]:
@@ -483,43 +666,7 @@ def box_objects(action: ProvisionAction, config: OperatorConfig) -> list[tuple[s
         "metadata": meta("default-deny"),
         "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
     }
-    egress = {
-        "apiVersion": "networking.k8s.io/v1",
-        "kind": "NetworkPolicy",
-        "metadata": meta("agent-egress"),
-        "spec": {
-            "podSelector": {},
-            "policyTypes": ["Egress"],
-            "egress": [
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
-                            },
-                            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
-                        }
-                    ],
-                    "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
-                },
-                {
-                    "to": [{"ipBlock": {"cidr": f"{config.server_ip}/32"}}],
-                    "ports": [{"protocol": "TCP", "port": 443}],
-                },
-                {
-                    "to": [
-                        {
-                            "namespaceSelector": {
-                                "matchLabels": {"kubernetes.io/metadata.name": "egress-proxy"}
-                            },
-                            "podSelector": {"matchLabels": {"app": "squid"}},
-                        }
-                    ],
-                    "ports": [{"protocol": "TCP", "port": config.proxy_port}],
-                },
-            ],
-        },
-    }
+    egress = egress_policy(ns, config)
     quota = {
         "apiVersion": "v1",
         "kind": "ResourceQuota",
@@ -702,7 +849,9 @@ def _box_pod_spec(
 ) -> dict:
     """The split box (two containers on loopback, two disks), as split template v2 has it. Fixed apart from the image
     digest, the agents' size and the server address, all from the operator's own configuration."""
-    no_proxy = f"{config.server_ip},.svc,.cluster.local,localhost,127.0.0.1"
+    # Core's host is not here: a box reaches Core through squid like everything else, since it has no DNS to look
+    # Core up itself.
+    no_proxy = ".svc,.cluster.local,localhost,127.0.0.1"
     proxy_url = f"http://{config.proxy_host}:{config.proxy_port}"
     common = [
         {"name": "NO_PROXY", "value": no_proxy},
@@ -741,6 +890,10 @@ def _box_pod_spec(
             {"name": "SWITCH_CONTROLLER_RESERVE_BYTES", "value": "268435456"},
             # The controller's gateway takes its own login; its other traffic uses the plain proxy URL.
             _proxy_env("SWITCH_CONTROLLER_GATEWAY_PROXY", "ctl_https_proxy"),
+            # Node's own fetch and WebSocket ignore HTTPS_PROXY unless told: with it, the controller's connection to
+            # Core goes through squid too (the box has no DNS and no other way out), and NO_PROXY's loopback and
+            # cluster names stay direct.
+            {"name": "NODE_USE_ENV_PROXY", "value": "1"},
             *(
                 {"name": name, "value": proxy_url}
                 for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
@@ -769,6 +922,7 @@ def _box_pod_spec(
             "--",
             "switch-agent-controller",
             "launcher",
+            "--box",
             "--data-dir",
             "/data/agents",
             "--workspaces",
@@ -1163,6 +1317,14 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
                 _with_daily_calls(before_starter, daily_calls),
             ),
         ]
+    # Each of those, as made before Core went through the proxy: Core's host first in every container's NO_PROXY, and
+    # Node not told to use HTTPS_PROXY. Such a box keeps its own way to Core (its egress rule's direct route and DNS,
+    # `_before_core_through_proxy_egress`) until it is recreated.
+    for name, shape in list(shapes):
+        label = "before Core went through the proxy"
+        shapes.append(
+            (label if name is None else f"{name}, and {label}", _before_core_through_proxy(shape))
+        )
     # Each of those, as made before the controller's memory was held whole (its request below its limit).
     for name, shape in list(shapes):
         part_held = copy.deepcopy(shape)
@@ -1172,6 +1334,84 @@ def _earlier_templates(spec: dict, daily_calls: dict | None) -> list[tuple[str |
         label = "before the controller's memory was held"
         shapes.append((label if name is None else f"{name}, and {label}", part_held))
     return shapes
+
+
+def _before_core_through_proxy(spec: dict) -> dict:
+    """The template before boxes reached Core through squid: Core's host (from SWITCH_SERVER) first in NO_PROXY, and no
+    NODE_USE_ENV_PROXY."""
+    out = copy.deepcopy(spec)
+    containers = out["template"]["spec"]["containers"]
+    server = next(
+        (
+            e.get("value", "")
+            for c in containers
+            for e in c.get("env", [])
+            if e.get("name") == "SWITCH_SERVER"
+        ),
+        "",
+    )
+    host = server.removeprefix("https://")
+    for container in containers:
+        env = [e for e in container.get("env", []) if e.get("name") != "NODE_USE_ENV_PROXY"]
+        for e in env:
+            if e.get("name") in ("NO_PROXY", "no_proxy"):
+                e["value"] = f"{host},{e['value']}"
+        container["env"] = env
+    return out
+
+
+def _before_core_through_proxy_egress(egress: dict, config: OperatorConfig) -> dict:
+    """agent-egress as it was before Core went through squid: the cluster's DNS, a direct route to Core's ranges on
+    443, then squid."""
+    out = copy.deepcopy(egress)
+    out["spec"]["egress"] = [
+        {
+            "to": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+                    },
+                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                }
+            ],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        },
+        {
+            "to": [{"ipBlock": {"cidr": cidr}} for cidr in config.server_cidrs],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        },
+        *egress["spec"]["egress"],
+    ]
+    return out
+
+
+def made_before_core_through_proxy(box: dict | None) -> bool:
+    """Whether the box's StatefulSet is from before Core went through the proxy: its controller isn't told to use
+    HTTPS_PROXY, so it reaches Core directly and needs DNS and a direct route to Core."""
+    if box is None:
+        return False
+    containers = ((box.get("spec") or {}).get("template") or {}).get("spec", {}).get(
+        "containers"
+    ) or []
+    controller = next(
+        (c for c in containers if isinstance(c, dict) and c.get("name") == "controller"), None
+    )
+    if controller is None:
+        return False
+    return not any(e.get("name") == "NODE_USE_ENV_PROXY" for e in controller.get("env") or [])
+
+
+def egress_for_box(egress: dict, box: dict | None, config: OperatorConfig) -> dict:
+    """The agent-egress a box works with: today's (the proxy only), or, for a box whose StatefulSet is from before
+    Core went through the proxy, that earlier rule (DNS, Core's ranges, the proxy). Such a box keeps its own way to
+    Core until it is recreated; an egress update must never take it away. Built from the configuration alone, so
+    giving it a rule it already returned gives the same rule back."""
+    today = egress_policy(egress["metadata"]["namespace"], config)
+    return (
+        _before_core_through_proxy_egress(today, config)
+        if made_before_core_through_proxy(box)
+        else today
+    )
 
 
 def _stop(stop_after: Callable[[str], None] | None, step: str) -> None:
@@ -1265,15 +1505,22 @@ def with_box(
     ceiling: int,
     removals: Mapping[str, str] | None = None,
 ) -> dict[str, str] | None:
-    """The box map with this box in it, or None when it's already there. Refused if the machine or the namespace is
-    already someone else's, if the namespace is retired (`box-removals`), or the map holds the ceiling of live boxes
-    (entries not retired)."""
+    """The box map with this box in it, or None when it's already there. Refused if the namespace is already
+    someone else's or retired (`box-removals`), or the map holds the ceiling of live boxes (entries not retired).
+
+    A machine already in the map keeps its entry, with one exception: a migration retry after a rollback, whose
+    old box Core named for removal. Its entry may point at the new box only when the old namespace is already
+    retired and the new one is in neither the map nor `box-removals`. The caller also checks the old namespace is
+    gone from the cluster (`BoxOperator._add_to_box_map`)."""
     removals = removals or {}
     if namespace in removals:
         raise ProvisionFailed("box_map_failed")
-    if current.get(machine_id) == namespace:
+    old = current.get(machine_id)
+    if old == namespace:
         return None
-    if machine_id in current or namespace in current.values():
+    if namespace in current.values():
+        raise ProvisionFailed("box_map_failed")
+    if old is not None and old not in removals:
         raise ProvisionFailed("box_map_failed")
     if len(live_boxes(current, removals)) >= ceiling:
         raise ProvisionFailed("ceiling_reached")
@@ -1302,6 +1549,12 @@ class OperatorKube(Protocol):
     def create_or_get(
         self, obj: dict
     ) -> dict | None: ...  # None when created, else the existing object
+    def replace(
+        self, obj: dict, resource_version: str
+    ) -> dict: ...  # PUT at that version: Refused on 403/422, HTTPError 409 if it changed meanwhile
+    def get_policy(
+        self, namespace: str, name: str
+    ) -> dict | None: ...  # a box's network policy, None when there is none
     def box_map(self) -> tuple[dict[str, str], str]: ...  # the map and its resourceVersion
     def write_box_map(
         self, boxes: dict[str, str], resource_version: str
@@ -1316,9 +1569,20 @@ class OperatorKube(Protocol):
         self, name: str, data: dict[str, str], resource_version: str
     ) -> None: ...  # BoxMapConflict on 409
     def get_namespace(self, name: str) -> dict | None: ...  # None when there's none
+    def get_box(
+        self, namespace: str
+    ) -> dict | None: ...  # the box's StatefulSet, None when there's none
     def volumes_left(
         self, namespace: str
     ) -> int: ...  # persistent volumes whose claim was in `namespace`
+    def rollout_state(
+        self,
+    ) -> tuple[
+        str | None, str | None
+    ]: ...  # the update pass's saved progress and its version, or (None, None)
+    def write_rollout_state(
+        self, state: str, resource_version: str | None
+    ) -> str: ...  # made, or replaced at that version (BoxMapConflict on 409); the new version
 
 
 class Refused(Exception):
@@ -1351,14 +1615,30 @@ class BoxOperator:
         config: OperatorConfig,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        rollout_kube: RolloutKube | None = None,
+        wall: Callable[[], float] = time.time,
     ):
         self._core = core
         self._kube = kube
         self._config = config
+        # The update pass's reads and its one write (`BoxImageKubeApi`); None: no update pass.
+        self._rollout_kube = rollout_kube
+        self._rollout = Rollout()
+        self._rollout_checked: float | None = None
+        self._wall = wall
+        # The saved progress: read back once (`_rollout_loaded`), then written whenever a pass changes it, at the
+        # version last read or written.
+        self._rollout_loaded = False
+        # Saved progress that couldn't be read: the rollout is held (fails closed) and the progress left as it is,
+        # read again each pass, until someone fixes or deletes `box-rollout`.
+        self._rollout_held = False
+        self._rollout_saved: str | None = None
+        self._rollout_version: str | None = None
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
         self._names_checked: float | None = None
+        self._egress_checked: float | None = None
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
@@ -1438,6 +1718,8 @@ class BoxOperator:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
         waiting."""
         self.removal_once()
+        self.refresh_egress()
+        self.rollout_once()
         raw = self._claim()
         if raw is None:
             return False
@@ -1515,7 +1797,12 @@ class BoxOperator:
                 for _, obj in box_objects(action, self._config)
                 if obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == "agent-egress"
             ]
-            self._make("policies_ready", egress)
+            # A pool box made before Core went through the proxy still reaches Core directly: its rule keeps the
+            # route its StatefulSet works with.
+            self._make(
+                "policies_ready",
+                egress_for_box(egress, self._kube.get_box(namespace), self._config),
+            )
             _stop(stop_after, "B3")
             if not self._core.is_open(action.action_id, action.claim_token):
                 raise ProvisionFailed("bind_closed")
@@ -1691,6 +1978,22 @@ class BoxOperator:
                 self._agents_disk = _pvc_storage(existing)
         elif obj["kind"] == "ConfigMap" and obj["metadata"]["name"] == CA_CONFIGMAP:
             ours = ca_matches(existing, obj, self._config)
+        elif obj["kind"] == "NetworkPolicy" and obj["metadata"]["name"] == AGENT_EGRESS:
+            # A box made, bound or made again under an older configuration (a Switch server range since changed)
+            # gets today's rule rather than keeping the old one for good: the rule its StatefulSet works with
+            # (`egress_for_box`).
+            wanted = egress_for_box(
+                obj, self._kube.get_box(obj["metadata"]["namespace"]), self._config
+            )
+            if existing.get("spec") != wanted["spec"]:
+                if self._egress_is_ours(obj["metadata"]["namespace"]):
+                    self._replace_egress(existing, wanted, refused)
+                else:
+                    logger.info(
+                        "Box agent-egress left as it is (a migration's copy window): namespace=%s",
+                        obj["metadata"]["namespace"],
+                    )
+            return
         else:
             ours = matches(existing, obj)
         if not ours:
@@ -1698,6 +2001,164 @@ class BoxOperator:
                 "Already there, and not ours: %s %s", obj["kind"], obj["metadata"]["name"]
             )
             raise ProvisionFailed(refused)
+
+    # ---- a box's rule out, kept to the current configuration ----
+
+    def _egress_is_ours(self, namespace: str) -> bool:
+        """Whether the operator may bring the namespace's `agent-egress` up to date: only in a box namespace as
+        it makes them (`enforce: restricted`), never in a migration's copy window (`baseline`), when the rule is
+        the runner's to set aside and put back. The bind or remake and the periodic check both ask this."""
+        labels = ((self._kube.get_namespace(namespace) or {}).get("metadata") or {}).get(
+            "labels"
+        ) or {}
+        return labels.get(ENFORCE_LABEL) == "restricted"
+
+    def _replace_egress(self, existing: dict, wanted: dict, refused: str) -> None:
+        """Replace a box's `agent-egress` that differs from the current configuration's, at the version read.
+        The caller has checked it's the operator's to replace (`_egress_is_ours`). Logs names and outcomes
+        only."""
+        namespace = wanted["metadata"]["namespace"]
+        version = (existing.get("metadata") or {}).get("resourceVersion")
+        if not isinstance(version, str) or not version:
+            raise ProvisionFailed(refused)
+        body = copy.deepcopy(wanted)
+        body["metadata"]["resourceVersion"] = version
+        try:
+            self._cluster(refused, self._kube.replace, body, version)
+        except Refused as error:
+            logger.error(
+                "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date (%s): namespace=%s",
+                error.status or "refused",
+                namespace,
+            )
+            raise ProvisionFailed(refused) from None
+        logger.info("Box agent-egress brought up to date: namespace=%s", namespace)
+
+    def refresh_egress(self) -> int:
+        """Every EGRESS_RECHECK_S: each live box's `agent-egress`, compared with the current configuration's and
+        replaced where it differs, so a box woken after a change runs with today's rule. A box in a migration's
+        copy window, or with no rule (set aside, or a pool box), is left alone. Returns how many were replaced;
+        never stops a claim."""
+        now = self._clock()
+        if self._egress_checked is not None and now - self._egress_checked < EGRESS_RECHECK_S:
+            return 0
+        self._egress_checked = now
+        try:
+            boxes, _ = self._kube.box_map()
+            live = sorted(set(live_boxes(boxes, self._removals()).values()))
+        except Exception as error:
+            logger.warning("Box map not read for the egress check (%s).", type(error).__name__)
+            return 0
+        replaced = 0
+        for namespace in live:
+            try:
+                existing = self._kube.get_policy(namespace, AGENT_EGRESS)
+                if existing is None:
+                    continue
+                wanted = egress_for_box(
+                    egress_policy(namespace, self._config),
+                    self._kube.get_box(namespace),
+                    self._config,
+                )
+                if existing.get("spec") == wanted["spec"]:
+                    continue
+                if not self._egress_is_ours(namespace):
+                    continue
+                self._replace_egress(existing, wanted, "policy_refused")
+                replaced += 1
+            except (ProvisionFailed, HTTPError, URLError, OSError, ValueError) as error:
+                logger.warning(
+                    "Box agent-egress not checked (%s): namespace=%s",
+                    type(error).__name__,
+                    namespace,
+                )
+        return replaced
+
+    def rollout_once(self) -> None:
+        """Every ROLLOUT_RECHECK_S: one update pass over the live boxes (`box_image_rollout.rollout_pass`), moving
+        asleep boxes to the configured image in its batches. Its progress is kept between passes, and anything it
+        raises is logged by type and never stops a claim."""
+        if self._rollout_kube is None:
+            return
+        now = self._clock()
+        if self._rollout_checked is not None and now - self._rollout_checked < ROLLOUT_RECHECK_S:
+            return
+        self._rollout_checked = now
+        rollout = self._config.rollout
+        try:
+            if not self._rollout_loaded or self._rollout_held:
+                self._load_rollout(now)
+            if self._rollout_held:
+                return  # unreadable progress: nothing moves until someone clears it
+            boxes, _ = self._kube.box_map()
+            live = sorted(set(live_boxes(boxes, self._removals()).values()))
+            settings = RolloutSettings(
+                image=self._config.image,
+                allowed=self._config.allowed_images,
+                canary=rollout.canary,
+                paused=rollout.paused,
+                ready_within_s=rollout.ready_within_s,
+            )
+            self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
+        except Exception as error:
+            logger.warning("Box image update pass not run (%s).", type(error).__name__)
+        self._save_rollout(now)
+
+    def _load_rollout(self, now: float) -> None:
+        """The progress a previous operator saved, read at the first pass. Progress that can't be read fails closed:
+        the rollout is held, with an ALERT, and the saved progress is never overwritten, so it stays held across
+        restarts too, until someone fixes or deletes `box-rollout` (read again each pass meanwhile)."""
+        text, version = self._kube.rollout_state()
+        self._rollout_version = version
+        self._rollout_loaded = True
+        was_held = self._rollout_held
+        if text is None:
+            self._rollout_held = False
+            if was_held:
+                logger.warning("Box image update progress cleared; the rollout starts again.")
+                self._rollout = Rollout()
+            return
+        try:
+            loaded = rollout_from_json(text, now, self._wall())
+        except ValueError as error:
+            if not was_held:
+                logger.error(
+                    "Box operator ALERT: the box image update progress (%s) can't be read (%s); the rollout is"
+                    " held until it's fixed or deleted.",
+                    ROLLOUT_CONFIGMAP,
+                    error,
+                )
+            self._rollout_held = True
+            return
+        self._rollout = loaded
+        self._rollout_held = False
+        self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
+        logger.info(
+            "Box image update progress read back: %d box(es) moved%s",
+            len(self._rollout.moved),
+            ", stopped" if self._rollout.stopped else "",
+        )
+
+    def _save_rollout(self, now: float) -> None:
+        """Writes the progress when this pass changed it (an age moving on alone isn't a change). Never raises: an
+        unsaved pass is saved by the next one."""
+        if not self._rollout_loaded or self._rollout_held:
+            return  # held: the unreadable progress stays for someone to look at
+        moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
+        shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
+        if shape == getattr(self, "_rollout_shape", None):
+            return
+        text = rollout_to_json(self._rollout, now, self._wall())
+        try:
+            self._rollout_version = self._kube.write_rollout_state(text, self._rollout_version)
+            self._rollout_saved = text
+            self._rollout_shape = shape
+        except BoxMapConflict:
+            # Written meanwhile (two operators for a moment): read it again at the next pass.
+            self._rollout_loaded = False
+            logger.warning("Box image update progress changed meanwhile; reading it again.")
+        except Exception as error:
+            logger.warning("Box image update progress not saved (%s).", type(error).__name__)
 
     # ---- retired boxes (`box-removals`) ----
 
@@ -1802,8 +2263,27 @@ class BoxOperator:
             updated = with_box(boxes, machine_id, namespace, self._config.ceiling, self._removals())
             if updated is None:
                 return
+            old = boxes.get(machine_id)
+            if (
+                old is not None
+                and self._cluster("box_map_failed", self._kube.get_namespace, old) is not None
+            ):
+                # Retired, but not yet removed: the machine stays on its old box until the remover has finished.
+                logger.warning(
+                    "Box operator: machine %s isn't re-mapped yet: its retired box %s still exists.",
+                    machine_id,
+                    old,
+                )
+                raise ProvisionFailed("box_map_failed")
             try:
                 self._cluster("box_map_failed", self._kube.write_box_map, updated, version)
+                if old is not None:
+                    logger.info(
+                        "Box operator: machine %s re-mapped from its removed box %s to %s (a migration retry).",
+                        machine_id,
+                        old,
+                        namespace,
+                    )
                 return
             except BoxMapConflict:
                 continue

@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
@@ -41,7 +42,12 @@ from switch_core.db.stores.hosted_machine_store import (
     workspace_on,
     workspaces_on,
 )
-from switch_core.gateway import cloud_controllers, hosted_controller, hosted_machines
+from switch_core.gateway import (
+    cloud_controllers,
+    hosted_controller,
+    hosted_machines,
+    hosted_sweep,
+)
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
@@ -54,8 +60,6 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_controller import router as controller_router
 from switch_core.gateway.hosted_machines import router as machines_router
-from switch_core.hosted_v2 import _config as hosted_v2_config
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.management.placement import placement_refusal
 from switch_core.observability.hosted import reconciler_watch
@@ -63,7 +67,12 @@ from switch_core.observability.metrics import MetricsRegistry, install, uninstal
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
-from tests.switch_core.hosted_machine_helpers import add_tenant, place_managed_agent
+from tests.switch_core.hosted_machine_helpers import (
+    add_tenant,
+    box_takes_its_workspace,
+    no_revoke,
+    place_managed_agent,
+)
 from tests.switch_core.management.harness import (
     TEST_KEYRING,
     Harness,
@@ -125,7 +134,7 @@ def _hosted_app(
     app = FastAPI()
     app.state.hosted_controller_settings = HostedControllerSettings(
         allowed_tenant_ids=[require_tenant_id()],
-        allowed_user_ids=["*"] if process_hosted_v2() else None,
+        allowed_user_ids=["*"] if box_cluster_on() else None,
         token=TOKEN,
         agent_api_endpoint=API_ENDPOINT,
     )
@@ -135,11 +144,16 @@ def _hosted_app(
         keyring=TEST_KEYRING,
         hosted_idle_stop_minutes=30,
         hosted_disk_retention_days=7,
+        # No onboarding grace unless a test asks: today's rules.
+        hosted_onboarding_grace_hours=0,
         hosted_launch_capacity=1,
+        hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
+        hosted_pool_size=0,
+        hosted_provisions_per_minute=5,
+        hosted_box_ceiling=50,
         hosted_agents_enabled=True,
         third_party_avatars_enabled=True,
-        # The v1/v2 switch as the test runs it, for the v2-only routes' gate.
-        hosted_box_provisioning=process_hosted_v2(),
     )
 
     async def session():
@@ -152,16 +166,29 @@ def _hosted_app(
     app.dependency_overrides[get_session] = session
     app.dependency_overrides[get_session_factory] = lambda: session_factory
     app.dependency_overrides[get_config] = lambda: config
-    app.dependency_overrides[hosted_v2_config] = lambda: config
     app.dependency_overrides[get_current_user] = current_user
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.test"
     )
 
 
+async def _swept(
+    session_factory: async_sessionmaker[AsyncSession], hosted: httpx.AsyncClient
+) -> None:
+    """Core's own pass of the sweep (`hosted_sweep`), with the hosted app's
+    config and settings: the controller's poll itself sweeps nothing."""
+    app = hosted._transport.app  # type: ignore[attr-defined]
+    config = app.dependency_overrides[get_config]()
+    settings = app.state.hosted_controller_settings
+    assert await hosted_sweep.sweep_once(session_factory, config, lambda: settings)
+
+
 async def _claim(
     session_factory: async_sessionmaker[AsyncSession], owner: User
 ) -> CloudMachine:
+    """The owner's v1 machine, from before the freeze: these tests drive the
+    v1 controller's own flow, which existing v1 machines keep (no claim makes
+    one now, so the row is marked v1 after it)."""
     async with session_factory() as session:
         await lock_claims(session)
         claimed = await CloudMachineStore().claim(
@@ -170,8 +197,13 @@ async def _claim(
             owner_id=owner.id,
             capacity=1,
             now=datetime.now(UTC),
+            revoke=no_revoke,
+            per_workspace=0,
+            per_person=0,
+            pool_pick=None,
         )
         machine = claimed.machine
+        machine.backend = "vm"
         await session.commit()
         return machine
 
@@ -213,6 +245,7 @@ async def _update(
         assert machine is not None
         for key, value in values.items():
             setattr(machine, key, value)
+        await box_takes_its_workspace(session_factory, machine)
         await session.commit()
 
 
@@ -504,7 +537,8 @@ class TestControllerMachines:
                 )
                 await report_status(client, controller, 4)  # type: ignore[arg-type]
                 assert reported.events("cloud_machine_ready")[1] == {
-                    "new_machine": False
+                    "new_machine": False,
+                    "backend": "vm",
                 }
                 # A's metric agrees: the second ready is a restart.
                 restarted = [
@@ -657,6 +691,7 @@ class TestControllerMachines:
             heartbeat_at=now - heartbeat_age,
         )
         async with _hosted_app(harness.session_factory, owner) as hosted:
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)
@@ -698,6 +733,7 @@ class TestControllerMachines:
                 heartbeat=_heartbeat(workspace.id, now, 0),
                 heartbeat_at=now,
             )
+            await _swept(harness.session_factory, hosted)
             listed = await hosted.get("/hosted-controller/machines", headers=HEADERS)
         assert listed.status_code == 200, listed.text
         after = await _machine(harness.session_factory, machine.id)

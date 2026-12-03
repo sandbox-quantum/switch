@@ -32,6 +32,9 @@ vi.mock('@main/core/agents/getAgentById', () => ({ getAgentById: vi.fn() }));
 vi.mock('@main/core/locations/store', () => ({ getLocationById: vi.fn() }));
 vi.mock('@main/core/sessions/operations/getSession', () => ({ getSession: vi.fn() }));
 vi.mock('./telemetry-service', () => ({ trackEvent: vi.fn(), trackBackgroundEvent: vi.fn() }));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async (id: string | null) => (id === null ? 'unknown' : 'external')),
+}));
 
 import { getAgentById } from '@main/core/agents/getAgentById';
 import { getLocationById } from '@main/core/locations/store';
@@ -88,6 +91,24 @@ beforeEach(() => {
 });
 
 describe('agent_created', () => {
+  it("says which kind of server the agent is on, and sends it under that server's person", async () => {
+    onLocation('local');
+
+    await emit(
+      'agents',
+      'agent:created',
+      { providerId: 'codex', locationId: 'loc', serverId: 'srv-1' },
+      'sidebar',
+      'created'
+    );
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      expect.objectContaining({ server_kind: 'external' }),
+      { serverId: 'srv-1' }
+    );
+  });
+
   it('reports where the agent runs', async () => {
     onLocation('remote');
 
@@ -99,13 +120,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'codex',
-      location: 'remote',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'codex',
+        location: 'remote',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 
   it('says unknown rather than guessing when the location has gone', async () => {
@@ -119,13 +145,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'codex',
-      location: 'unknown',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'codex',
+        location: 'unknown',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 
   it('does not pass through a provider id it does not recognise', async () => {
@@ -141,13 +172,18 @@ describe('agent_created', () => {
       'created'
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-      agent_type: 'unknown',
-      location: 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-      entry_point: 'sidebar',
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'agent_created',
+      {
+        agent_type: 'unknown',
+        location: 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+        entry_point: 'sidebar',
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
   });
 });
 
@@ -197,14 +233,19 @@ describe('a session started in a room', () => {
       }
     );
 
-    expect(trackEvent).toHaveBeenCalledWith('session_started', {
-      ...SESSION_START_CONTEXT,
-      agent_type: 'claude',
-      location: 'local',
-      start_source: 'user',
-      has_initial_prompt: true,
-      connected_to_room: true,
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_started',
+      {
+        ...SESSION_START_CONTEXT,
+        agent_type: 'claude',
+        location: 'local',
+        start_source: 'user',
+        has_initial_prompt: true,
+        connected_to_room: true,
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
     expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toContain('alpha');
   });
 });
@@ -233,11 +274,16 @@ describe('a session ending', () => {
   it('reports a deliberate end as normal', async () => {
     onLocation('local');
     await startSession('s-normal');
-    expect(trackEvent).toHaveBeenCalledWith('session_started', {
-      agent_type: 'claude',
-      location: 'local',
-      ...SESSION_START_CONTEXT,
-    });
+    expect(trackEvent).toHaveBeenCalledWith(
+      'session_started',
+      {
+        agent_type: 'claude',
+        location: 'local',
+        ...SESSION_START_CONTEXT,
+        server_kind: 'unknown',
+      },
+      { serverId: null }
+    );
 
     await emit('sessionService', 'session:archived', 's-normal');
 

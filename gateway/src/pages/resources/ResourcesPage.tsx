@@ -1,4 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Box, Button, Tab, Tabs, Typography } from "@mui/material";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
@@ -84,7 +84,7 @@ export default function ResourcesPage() {
         sx={{ mb: 2 }}
         title={<Typography variant="h5">Resources</Typography>}
         actions={
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
+          <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setCreateOpen(true)}>
             {active.newLabel}
           </Button>
         }

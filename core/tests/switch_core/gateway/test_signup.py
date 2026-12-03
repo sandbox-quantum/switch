@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
 from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, TenantMember, User
 from switch_core.db.stores.hosted_machine_store import (
@@ -23,6 +24,7 @@ from switch_core.db.stores.hosted_machine_store import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import auth_routes, hosted_machines
+from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import decode_jwt, get_current_user, verify_password
 from switch_core.gateway.auth_routes import MACHINE_OWNER_STOPPED, _prewarm
 from switch_core.gateway.auth_routes import router as auth_router
@@ -35,9 +37,9 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.keys import Keyring
 from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.login_limit_defaults import LOGIN_LIMIT_DEFAULTS
 from tests.switch_core.gateway.test_organization_routes import _app as organization_app
@@ -54,12 +56,12 @@ def _hosted_settings(tenants: list[str] | None) -> HostedControllerSettings:
     """The real settings model, not a stand-in, so a field added to it (the
     account list, say) is there with its default rather than missing."""
     return HostedControllerSettings(
-        # None here means every workspace, said explicitly ("*"): with hosted
-        # agents v2 on, an unset list is nobody.
-        allowed_tenant_ids=(["*"] if process_hosted_v2() else None)
+        # None here means every workspace, said explicitly ("*"): with a box
+        # cluster, an unset list is nobody.
+        allowed_tenant_ids=(["*"] if box_cluster_on() else None)
         if tenants is None
         else tenants,
-        allowed_user_ids=["*"] if process_hosted_v2() else None,
+        allowed_user_ids=["*"] if box_cluster_on() else None,
         token="t" * 32,
         agent_api_endpoint="https://switch.example.com/api/agent",
     )
@@ -78,12 +80,18 @@ async def signup_app(session_factory):
         gateway_signup_max_per_hour=20,
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
-        gateway_oidc_enabled=False,
+        gateway_sso_enabled=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
+        hosted_launch_capacity_per_workspace=0,
+        hosted_boxes_per_person=0,
+        hosted_pool_size=0,
+        hosted_provisions_per_minute=5,
+        hosted_box_ceiling=50,
         hosted_agents_enabled=True,
         gateway_onboarding_enabled=False,
+        deployment_kind="switch_cloud",
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
         **LOGIN_LIMIT_DEFAULTS,
@@ -215,6 +223,28 @@ async def test_auth_config_reports_signup(signup_app):
     assert (await app.client.get("/auth/config")).json()["signup_enabled"] is False
 
 
+async def test_auth_config_says_whether_and_what_kind_of_server_reports(
+    signup_app, reported
+):
+    """Read before anyone signs in: the dashboard sends nothing to a server
+    that reports nothing, and Switch Console tells Switch Cloud apart."""
+    body = (await signup_app.client.get("/auth/config")).json()
+    assert body["telemetry_enabled"] is True
+    assert body["deployment_kind"] == signup_app.config.deployment_kind
+
+
+async def test_a_session_carries_the_persons_telemetry_id(signup_app, reported):
+    """So Switch Console reports them under the same one."""
+    signed_up = await _signup(signup_app)
+    user = await _user(signup_app, "new.person@example.com")
+    signup_app.identity["user"] = user
+    me = await signup_app.client.get("/auth/me")
+
+    expected = Pseudonyms(bytes(32)).of(user.id).user_id
+    assert signed_up.json()["telemetry_user_id"] == expected
+    assert me.json()["telemetry_user_id"] == expected
+
+
 async def test_auth_config_offers_signup_on_the_web_behind_its_flag(signup_app):
     app = signup_app
     assert (await app.client.get("/auth/config")).json()["web_signup_enabled"] is False
@@ -264,6 +294,9 @@ async def test_open_signup_signs_in_an_account_in_no_workspace_that_then_creates
         gateway_tenant_choice_enabled=False,
         gateway_signup_mode="open",
         gateway_max_workspaces_per_user=3,
+        one_organization_one_workspace=True,
+        organizations_created_in_directory=False,
+        trust_app_url="https://app.switchagents.ai",
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=workspaces),
@@ -288,7 +321,7 @@ async def test_disabled_signup_is_refused(signup_app):
 
 
 async def test_with_a_warm_pool_a_signup_makes_no_box(signup_app) -> None:
-    """With v2's box provisioning on and a warm pool, a box is taken from
+    """With a box cluster and a warm pool, a box is taken from
     the pool, or made, at the person's first start, never at sign-up: the
     answer still says nothing is wrong."""
     app = signup_app
@@ -303,7 +336,7 @@ async def test_with_a_warm_pool_a_signup_makes_no_box(signup_app) -> None:
 async def test_with_no_warm_pool_a_v2_signup_still_warms_a_machine(
     signup_app, monkeypatch
 ) -> None:
-    """With v2 on and no pool, a sign-up asks for the person's machine as it
+    """With a box cluster and no pool, a sign-up asks for the person's machine as it
     did before the pool."""
     from switch_core.gateway import auth_routes
     from switch_core.gateway.schemas import SignupMachine
@@ -748,14 +781,64 @@ def reported(monkeypatch):
     service, sink = recording_telemetry()
     monkeypatch.setattr(auth_routes, "current_telemetry", lambda: service)
     monkeypatch.setattr(hosted_machines, "current_telemetry", lambda: service)
+    monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
     return sink
 
 
 async def test_a_sign_up_reports_the_account_and_the_new_machine(signup_app, reported):
     assert (await _signup(signup_app)).status_code == 201
 
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
+    ]
     assert reported.events("cloud_machine_requested") == [{"change": "new"}]
+
+
+async def test_signing_up_and_in_are_reported_as_the_person(signup_app, reported):
+    """Under one pseudonym, and never the account id itself."""
+    assert (await _signup(signup_app)).status_code == 201
+    login = await signup_app.client.post(
+        "/auth/login", json={"email": "new.person@example.com", "password": PASSWORD}
+    )
+    assert login.status_code == 200, login.text
+    user = await _user(signup_app, "new.person@example.com")
+
+    assert reported.events("signed_in") == [{"method": "password"}]
+    assert reported.events("workspace_member_joined") == [
+        {"via": "default_workspace", "role": "member"}
+    ]
+    people = {
+        record.identity["user_id"]
+        for record in reported.sent
+        if record.name in ("switch_core.account_created", "switch_core.signed_in")
+    }
+    assert len(people) == 1
+    assert user.id not in people
+
+
+async def test_a_sign_up_says_where_its_link_came_from(signup_app, reported):
+    """A closed category the dashboard read from the link, never the link: a
+    value that is not one is `other`, and never refuses the sign-up."""
+    for email, referral in (
+        ("linked@example.com", "github"),
+        ("odd@example.com", "a-blog.example"),
+    ):
+        response = await signup_app.client.post(
+            "/auth/signup",
+            json={"email": email, "password": PASSWORD},
+            headers={"X-Switch-Referral": referral},
+        )
+        assert response.status_code == 201, response.text
+
+    assert [event["referral"] for event in reported.events("account_created")] == [
+        "github",
+        "other",
+    ]
 
 
 async def test_a_claim_that_changes_nothing_is_not_reported(signup_app, reported):
@@ -796,7 +879,14 @@ async def test_refused_sign_ups_say_why(signup_app, reported):
         {"reason": "email_taken"},
         {"reason": "disabled"},
     ]
-    assert reported.events("account_created") == [{"method": "signup"}]
+    assert reported.events("account_created") == [
+        {
+            "method": "signup",
+            "email_kind": "work",
+            "with_invitation": False,
+            "referral": "none",
+        }
+    ]
 
 
 async def test_a_sign_up_over_the_hourly_cap_is_reported_as_rate_limited(
@@ -904,7 +994,7 @@ async def test_a_sign_in_warms_the_machine_where_getting_started_on_the_web_is_o
 
 
 async def test_with_a_warm_pool_a_sign_in_takes_no_box(signup_app) -> None:
-    """With v2's box provisioning on and a warm pool, a sign-in where getting
+    """With a box cluster and a warm pool, a sign-in where getting
     started on the web is on starts nothing, as a sign-up doesn't: pool boxes
     go to people when they first start."""
     app = signup_app

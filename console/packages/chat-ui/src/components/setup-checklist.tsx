@@ -12,17 +12,20 @@ export type SetupStageState = 'done' | 'current' | 'next';
  */
 export function SetupChecklist({
   title,
+  showTitle,
   stages,
   note,
 }: {
   title: string;
+  /** Whether the title heads the list on screen; hidden, it still names it for screen readers. */
+  showTitle: boolean;
   stages: readonly { label: string; state: SetupStageState }[];
   /** A line under the stages, or null. */
   note: string | null;
 }) {
   return (
     <div className="mx-auto flex w-full max-w-sm flex-col items-center gap-4 text-center">
-      <h1 className="text-2xl font-semibold">{title}</h1>
+      <h1 className={showTitle ? 'text-2xl font-semibold' : 'sr-only'}>{title}</h1>
       <ul className="flex flex-col gap-2.5 text-left" role="status" aria-label={title}>
         {stages.map(({ label, state }) => (
           <li

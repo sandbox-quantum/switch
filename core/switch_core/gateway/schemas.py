@@ -20,24 +20,23 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from switch_core.addressing import AddressingKind, AddressingPolicy
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.types import SUBAGENTS_MAX, OverallStatus
 from switch_core.bridges.collaboration.models import (
     BridgeInstallLink,
     ChannelRetirement,
     RetireOutcome,
 )
+from switch_core.config import DeploymentKind
 from switch_core.db.audit import OrganizationIssueKind
 from switch_core.db.models import (
     BUDGET_METRICS,
-    DAILY_CAP_PERIOD_HOURS,
     MAX_BUDGET_AMOUNT,
     MAX_BUDGET_PERIOD_HOURS,
-    MAX_DAILY_CAP,
     MAX_MESSAGE_RETENTION_DAYS,
     PER_MODEL_METRICS,
     UsageMetric,
 )
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.names import Name, OneLineName, no_hidden_characters
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
 
@@ -158,9 +157,9 @@ class RoomAutoRoute(BaseModel):
     room (the server's flag and the workspace's decision backend), with
     `reason` saying why not and who can fix it; `fallback_agent` the id of
     the room's triage agent, if any, and `fallback_agent_name` its name;
-    `assigned_agent` and `assigned_agent_name` the room's assigned agent,
-    which gets every message first, so auto-route cannot be turned on, and
-    does not act, while it is set."""
+    `assigned_agent` and `assigned_agent_name` the room's One agent, while
+    its routing mode is One agent. Deprecated for the room's `routing`, from
+    which it is derived: `on` while the mode is Auto-route."""
 
     on: bool
     available: bool
@@ -171,9 +170,62 @@ class RoomAutoRoute(BaseModel):
     assigned_agent_name: str | None
 
 
+class RoutingAgentRef(BaseModel):
+    id: str
+    # Null for an agent that no longer exists.
+    name: str | None
+
+
+class RoomRoutingDetail(BaseModel):
+    """A room's routing mode (`decision/routing.py`), the same one `!routing`
+    shows and sets. `mode` is what the room follows; `source` whether that is
+    its own choice or a default; `agent` the One agent; `fallback_agent` the
+    triage agent auto-route uses while the decision service is failing.
+    `default_mode` is what the room follows without a choice of its own, and
+    `default_source` whose default that is. `available` is whether
+    auto-route can act in the room, and `reason` why not (as the older
+    `auto_route.available` and `reason`): an Auto-route room acts as
+    Follow-ups while it cannot, and setting Auto-route is refused."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent"]
+    agent: RoutingAgentRef | None
+    source: Literal["own", "workspace_default", "server_default"]
+    fallback_agent: RoutingAgentRef | None
+    default_mode: Literal["auto_route", "follow_ups", "mentions_only"]
+    default_source: Literal["workspace_default", "server_default"]
+    available: bool
+    reason: str | None
+
+
+class RoomRoutingRequest(BaseModel):
+    """`PUT /rooms/{id}/routing`. `default` returns the room to its
+    workspace's default. `agent` names the One agent (its name, alias here or
+    id), and is required for `one_agent` and refused otherwise."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only", "one_agent", "default"]
+    agent: str | None = None
+
+
+class DefaultRoutingRequest(BaseModel):
+    """`PUT /decision-settings/default-routing`: the mode rooms in the
+    workspace follow until they choose their own; null follows the server's
+    default."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+
+
+class DefaultRoutingResponse(BaseModel):
+    """The workspace's default routing mode, null while it follows the
+    server's, and the server's default (`DECISION_DEFAULT_ROUTING`)."""
+
+    mode: Literal["auto_route", "follow_ups", "mentions_only"] | None
+    server_default: Literal["auto_route", "follow_ups", "mentions_only"]
+
+
 class RoomAutoRouteRequest(BaseModel):
-    """`PUT /rooms/{id}/auto-route`. Either field may be left out to leave it
-    as it is. `fallback_agent` is the id of an agent in the room (its name
+    """`PUT /rooms/{id}/auto-route`, kept for a release: `on` sets the room's
+    routing mode to Auto-route, off to Follow-ups. Either field may be left
+    out to leave it as it is. `fallback_agent` is the id of an agent in the room (its name
     or alias here is accepted too); null clears it."""
 
     on: bool | None = None
@@ -247,8 +299,9 @@ class RoomDetail(RoomSummary):
     # it with `POST /rooms/{id}/sync-name`.
     linked_channel_name: str | None = None
     # Null on a server with the `decision_routing` flag off, where rooms have
-    # no auto-route to show.
+    # no auto-route to show. Deprecated for `routing`, and derived from it.
     auto_route: RoomAutoRoute | None
+    routing: RoomRoutingDetail
 
 
 class RoomCreateRequest(BaseModel):
@@ -344,6 +397,15 @@ class BulkDeleteRequest(BaseModel):
     # platform allows. Off unless asked: deleting a room is often about taking
     # the agents out of a channel people keep using.
     retire_channel: bool = False
+
+
+class SignOutResponse(BaseModel):
+    """A sign-out's answer. `end_session_url` is where the browser goes next
+    when the session stood on a WorkOS AuthKit session, to end that too, as
+    other applications sharing it do; None for any other sign-in."""
+
+    ok: bool
+    end_session_url: str | None
 
 
 class RoomDeleteResponse(BaseModel):
@@ -1371,19 +1433,47 @@ class DeleteAccountRequest(BaseModel):
     email: str
 
 
+class DeleteAccountProgress(BaseModel):
+    """`DELETE /auth/me`: `finished` (and `ok`, which older clients read) once
+    the account is deleted and signed out. With `progress=1`, a deletion still
+    removing the account's cloud machine answers `finished: false`, `waiting`
+    saying what it waits on, having deleted nothing yet; asking again carries
+    on. `end_session_url`, once finished, is where the browser goes next when
+    the session stood on a WorkOS AuthKit session, to end it there too
+    (`SignOutResponse`)."""
+
+    ok: bool
+    finished: bool
+    waiting: str | None
+    end_session_url: str | None
+
+
 class StartOverResponse(BaseModel):
-    """`POST /auth/me/start-over`: `finished` once the account is wiped and
-    signed out; otherwise `waiting` says what it waits on, to ask again."""
+    """`POST /auth/me/start-over` and `POST /auth/me/reset-test-account`:
+    `finished` once the account is wiped and signed out; otherwise `waiting`
+    says what it waits on, to ask again. `end_session_url`, once finished,
+    is where the browser goes next when the session stood on a WorkOS
+    AuthKit session, to end it there too (`SignOutResponse`)."""
 
     finished: bool
     waiting: str | None
+    end_session_url: str | None
 
 
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
-    it would refuse with, saying what to do first, or None."""
+    it would refuse with, saying what to do first, or None. `machine` is the
+    cloud machine the deletion removes with the account, for the dialog to
+    name it: `box` (a Switch Cloud box), `cloud_machine` (a v1 machine), or
+    None when there is none. `moved_recently`: the person moved from a v1
+    machine to a box and the copy kept from before the move still exists; it
+    is deleted too."""
 
     refusal: str | None
+    machine: Literal["box", "cloud_machine"] | None = None
+    # How many: a person has a box in each workspace they use (a v1 machine is one).
+    machines: int = 0
+    moved_recently: bool = False
 
 
 class SignupRequest(BaseModel):
@@ -1494,11 +1584,15 @@ class CurrentTenantResponse(TenantMembershipResponse):
     `can_manage_data_protection` is whether they may set its messages to be
     deleted, list the people seen in it and erase them: by their own admin
     membership too (`authz.admin_by_own_membership`); reading and clearing
-    its retention window takes `administers` only."""
+    its retention window takes `administers` only. `members_from_directory`
+    says whether its organization's members come from a directory
+    (`OrganizationDirectory.keeps_members_of`). Then its workspaces and their
+    members are not changed here."""
 
     administers: bool
     can_delete: bool
     can_manage_data_protection: bool
+    members_from_directory: bool
 
 
 class TenantCreateRequest(BaseModel):
@@ -1533,8 +1627,8 @@ class CurrentOrganizationResponse(BaseModel):
     for the platform operator there on the operator flag alone.
     `members_from_directory`: its members and `org_admin`s come from a
     directory kept outside Switch (`OrganizationDirectory.keeps_members_of`);
-    `directory_takes_changes`: changes made here to them are made there too
-    (`OrganizationDirectory.sends_changes_for`)."""
+    `directory_takes_changes`: changes made here to them, and to its name,
+    are made there too (`OrganizationDirectory.sends_changes_for`)."""
 
     id: str
     slug: str
@@ -1622,7 +1716,7 @@ class SessionStateUser(BaseModel):
     # thing that admits someone to the hosted operator routes. Never derived
     # from `is_operator`. A hint for showing Hosted in the web's navigation:
     # each operator route still checks the list itself. Left out of the answer
-    # with hosted agents v2 off, as upstream (sweep row 21).
+    # without a box cluster.
     hosted_operator: bool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1653,8 +1747,13 @@ class SessionStateResponse(BaseModel):
     can_create_workspace: bool
     # Whether the caller may add a workspace to the bound workspace's
     # organization (`POST /organizations/current/workspaces`): its
-    # `org_admin`, within their allowance. False with no workspace bound.
+    # `org_admin`, within their allowance. False with no workspace bound, in a
+    # linked organization, or under `one_organization_one_workspace`.
     can_add_workspace: bool
+    # Whether no organization may get another workspace from the caller
+    # (`GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE`), whichever organization they
+    # run: `can_add_workspace` answers for the bound one alone.
+    one_workspace_per_organization: bool
     # Whether an invitation addressed to an e-mail is sent there, or only
     # minted for the admin to share.
     invite_email_enabled: bool
@@ -1668,9 +1767,48 @@ class SessionStateResponse(BaseModel):
     # (`auth.connector_apps_in_dashboard`). Says, to someone who may not,
     # whom to ask.
     connector_apps_in_dashboard: bool
+    # Whether a new organization is created in the account every product
+    # sharing the WorkOS environment has (`members_service.py`), with one
+    # workspace, under that account's naming rules.
+    organizations_in_directory: bool
+    # Switch Trust's web app, which the product switcher opens
+    # (`SwitchConfig.trust_app_url`).
+    trust_url: str
+    # Where the dashboard's Contact support dialog sends what people write
+    # (`GATEWAY_SUPPORT_EMAIL`), on Switch Cloud, where the dialog is; None
+    # elsewhere. The dialog names it when it cannot send.
+    support_email: str | None = None
+    # Whether the caller's organizations in that account couldn't be read, so
+    # creating one isn't offered until they can (`can_create_workspace`).
+    organizations_unreadable: bool
+    # Whether the caller, in no workspace yet, is already in an organization
+    # in that account that Switch doesn't follow yet: creating one is
+    # refused, and onboarding says why.
+    in_unfollowed_organization: bool
 
 
 MAX_INVITATION_USES = 100
+
+
+class OrganizationInvitationCreateRequest(BaseModel):
+    """Someone to invite to an organization kept in a directory, which sends
+    the invitation: they join it, and its one workspace, by accepting."""
+
+    email: Email
+    role: Literal["member", "org_admin"] = "member"
+
+
+class OrganizationInvitationResponse(BaseModel):
+    """An invitation to the organization, as the directory has it: `role` in
+    Switch's terms, `state` the directory's (pending, accepted, revoked,
+    expired)."""
+
+    id: str
+    email: str
+    role: Literal["member", "org_admin"]
+    state: str
+    created_at: datetime
+    expires_at: datetime
 
 
 class InvitationCreateRequest(BaseModel):
@@ -1765,8 +1903,7 @@ class AuditEventDetail(BaseModel):
 
 
 class NamedAuditEventDetail(AuditEventDetail):
-    """An audit entry with names, sent only with hosted agents v2 on: with it
-    off, the entry is upstream's, with no name keys (the v1/v2 switch)."""
+    """An audit entry with the names of the workspace's members."""
 
     # The workspace's own members only; never an operator.
     actor_name: str | None = None
@@ -1970,6 +2107,12 @@ class AuthConfigResponse(BaseModel):
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]
+    # Whether this server reports product telemetry, so a client reporting
+    # through it (the web dashboard) sends nothing when it does not, and which
+    # kind of server it is (`SwitchConfig.deployment_kind`), so Switch Console
+    # can tell Switch Cloud from a server someone runs.
+    telemetry_enabled: bool
+    deployment_kind: DeploymentKind
 
 
 class ContractRangeResponse(BaseModel):
@@ -2006,6 +2149,11 @@ class SessionUserResponse(UserResponse):
     # made through single sign-on, which signs in without one. Added later and
     # defaulted, so the frozen authentication surface stays compatible.
     has_password: bool = True
+    # The id this person's telemetry is reported under on this server
+    # (`telemetry/pseudonyms.py`), so Switch Console reports theirs under the
+    # same; None while the server reports nothing. Added later and defaulted,
+    # as above.
+    telemetry_user_id: str | None = None
 
 
 class SignupResponse(SessionUserResponse):
@@ -2546,21 +2694,8 @@ class TemplateValidateResponse(BaseModel):
     warnings: list[TemplateFinding]
 
 
-def daily_cap_problem(
-    *, agent_id: str | None, model: str, amount_limit: int, period_hours: int
-) -> None:
-    """Raise unless this is a valid hosted daily AI cap: every
-    agent, no model, 24 hours, and 1 to `MAX_DAILY_CAP` calls."""
-    if agent_id is not None or model:
-        raise ValueError("The daily AI cap covers every agent, with no model")
-    if period_hours != DAILY_CAP_PERIOD_HOURS:
-        raise ValueError("The daily AI cap is per day (24 hours)")
-    if not 1 <= amount_limit <= MAX_DAILY_CAP:
-        raise ValueError(f"The daily AI cap is 1 to {MAX_DAILY_CAP} calls")
-
-
-# The metrics before hosted agents v2, in their order: with v2 off, a budget on
-# any other is refused with the same validation error as before v2.
+#: The metrics a server with no box cluster offers: hosted agents' own aren't
+#: among them, so their budgets are refused there exactly as before boxes.
 _V1Metric = StrEnum(  # type: ignore[misc]
     "UsageMetric",
     {
@@ -2583,12 +2718,11 @@ class BudgetCreateRequest(BaseModel):
 
     @field_validator("metric", mode="before")
     @classmethod
-    def _v1_metrics_while_off(cls, value: Any) -> Any:
-        """The v1/v2 switch: with hosted agents v2 off, its
-        metrics don't exist. Refused as a field error, so the 422 lists the
-        same errors, in the same order and before the handler runs, as before
-        v2."""
-        if process_hosted_v2():
+    def _no_hosted_metrics_without_a_box_cluster(cls, value: Any) -> Any:
+        """Without a box cluster, hosted agents' metrics don't exist. Refused as
+        a field error, so the 422 lists the same errors, in the same order and
+        before the handler runs, as before boxes."""
+        if box_cluster_on():
             return value
         try:
             TypeAdapter(_V1Metric).validate_python(value)
@@ -2601,16 +2735,6 @@ class BudgetCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _model_only_on_token_metrics(self) -> BudgetCreateRequest:
-        if self.metric is UsageMetric.HOSTED_AI_CALLS:
-            # The hosted daily AI cap: the gateway enforces it,
-            # so it's one number a day for every agent, and nothing else.
-            daily_cap_problem(
-                agent_id=self.agent_id,
-                model=self.model,
-                amount_limit=self.amount_limit,
-                period_hours=self.period_hours,
-            )
-            return self
         if self.metric not in BUDGET_METRICS:
             raise ValueError(f"A {self.metric.value} budget can't be set here")
         if self.model and self.metric not in PER_MODEL_METRICS:
@@ -2645,106 +2769,45 @@ class BudgetResponse(BaseModel):
 # ── Switch Trust ──────────────────────────────────────────────────────────────
 
 
-DecisionBackendName = Literal[
-    "none", "endpoint", "haiku_anthropic", "haiku_bedrock", "self_hosted", "gemini"
-]
+DecisionChoice = Literal["server_default", "endpoint"]
 
 
-class DecisionEffective(BaseModel):
-    """What a workspace's rooms use now: its own choice, or the server
-    default, or nothing. `available` folds in the server's flag."""
+class DecisionServerDefault(BaseModel):
+    """The server's decision service as it describes its default in
+    `/health`: the label people see and the model. Both null when it does not
+    say, there is none, or it could not be read."""
 
-    backend: DecisionBackendName
+    label: str | None
+    model: str | None
+
+
+class DecisionSettingsResponse(BaseModel):
+    """What a workspace's rooms use: the server's decision service, or (on a
+    self-hosted server, `endpoint_allowed`) the workspace's own `endpoint`.
+    The key is never returned, only whether one is stored. The model is the
+    operator's choice; `server_default` names it.
+
+    `available` is whether auto-route can act in the workspace now (the
+    server's flag and a decision service to ask), and `reason` why not."""
+
+    backend: DecisionChoice
     endpoint: str | None
+    has_key: bool
     threshold: float | None
+    endpoint_allowed: bool
+    server_default: DecisionServerDefault
     available: bool
     reason: str | None
 
 
-class DecisionWorkspaceSettings(BaseModel):
-    """The workspace's saved choice. The key is never returned: only whether
-    one is set, its last four characters, and whether this server can still
-    decrypt it. A saved choice this release does not know (a newer release
-    wrote it) reads as `none`, which is what applies, with the saved value in
-    `unrecognized_backend`."""
-
-    backend: DecisionBackendName
-    unrecognized_backend: str | None
-    endpoint: str | None
-    threshold: float | None
-    has_api_key: bool
-    api_key_last4: str | None
-    api_key_unreadable: bool
-    updated_at: str
-
-
-class DecisionFallback(BaseModel):
-    """What a backend switches to when it has not answered after `after_s`
-    seconds: `label` is that backend's own label, or its model id."""
-
-    backend: str
-    model: str
-    label: str
-    after_s: float
-
-
-class DecisionBackendInfo(BaseModel):
-    """A backend as the server's decision service describes it in `/health`:
-    the model, the label people see, the confidence threshold it applies when
-    the workspace sets none, and its fallback."""
-
-    label: str
-    model: str
-    threshold: float | None
-    fallback: DecisionFallback | None
-
-
-class DecisionServerDefault(BaseModel):
-    """`info` is the default backend as the decision service describes it;
-    null when there is none, or it could not be read (`options.note`)."""
-
-    configured: bool
-    endpoint: str | None
-    has_api_key: bool
-    info: DecisionBackendInfo | None
-
-
-class DecisionOptions(BaseModel):
-    """Which choices that run in the server's decision service a workspace
-    may newly save, and each one's description (`details`, keyed by choice,
-    for those the service lists).
-
-    `source` is where that came from: `service` (the backends its `/health`
-    lists), `configuration` (a service that lists none: Haiku on the
-    Anthropic API, and Haiku on Bedrock iff `DECISION_BEDROCK_ENABLED`),
-    `unavailable` (it could not be read: nothing new is offered, a saved
-    choice can be kept, and `note` says why) or `none` (no server default,
-    so none of them can run)."""
-
-    haiku_anthropic: bool
-    haiku_bedrock: bool
-    self_hosted: bool
-    gemini: bool
-    details: dict[str, DecisionBackendInfo]
-    source: Literal["service", "configuration", "unavailable", "none"]
-    note: str | None
-
-
-class DecisionSettingsResponse(BaseModel):
-    source: Literal["workspace", "server_default"]
-    effective: DecisionEffective
-    workspace: DecisionWorkspaceSettings | None
-    server_default: DecisionServerDefault
-    options: DecisionOptions
-
-
 class DecisionSettingsUpdateRequest(BaseModel):
-    """`api_key` omitted keeps the stored key when the backend, and for an
-    `endpoint` its URL, stay the same; moving a keyed endpoint to another URL
-    needs a new key or `clear_api_key`, which drops it. A key is the bearer token for an
-    `endpoint`, and the Anthropic key for `haiku_anthropic`."""
+    """`backend` is `server_default` or `endpoint`; anything else is refused
+    by the route with `backend_not_offered`, since the model is the server's
+    choice. `api_key` omitted keeps the stored key while the endpoint's URL
+    stays the same; moving a keyed endpoint to another URL needs a new key or
+    `clear_api_key`, which drops it. A key is the endpoint's bearer token."""
 
-    backend: DecisionBackendName
+    backend: str = Field(max_length=64)
     endpoint: str | None = None
     api_key: str | None = None
     clear_api_key: bool = False
@@ -2772,17 +2835,15 @@ class DecisionSettingsUpdateRequest(BaseModel):
 
 
 class DecisionSettingsTestRequest(DecisionSettingsUpdateRequest):
-    """The PUT body, or `backend: "default"` to test the server default with
-    the server's own endpoint and key, never the workspace's."""
-
-    backend: DecisionBackendName | Literal["default"]  # type: ignore[assignment]
+    """The PUT body with `backend: "endpoint"`, or `backend: "default"` (or
+    `server_default`) to test the server's decision service with the server's
+    own endpoint and key, never the workspace's."""
 
 
 TestErrorCode = Literal[
     "unreachable",
     "timeout",
     "unauthorized",
-    "key_refused",
     "bad_answer",
     "backend_unavailable",
     "not_configured",

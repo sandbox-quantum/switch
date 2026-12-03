@@ -6,7 +6,14 @@ import {
   SERVER_TOO_OLD_FOR_ACTIVITY,
 } from '../contracts/activity';
 import type { ChatStreamState } from '../contracts/chats';
-import { bodyChunks, sseFrames, STALL_MS } from './chat-stream';
+import {
+  bodyChunks,
+  FeedRefused,
+  retryAfterMs,
+  retryWaitMs,
+  sseFrames,
+  STALL_MS,
+} from './chat-stream';
 
 /**
  * The server's activity feed (`GET /chats/activity/events`): turn steps and
@@ -94,7 +101,7 @@ export class ChatActivityStream {
           });
           this.setState('offline', detail);
           if (this.tooOld || this.deps.isUnauthorized(error)) return;
-          const wait = this.deps.backoffMs(this.attempt++);
+          const wait = retryWaitMs(this.deps.backoffMs, this.attempt++, error);
           await new Promise<void>((resolve) => {
             let cancel = (): void => {};
             this.wake = () => {
@@ -123,7 +130,11 @@ export class ChatActivityStream {
       armStall();
       const response = await this.deps.open(abort.signal);
       this.tooOld = response.status === 404;
-      if (!response.ok) throw new Error(`The activity feed was refused (${response.status}).`);
+      if (!response.ok)
+        throw new FeedRefused(
+          `The activity feed was refused (${response.status}).`,
+          retryAfterMs(response, Date.now())
+        );
       if (!response.body) throw new Error('The activity feed has no body.');
       for await (const frame of sseFrames(bodyChunks(response.body), armStall)) {
         if (this.stopped) return;

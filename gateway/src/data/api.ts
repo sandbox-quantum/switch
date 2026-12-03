@@ -1,6 +1,28 @@
+import {
+  type DecisionSettingsJson,
+  type DecisionTestJson,
+  type DefaultRoutingJson,
+  decisionRefusalFromBody,
+  decisionSettingsBody,
+  decisionSettingsFromJson,
+  decisionTestOutcomeFromJson,
+  defaultRoutingFromJson,
+} from "@switch-console/chat-ui/client/decision-routing-wire";
+import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DecisionSaveResult,
+  DecisionSettings,
+  DecisionSettingsInput,
+  DecisionTestInput,
+  DecisionTestOutcome,
+  DefaultRouting,
+} from "@switch-console/chat-ui/contracts/decision-routing";
+import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
 import { BULK_ROOMS_MAX, ROOM_USERS_MAX, inChunks } from "./inBatches";
+import { learnTelemetryEnabled } from "../telemetry/report";
+import { signUpReferral } from "../telemetry/referral";
 
 const BASE = "/gateway";
 
@@ -365,8 +387,11 @@ export interface RoomDetail extends RoomSummary {
   // bridge declares it; null when the room has no channel.
   channel_on_delete: ChannelRetirement | null;
   /** Absent on servers that predate decision routing, and null on a server
-   * with it switched off. */
-  auto_route?: RoomAutoRoute | null;
+   * with it switched off. Read beside `routing` for whether Auto-route can act. */
+  auto_route?: RoomAutoRouteJson | null;
+  /** What happens to a message that tags no agent, and where that comes
+   * from. Absent on servers that predate one routing mode per room. */
+  routing?: RoomRoutingJson | null;
   /** The room's room admins, longest-standing first. Absent on servers that
    * predate room admins. */
   room_admins?: RoomAdminEntry[];
@@ -387,34 +412,6 @@ export type ChannelRetirement = "archived" | "deleted" | "left" | "kept";
 export interface RetireOutcome {
   outcome: ChannelRetirement | "failed";
   reason: string | null;
-}
-
-/**
- * Whether untagged messages in the room are routed by the workspace's decision
- * service (`!auto-route`), and whether they can be: `available` is false when
- * the server has the feature off or the workspace has no decision backend, and
- * `reason` then says what is missing and who can fix it.
- */
-export interface RoomAutoRoute {
-  on: boolean;
-  available: boolean;
-  reason: string | null;
-  /** The id of the agent that gets undecided messages while the decision service is failing. */
-  fallback_agent: string | null;
-  /** That agent's name, for display. Absent on servers that predate it. */
-  fallback_agent_name?: string | null;
-  /**
-   * The room's assigned agent (`!assign-agent`), which gets every message
-   * first: auto-route can't be turned on while it is set. Absent on servers
-   * that predate it.
-   */
-  assigned_agent?: string | null;
-  assigned_agent_name?: string | null;
-}
-
-export interface SetRoomAutoRouteInput {
-  on?: boolean;
-  fallback_agent?: string | null;
 }
 
 export interface CreateRoomInput {
@@ -713,13 +710,6 @@ export async function setRoomAgentJoinEvents(
   return jsonRequest<RoomDetail>(`/rooms/${roomId}/agents/${agentId}`, "PATCH", {
     receives_join_events: receivesJoinEvents,
   });
-}
-
-export async function setRoomAutoRoute(
-  roomId: string,
-  input: SetRoomAutoRouteInput,
-): Promise<RoomAutoRoute> {
-  return jsonRequest<RoomAutoRoute>(`/rooms/${roomId}/auto-route`, "PUT", input);
 }
 
 // One request per `ROOM_USERS_MAX` people, one after another; the room as
@@ -1696,25 +1686,62 @@ export async function login(email: string, password: string): Promise<UserInfo> 
   return jsonRequest<UserInfo>("/auth/login", "POST", { email, password });
 }
 
+/** What signing out answers. `endSessionUrl` is set when the session stood on
+ * a WorkOS AuthKit session: the browser goes there for WorkOS to end that too,
+ * and comes back to sign-in. `notice` says what could not be ended. */
+export interface SignedOut {
+  endSessionUrl: string | null;
+  notice: string | null;
+}
+
+interface SignOutAnswer {
+  end_session_url?: string | null;
+  detail?: unknown;
+}
+
+function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
+  return { endSessionUrl: answer.end_session_url ?? null, notice };
+}
+
 /** Creates an account and signs it in, where the server offers sign-up. */
 export async function signUp(input: {
   email: string;
   password: string;
   display_name: string | null;
 }): Promise<UserInfo> {
-  return jsonRequest<UserInfo>("/auth/signup", "POST", input);
+  const referral = signUpReferral();
+  const res = await gatewayFetch(`${BASE}/auth/signup`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      // A header, not a body field: the body is strict, and an older server
+      // ignores a header it does not know.
+      ...(referral === null ? {} : { "X-Switch-Referral": referral }),
+    },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as UserInfo;
 }
 
 // Throws when the cookie wasn't cleared, so a failed sign-out never looks
 // like a signed-out browser that a reload would sign straight back in.
-export async function logout(): Promise<void> {
-  await jsonRequest("/auth/logout", "POST");
+export async function logout(): Promise<SignedOut> {
+  return signedOut(await jsonRequest<SignOutAnswer>("/auth/logout", "POST"), null);
 }
 
 // Ends every session the account holds, this one included: a copied cookie or
-// a browser left signed in elsewhere stops working at once.
-export async function signOutEverywhere(): Promise<void> {
-  await jsonRequest("/auth/sessions/revoke", "POST");
+// a browser left signed in elsewhere stops working at once. A 502 means some
+// sign-ins elsewhere could not be ended at WorkOS; this one is signed out all
+// the same, so it is answered, not thrown.
+export async function signOutEverywhere(): Promise<SignedOut> {
+  const res = await gatewayFetch(`${BASE}/auth/sessions/revoke`, { method: "POST" });
+  if (res.status === 502) {
+    const answer = ((await res.json().catch(() => null)) ?? {}) as SignOutAnswer;
+    return signedOut(answer, errorText(answer.detail ?? null, "Some sign-ins could not be ended."));
+  }
+  if (!res.ok) throw await failure(res);
+  return signedOut((await res.json()) as SignOutAnswer, null);
 }
 
 /** The signed-in account, as Your account shows it. */
@@ -1731,16 +1758,20 @@ export async function fetchMe(): Promise<Me> {
 export interface TeamSurveyAnswers {
   company_size: string;
   role: string;
-  agent_count: string;
   use_cases: string[];
+  /** "How did you hear about Switch?", which a person may leave. */
+  heard_from: string | null;
 }
 
 /** "Tell us about your team": the choices, which the server keeps, and the
  * signed-in person's answers once given. */
 export interface TeamSurvey {
-  choices: { [K in keyof TeamSurveyAnswers]: string[] };
+  choices: { [K in keyof TeamSurveyAnswers]-?: string[] };
   answers: TeamSurveyAnswers | null;
   answered_at: string | null;
+  /** Whether the person is asked: they created an organization. Someone who
+   * joined one is not. Absent from a server from before it said. */
+  asked?: boolean;
 }
 
 export async function fetchTeamSurvey(): Promise<TeamSurvey> {
@@ -1749,6 +1780,28 @@ export async function fetchTeamSurvey(): Promise<TeamSurvey> {
 
 export async function answerTeamSurvey(answers: TeamSurveyAnswers): Promise<TeamSurvey> {
   return jsonRequest<TeamSurvey>("/auth/me/team-survey", "PUT", answers);
+}
+
+/** A message for Switch support, from the Contact support dialog (Switch
+ * Cloud only). `page` is where it was sent from, for context. */
+export interface SupportRequestInput {
+  subject: string;
+  message: string;
+  page?: string;
+}
+
+export interface SupportRequestSent {
+  /** The address it went to. */
+  sent_to: string;
+}
+
+/** E-mails Switch support, replying to the signed-in person. The server
+ * limits how many each person and workspace may send (429, with when to try
+ * again), and answers 503 when it cannot send e-mail at all. */
+export async function sendSupportRequest(
+  input: SupportRequestInput,
+): Promise<SupportRequestSent> {
+  return jsonRequest<SupportRequestSent>("/support/requests", "POST", input);
 }
 
 /** The license Switch is offered under; `version` changes with its text. */
@@ -1779,29 +1832,102 @@ export async function changeMyName(name: string): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "PATCH", { name });
 }
 
-/** What deleting the account would be refused with now, saying what to do
- * first, or null when it would go ahead. */
-export async function accountDeletionRefusal(): Promise<string | null> {
-  const check = await jsonRequest<{ refusal: string | null }>("/auth/me/deletion", "GET");
-  return check.refusal;
+/** What deleting the account (or, with `reset`, resetting the test
+ * account) would be refused with now, saying what to do first, or null when
+ * it would go ahead. A reset tears down the cloud machine itself, so that
+ * blocks only a deletion. */
+/** What deleting (or resetting) the account would do now: the refusal it
+ * would answer, or null; the Switch Cloud it removes with it (`box`, a v1
+ * `cloud_machine`, or null for none); and whether a copy kept from before a
+ * move to a box still exists, which goes too. */
+export type CloudKind = "box" | "cloud_machine" | null;
+
+export interface AccountDeletionCheck {
+  refusal: string | null;
+  /** The Switch Cloud the deletion removes with the account. */
+  cloud: CloudKind;
+  /** How many go: a box in each workspace the person uses. */
+  cloudCount: number;
+  movedRecently: boolean;
 }
 
-/** Deletes the account everywhere, confirmed by its email typed out. */
-export async function deleteMyAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me", "DELETE", { email });
+export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
+  const path = mode === "reset" ? "/auth/me/deletion?mode=reset" : "/auth/me/deletion";
+  const check = await jsonRequest<{
+    refusal: string | null;
+    machine?: string | null;
+    machines?: number;
+    moved_recently?: boolean;
+  }>(path, "GET");
+  return {
+    refusal: check.refusal,
+    cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
+    cloudCount: typeof check.machines === "number" ? check.machines : 0,
+    movedRecently: check.moved_recently === true,
+  };
 }
 
-/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email. */
-export async function resetTestAccount(email: string): Promise<void> {
-  await jsonRequest("/auth/me/reset-test-account", "POST", { email });
+/** Deletes the account everywhere, confirmed by its email typed out. While
+ * the account's Switch Cloud is still being removed it answers `finished:
+ * false` with what it waits on, having deleted nothing yet: asking again
+ * carries on, and the account goes only once its cloud machine has. */
+export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me?progress=1`,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
 }
 
-/** Where wiping what a test account owns, keeping its login, has got to:
- * `finished` once it is done and the browser signed out; otherwise `waiting`
- * says what it waits on, and asking again carries on. */
+/** Where wiping a test account (or what it owns, keeping its login) has got
+ * to: `finished` once it is done and the browser signed out; otherwise
+ * `waiting` says what it waits on, and asking again carries on.
+ * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
+ * the AuthKit session it stood on, as signing out does. */
 export interface StartOverProgress {
   finished: boolean;
   waiting: string | null;
+  endSessionUrl: string | null;
+}
+
+interface StartOverAnswer {
+  finished?: boolean;
+  waiting?: unknown;
+  end_session_url?: string | null;
+}
+
+function startOverProgress(body: StartOverAnswer): StartOverProgress {
+  if (body.finished === false) {
+    return {
+      finished: false,
+      waiting: typeof body.waiting === "string" ? body.waiting : null,
+      endSessionUrl: null,
+    };
+  }
+  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
+}
+
+/** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
+ * While a cloud machine is still being torn down it says what it waits on; a server older than that
+ * answer finished whenever it answered. */
+export async function resetTestAccount(email: string): Promise<StartOverProgress> {
+  const res = await gatewayFetch(
+    `${BASE}/auth/me/reset-test-account`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return startOverProgress((await res.json().catch(() => ({}))) as StartOverAnswer);
 }
 
 export async function startOverTestAccount(email: string): Promise<StartOverProgress> {
@@ -1815,7 +1941,7 @@ export async function startOverTestAccount(email: string): Promise<StartOverProg
     LONG_REQUEST_TIMEOUT_MS,
   );
   if (!res.ok) throw await failure(res);
-  return (await res.json()) as StartOverProgress;
+  return startOverProgress((await res.json()) as StartOverAnswer);
 }
 
 /** A sign-in link Switch Console handed this browser, as its page asks about
@@ -1843,6 +1969,13 @@ export async function redeemBrowserHandoff(code: string): Promise<{ next: string
 
 export type SignupMode = "default_tenant" | "invite_only" | "open";
 
+/** One of the sign-in buttons configured for the identity provider: `id`
+ * goes back to `/auth/oidc/login` to start that way of signing in. */
+export interface OidcLoginOption {
+  id: string;
+  label: string;
+}
+
 export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
@@ -1853,8 +1986,13 @@ export interface AuthConfig {
   oidc_provider_label: string | null;
   /** One sign-in button each (Google, GitHub…); empty for one labelled
    * `oidc_provider_label`. Absent from older servers. */
-  oidc_login_options?: { id: string; label: string }[];
+  oidc_login_options?: OidcLoginOption[];
   signup_mode: SignupMode;
+  /** Whether this server reports usage, so the dashboard sends it none when
+   * it does not; absent from older servers, which take none. */
+  telemetry_enabled?: boolean;
+  /** Which kind of server this is; absent from older servers. */
+  deployment_kind?: "switch_cloud" | "managed_by_console" | "self_hosted";
 }
 
 // ── Session and workspaces ──────────────────────────────────────────────────
@@ -1904,6 +2042,24 @@ export interface Session {
   // operator sets them up with the switch-connector-apps command. Absent
   // from a server from before it said.
   connector_apps_in_dashboard?: boolean;
+  // Whether a new organization is created in the account every Switch
+  // product shares, with one workspace, under its naming rules. Absent from a
+  // server from before it said.
+  organizations_in_directory?: boolean;
+  // Switch Trust's web app, which the product switcher opens. Absent from a
+  // server from before it said.
+  trust_url?: string;
+  // Where the Contact support dialog sends messages (Switch Cloud only); its
+  // fallback names it. Absent elsewhere, and from a server from before it said.
+  support_email?: string | null;
+  // Whether the caller's organizations in that account couldn't be read just
+  // now, so creating one isn't offered until they can. Absent from a server
+  // from before it said.
+  organizations_unreadable?: boolean;
+  // Whether the caller, in no workspace yet, is already in an organization in
+  // that account that Switch doesn't follow yet. Absent from a server from
+  // before it said.
+  in_unfollowed_organization?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
@@ -1917,14 +2073,28 @@ export async function fetchSession(): Promise<Session | null> {
   }
 }
 
+/** The most characters an organization's name may have where organizations
+ * are kept in the account every Switch product shares, as it counts them. */
+export const DIRECTORY_ORGANIZATION_NAME_MAX = 64;
+
 /** Create an organization with a first workspace of the same name, and switch
  * the session into the workspace. */
 export async function createTenant(name: string): Promise<TenantMembership> {
-  const created = await jsonRequest<{ workspace: TenantMembership }>(
-    "/organizations",
-    "POST",
-    { name },
+  // Creating it in the account every Switch product shares can take the
+  // server up to 90 seconds, past the usual request timeout: giving up sooner
+  // shows a failure for an organization that is still being made, and trying
+  // again finds it made.
+  const res = await gatewayFetch(
+    `${BASE}/organizations`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
   );
+  if (!res.ok) throw await failure(res);
+  const created = (await res.json()) as { workspace: TenantMembership };
   return created.workspace;
 }
 
@@ -2399,6 +2569,44 @@ export async function removeOrganizationMember(
   );
 }
 
+/** An invitation to an organization whose members come from its account
+ * settings (WorkOS), as they have it: the email is sent there, and accepting
+ * it signs the person in to the organization. `state` is theirs: pending,
+ * accepted, revoked or expired. */
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {
+  return jsonRequest<OrganizationInvitation[]>("/organizations/current/invitations", "GET");
+}
+
+export async function inviteToOrganization(
+  email: string,
+  role: OrganizationRole,
+): Promise<OrganizationInvitation> {
+  return jsonRequest<OrganizationInvitation>("/organizations/current/invitations", "POST", {
+    email,
+    role,
+  });
+}
+
+export async function resendOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitations/${encodeURIComponent(id)}/resend`,
+    "POST",
+  );
+}
+
+export async function revokeOrganizationInvitation(id: string): Promise<void> {
+  await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
+}
+
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
 export type OrganizationIssueKind =
   | "no_org_admin"
@@ -2741,27 +2949,6 @@ export async function acceptMyInvitation(
   });
 }
 
-/** A workspace open to the domain of the signed-in person's email, that they
- * are not in yet. */
-export interface JoinableTenant {
-  tenant_id: string;
-  tenant_slug: string;
-  tenant_name: string;
-  domain: string;
-}
-
-export async function fetchJoinableTenants(): Promise<JoinableTenant[]> {
-  return fetchJson<JoinableTenant[]>("/joinable-tenants");
-}
-
-/** Joins it as a member and switches the session into it. */
-export async function joinTenantByDomain(tenantId: string): Promise<TenantMembership> {
-  return jsonRequest<TenantMembership>(
-    `/joinable-tenants/${encodeURIComponent(tenantId)}/join`,
-    "POST",
-  );
-}
-
 /** What an invitation is to, and nothing else. */
 export interface InvitationPreview {
   workspace_name: string;
@@ -2775,34 +2962,51 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
 }
 
 // Unauthenticated: tells the login page which methods to offer.
-export async function fetchAuthConfig(): Promise<AuthConfig | null> {
-  return fetchJson<AuthConfig>("/auth/config");
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const config = await jsonRequest<AuthConfig>("/auth/config", "GET");
+  // Usage reporting needs the same answer, and need not ask for it again.
+  learnTelemetryEnabled(config.telemetry_enabled ?? false);
+  return config;
 }
 
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
-// at the top level so cookies and the callback redirect work.
-/** `provider`: one of the sign-in options, or null for the one SSO button. */
-export function oidcLoginUrl(provider: string | null): string {
-  const url = `${BASE}/auth/oidc/login`;
-  return provider === null ? url : `${url}?provider=${encodeURIComponent(provider)}`;
+// at the top level so cookies and the callback redirect work. `provider` is
+// one of the configured login options, or null for the provider's own choice;
+// `next` is where on the dashboard to land.
+export function oidcLoginUrl(provider: string | null, next: string | null): string {
+  const query = new URLSearchParams();
+  if (provider !== null) query.set("provider", provider);
+  if (next !== null) query.set("next", next);
+  // Where the link that brought this tab came from, for a sign-in that makes an account.
+  const referral = signUpReferral();
+  if (referral !== null) query.set("referral", referral);
+  const search = query.toString();
+  return `${BASE}/auth/oidc/login${search === "" ? "" : `?${search}`}`;
 }
 
-/** Where an admin signs in to their organization's WorkOS account, for the
- * token a change to its members needs, and comes back to `returnTo`. */
-// A dashboard path, and nothing that could leave it: no `//`, which a browser
-// reads as another host. The server checks the same.
-const DASHBOARD_PATH = /^\/(?!\/)[A-Za-z0-9/_.-]*$/;
-
-export function organizationSignInUrl(returnTo: string): string {
-  const path = DASHBOARD_PATH.test(returnTo) ? returnTo : "/organization";
-  return `${BASE}/auth/workos/organization?return_to=${encodeURIComponent(path)}`;
+/** Where an admin signs in again when a change to their organization's
+ * members needs it, and comes back to `next` (the server lands anywhere off
+ * the dashboard on its home instead). With the WorkOS organization the server
+ * named, the sign-in is to it, so its own way of signing in applies. */
+export function organizationSignInUrl(next: string, organizationId: string | null): string {
+  const query = new URLSearchParams({ next });
+  if (organizationId !== null) query.set("organization_id", organizationId);
+  return `${BASE}/auth/oidc/login?${query.toString()}`;
 }
 
 /** The server's answer when a change to a linked organization's members
- * waits on the admin signing in to its WorkOS account. */
+ * waits on the admin signing in again. */
 export function needsOrganizationSignIn(err: unknown): boolean {
   if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
   return (err.detail as Record<string, unknown>).error === "directory_sign_in_required";
+}
+
+/** The WorkOS organization a sign-in asked for by `needsOrganizationSignIn`
+ * is to, when the server named one. */
+export function organizationToSignInTo(err: unknown): string | null {
+  if (!needsOrganizationSignIn(err)) return null;
+  const named = (err as ApiError & { detail: Record<string, unknown> }).detail.organization_id;
+  return typeof named === "string" ? named : null;
 }
 
 /** Whether the change that asked for a sign-in had already taken away the
@@ -3694,6 +3898,9 @@ export interface CurrentTenant {
   // Whether they may set a retention window and erase people's data: their
   // own admin membership, as for deleting it.
   can_manage_data_protection: boolean;
+  // Whether its organization's members come from a directory. Then its
+  // workspace and its members are not changed here.
+  members_from_directory: boolean;
 }
 
 export type UsageMetric =
@@ -4112,66 +4319,59 @@ export const OWNER_ONLY_POLICY: AddressingPolicy = {
 
 // ── Decision routing ──────────────────────────────────────────────────────
 
-type DecisionBackendName = "none" | "endpoint" | "haiku_anthropic" | "haiku_bedrock";
-
-interface DecisionSettingsResponse {
-  source: "workspace" | "server_default";
-  effective: {
-    backend: DecisionBackendName;
-    endpoint: string | null;
-    threshold: number | null;
-    available: boolean;
-    reason: string | null;
-  };
-  workspace: {
-    backend: DecisionBackendName;
-    endpoint: string | null;
-    threshold: number | null;
-    has_api_key: boolean;
-    api_key_last4: string | null;
-    api_key_unreadable: boolean;
-    updated_at: string;
-  } | null;
-  server_default: { configured: boolean; endpoint: string | null; has_api_key: boolean };
-  options: { haiku_anthropic: boolean; haiku_bedrock: boolean };
+/** A read whose route a server may not have: null for its 404. */
+async function jsonOrAbsent<T>(path: string): Promise<T | null> {
+  try {
+    return await fetchJson<T>(path);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
 }
 
-interface DecisionSettingsUpdateInput {
-  backend: DecisionBackendName;
-  endpoint?: string | null;
-  api_key?: string;
-  clear_api_key?: boolean;
-  threshold?: number | null;
+/** Where the workspace's Auto-route decisions come from, its admins only. Null
+ * on a server without Auto-route, which has no such route. */
+export async function fetchDecisionSettings(): Promise<DecisionSettings | null> {
+  const json = await jsonOrAbsent<DecisionSettingsJson>("/decision-settings");
+  return json === null ? null : decisionSettingsFromJson(json);
 }
 
-type DecisionTestRequestInput =
-  | DecisionSettingsUpdateInput
-  | { backend: "default"; endpoint?: never; api_key?: never; clear_api_key?: never; threshold?: number | null };
-
-interface DecisionTestResponse {
-  ok: boolean;
-  agent: string | null;
-  model_choice: string | null;
-  confidence: number | null;
-  latency_ms: number | null;
-  backend: string | null;
-  error: { code: string; message: string } | null;
+/** Save the workspace's decision settings. A refusal of the values (an own
+ * endpoint where the server takes none, a model named, a bad URL) answers
+ * `refused` with the server's reason and code; anything else throws. */
+export async function updateDecisionSettings(input: DecisionSettingsInput): Promise<DecisionSaveResult> {
+  const res = await gatewayFetch(`${BASE}/decision-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(decisionSettingsBody(input)),
+  });
+  const payload = await res.json().catch(() => null);
+  if (res.ok) return { kind: "saved", settings: decisionSettingsFromJson(payload as DecisionSettingsJson) };
+  const refusal = res.status === 400 || res.status === 422 ? decisionRefusalFromBody(payload) : null;
+  if (refusal !== null) return { kind: "refused", refusal };
+  const detail = payload?.detail ?? null;
+  throw new ApiError(res.status, detail, errorText(detail, `${res.status} ${res.statusText}`));
 }
 
-export async function fetchDecisionSettings(): Promise<DecisionSettingsResponse> {
-  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "GET");
+/** Run one sample decision against the endpoint as entered, or the server's model. */
+export async function testDecisionSettings(input: DecisionTestInput): Promise<DecisionTestOutcome> {
+  return decisionTestOutcomeFromJson(
+    await jsonRequest<DecisionTestJson>("/decision-settings/test", "POST", decisionSettingsBody(input)),
+  );
 }
 
-export async function updateDecisionSettings(input: DecisionSettingsUpdateInput): Promise<DecisionSettingsResponse> {
-  return jsonRequest<DecisionSettingsResponse>("/decision-settings", "PUT", input);
+/** The routing every room of the workspace follows until it chooses its own,
+ * its admins only. Null on a server that predates a workspace default. */
+export async function fetchDefaultRouting(): Promise<DefaultRouting | null> {
+  const json = await jsonOrAbsent<DefaultRoutingJson>("/decision-settings/default-routing");
+  return json === null ? null : defaultRoutingFromJson(json);
 }
 
-export async function clearDecisionSettings(): Promise<void> {
-  return noContentRequest("/decision-settings", "DELETE");
-}
-
-export async function testDecisionSettings(input: DecisionTestRequestInput): Promise<DecisionTestResponse> {
-  return jsonRequest<DecisionTestResponse>("/decision-settings/test", "POST", input);
+/** Set the workspace's default routing, or null to follow the server's. */
+export async function updateDefaultRouting(mode: DefaultRoutingMode | null): Promise<DefaultRouting> {
+  return defaultRoutingFromJson(
+    await jsonRequest<DefaultRoutingJson>("/decision-settings/default-routing", "PUT", { mode }),
+  );
 }
 
 // ── Connector app credentials (the server's operator only) ───────────────

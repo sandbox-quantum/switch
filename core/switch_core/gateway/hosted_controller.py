@@ -1,15 +1,17 @@
 import logging
 import secrets
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, NoReturn
+from typing import Annotated, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
+from switch_core.box_cluster import box_cluster_on, require_box_cluster
 from switch_core.bridges.agent.refusals import (
     client_address,
     method_of,
@@ -31,6 +33,7 @@ from switch_core.db.stores.hosted_machine_store import (
     bump_revision,
     ever_hosted,
     idle_sleeping,
+    onboarding,
     retention_expired,
     revoke_box_controllers,
     workspace_on,
@@ -47,7 +50,9 @@ from switch_core.gateway.cloud_controllers import (
     forget_missing_box,
     given_up,
     live_controller,
+    note_code_issued,
     note_start_click,
+    note_start_steps,
     note_waiting_for_room,
     ready_if_both_signals,
     recover_late_start,
@@ -57,8 +62,8 @@ from switch_core.gateway.dependencies import (
     get_config,
     get_session_factory,
 )
-from switch_core.gateway.hosted_machines import MACHINES_DISABLED, controller_settings
-from switch_core.hosted_v2 import process_hosted_v2, require_hosted_v2
+from switch_core.gateway.hosted_machines import controller_settings
+from switch_core.gateway.hosted_refusals import refusal
 from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
     after_commit,
@@ -68,12 +73,15 @@ from switch_core.observability.hosted import (
     record_credential_refusal,
     record_evictions,
     record_machine_event,
+    record_start_steps,
 )
 from switch_core.providers.hosted import (
     HostedControllerSettings,
     open_to_all,
 )
+from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.people import as_person
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.alerts import (
     CLUSTER_CONDITIONS,
@@ -85,13 +93,13 @@ from switch_core.visibility.alerts import (
     open_alerts,
 )
 from switch_core.visibility.box_facts import with_box_facts
+from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import (
     BOX_MISSING,
     BOX_NOT_MADE,
     ask_for_box,
     box_allowed,
     box_missing_error,
-    box_provisioning_on,
     boxes_expected,
     expire_binds,
     expire_provisions,
@@ -111,7 +119,7 @@ from switch_core.visibility.cluster_report import (
 )
 from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
-from switch_core.visibility.keyed_id import KeyedIdKind
+from switch_core.visibility.hosted_migration import leftovers_alerts
 from switch_core.visibility.reason_codes import StopReason
 from switch_core.visibility.recent_moves import recent_moves
 
@@ -122,12 +130,97 @@ router = APIRouter(prefix="/hosted-controller")
 QUEUED_TIMEOUT = timedelta(minutes=10)
 
 
+def _now() -> datetime:
+    """The clock the box routes' overlap is checked against (tests replace it)."""
+    return datetime.now(UTC)
+
+
+def _bearer_is(supplied: str, value: str | None) -> bool:
+    if value is None:
+        return False
+    return secrets.compare_digest(supplied.encode(), ("Bearer " + value).encode())
+
+
+def which_controller_bearer(
+    settings: HostedControllerSettings, supplied: str
+) -> Literal["box", "controller"] | None:
+    """Which controller bearer `supplied` is: the box workers' own
+    (`box_controller_token`), v1's controller's (`token`), or neither. Both are
+    compared on every call, so timing doesn't say which matched."""
+    box_value = getattr(settings, "box_controller_token", None)
+    box = _bearer_is(
+        supplied, None if box_value is None else box_value.get_secret_value()
+    )
+    controller = _bearer_is(supplied, settings.token.get_secret_value())
+    if box:
+        return "box"
+    if controller:
+        return "controller"
+    return None
+
+
+def box_routes_take_controller_token(
+    settings: HostedControllerSettings, now: datetime
+) -> bool:
+    """Whether the box-only routes still take v1's controller `token`: always
+    while no `box_controller_token` is configured (a box cluster not moved over
+    yet works as before), and until `box_routes_accept_controller_until`
+    once one is. Past that, refused, whether or not it's still in the file."""
+    if getattr(settings, "box_controller_token", None) is None:
+        return True
+    until = settings.box_routes_accept_controller_until
+    if until is None:
+        return False
+    if now < until:
+        return True
+    box_overlap_log.lapsed(until)
+    return False
+
+
+class _BoxOverlapLog:
+    """Per process: when the box routes' overlap was last logged as used, and
+    which lapse has been warned about. Only times, never a bearer."""
+
+    def __init__(self) -> None:
+        self._used_at: datetime | None = None
+        self._lapsed: set[datetime] = set()
+
+    def used(self, now: datetime) -> None:
+        if self._used_at is not None and now - self._used_at < timedelta(minutes=1):
+            return
+        self._used_at = now
+        logger.info(
+            "Box route call accepted on the controller's token "
+            "(box_routes_accept_controller_until)"
+        )
+
+    def lapsed(self, until: datetime) -> None:
+        if until in self._lapsed:
+            return
+        self._lapsed.add(until)
+        logger.warning(
+            "Box routes' move-over lapsed at %s and the controller's token is now "
+            "refused there; remove box_routes_accept_controller_until from the "
+            "hosted controller config",
+            until.isoformat(),
+        )
+
+    def reset(self) -> None:
+        self._used_at = None
+        self._lapsed.clear()
+
+
+box_overlap_log = _BoxOverlapLog()
+
+
 async def controller_session(
     request: Request,
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> AsyncIterator[AsyncSession]:
-    """Authenticate the operator controller, on a session with no tenant bound.
+    """Authenticate a cloud controller, on a session with no tenant bound: v1's
+    controller (`token`) or the box workers (`box_controller_token`), both of
+    which list, prepare and report on machines.
 
     A cloud machine belongs to its owner rather than to a workspace, so this
     session reads machines and nothing scoped; what a machine runs in each
@@ -135,10 +228,51 @@ async def controller_session(
     credential is never accepted as a user or agent credential on other routes.
     """
     supplied = request.headers.get("authorization", "")
-    if not secrets.compare_digest(
-        supplied, "Bearer " + settings.token.get_secret_value()
-    ):
+    if which_controller_bearer(settings, supplied) is None:
         _refuse(request, supplied)
+    with no_tenant():
+        async with factory() as session:
+            yield session
+
+
+ControllerScope = Literal["box", "vm"] | None
+
+
+def controller_scope(
+    request: Request,
+    settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
+) -> ControllerScope:
+    """Which machines the calling controller may see and act on, on the shared
+    routes: boxes for the box workers' bearer; v1 machines for v1's `token`
+    once a box bearer is configured; every machine (None) for `token` while
+    none is, so a box cluster not yet moved over works as before. Only ever
+    used beside `controller_session`, which has already refused anything else."""
+    which = which_controller_bearer(settings, request.headers.get("authorization", ""))
+    if which == "box":
+        return "box"
+    if getattr(settings, "box_controller_token", None) is not None:
+        return "vm"
+    return None
+
+
+async def box_controller_session(
+    request: Request,
+    settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> AsyncIterator[AsyncSession]:
+    """`controller_session` for the box-only routes (`/pool`, `/cluster`): the
+    box workers' own bearer, and v1's controller `token` only while
+    `box_routes_take_controller_token`. A refused `token` is logged as such
+    (a worker still on the old bearer), in the server log only."""
+    supplied = request.headers.get("authorization", "")
+    now = _now()
+    which = which_controller_bearer(settings, supplied)
+    if which == "controller" and not box_routes_take_controller_token(settings, now):
+        _refuse(request, supplied, reason="controller_token")
+    if which is None:
+        _refuse(request, supplied)
+    if which == "controller" and getattr(settings, "box_controller_token", None):
+        box_overlap_log.used(now)
     with no_tenant():
         async with factory() as session:
             yield session
@@ -155,10 +289,9 @@ def _refuse(
     keeps being refused gets a 429 at once instead. The correct token is
     checked first, by the caller, so it is served even from a locked address:
     the operator and the scaler can share one cluster address with anything
-    else."""
-    if not process_hosted_v2():
-        # The v1/v2 switch: with v2 off, as before v2 (no lockout, no log
-        # line), but counted (observability step 1): reason and route only.
+    else. Without a box cluster, as before boxes: counted, no lockout, no log
+    line."""
+    if not box_cluster_on():
         record_credential_refusal(
             reason or ("missing" if not supplied else "wrong"), route
         )
@@ -195,13 +328,12 @@ def machine_item(machine: CloudMachine) -> dict:
         "expedite_deletion": machine.expedite_deletion,
         "bundle_revision": machine.revision,
     }
-    # `vm` or `box`: `serve` acts only on `vm`, the box side only on
-    # `box`. An older Core sends none, and every row it has is a `vm`. With
-    # hosted agents v2 off, a v1 machine's row is upstream's, with no key; a
-    # box's still says `box`, so `serve` leaves it alone.
-    if process_hosted_v2() or machine.backend == "box":
+    # `vm` or `box`: the v1 controller acts only on `vm`, the box side only
+    # on `box`. Without a box cluster, a v1 machine's row has no key, as
+    # before boxes; a box's still says `box`, so the v1 controller leaves it.
+    if box_cluster_on() or machine.backend == "box":
         item["backend"] = machine.backend
-    if process_hosted_v2() and machine.backend == "box":
+    if machine.backend == "box":
         # Whether the box may keep its proxy login: not while it's in error or
         # being deleted, except a start given up on that's still within the
         # grace period (a box waiting in its starter needs its login to come
@@ -257,11 +389,7 @@ def _needs_sweep(machine: CloudMachine, now: datetime, idle_minutes: int) -> boo
         (machine.state == "queued" and now - machine.updated_at > QUEUED_TIMEOUT)
         or _connect_timed_out(machine, now)
         or _start_timed_out(machine, now)
-        or (
-            process_hosted_v2()
-            and given_up(machine)
-            and now - machine.updated_at > LATE_GRACE
-        )
+        or (given_up(machine) and now - machine.updated_at > LATE_GRACE)
         or (machine.state in {"retained", "error"} and retention_expired(machine, now))
         or _errored_unclaimed(machine, now, idle_minutes)
         or idle_sleeping(machine)
@@ -304,7 +432,9 @@ async def revoke_owned_box_controllers(
                 await session.commit()
         if machine is not None:
             await _revoke_box_controllers(
-                factory, machine, await workspaces_on(factory, machine_id)
+                factory,
+                machine,
+                await workspaces_on(factory, machine_id, every_row=True),
             )
 
 
@@ -316,8 +446,12 @@ async def _sweep(
     retention_days: int,
     now: datetime,
     factory: async_sessionmaker[AsyncSession],
+    onboarding_grace: timedelta = timedelta(0),
 ) -> None:
     store = CloudMachineStore()
+    # Its person is still setting up (no agent yet, claimed within the grace):
+    # never retained or removed, and an idle one sleeps instead.
+    setting_up = onboarding(machine, workspaces, onboarding_grace, now)
     if admin_stopped(machine):
         return
     if machine.state == "queued" and now - machine.updated_at > QUEUED_TIMEOUT:
@@ -346,11 +480,7 @@ async def _sweep(
         machine.error = "The cloud machine did not start within 10 minutes. Retry it in Switch Console, or contact your administrator if it still cannot start."
         machine.updated_at = now
         _report_failure(session, machine, "never_started")
-    elif (
-        process_hosted_v2()
-        and given_up(machine)
-        and now - machine.updated_at > LATE_GRACE
-    ):
+    elif given_up(machine) and now - machine.updated_at > LATE_GRACE:
         # A start given up on and not taken back within the grace period: the
         # box scaler takes the box to 0, so it never runs on, unwatched, with
         # its login. Still `error`, so the person sees why; Retry wants it
@@ -367,11 +497,15 @@ async def _sweep(
         machine.desired_state = "deleted"
         bump_revision(machine, now)
         await _revoke_box_controllers(factory, machine, workspaces)
-    elif _errored_unclaimed(machine, now, idle_minutes) and not ever_hosted(workspaces):
+    elif (
+        _errored_unclaimed(machine, now, idle_minutes)
+        and not ever_hosted(workspaces)
+        and not setting_up
+    ):
         await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         )
-    elif idle_sleeping(machine):
+    elif idle_sleeping(machine) and not setting_up:
         await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         )
@@ -388,7 +522,7 @@ async def _sweep(
             or await owner_is_suspended(session, machine.owner_id)
         )
     ):
-        if await store.release_if_empty(
+        if not setting_up and await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         ):
             # Idle with no agents left: released with its disk kept rather
@@ -396,9 +530,10 @@ async def _sweep(
             record_machine_event(session, "stopped", "retained", machine.backend)
         else:
             store.stop(machine, "idle", now)
-            emit_after_commit(
-                session, current_telemetry(), "cloud_machine_idle_stopped", {}
-            )
+            with as_person(machine.owner_id):
+                emit_after_commit(
+                    session, current_telemetry(), "cloud_machine_idle_stopped", {}
+                )
             record_machine_event(session, "stopped", "idle", machine.backend)
 
 
@@ -459,9 +594,13 @@ def _report_failure(
     """A machine has failed: product telemetry with `reason`, and the hosted
     metric and log line with `finer` where the operator can tell more
     (`wake_failed`, `stop_failed`) than product telemetry's fixed set says."""
-    emit_after_commit(
-        session, current_telemetry(), "cloud_machine_failed", {"reason": reason}
-    )
+    with as_person(machine.owner_id):
+        emit_after_commit(
+            session,
+            current_telemetry(),
+            "cloud_machine_failed",
+            {"backend": machine.backend, "reason": reason},
+        )
     word = finer or reason
     record_machine_event(session, "failed", word, machine.backend)
     # One line with a fixed event name, the reason and the machine id only
@@ -521,10 +660,6 @@ async def _ask_for_waiting_boxes(
         )
 
 
-# What the v2-off listing brings to `stopped`: a running box, and a retained one.
-_V2_OFF_STOPS = ("running", "retained")
-
-
 async def sweep_hosted_machines(
     session: AsyncSession,
     factory: async_sessionmaker[AsyncSession],
@@ -532,12 +667,12 @@ async def sweep_hosted_machines(
     settings: HostedControllerSettings,
     now: datetime,
 ) -> list[CloudMachine]:
-    """Switch's own lifecycle changes to cloud machines: the v1/v2 switch's
-    stops, the lifecycle sweep, spent codes, expired box requests and boxes to
-    ask for again. Run by the controller's poll (`GET /machines`) and, with
-    hosted agents v2 on, by Core's own loop (`hosted_sweep`), so a box whose
-    request expires is marked even when nothing polls. Returns the machines
-    read at the start. The caller commits."""
+    """Switch's own lifecycle changes to cloud machines: the lifecycle sweep of
+    every machine, v1's included, and with a box cluster the boxes' spent
+    codes, expired box requests and boxes to ask for again. Run by Core's own
+    loop (`hosted_sweep`), one process at a time, so it costs the same however
+    many controllers poll and however often, and runs when none does. Returns
+    the machines read at the start. The caller commits."""
     store = CloudMachineStore()
     candidates = list(
         await session.scalars(
@@ -546,55 +681,24 @@ async def sweep_hosted_machines(
             .order_by(CloudMachine.created_at)
         )
     )
-    v2 = process_hosted_v2()
-    if not v2:
-        # The v1/v2 switch: with v2 off, no v2 box runs. Each is stopped as
-        # asleep, its data kept, so a message wakes it once v2 is on again. A
-        # box already retained is brought back to stopped too, its retention
-        # dropped: the box scaler scales a box down only for `stopped`, and
-        # nothing expires while v2 is off. A box already marked for deletion
-        # is left as it is.
-        for candidate in candidates:
-            if (
-                candidate.backend != "box"
-                or candidate.desired_state not in _V2_OFF_STOPS
-            ):
-                continue
-            machine = await store.locked(session, candidate.id)
-            if (
-                machine is not None
-                and machine.backend == "box"
-                and machine.desired_state in _V2_OFF_STOPS
-            ):
-                machine.retain_until = None
-                store.stop(machine, "idle", now)
-                logger.info(
-                    "Cloud machine %s: a v2 box, stopped while hosted agents v2 is off.",
-                    machine.id,
-                )
-            await session.commit()
-    if box_provisioning_on(config):
+    boxes = box_cluster_on()
+    being_made: frozenset[str] = frozenset()
+    if boxes:
         # First, so a box whose request ran out is marked as not made before
         # the lifecycle sweep could time it out as never scheduled: the same
         # outcome whether Core's loop or the controller's poll gets there.
         await expire_provisions(session, now)
         await session.commit()
-        # A warm pool bind gets 30 seconds; then its claim fails.
+        # A warm pool bind gets `BIND_TIMEOUT` once taken; then its claim fails.
         owned: list[str] = []
         await expire_binds(session, now, owned)
         await session.commit()
         await revoke_owned_box_controllers(factory, owned)
-    # A machine whose box is still being made is left alone: its start
-    # clocks run from the box's existence, not the claim.
-    being_made = await open_provision_machines(session, now) if v2 else frozenset()
+        # A machine whose box is still being made is left alone: its start
+        # clocks run from the box's existence, not the claim.
+        being_made = await open_provision_machines(session, now)
     for candidate in candidates:
         if candidate.id in being_made:
-            continue
-        if not v2 and candidate.backend == "box":
-            # With v2 off, a v2 box is only kept stopped (above): never retained,
-            # expired or deleted, so its data stays until v2 is on again. The box
-            # scaler scales a box down only for `stopped`, so a box retained in
-            # this same pass would also be left running.
             continue
         if not _needs_sweep(candidate, now, config.hosted_idle_stop_minutes):
             continue
@@ -608,22 +712,26 @@ async def sweep_hosted_machines(
                 config.hosted_disk_retention_days,
                 now,
                 factory,
+                timedelta(hours=config.hosted_onboarding_grace_hours),
             )
         await session.commit()
-    if v2 and _codes_due(now):
-        # Stored enrolment codes live no longer than the codes. A v2
-        # box's only: a v1 machine's are kept, as upstream (sweep row 17).
+    if not boxes:
+        return candidates
+    if _codes_due(now):
+        # Stored enrolment codes live no longer than the codes. A box's
+        # only: a v1 machine's are kept, as before.
         for candidate in candidates:
             if candidate.backend == "box":
                 await clear_spent_codes(factory, candidate.id, now)
-    if box_provisioning_on(config):
-        await _ask_for_waiting_boxes(
-            factory, candidates, being_made, config, settings, now
-        )
-        # The warm pool: retire what no claim should take, then refill.
-        await sweep_pool(factory, config, now)
-        # Boxes named for removal over a day ago and still not gone.
-        await _stuck_removal_alerts(session, factory, now)
+    await _ask_for_waiting_boxes(factory, candidates, being_made, config, settings, now)
+    # The warm pool: retire what no claim should take, then refill.
+    await sweep_pool(factory, config, now)
+    # Boxes named for removal over a day ago and still not gone.
+    await _stuck_removal_alerts(session, factory, now)
+    # Deleted accounts' v1 copies the operator hasn't recorded destroyed.
+    key = process_keyed_id_key()
+    if key is not None:
+        await leftovers_alerts(factory, key, now)
     return candidates
 
 
@@ -636,10 +744,17 @@ async def _stuck_removal_alerts(
     key = process_keyed_id_key()
     if key is None:
         return
-    stuck = {
-        key.keyed_id(KeyedIdKind.BOX, machine_id)
-        for machine_id in await stuck_removals(session, now)
-    }
+    stuck_ids = await stuck_removals(session, now)
+    machines = (
+        (
+            await session.scalars(
+                select(CloudMachine).where(CloudMachine.id.in_(stuck_ids))
+            )
+        ).all()
+        if stuck_ids
+        else []
+    )
+    stuck = {box_keyed_id(key, machine) for machine in machines}
     raised = {
         alert.target_id
         for alert in await open_alerts(session, (Condition.BOX_REMOVAL_STUCK,))
@@ -660,24 +775,29 @@ async def _stuck_removal_alerts(
 @router.get("/machines")
 async def machines(
     session: Annotated[AsyncSession, Depends(controller_session)],
-    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
+    scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
+    """The machines this controller may act on. A read only: the lifecycle
+    sweep runs in Core's own loop (`hosted_sweep`), not on every poll, so a
+    controller polling every few seconds costs one read of the machines."""
     reconciler_heard()
-    now = datetime.now(UTC)
-    await sweep_hosted_machines(session, factory, config, settings, now)
+    # What this controller is shown: only the machines it may act on.
+    query = select(CloudMachine).where(CloudMachine.state != "deleted")
+    if scope is not None:
+        query = query.where(CloudMachine.backend == scope)
     rows = await session.scalars(
-        select(CloudMachine)
-        .where(CloudMachine.state != "deleted")
-        .order_by(CloudMachine.created_at)
-        .execution_options(populate_existing=True)
+        query.order_by(CloudMachine.created_at).execution_options(
+            populate_existing=True
+        )
     )
     listed = list(rows)
     response: dict = {"machines": [machine_item(machine) for machine in listed]}
-    if process_hosted_v2():
-        # Which boxes the box scaler may report missing: on a v2 box's entry
-        # only, so a v1 machine's entry (and a v1 listing) stays upstream's.
+    if box_cluster_on() and scope != "vm":
+        # Which boxes the box scaler may report missing: on a box's entry
+        # only, so a v1 machine's entry (and a v1 listing) stays as the v1
+        # controller reads it.
         expected = await boxes_expected(session, listed)
         for item in response["machines"]:
             if item.get("backend") == "box":
@@ -685,22 +805,26 @@ async def machines(
     # For the operator only (this route takes the controller's token): the
     # server lets every workspace and account claim a machine. Absent when
     # either list narrows it; owners' routes never carry it.
-    if process_hosted_v2() and open_to_all(settings, config.hosted_launch_capacity):
+    if (
+        box_cluster_on()
+        and scope != "vm"
+        and open_to_all(settings, config.hosted_launch_capacity)
+    ):
         response["open_to_all"] = True
     await session.commit()
     return response
 
 
-@router.get("/pool", dependencies=[Depends(require_hosted_v2)])
+@router.get("/pool", dependencies=[Depends(require_box_cluster)])
 async def pool(
-    session: Annotated[AsyncSession, Depends(controller_session)],
+    session: Annotated[AsyncSession, Depends(box_controller_session)],
 ) -> dict:
-    """The warm pool's boxes, for the box scaler (hosted agents v2): each
+    """The warm pool's boxes, for the box scaler: each
     pool box's id, the namespace Core issued (null until it's made), its
     template revision, and `desired_state`, `running` while requested or
     waiting and `stopped` once retiring. No owner: a pool box has none, and
     `prepare` refuses a pool box id. A claimed box leaves this list and is a
-    machine in `/machines`. Hosted agents v2 only: refused with the switch off."""
+    machine in `/machines`."""
     reconciler_heard()
     rows = await hosted_pool_store.live(session)
     await session.commit()
@@ -720,10 +844,15 @@ async def pool(
 BOX_NOT_BOUND = "The box is still being handed to its person; try again shortly."
 
 
-async def _locked_machine(session: AsyncSession, machine_id: str) -> CloudMachine:
+async def _locked_machine(
+    session: AsyncSession, machine_id: str, scope: ControllerScope, route: str
+) -> CloudMachine:
+    """The machine, locked, if the calling controller may act on it. One of the
+    other kind is answered exactly as a machine that doesn't exist, before
+    anything about its state, so the answer doesn't say it's there."""
     machine = await CloudMachineStore().locked(session, machine_id)
-    if machine is None:
-        raise HTTPException(404, "Cloud machine not found.")
+    if machine is None or (scope is not None and machine.backend != scope):
+        raise refusal(route, "not_found", 404, "Cloud machine not found.")
     return machine
 
 
@@ -735,24 +864,21 @@ async def prepare(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
     """What the machine boots from at its current revision: per workspace it
     serves, the controller it enrolled as there, or, until it has one that is
     not revoked, a one-time code to enroll with. Never a long-lived credential:
     the machine keeps the ones it enrolls with on its own disk."""
     response.headers["Cache-Control"] = "no-store"
-    machine = await _locked_machine(session, machine_id)
+    machine = await _locked_machine(session, machine_id, scope, "prepare")
     if machine.state == "deleted" or machine.desired_state == "deleted":
-        raise HTTPException(409, "machine is deleted")
-    v2 = process_hosted_v2()
-    if not v2 and machine.backend == "box":
-        # The v1/v2 switch: with v2 off, no v2 box boots or enrols.
-        raise HTTPException(409, MACHINES_DISABLED)
-    if v2 and machine.backend == "box" and not await owner_written(session, machine.id):
+        raise refusal("prepare", "deleted", 409, "machine is deleted")
+    if machine.backend == "box" and not await owner_written(session, machine.id):
         # A warm pool box given to its person whose owner isn't written yet
         # (it could still go to the reaper): no code, so nothing can enrol.
         await session.commit()
-        raise HTTPException(409, BOX_NOT_BOUND)
+        raise refusal("prepare", "not_bound", 409, BOX_NOT_BOUND)
     now = datetime.now(UTC)
     controllers = []
     # Why each served workspace got no controller, when it was a pause or turn-off block.
@@ -769,9 +895,10 @@ async def prepare(
                     continue
                 # Paused, or turned off in this workspace: no
                 # controller and no enrollment code, so nothing new can connect.
+                # Box powers only: a v1 machine is never refused for them.
                 blocked = (
                     await block_reason_in(scoped, machine.owner_id, workspace.tenant_id)
-                    if v2
+                    if machine.backend == "box"
                     else None
                 )
                 if blocked is not None:
@@ -796,13 +923,18 @@ async def prepare(
                             machine.revision,
                             config.keyring,
                             now,
-                            # Fresh codes after expiry: a v2 box's only.
-                            fresh=v2 and machine.backend == "box",
+                            # Fresh codes after expiry: a box's only.
+                            fresh=machine.backend == "box",
                         )
                     )
                 except CloudEnrollmentUnavailable as error:
-                    raise HTTPException(409, str(error)) from None
+                    raise refusal(
+                        "prepare", "enrollment_unavailable", 409, str(error)
+                    ) from None
                 await scoped.commit()
+                if code is not None:
+                    # For the start's `code_issued` stage.
+                    note_code_issued(machine, now)
                 controllers.append(
                     {
                         "key": row.id,
@@ -826,11 +958,12 @@ async def prepare(
         # to boot, but the box isn't broken. It's left as it is (never marked
         # in error, which the clean-up would act on), and stays stopped.
         await session.commit()
-        raise HTTPException(
+        paused = StopReason.PAUSED_BY_SWITCH in blocked_reasons
+        raise refusal(
+            "prepare",
+            "paused" if paused else "turned_off",
             409,
-            MACHINE_PAUSED
-            if StopReason.PAUSED_BY_SWITCH in blocked_reasons
-            else MACHINE_TURNED_OFF,
+            MACHINE_PAUSED if paused else MACHINE_TURNED_OFF,
         )
     if not controllers:
         if machine.state != "error":
@@ -839,7 +972,7 @@ async def prepare(
         machine.error = "The cloud machine's owner is no longer a member of any workspace it serves."
         machine.updated_at = now
         await session.commit()
-        raise HTTPException(409, machine.error)
+        raise refusal("prepare", "owner_left", 409, machine.error)
     if machine.state == "queued":
         machine.state = "provisioning"
         machine.updated_at = now
@@ -898,6 +1031,23 @@ class _UpstreamObservation(BaseModel):
     ) = None
 
 
+class BoxUsage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cpu_millicores: int = Field(ge=0, le=1_000_000)
+    memory_bytes: int = Field(ge=0, le=1 << 45)
+    cpu_limit_millicores: int | None = Field(default=None, ge=0, le=1_000_000)
+    memory_limit_bytes: int | None = Field(default=None, ge=0, le=1 << 45)
+
+
+class StartSteps(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scaled_to_pod_created: float | None = Field(default=None, ge=0, le=3600)
+    pod_created_to_scheduled: float | None = Field(default=None, ge=0, le=3600)
+    scheduled_to_initialized: float | None = Field(default=None, ge=0, le=3600)
+    initialized_to_started: float | None = Field(default=None, ge=0, le=3600)
+    started_to_ready: float | None = Field(default=None, ge=0, le=3600)
+
+
 class Observation(_UpstreamObservation):
     # v2 adds `box_missing`: the box scaler found a made box gone from the
     # cluster (`_box_missing`).
@@ -914,34 +1064,44 @@ class Observation(_UpstreamObservation):
     # and the node it runs on (for the restart alert and the operator's Boxes tab).
     restarts: int | None = Field(default=None, ge=0, le=1_000_000)
     node: str | None = Field(default=None, pattern=NODE_NAME, max_length=253)
+    # The digest of the box container's image in the live pod, for the
+    # version gauge and the operator's Boxes tab. Never a registry or name.
+    image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     # The box scaler: a box still `provisioning` is waiting for room in the
     # cluster (its pod Pending and unschedulable), under its own longer
     # limit. A field, not a state: Core keeps the box provisioning and says
     # so in the owner's `start` (`start.waiting_for_room`).
     waiting_for_room: bool | None = None
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _v2_fields_while_off(cls, data: Any, handler: Any) -> Any:
-        """The v1/v2 switch: with hosted agents v2 off, an
-        observation naming v2's fields is checked by upstream's model alone,
-        which forbids unknown fields. So the 422 lists exactly upstream's
-        errors, in its order, before the handler runs."""
-        if (
-            not process_hosted_v2()
-            and isinstance(data, dict)
-            and (
-                any(name in _V2_OBSERVATION_FIELDS for name in data)
-                or data.get("error_code") in (BOX_MISSING, NO_ROOM)
-            )
-        ):
-            _UpstreamObservation.model_validate(data)
-        return handler(data)
+    # The box pod's CPU and memory now, and their limits, from the cluster's
+    # metrics API. Logged as a security event per observation
+    # (`hosted.box_usage`), so a box pinned at its CPU limit can be alerted on;
+    # not stored.
+    usage: BoxUsage | None = None
+    # The box scaler: the cluster's own steps in this box's start, read from
+    # its pod's status, sent once with the observation that first reports it
+    # running (`observability.hosted.START_STEPS`). Durations only.
+    start_steps: StartSteps | None = None
 
 
-_V2_OBSERVATION_FIELDS = frozenset(
-    set(Observation.model_fields) - set(_UpstreamObservation.model_fields)
-)
+# A box's usage is logged at most once a minute per process, however often the
+# scaler observes it.
+USAGE_LOG_EVERY_S = 60.0
+_usage_logged_at: dict[str, float] = {}
+_monotonic = time.monotonic
+
+
+def usage_due(machine_id: str, now: float) -> bool:
+    last = _usage_logged_at.get(machine_id)
+    if last is not None and now - last < USAGE_LOG_EVERY_S:
+        return False
+    if len(_usage_logged_at) > 10_000:
+        _usage_logged_at.clear()
+    _usage_logged_at[machine_id] = now
+    return True
+
+
+def _ratio(used: int, limit: int | None) -> float | None:
+    return None if not limit else round(used / limit, 3)
 
 
 ERROR_REPLACING_STATES = {"error", "retained", "deleting", "deleted"}
@@ -967,9 +1127,10 @@ async def observe(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
+    scope: Annotated[ControllerScope, Depends(controller_scope)],
 ) -> dict:
     reconciler_heard()
-    machine = await _locked_machine(session, machine_id)
+    machine = await _locked_machine(session, machine_id, scope, "observation")
     # Counted once this answer's transaction commits. Every answer from here
     # is a 200 and commits, so the reconciler forgets only what was counted;
     # a batch counts twice only if Core's answer is lost after the commit.
@@ -996,16 +1157,42 @@ async def observe(
         # On this cluster a box only moves by eviction, so this is the agents view's `box_moved`,
         # remembered in memory for 15 minutes.
         recent_moves.record(machine.id, now)
+    if body.usage is not None and usage_due(machine.id, _monotonic()):
+        usage = body.usage
+        log_security_event(
+            SecuritySignal.HOSTED_BOX_USAGE,
+            tenant_id=None,
+            actor_user_id=machine.owner_id,
+            target_type="cloud_machine",
+            target_id=machine.id,
+            agent_id=None,
+            room_id=None,
+            details={
+                "cpu_millicores": usage.cpu_millicores,
+                "memory_bytes": usage.memory_bytes,
+                "cpu_limit_millicores": usage.cpu_limit_millicores,
+                "memory_limit_bytes": usage.memory_limit_bytes,
+                "cpu_ratio": _ratio(usage.cpu_millicores, usage.cpu_limit_millicores),
+                "memory_ratio": _ratio(usage.memory_bytes, usage.memory_limit_bytes),
+            },
+        )
     # Kept whatever the revision too: they describe the box as it is now.
-    box_changed = bool(body.evictions or body.restarts or body.node is not None)
+    box_changed = bool(
+        body.evictions or body.restarts or body.node is not None or body.image
+    )
     if box_changed:
         machine.heartbeat = with_box_facts(
             machine.heartbeat,
             node=body.node,
+            image=body.image,
             restarts=body.restarts,
             evictions=body.evictions,
             now=now,
         )
+    steps = body.start_steps.model_dump(exclude_none=True) if body.start_steps else {}
+    case = note_start_steps(machine, body.revision) if steps else None
+    if case is not None:
+        after_commit(session, lambda: record_start_steps(case, steps))
     if body.revision != machine.revision:
         if body.revision > machine.revision:
             logger.warning(
@@ -1046,12 +1233,11 @@ async def observe(
         await session.commit()
         return machine_item(machine)
     if body.error_code == BOX_MISSING and machine.backend == "box":
-        # Only a v2 Core gets this code: with v2 off the model refuses it.
         ask_again = await _box_missing(session, factory, config, settings, machine, now)
         await session.commit()
         if ask_again:
             await _ask_again_for_missing_box(factory, machine.id, config, settings, now)
-            machine = await _locked_machine(session, machine_id)
+            machine = await _locked_machine(session, machine_id, scope, "observation")
             await session.commit()
         return machine_item(machine)
     if (
@@ -1085,7 +1271,7 @@ async def observe(
             machine.state = "provisioning"
             if machine.running_observed_at is None:
                 machine.running_observed_at = now
-            # A v2 box whose controller already reported at this revision
+            # A box whose controller already reported at this revision
             # is ready now, not at its next report.
             await ready_if_both_signals(
                 session, machine, now, reported_now=False, factory=factory
@@ -1118,14 +1304,11 @@ async def observe(
         machine.state = body.state
         machine.error = None
         machine.error_code = None
-    if process_hosted_v2():
-        # The box scaler's waiting-for-room word, kept at this revision only
-        # while it says `provisioning` with it.
-        note_waiting_for_room(
-            machine,
-            body.state == "provisioning" and body.waiting_for_room is True,
-            now,
-        )
+    # The box scaler's waiting-for-room word, kept at this revision only
+    # while it says `provisioning` with it.
+    note_waiting_for_room(
+        machine, body.state == "provisioning" and body.waiting_for_room is True, now
+    )
     if machine.state != previous:
         machine.updated_at = now
     await session.commit()
@@ -1258,10 +1441,10 @@ async def _capped_body(request: Request, cap: int) -> bytes:
     return b"".join(chunks)
 
 
-@router.post("/cluster", dependencies=[Depends(require_hosted_v2)])
+@router.post("/cluster", dependencies=[Depends(require_box_cluster)])
 async def cluster_report(
     request: Request,
-    _session: Annotated[AsyncSession, Depends(controller_session)],
+    _session: Annotated[AsyncSession, Depends(box_controller_session)],
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> dict:

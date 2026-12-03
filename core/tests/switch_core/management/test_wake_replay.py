@@ -70,6 +70,7 @@ async def _on_cloud_machine(
             desired_state="running",
             revision=1,
             backend="box",
+            tenant_id=TENANT_ZERO_ID,
             active_at=started_at or now,
             created_at=now,
             updated_at=now,
@@ -142,7 +143,6 @@ def _bodies(events: list[dict[str, Any]]) -> list[str]:
     return [e["event"]["payload"]["body"] for e in events]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_message_that_woke_the_box_is_sent_after_a_reconnect_with_no_cursor(
     harness: Harness,
 ) -> None:
@@ -157,7 +157,6 @@ async def test_the_message_that_woke_the_box_is_sent_after_a_reconnect_with_no_c
     assert _bodies(events) == ["hello, are you there?"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_controllers_own_cursor_always_wins(harness: Harness) -> None:
     controller, agent_id, room_id = await _setup(harness)
     await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
@@ -169,7 +168,6 @@ async def test_the_controllers_own_cursor_always_wins(harness: Harness) -> None:
     assert events == []
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_what_came_before_it_went_down_is_not_sent_again(
     harness: Harness,
 ) -> None:
@@ -185,7 +183,6 @@ async def test_what_came_before_it_went_down_is_not_sent_again(
     assert _bodies(events) == ["after it"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_long_sleep_sends_at_most_the_newest_twenty(
     harness: Harness, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -203,7 +200,6 @@ async def test_a_long_sleep_sends_at_most_the_newest_twenty(
     assert "only the newest 20 are sent" in caplog.text
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_nothing_older_than_a_day_is_sent(harness: Harness) -> None:
     controller, agent_id, room_id = await _setup(harness)
     await _ask(harness, agent_id, room_id, "two days ago")
@@ -216,7 +212,6 @@ async def test_nothing_older_than_a_day_is_sent(harness: Harness) -> None:
     assert _bodies(events) == ["today"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_reconnect_before_confirming_gets_the_same_event_again(
     harness: Harness,
 ) -> None:
@@ -234,7 +229,6 @@ async def test_a_reconnect_before_confirming_gets_the_same_event_again(
     assert [e["seq"] for e in sent] == [e["seq"] for e in resent] == [woke]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_controller_enrolled_afresh_counts_from_the_machines_last_report(
     harness: Harness,
 ) -> None:
@@ -253,7 +247,6 @@ async def test_a_controller_enrolled_afresh_counts_from_the_machines_last_report
     assert _bodies(events) == ["after the pause"]
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_revived_box_counts_from_shortly_before_it_was_started(
     harness: Harness,
 ) -> None:
@@ -270,24 +263,11 @@ async def test_a_revived_box_counts_from_shortly_before_it_was_started(
     assert _bodies(events) == ["the one that revived it"]
 
 
-async def test_a_controller_on_its_owners_own_computer_starts_at_its_head(
+@pytest.mark.usefixtures("box_cluster_off")
+async def test_without_a_box_cluster_a_cloud_machine_starts_at_its_head(
     harness: Harness,
 ) -> None:
-    controller, agent_id, room_id = await _setup(harness)
-    await _set_last_seen(harness, controller.controller_id, _ago(minutes=40))
-    seq = await _ask(harness, agent_id, room_id, "while the laptop was shut")
-
-    attached, events = await _reconnect(harness, controller, {agent_id: "head"}, 2)
-
-    assert attached["from_seq"] == seq
-    assert events == []
-
-
-async def test_with_hosted_agents_v2_off_it_starts_at_its_head(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from switch_core import hosted_v2
-
+    """No box cluster configured (v1 as it runs today): no replay."""
     controller, agent_id, room_id = await _setup(harness)
     await _on_cloud_machine(harness, controller, last_seen_at=_ago(minutes=40))
     async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
@@ -298,7 +278,19 @@ async def test_with_hosted_agents_v2_off_it_starts_at_its_head(
         )
         await session.commit()
     seq = await _ask(harness, agent_id, room_id, "v1 as before")
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
+
+    attached, events = await _reconnect(harness, controller, {agent_id: "head"}, 2)
+
+    assert attached["from_seq"] == seq
+    assert events == []
+
+
+async def test_a_controller_on_its_owners_own_computer_starts_at_its_head(
+    harness: Harness,
+) -> None:
+    controller, agent_id, room_id = await _setup(harness)
+    await _set_last_seen(harness, controller.controller_id, _ago(minutes=40))
+    seq = await _ask(harness, agent_id, room_id, "while the laptop was shut")
 
     attached, events = await _reconnect(harness, controller, {agent_id: "head"}, 2)
 

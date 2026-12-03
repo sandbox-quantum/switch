@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { OpenAgentStream } from '@switch-console/agent-providers';
+import { homedir } from 'node:os';
+import {
+  type OpenAgentStream,
+  type SealingKeyPair,
+  sealProviderLogin,
+} from '@switch-console/agent-providers';
 import {
   BoxValve,
   boxCap,
@@ -12,7 +17,7 @@ import {
   type ValveEvent,
 } from '@switch-console/agent-providers/box';
 import type { AgentHub } from '../agent-hub';
-import type { ControllerClient } from '../api';
+import { ControllerApiError, type ControllerClient } from '../api';
 import type { FrontLogin } from '../controller';
 import type { HostTickets } from '../host-tickets';
 import type { HubSocket } from '../hub-socket';
@@ -26,21 +31,31 @@ import {
   startAgent,
 } from '../reconcile';
 import type { AgentRuntime } from '../runtime';
-import type { Assignment } from '../schemas';
+import type { Assignment, OperationResult, Provider } from '../schemas';
 import type { GivenLogin } from '../sealed-logins';
 import { noSessionMidTurn, type ProviderStatuses, type StatusCollector } from '../status';
 import { LeftoverWatch } from './agent-removal';
 import { AgentsDisk } from './agents-disk';
 import { readBoxMemory } from './box-memory';
+import { ChatgptTokenCache, ChatgptTokens, LoginReplaced, type SaveLogin } from './chatgpt-tokens';
 import { valveLimits } from './controller-reserve';
+import { CpuMeter } from './cpu';
 import {
+  foreignLogin,
   type GatewayDeps,
   gatewayEnvironment,
   gatewayProbe,
   resolveGateway,
 } from './gateway-agents';
-import { gatewayPlanFor, VertexTokenCache } from './gateway-logins';
+import {
+  BOX_BROWSER_SIGN_IN,
+  gatewayPlanFor,
+  type LoginCaches,
+  VertexTokenCache,
+} from './gateway-logins';
+import { heldGatewayProxy } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
+import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -59,7 +74,7 @@ import type { LaunchGate, ProbeEnv } from './split-runtime';
 /**
  * What only a hosted agents box's controller does, on top of the controller
  * every machine runs (`runController`). Loaded only in box mode, through a
- * dynamic import, so desktop and v1 never load it: the box valve, resting
+ * dynamic import, so desktop and self-installed machines never load it: the box valve, resting
  * agents, the provider gateway, the split box's launcher link
  * and the live status. `runController` calls it at fixed points; each call is
  * where the box copy of the controller did the same inline.
@@ -165,9 +180,9 @@ export type BoxContext = {
  * (a malformed Vertex AI login) counts as frontable here, so the usual sign-in
  * check meets it and says what is wrong, as before.
  */
-export function frontable(login: GivenLogin, gateway: Pick<GatewayDeps, 'vertex'>): boolean {
+export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
   try {
-    return gatewayPlanFor(login, gateway.vertex) !== null;
+    return gatewayPlanFor(login, gateway) !== null;
   } catch {
     return true;
   }
@@ -183,11 +198,14 @@ export class BoxController {
   private readonly liveEvents: LiveEvents | null;
   private readonly split: BoxControllerDeps['split'];
   private readonly sourceCheck: MemorySourceCheck;
+  private readonly cpu = new CpuMeter();
   private readonly cap: ReturnType<typeof boxCap> | null;
   /** The box's memory limit, as the valve takes it; null where none is set. */
   private readonly boxLimit: number | null;
   private rest: AgentRest | null = null;
   private gateway: GatewayDeps | null = null;
+  /** Keeps a renewed sign-in with Switch; null until set, or where no sealing key is kept. */
+  private saveLogin: SaveLogin | null = null;
   private agentsDisk: AgentsDisk | null = null;
   private liveStatus: LiveStatusWriter | null = null;
   private hubSocket: HubSocket | null = null;
@@ -397,6 +415,10 @@ export class BoxController {
     this.gateway = {
       gateway: new ProviderGateway({ log: this.log }),
       vertex: new VertexTokenCache(),
+      // The saver is read as each sign-in is first used, after the sealing key is known.
+      chatgpt: new ChatgptTokenCache(
+        (login) => new ChatgptTokens(login, { save: this.saveLogin, log: this.log })
+      ),
     };
     await this.gateway.gateway.start();
     this.log.info('Provider gateway listening for this machine’s agents', {
@@ -409,6 +431,40 @@ export class BoxController {
       const fronting = this.gateway;
       split.setProbeEnv?.(async (_provider, login) => gatewayProbe(randomUUID(), login, fronting));
     }
+  }
+
+  /**
+   * How a sign-in the gateway renews (Codex's ChatGPT tokens, which rotate) is
+   * kept with Switch: sealed again to this machine's key, in place of the
+   * revision it came from. Null for a controller that keeps no sealing key;
+   * a renewal is then held in memory only.
+   */
+  setLoginSaver(
+    saver: {
+      client: Pick<ControllerClient, 'replaceSealedLogin'>;
+      keys: SealingKeyPair;
+      controllerId: string;
+    } | null
+  ): void {
+    this.saveLogin = saver
+      ? async (provider, replaces, credential) => {
+          const sealed = sealProviderLogin({
+            publicKey: saver.keys.publicKey,
+            controllerId: saver.controllerId,
+            provider,
+            login: { kind: 'auth-json', credential },
+          });
+          try {
+            return String(
+              await saver.client.replaceSealedLogin(provider as Provider, Number(replaces), sealed)
+            );
+          } catch (error) {
+            if (error instanceof ControllerApiError && [404, 409].includes(error.status))
+              throw new LoginReplaced();
+            throw error;
+          }
+        }
+      : null;
   }
 
   /** The gateway, for an agent's credentials; null when it is off. */
@@ -425,19 +481,76 @@ export class BoxController {
     if (!gateway) return undefined;
     const said = new Set<string>();
     return (agentId, login, saved) => {
-      const fronted = resolveGateway(agentId, login, saved, gateway);
+      const owner = this.ctx
+        .assignment()
+        ?.agents.find((entry) => entry.agent_id === agentId)?.owner_id;
+      const fronted = resolveGateway(agentId, owner, login, saved, gateway);
       if (fronted.refused && login) {
         const key = `${agentId}:${login.provider}:${login.revision}`;
         if (!said.has(key)) {
           said.add(key);
-          this.log.warn('A given login is not used: the provider gateway cannot front it', {
-            agentId,
-            provider: login.provider,
-            kind: login.kind,
-          });
+          if (foreignLogin(owner, login))
+            this.log.error(
+              'A given login is not used: it belongs to another person than the agent’s owner',
+              { agentId, provider: login.provider }
+            );
+          else
+            this.log.warn('A given login is not used: the provider gateway cannot front it', {
+              agentId,
+              provider: login.provider,
+              kind: login.kind,
+            });
         }
       }
       return fronted;
+    };
+  }
+
+  /**
+   * Why the box refuses a browser sign-in for `provider`, or null when it runs
+   * one (`BOX_BROWSER_SIGN_IN`).
+   */
+  browserSignInRefusal(provider: string): OperationResult | null {
+    if (BOX_BROWSER_SIGN_IN.includes(provider)) return null;
+    return {
+      outcome: 'failed',
+      error: {
+        code: 'operation_unsupported',
+        message: `Switch Cloud doesn't sign ${provider} in through a browser. Give it an API key instead.`,
+      },
+    };
+  }
+
+  /**
+   * What a browser sign-in on the box needs beyond the controller's own: the
+   * CLI's way out, and where Cursor's and Antigravity's login goes.
+   *
+   * - `env`: on a split box the egress proxy lets the controller out only with
+   *   its own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`), so the sign-in
+   *   CLI gets it. That CLI runs in the controller's container as its user,
+   *   which already holds that login, so nothing reaches the agents.
+   * - `keepLogin`: puts Cursor's or Antigravity's login files in the agents'
+   *   home (`kept-logins.ts`): here on an unsplit box, through the launcher on
+   *   a split one.
+   */
+  browserSignIn(): {
+    env: Record<string, string>;
+    keepLogin: (provider: string, files: Record<string, string>) => Promise<void>;
+  } {
+    const proxy = heldGatewayProxy();
+    return {
+      env: proxy ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {},
+      keepLogin: async (provider, files) => {
+        if (!isKeptLoginProvider(provider))
+          throw new Error(`Switch Cloud keeps no ${provider} login on the box.`);
+        const split = this.split;
+        if (!split) return writeKeptLogin(homedir(), provider, files);
+        const reply = await split.link.order({ kind: 'keep-login', provider, files });
+        if (!reply.ok)
+          throw new Error(
+            `The agents container did not take the ${provider} login (${reply.code ?? 'failed'}).`
+          );
+      },
     };
   }
 
@@ -483,6 +596,7 @@ export class BoxController {
       gatewayCounts: () => (this.gateway ? this.gateway.gateway.counts() : null),
       operatorExec: split?.operatorExec === true,
       meminfo: readMeminfo,
+      cpuPercent: () => this.cpu.percent(),
       ...(agentsDisk ? { disk: () => agentsDisk.reading() } : {}),
     };
   }

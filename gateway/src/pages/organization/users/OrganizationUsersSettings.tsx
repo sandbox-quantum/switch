@@ -1,10 +1,4 @@
-import Add from "@mui/icons-material/Add";
-import AdminPanelSettingsOutlined from "@mui/icons-material/AdminPanelSettingsOutlined";
-import GroupAddOutlined from "@mui/icons-material/GroupAddOutlined";
-import LogoutOutlined from "@mui/icons-material/LogoutOutlined";
-import ManageAccountsOutlined from "@mui/icons-material/ManageAccountsOutlined";
-import PersonOffOutlined from "@mui/icons-material/PersonOffOutlined";
-import PersonRemoveOutlined from "@mui/icons-material/PersonRemoveOutlined";
+import { LogOut, Plus, ShieldUser, UserCog, UserMinus, UserPlus, UserX } from "lucide-react";
 import {
   Alert,
   Box,
@@ -37,17 +31,15 @@ import { useLoad } from "../../workspace/useLoad";
 import UserAvatar from "../../workspace/UserAvatar";
 import { useMemberChanges } from "../memberChanges";
 import OrganizationUsersNotices from "../OrganizationUsersNotices";
+import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
+import OrganizationInvitations from "./OrganizationInvitations";
 import RemoveFromWorkspaceDialog from "./RemoveFromWorkspaceDialog";
 import WorkspaceRoleDialog from "./WorkspaceRoleDialog";
 
 type Row = OrganizationMemberEntry & { id: string };
 
 const ROLE_LABELS = { org_admin: "Org admin", member: "Member" } as const;
-// Switch stores `member` either way. Where the members come from the
-// organization's WorkOS account, the roles are shown as Switch Trust names
-// them, so the two products use one word for each.
-const DIRECTORY_ROLE_LABELS = { org_admin: "Org Admin", member: "Viewer" } as const;
 type RoleLabels = typeof ROLE_LABELS | typeof DIRECTORY_ROLE_LABELS;
 
 /** Kept stable: a fresh array on each render rebuilds the grid's columns. */
@@ -97,6 +89,16 @@ type Pending =
   | { kind: "add"; member: OrganizationMemberEntry }
   | { kind: "change"; member: OrganizationMemberEntry }
   | { kind: "remove-workspace"; member: OrganizationMemberEntry };
+
+/** The workspaces a person also leaves when they leave a linked organization. */
+function workspacesLeft(member: OrganizationMemberEntry, self: boolean): string {
+  if (member.workspaces.length === 0) return "";
+  const names = member.workspaces.map((w) => w.name).join(", ");
+  if (self) {
+    return ` You also leave its workspaces and lose your API keys there: ${names}.`;
+  }
+  return ` They also leave its workspaces and lose their API keys there: ${names}.`;
+}
 
 /** The workspaces someone is in, each with their role there; an org admin in
  * none is in the organization as a whole. */
@@ -157,14 +159,17 @@ export default function OrganizationUsersSettings({
   const labels: RoleLabels = organization.members_from_directory ? DIRECTORY_ROLE_LABELS : ROLE_LABELS;
   const toTrust =
     organization.members_from_directory && organization.directory_takes_changes && !asOperator;
+  // A linked organization's workspace has every member. Nobody is invited,
+  // added, moved or removed there one workspace at a time.
+  const managesWorkspaces = organization.administers && !organization.members_from_directory;
   const loadMembers = useCallback(
     () => (lockedOut ? Promise.resolve(null) : fetchOrganizationMembers()),
     [lockedOut],
   );
   const members = useLoad(loadMembers);
   const loadWorkspaces = useCallback(
-    () => (organization.administers ? fetchOrganizationWorkspaces() : Promise.resolve([])),
-    [organization.administers],
+    () => (managesWorkspaces ? fetchOrganizationWorkspaces() : Promise.resolve([])),
+    [managesWorkspaces],
   );
   const workspaces = useLoad(loadWorkspaces);
   const changes = useMemberChanges({
@@ -176,6 +181,13 @@ export default function OrganizationUsersSettings({
   });
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState<"pick" | OrganizationWorkspace | null>(null);
+  // Where the members come from the organization's account settings and
+  // changes are sent there, new people are invited there, by e-mail, rather
+  // than with a link to one workspace.
+  const invitesThroughDirectory =
+    organization.administers && organization.members_from_directory && organization.directory_takes_changes;
+  const [invitingToOrganization, setInvitingToOrganization] = useState(false);
+  const [invitationsRead, setInvitationsRead] = useState(0);
   // What a removal from a workspace did, and what it couldn't revoke, stay on
   // the page; a plain change is said in the snackbar.
   const [notice, setNotice] = useState<string | null>(null);
@@ -215,7 +227,6 @@ export default function OrganizationUsersSettings({
         : null;
 
   const columns = useMemo<TableColumn<Row>[]>(() => {
-    const administers = organization.administers;
     const rowActions = (row: Row): RowAction[] => {
       const self = row.user_id === selfId;
       const actions: RowAction[] = [];
@@ -223,14 +234,14 @@ export default function OrganizationUsersSettings({
         if (row.role === "org_admin") {
           actions.push({
             label: self ? `Step down to ${labels.member}` : `Make ${labels.member}`,
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "demote", member: row }),
             disabledReason: row.change_role_blocked_reason,
           });
         } else {
           actions.push({
             label: `Make ${labels.org_admin}`,
-            icon: <AdminPanelSettingsOutlined fontSize="small" />,
+            icon: <ShieldUser size={18} />,
             onClick: () => setPending({ kind: "promote", member: row }),
             disabledReason: row.can_grant_org_admin
               ? null
@@ -240,7 +251,7 @@ export default function OrganizationUsersSettings({
           });
         }
       }
-      if (administers) {
+      if (managesWorkspaces) {
         const orgAdmin = row.role === "org_admin";
         // The organization's only org admin can't step down, so "Make them a
         // Member first" would send them round in a circle.
@@ -251,7 +262,7 @@ export default function OrganizationUsersSettings({
         actions.push(
           {
             label: "Add to a workspace",
-            icon: <GroupAddOutlined fontSize="small" />,
+            icon: <UserPlus size={18} />,
             onClick: () => setPending({ kind: "add", member: row }),
             disabledReason:
               noOpenWorkspace ??
@@ -261,7 +272,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: "Change role in a workspace",
-            icon: <ManageAccountsOutlined fontSize="small" />,
+            icon: <UserCog size={18} />,
             onClick: () => setPending({ kind: "change", member: row }),
             disabledReason: orgAdmin
               ? ORG_ADMIN_WORKSPACE_REASON
@@ -271,7 +282,7 @@ export default function OrganizationUsersSettings({
           },
           {
             label: self ? "Leave a workspace" : "Remove from a workspace",
-            icon: self ? <LogoutOutlined fontSize="small" /> : <PersonRemoveOutlined fontSize="small" />,
+            icon: self ? <LogOut size={18} /> : <UserMinus size={18} />,
             onClick: () => setPending({ kind: "remove-workspace", member: row }),
             destructive: true,
             disabledReason: orgAdmin
@@ -286,12 +297,13 @@ export default function OrganizationUsersSettings({
         const names = row.workspaces.map((w) => w.name).join(", ");
         actions.push({
           label: self ? "Leave organization" : "Remove from organization",
-          icon: self ? <LogoutOutlined fontSize="small" /> : <PersonOffOutlined fontSize="small" />,
+          icon: self ? <LogOut size={18} /> : <UserX size={18} />,
           onClick: () => setPending({ kind: "remove-organization", member: row }),
           destructive: true,
           disabledReason:
             row.remove_blocked_reason ??
-            (row.workspaces.length > 0
+            // Removing someone from a linked organization also removes them from its workspaces.
+            (row.workspaces.length > 0 && !organization.members_from_directory
               ? `Remove ${self ? "yourself" : "them"} from the organization's workspaces first: ${names}.`
               : null),
         });
@@ -364,7 +376,7 @@ export default function OrganizationUsersSettings({
         },
       },
     ];
-  }, [organization.administers, selfId, openWorkspaceIds, noOpenWorkspace, labels]);
+  }, [managesWorkspaces, organization.members_from_directory, selfId, openWorkspaceIds, noOpenWorkspace, labels]);
 
   const close = () => setPending(null);
   const openWorkspaces = (workspaces.data ?? []).filter((w) => w.archived_at === null);
@@ -387,20 +399,30 @@ export default function OrganizationUsersSettings({
           </Stack>
         }
         actions={
-          organization.administers && (
-            <Tooltip title={noOpenWorkspace ?? ""}>
-              {/* A disabled button fires no events, so the tooltip listens on this. */}
-              <Box component="span">
-                <Button
-                  variant="contained"
-                  startIcon={<Add />}
-                  onClick={() => setInviting("pick")}
-                  disabled={noOpenWorkspace !== null}
-                >
-                  Invite users
-                </Button>
-              </Box>
-            </Tooltip>
+          invitesThroughDirectory ? (
+            <Button
+              variant="contained"
+              startIcon={<Plus size="1em" />}
+              onClick={() => setInvitingToOrganization(true)}
+            >
+              Invite users
+            </Button>
+          ) : (
+            managesWorkspaces && (
+              <Tooltip title={noOpenWorkspace ?? ""}>
+                {/* A disabled button fires no events, so the tooltip listens on this. */}
+                <Box component="span">
+                  <Button
+                    variant="contained"
+                    startIcon={<Plus size="1em" />}
+                    onClick={() => setInviting("pick")}
+                    disabled={noOpenWorkspace !== null}
+                  >
+                    Invite users
+                  </Button>
+                </Box>
+              </Tooltip>
+            )
           )
         }
       />
@@ -426,7 +448,7 @@ export default function OrganizationUsersSettings({
             action={
               changes.toFinish && (
                 <Button color="inherit" size="small" onClick={changes.finish}>
-                  Confirm sign-in to finish
+                  Sign in again to finish
                 </Button>
               )
             }
@@ -506,6 +528,9 @@ export default function OrganizationUsersSettings({
             (pending.member.user_id === selfId
               ? `You'll no longer be part of ${organization.name}.`
               : `${pending.member.name} is no longer part of ${organization.name}.`) +
+            (organization.members_from_directory
+              ? workspacesLeft(pending.member, pending.member.user_id === selfId)
+              : "") +
             (toTrust ? trustNote("remove", pending.member.user_id === selfId) : "")
           }
           confirmLabel={pending.member.user_id === selfId ? "Leave" : "Remove"}
@@ -536,6 +561,29 @@ export default function OrganizationUsersSettings({
           selfId={selfId}
           onRemoved={removedFromWorkspace}
           onClose={close}
+        />
+      )}
+      {invitesThroughDirectory && (
+        <Box sx={{ mt: 4 }}>
+          <OrganizationInvitations
+            version={invitationsRead}
+            organizationId={organization.id}
+            selfId={selfId}
+          />
+        </Box>
+      )}
+      {invitingToOrganization && (
+        <CreateInvitationDialog
+          open
+          tenantId=""
+          fromOrganization
+          throughDirectory
+          organizationId={organization.id}
+          selfId={selfId}
+          workspaceName={organization.name}
+          emailEnabled
+          onInvited={() => setInvitationsRead((n) => n + 1)}
+          onClose={() => setInvitingToOrganization(false)}
         />
       )}
       {inviting === "pick" && (

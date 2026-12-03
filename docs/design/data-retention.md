@@ -159,11 +159,25 @@ After a 30-day grace period, every pass also deletes:
 - messaging install links that expired. Once expired, a replayed link is
   refused whether or not the row exists.
 
+Once a pass has been through every workspace, it also deletes the records of
+people's sessions at WorkOS AuthKit (`identity_sessions`) that ended, or were
+last signed in on, more than 44 days ago: the 14 days a sign-in can last, then
+the same 30-day grace. A sign-in that joins a session already recorded (the
+same browser signing in again while its AuthKit session lives) counts as
+the latest, so a row is never pruned under a cookie that can still stand on
+it. They hold an account id, its WorkOS user id and WorkOS's session id,
+nothing else.
+
 ### What is deliberately not touched
 
 - **A live workspace's audit log** (`audit_events`). It is append-only by
   design, and the runtime database role cannot delete from it. Only a deleted
   workspace's history is purged, two years after the deletion. See below.
+- **Support request records** (`support_requests`). One row per message sent
+  from the dashboard's Contact support dialog (Switch Cloud): who, which
+  workspace, when, never what they wrote. Only the last day's rows are read,
+  for the rate limits, and the limits keep the table small, so nothing prunes
+  it. Rows go with their workspace or their sender.
 - **Usage records** (`tenant_usage`). They are billing and quota data, hold no
   message content, and are aggregated per hour.
 - **Copies on chat platforms.** A message bridged to Slack, Mattermost, Discord,
@@ -183,9 +197,10 @@ below, in the order it is likely to be needed.
 | Data | Where | Personal data |
 |---|---|---|
 | Message content and attachments | `messages`, `message_attachments`, `media_blobs` | Anything people write. Sender ids. |
-| Switch accounts | `users`, `oidc_identities`, `tenant_members` | Name, email, IdP subject |
+| Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
 | Invitations | `invitations` | Invitee email |
+| Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |
 | Session activity | `session_activity_items`, `approval_requests` | Who answered what. Prompt and tool text. Already pruned after 7 days (activity) or 30 days once settled (approvals). |
 | Logs and backups | outside the database | Whatever the deployment's log and backup policy keeps |
@@ -330,13 +345,80 @@ chose, copies on chat platforms, and the name a running process still holds
 in memory for the client until it next loads it. Erasing the messages
 altogether is the workspace admin's erase action above.
 
-### Data export (not built)
+### Exporting an organization on request (built)
 
-A workspace admin's export of everything held about one person in the workspace,
-as machine-readable JSON: account fields, platform identities, and messages
-they sent, with attachments. The same identity resolution as erasure applies.
-This is the natural next step, since it needs the same identity lookup as
-erasure (`ErasureStore.people_with_ids`).
+When a customer asks for their data back, before or instead of a purge, the
+operator runs `switch-purge-organization ORGANIZATION --export PATH --request
+REFERENCE` where switch-core runs, with its configuration
+(`accounts/organization_export.py`). It writes one zip archive to `PATH` and
+changes nothing else, except one entry in the server's audit log
+(`organization.exported`) with the request reference, the archive's SHA-256,
+the workspaces and the counts. It refuses a `PATH` that exists, an
+organization already purged, and, as the purge does, an organization holding
+the server's default workspace: every new account starts there, so its export
+would hold other organizations' people. On a self-hosted server with one
+organization, `--include-default-workspace` (valid only with `--export`)
+exports it anyway. Exit codes: `0` written, `1` refused or failed
+(nothing is left at `PATH`), `2` the options don't go together. Like the purge,
+it refuses a database connection row-level security does not bind.
+
+- **Scope.** The organization is found as the purge finds it, and its
+  workspaces through the same lookup. Every table is either exported or left
+  out with a reason (`EXPORTED`, `EXCLUDED_TABLES`), and a test fails if a
+  table the purge deletes from, or any table scoped to a workspace or an
+  organization, or any global table, is in neither. Exported: every row of
+  each workspace (rooms and their configuration, messages with their threads
+  and edits as stored, agents and their definitions, tasks, documents,
+  references, templates, connectors and messaging integrations, the
+  workspace's audit log, usage counters and the rest), the organization's
+  own rows and its
+  audit log, and the `users` and `oidc_identities` rows of the people who
+  are members of the organization or of one of its workspaces.
+- **Credentials are left out**, column by column (`EXCLUDED_COLUMNS`):
+  encrypted secrets, API key, invitation and link-code hashes, service and
+  bot tokens, sealed provider logins, password hashes, a messaging app's
+  encrypted connection settings and an organization's Switch Trust and
+  connector app keys. Sign-in flows and messaging installs in progress are
+  left out whole, as are the global tables that hold the server's own
+  settings, credentials and bookkeeping, and the server's audit log. A test
+  fails if an exported column is encrypted or named like a credential and is
+  neither left out nor named as no secret.
+- **Internal plumbing is left out**, table by table, each with its reason in
+  the manifest: delivery cursors, each agent's delivery queue
+  (`agent_events` and its heads, drops, positions and read marks, a copy of
+  messages already in `messages`), live agent connections and session
+  placements, queued session and device commands, agents' busy state, room
+  role leases, the router's pending queues, platform event receipts, the
+  map from messages to platform posts, the status reactions and approval
+  cards posted on platforms, people's read marks, chat-request retry
+  records, device enrolment codes and data-migration bookkeeping. What
+  people wrote, configured and decided stays in.
+- **One snapshot.** Everything is read on one connection, in one `REPEATABLE
+  READ READ ONLY` transaction, binding each workspace (or the organization
+  alone) with `set_config` for the reads in it, so the policies still apply.
+  The workspaces are looked up just before and just after the snapshot is
+  taken, and the export refuses if a workspace came or went in between.
+  Tables are streamed to the archive, never loaded whole.
+- **The archive.** `manifest.json` (format version, organization, workspaces,
+  `generated_at`, the schema's Alembic revision, the request reference, each
+  table's file, row count and columns, every table and column left out with
+  its reason, and what Switch does not hold), `tables/<table>.jsonl` (one JSON
+  object per row, tables in foreign-key order) and
+  `attachments/<workspace>/<blob id>/<file name>`. Attachments are stored in
+  Postgres (`media_blobs`), so their bytes come from the same snapshot; each
+  `media_blobs` row names its file, and `message_attachments` rows refer to
+  them by `uri`.
+- **Not included**, and said so in the manifest: what Switch Trust holds
+  under each room id (Switch has no way to read it back; ask the policy's
+  operator, by the room ids in `rooms.jsonl`); WorkOS's sign-in and directory
+  records (export them from WorkOS, by the ids in `organizations.jsonl` and
+  `oidc_identities.jsonl`); files on hosted machine disks; copies on
+  messaging platforms; files on people's own devices; backups and logs.
+
+A workspace admin's export of everything held about one person in a
+workspace (account fields, platform identities and the messages they sent)
+is not built. It would need the same identity resolution as erasure
+(`ErasureStore.people_with_ids`).
 
 ### Deleting a workspace (built separately)
 
@@ -348,7 +430,8 @@ history stays for two years, then goes (below).
 
 ### Purging an organization on request (built)
 
-When a customer asks for everything to be deleted, the operator runs
+When a customer asks for everything to be deleted, the operator can first
+export it (above), and then runs
 `switch-purge-organization ORGANIZATION` where switch-core runs, with its
 configuration (`accounts/organization_purge.py`). Without `--execute` it only
 reports what would go and what stays; with `--execute --request REFERENCE` it

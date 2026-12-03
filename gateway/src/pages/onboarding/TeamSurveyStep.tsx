@@ -4,7 +4,8 @@ import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
 import { type TeamSurvey, type TeamSurveyAnswers, answerTeamSurvey } from "../../data/api";
 import { PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
-import CenteredCard from "./CenteredCard";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
 const PILL =
   "cursor-pointer rounded-full border px-4 py-1.5 text-sm transition-colors aria-checked:border-neutral-900 aria-checked:bg-neutral-900 aria-checked:text-white dark:aria-checked:border-white dark:aria-checked:bg-white dark:aria-checked:text-neutral-900";
@@ -47,7 +48,12 @@ function Choice({
   );
 }
 
-/** "Tell us about your team": asked once, after the person has a workspace. */
+/** What buddy says over the team survey. */
+export const TEAM_SURVEY_LINES = ["Nice! A few quick questions to get to know you."];
+
+/** "Tell us about your team": asked once, of the person who set up the
+ * organization, as sign-up's last step. The card's content; `BuddyFrame`
+ * draws the page around it. */
 export default function TeamSurveyStep({
   survey,
   onAnswered,
@@ -57,39 +63,39 @@ export default function TeamSurveyStep({
 }) {
   const [companySize, setCompanySize] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
-  const [agentCount, setAgentCount] = useState<string | null>(null);
   const [useCases, setUseCases] = useState<string[]>([]);
+  const [heardFrom, setHeardFrom] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const complete = companySize !== null && role !== null && agentCount !== null && useCases.length > 0;
+  const complete = companySize !== null && role !== null && useCases.length > 0;
+  useOnboardingPage("team_survey");
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (companySize === null || role === null || agentCount === null || useCases.length === 0) return;
+    if (companySize === null || role === null || useCases.length === 0) return;
     setSubmitting(true);
     setError(null);
     const answers: TeamSurveyAnswers = {
       company_size: companySize,
       role,
-      agent_count: agentCount,
       use_cases: useCases,
+      heard_from: heardFrom,
     };
     try {
-      onAnswered(await answerTeamSurvey(answers));
+      const answered = await answerTeamSurvey(answers);
+      reportDone("survey_answered");
+      onAnswered(answered);
     } catch (err) {
+      reportFailed("survey_answered", failureReason(err));
       setError(`Couldn't save your answers: ${err instanceof Error ? err.message : String(err)}`);
       setSubmitting(false);
     }
   };
 
   return (
-    <CenteredCard
-      title="Tell us about your team"
-      subtitle="A few quick questions, so Switch can fit the way your team works."
-      width="lg"
-    >
-      <SignUpSteps active={2} />
-      <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-7">
+    <>
+      <SignUpSteps active={3} />
+      <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
         {error && <Alert variant="destructive">{error}</Alert>}
         <Choice
           id="company-size"
@@ -99,19 +105,12 @@ export default function TeamSurveyStep({
           onChange={setCompanySize}
         />
         <Choice id="your-role" label="Your role" choices={survey.choices.role} value={role} onChange={setRole} />
-        <Choice
-          id="agent-count"
-          label="Number of AI agents"
-          choices={survey.choices.agent_count}
-          value={agentCount}
-          onChange={setAgentCount}
-        />
         <fieldset className="flex flex-col gap-3">
           <legend className="mb-3 text-sm font-medium">Primary use cases</legend>
           {survey.choices.use_cases.map((useCase) => (
             <label
               key={useCase}
-              className="flex cursor-pointer items-center gap-3 rounded-xl border border-black/10 bg-white/70 px-4 py-3 text-sm has-checked:border-neutral-900 dark:border-white/10 dark:bg-white/5 dark:has-checked:border-white"
+              className="flex cursor-pointer items-center gap-3 rounded-xl border border-black/10 bg-white/70 px-4 py-2.5 text-sm has-checked:border-neutral-900 dark:border-white/10 dark:bg-white/5 dark:has-checked:border-white"
             >
               <input
                 type="checkbox"
@@ -127,11 +126,20 @@ export default function TeamSurveyStep({
             </label>
           ))}
         </fieldset>
+        {survey.choices.heard_from && survey.choices.heard_from.length > 0 && (
+          <Choice
+            id="heard-from"
+            label="How did you hear about Switch? (optional)"
+            choices={survey.choices.heard_from}
+            value={heardFrom}
+            onChange={setHeardFrom}
+          />
+        )}
         <Button type="submit" className={PRIMARY_BUTTON} disabled={!complete || submitting}>
           {submitting && <Spinner className="size-4" />}
           Continue
         </Button>
       </form>
-    </CenteredCard>
+    </>
   );
 }

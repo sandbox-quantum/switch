@@ -129,6 +129,11 @@ export type LaunchOptions = {
   clearTakenOver: boolean;
   /** Box mode: false when nobody in the agent's rooms asked for this restart, so a cut-off turn owes its line. */
   asked?: boolean;
+  /**
+   * The definition's skills, for a runtime that writes them where the agent
+   * runs (`skillsAtLaunch`); the others have them written by the controller.
+   */
+  skills?: ReadonlyArray<{ name: string; content: string }>;
 };
 
 /**
@@ -144,7 +149,7 @@ export type RelayCredentials = {
   /**
    * Box only: when the login goes through the provider gateway instead, the
    * agent's opaque gateway token and which login it fronts. The login itself
-   * is then not in the file (`providerLogin` is null). Never set on desktop or v1.
+   * is then not in the file (`providerLogin` is null). Never set on desktop or a self-installed machine.
    */
   gateway?: GatewayRecord | null;
 };
@@ -172,6 +177,11 @@ export interface AgentRunner {
  * fake.
  */
 export interface AgentRuntime extends AgentRunner, WarmsRooms {
+  /**
+   * The agents run where this controller can't write their folders (the
+   * split box): their skills go with each launch, written on that side.
+   */
+  readonly skillsAtLaunch?: boolean;
   /** Where the agent host of an agent of `provider` reads its credentials file. */
   credentialsPath(agentId: string, provider: Provider): string;
   /** The credentials file as written, or null when there is none or it cannot be read. */

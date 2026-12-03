@@ -201,6 +201,20 @@ class OAuthClient(BaseModel):
     tokens passed through to agents, and does not say they may keep working.
     Only for an entry that passes its token through.
 
+    `revocation_domain`: for a vendor that revokes a sign-in only at each
+    customer's own host (Salesforce's My Domain). The token response's
+    `instance_url`, which must be an https host under this domain, is kept with
+    the sign-in and replaces the origin of `revocation_url` when it is revoked.
+    The domain check means a token response cannot send the refresh token to
+    any other host.
+
+    `introspection_url`: where checking a static client asks about it, for a
+    vendor whose token endpoint answers a made-up code the same whatever the
+    client. The check asks the vendor to introspect a made-up token with the
+    client's id and secret: an answer that the token is not active, or that
+    its type is not supported, means the vendor took the client; `invalid_client`
+    means it did not.
+
     `unchecked`: what a static client's operator must see to themselves,
     because asking the vendor about the client cannot show it; said with every
     check that passes.
@@ -241,6 +255,10 @@ class OAuthClient(BaseModel):
     authorization_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     token_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
     revocation_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    introspection_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    revocation_domain: str | None = Field(
+        default=None, pattern=r"^[a-z0-9-]+(\.[a-z0-9-]+)+$"
+    )
     revocation_discovered: bool = False
     remove_access: str | None = Field(default=None, min_length=1, max_length=400)
     revocation_ends_grant: bool = False
@@ -296,8 +314,20 @@ class OAuthClient(BaseModel):
                 "revocation_ends_grant and revocation_ends_tokens are for a "
                 "vendor Switch revokes sign-ins at"
             )
+        if self.revocation_domain is not None and self.revocation_url is None:
+            raise ValueError("revocation_domain needs a revocation_url to adjust")
         if self.unchecked is not None and self.registration != "static":
             raise ValueError("unchecked is for a static client, which is checked")
+        if self.introspection_url is not None:
+            if self.registration != "static":
+                raise ValueError(
+                    "introspection_url checks a static client, which this is not"
+                )
+            if self.choices:
+                raise ValueError(
+                    "introspection_url is one URL: an entry with choices is "
+                    "checked at its token endpoint"
+                )
         if (
             self.revocation_url is None
             and not self.revocation_discovered
@@ -782,17 +812,23 @@ class ConsentMarkers(BaseModel):
 
 class ConnectionAccess(BaseModel):
     """What each level reaches, and, where the scopes cannot say which one a
-    sign-in was given, the markers that do (`consent`)."""
+    sign-in was given, the markers that do (`consent`).
+
+    An entry offers a read level, a write level, or both. A write level alone
+    is for an OAuth vendor whose scopes cannot make a sign-in read-only: every
+    connection to it is then write, and nothing calls it read."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    read: LevelAccess
+    read: LevelAccess | None = None
     write: LevelAccess | None = None
     unscoped: bool = False
     consent: ConsentMarkers | None = None
 
     @model_validator(mode="after")
     def _scopes_match_consent(self) -> "ConnectionAccess":
-        levels = [self.read, *([self.write] if self.write is not None else [])]
+        levels = [level for level in (self.read, self.write) if level is not None]
+        if not levels:
+            raise ValueError("access names a read level, a write level or both")
         if self.unscoped:
             if self.write is None or any(level.scopes != [] for level in levels):
                 raise ValueError("unscoped access needs empty read and write scopes")
@@ -894,10 +930,16 @@ class ConnectionDefinition(BaseModel):
         if self.access is not None and self.access.consent is not None:
             if self.adapter != "oauth":
                 raise ValueError("only an oauth entry reads its consent from markers")
-            if self.access.write is None:
+            if self.access.read is None or self.access.write is None:
                 raise ValueError(
                     "consent markers tell read from write: the entry names both levels"
                 )
+        if (
+            self.access is not None
+            and self.access.read is None
+            and self.adapter != "oauth"
+        ):
+            raise ValueError("only an oauth entry offers a write level alone")
         if self.adapter == "github":
             self._check_github()
         elif self.adapter == "oauth":
@@ -951,7 +993,9 @@ class ConnectionDefinition(BaseModel):
             if profile.access.unscoped:
                 raise ValueError(f"access profile {name} cannot be unscoped")
             # A grant keeps its level when the server changes profile.
-            if (profile.access.write is None) != (self.access.write is None):
+            if (profile.access.read is None) != (self.access.read is None) or (
+                profile.access.write is None
+            ) != (self.access.write is None):
                 raise ValueError(
                     f"access profile {name} must name the levels the entry does"
                 )

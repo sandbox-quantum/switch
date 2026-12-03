@@ -18,6 +18,7 @@ from sqlalchemy import select
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
     AgentController,
+    CloudMachine,
     ServerAuditEvent,
     TenantMember,
     User,
@@ -32,7 +33,7 @@ from switch_core.gateway.dependencies import (
     get_user_store,
 )
 from switch_core.gateway.hosted_machines import router as machines_router
-from switch_core.tenant_context import no_tenant
+from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility import cluster_report
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind, is_keyed_id
 from switch_core.visibility.operator_limits import DEFAULTS as LIMIT_DEFAULTS
@@ -46,6 +47,11 @@ from tests.switch_core.gateway.test_hosted_controller import (  # noqa: F401
     controller_app,
     enrolled,
     update_machine,
+)
+from tests.switch_core.hosted_machine_helpers import (
+    add_tenant,
+    add_workspace,
+    seed_machine,
 )
 
 KEY = KeyedIdKey(b"k" * 32, "k1")
@@ -367,7 +373,6 @@ async def test_the_overview_counts_boxes_made_against_the_ceiling(views) -> None
     hasn't finished, or one that failed, doesn't count."""
     await enrolled(views.base, agents=0)
     config = _config(views)
-    config.hosted_box_provisioning = True
     config.hosted_box_ceiling = 20
     await _provision_event(views, views.base.machine_id, phase="requested")
     answer = await views.client.get(OVERVIEW)
@@ -393,10 +398,10 @@ async def test_the_overview_counts_boxes_made_against_the_ceiling(views) -> None
     }
 
 
-async def test_with_box_provisioning_off_there_is_no_ceiling(views) -> None:
+@pytest.mark.usefixtures("box_cluster_off")
+async def test_without_a_box_cluster_there_is_no_ceiling(views) -> None:
     await enrolled(views.base, agents=0)
     config = _config(views)
-    config.hosted_box_provisioning = False
     config.hosted_box_ceiling = 20
     await _provision_event(views, views.base.machine_id, phase="result", result="done")
     answer = await views.client.get(OVERVIEW)
@@ -408,7 +413,6 @@ async def test_with_box_provisioning_off_there_is_no_ceiling(views) -> None:
 async def test_members_never_see_the_ceiling(views, who) -> None:
     await enrolled(views.base, agents=0)
     config = _config(views)
-    config.hosted_box_provisioning = True
     config.hosted_box_ceiling = 20
     views.as_(who)
     answer = await views.client.get(OVERVIEW)
@@ -706,3 +710,74 @@ async def test_the_overview_shows_v5_s_alerts_with_template_text_only(views) -> 
     assert alert["severity"] in ("warning", "critical")
     assert alert["cleared_at"] is None
     _never_leaks(answer.text, views.base.owner_id, views.users["owner"].name)
+
+
+async def test_a_person_with_a_box_in_two_workspaces_is_one_person_and_two_boxes(
+    views,
+) -> None:
+    """With a box per person per workspace, the People tab counts the person
+    once, memory summed over their boxes; the Boxes tab lists each box with
+    the one workspace it serves."""
+    await _running(views.base, used_pct=25)  # 1 GiB used of 4
+    async with views.base.factory() as session:
+        await add_tenant(session, "ws-b")
+        session.add(
+            TenantMember(tenant_id="ws-b", user_id=views.base.owner_id, role="member")
+        )
+        await session.commit()
+    with tenant_scope("ws-b"):
+        async with views.base.factory() as session:
+            second_box = await seed_machine(
+                session,
+                owner_id=views.base.owner_id,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+                revision=1,
+                backend="box",
+            )
+            second_box.heartbeat = {
+                "memory": {"total_bytes": 4 * GIB, "available_bytes": 2 * GIB}
+            }
+            await session.commit()
+    body = (await views.client.get(OVERVIEW)).json()
+    owner_keyed = KEY.keyed_id(KeyedIdKind.USER, views.base.owner_id)
+    (person,) = [row for row in body["people"] if row["user_id"] == owner_keyed]
+    assert person["memory_bytes"] == 1 * GIB + 2 * GIB
+    boxes = [row for row in body["boxes"] if row["user"] == owner_keyed]
+    assert len(boxes) == 2
+    assert sorted(len(row["workspaces"]) for row in boxes) == [1, 1]
+    assert {row["workspaces"][0] for row in boxes} == {
+        KEY.keyed_id(KeyedIdKind.WORKSPACE, require_tenant_id()),
+        KEY.keyed_id(KeyedIdKind.WORKSPACE, "ws-b"),
+    }
+
+
+async def test_a_row_left_from_another_workspace_adds_nothing_to_a_box(views) -> None:
+    """A box serves its own workspace only: a `machine_workspaces` row left
+    on it from another workspace names no workspace of the box in the
+    overview."""
+    async with views.base.factory() as session:
+        await add_tenant(session, "ws-left")
+        await session.commit()
+    with tenant_scope("ws-left"):
+        async with views.base.factory() as session:
+            box = await session.get(CloudMachine, views.base.machine_id)
+            assert box is not None
+            await add_workspace(session, box, created_at=datetime.now(UTC))
+            await session.commit()
+    await update_machine(
+        views.base.factory,
+        views.base.machine_id,
+        backend="box",
+        tenant_id=require_tenant_id(),
+    )
+    body = (await views.client.get(OVERVIEW)).json()
+    (row,) = [
+        r
+        for r in body["boxes"]
+        if r["user"] == KEY.keyed_id(KeyedIdKind.USER, views.base.owner_id)
+    ]
+    assert row["workspaces"] == [
+        KEY.keyed_id(KeyedIdKind.WORKSPACE, require_tenant_id())
+    ]

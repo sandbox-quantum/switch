@@ -365,6 +365,15 @@ when the provider does not sign in with the login, and `provider_login_missing`
 when there is none. From then on the provider is reported ready with
 `auth_source: "sealed"`.
 
+On a box, a login can also be checked before it is given: Switch queues a
+`provider.check_login` operation carrying the sealed login, and the controller
+opens it, keeps nothing of it, and answers with the verdict alone (it succeeds,
+or fails with `login_rejected` or `login_not_checked`). A Codex API key is
+checked by listing OpenAI's models with it through the box's proxy, a Vertex
+AI login by asking Google for a token; neither passes on anything the provider
+said. Switch Cloud's web page checks an OpenAI key this way before giving it,
+so a key OpenAI turns down never replaces one that works.
+
 - The machine's own login comes first. A given login is used only for a
   provider the machine has none for, on `PATH` or in the `--env-file`.
 - An agent using a given login gets it with its relay credentials. Its token
@@ -400,6 +409,61 @@ when there is none. From then on the provider is reported ready with
 - A controller whose credential is handed over (`--credential-stdin`) keeps no
   key across starts, so it registers none and uses only the machine's own
   logins.
+
+#### Signing a provider in through a browser
+
+The owner can also have the machine sign Claude Code, Codex, OpenCode, Cursor
+or Antigravity in itself, from Switch's web dashboard ("Sign in with browser"),
+with no login to paste. Switch
+queues `provider.login` with `method: "browser"`, which runs beside the other
+operations rather than holding them up:
+
+- Claude Code: the controller runs `claude setup-token` under a terminal
+  (`script`, util-linux on Linux and BSD on macOS; Windows is not supported),
+  with a config folder of its own so nothing of the machine's changes. It
+  reports the authorize link; the owner signs in on it and pastes back the code
+  the page shows, which the controller types in. The CLI prints a long-lived
+  token.
+- Codex: the controller runs `codex login --device-auth` with a `CODEX_HOME` of
+  its own, and reports the page and the one-time code to type there. Once the
+  owner signs in, it reads the `auth.json` the CLI wrote and removes it.
+- OpenCode: the controller runs `opencode auth login --pure --provider openai
+  --method "ChatGPT Pro/Plus (headless)"` with XDG folders of its own: the same
+  ChatGPT page and one-time code as Codex. It reads the `auth.json` the CLI
+  wrote (it must hold a ChatGPT sign-in, as the CLI ends without an error
+  when it saved none) and removes it.
+- Cursor: the controller runs `agent login` (with `NO_OPEN_BROWSER`) and reports
+  the page; the CLI notices the owner signed in there by itself.
+- Antigravity: the controller runs Google's `agy acp --login` and reports the
+  Google page; the owner pastes back the code the page ends on (or its full
+  address), which the controller types in as a line. The retired
+  `antigravity-acp` wrapper is refused.
+
+The login Claude Code, Codex or OpenCode ends with is sealed to the machine's
+own key and kept by Switch as a login given to the machine, then taken up like
+any other: it is used and withdrawn the same way, and outlives the controller.
+Cursor and Antigravity keep the login inside their own CLI instead (the system
+keychain on macOS; `~/.config/cursor/auth.json` and
+`~/.gemini/antigravity-cli/antigravity-oauth-token` on a Linux machine without
+one), and read a Google or Cursor sign-in from nowhere else: Cursor takes no
+given login but an API key, and agy no token file. So their sign-in leaves the
+machine signed in as if done there by hand, in the controller user's own
+profile: Switch never holds it, it is not withdrawn from Switch (sign out on the
+machine), and agents that run as users of their own (`--separate-users`) do not
+see it. The controller then checks the provider and reports it. The controller
+reports the page as the operation's progress every couple of seconds (which
+renews its lease), never logs the login, and ends the sign-in, with the CLI,
+after ten minutes, when the operation is cancelled (starting another for the
+provider cancels it) and when it stops. A code Claude Code refuses fails the
+sign-in at once with the CLI's words. A controller that keeps no key across
+starts cannot keep the login, so it refuses.
+
+In box mode (Switch Cloud) only Claude Code signs in through a browser
+(`BOX_BROWSER_SIGN_IN` in `box/gateway-logins.ts`): its setup token is kept as
+above and then goes through the provider gateway like a pasted one, so the
+agents' CLI never holds it. The others are refused: the gateway can't front
+Codex's or OpenCode's ChatGPT tokens, which refresh and rotate, and Cursor and
+Antigravity keep their login inside the CLI.
 
 ### The controller credential
 
@@ -635,10 +699,36 @@ session hosts it launches with `process.execPath` run as Node too.
   with a token minted for that agent (`swlr_…`) as `SWITCH_API_TOKEN`. A token the
   relay did not mint is refused with `401`; while the controller is still starting,
   with `503`.
+- **The token never crosses the port.** Any local process can bind the port while
+  the controller restarts, so the agent host signs each request instead
+  (`Authorization: SwitchRelay-v1 agent=…,ts=…,nonce=…,mac=…`, an HMAC with a key
+  derived from the token over the method, path, agent, time and nonce), and the
+  relay answers with a proof over the nonce (`X-Switch-Relay-Proof`; on the hub, a
+  `relay_proof` first frame). The agent host reads no answer, and sends no hub hello,
+  without it, and keeps retrying. The relay takes each signature once, within a
+  minute, and only if it was made after the relay began listening: one made while
+  the port was free may have gone to whoever held it. If the clock steps back past
+  when the relay began listening, the relay counts as listening from then, and logs
+  it.
+- **Refusals the relay can prove carry a proof too**, bound to their status and
+  code (`X-Switch-Relay-Refusal`: `signature_invalid`, `signature_stale`,
+  `signature_reused`, `agent_not_assigned`; on the hub, a `relay_refused` frame and
+  close `4403`). The agent host takes one as final, except a stale or reused
+  signature, which it signs again once. A refusal made without the agent's key (an
+  agent the relay does not know, or `503` while it starts) carries none: the agent
+  host treats it as it treats a squatter's answer, logs it as an error, and
+  retries. An agent host that cannot connect at all only warns.
+- **An agent host from before signing sends its relay token as a bearer.** The relay
+  takes that only from an agent whose running host is on another shared-host bundle
+  than the controller's (an outdated host, restarted onto the controller's bundle
+  once none of its sessions is mid-turn), logs a warning for each such request,
+  and answers it without a proof, as that host expects. Once the host runs the
+  controller's bundle, or from any other agent, a bearer is refused with `401`
+  (`relay_signature_required`). See `relay-auth.ts` in `switch-agent-runtime`.
 - It serves no event stream and no connection bookkeeping of the agent protocol
   (`GET /agents/{id}/events`, `POST /agents/{id}/connection/…` answer `410`): the
   controller holds each agent's connection to Switch itself.
-- **The hub**, at `ws://127.0.0.1:<port>/hub` with the agent's relay token, named in
+- **The hub**, at `ws://127.0.0.1:<port>/hub` with a signed upgrade, named in
   the credentials file as `SWITCH_AGENT_HUB`. An agent host in a process of its own
   hears its events there: the hub sends each event, gap, room control and approval
   outcome as a request, and counts it handled when the agent host answers `done`, as
@@ -688,7 +778,10 @@ session hosts it launches with `process.execPath` run as Node too.
   - **Revision older than the one already applied:** the controller refuses it
     (fencing).
 - Status (`PUT .../status`) is sent on every observed change and at least every
-  `report_within_s`, and never more than once a second. It carries:
+  `report_within_s`, and never more than once a second. While the socket is
+  attached, once a report taken `report_within_s` after it attached went out,
+  the floor is `attached_report_within_s` from `connection_state` instead. It
+  carries:
   - **Machine:** platform, disk, memory, sessions.
   - **Providers:** installed (a `PATH` lookup and `--version`), and login (the
     bundle's `--probe`, cached for 10 minutes).

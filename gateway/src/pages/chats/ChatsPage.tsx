@@ -1,4 +1,3 @@
-import ChatBubbleOutlineOutlined from "@mui/icons-material/ChatBubbleOutlineOutlined";
 import { Alert, Button, Snackbar, Stack, Typography } from "@mui/material";
 import {
   AgentProfileHeader,
@@ -19,6 +18,7 @@ import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
+import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
@@ -37,7 +37,7 @@ import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-c
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery } from "@tanstack/react-query";
-import { Laptop, Plug, Settings, UserRound } from "lucide-react";
+import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -60,13 +60,14 @@ import {
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
-import { agentsClient, useManagedAgent } from "../../data/useManagedAgent";
+import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
 import { WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
+import { devicePath } from "../devices/webDevices";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
@@ -385,20 +386,21 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   return <NotYourChat roomId={roomId} />;
 });
 
-/** Where an agent runs, or whose it is when it runs on no device Switch knows of. */
+/** Where the person's own agent runs, or whose agent it is. */
 function agentLine(agent: AgentListEntry, userId: string | null): AgentLine {
   const status = agent.status === "offline" ? "Offline" : null;
+  const own = agent.owner_id === userId;
+  const owner = agent.owner_name === null ? "Shared agent" : `Owned by ${agent.owner_name}`;
   if (agent.device)
     return {
       icon: Laptop,
-      text: agent.device.name,
+      text: own ? agent.device.name : owner,
       status,
       title: `Runs on ${agent.device.owner_name}'s ${agent.device.name}`,
     };
-  const own = agent.owner_id === userId;
   return {
     icon: UserRound,
-    text: own ? "Your agent" : (agent.owner_name ?? "Shared agent"),
+    text: own ? "Your agent" : owner,
     status,
     title: own ? "You own this agent." : `Owned by ${agent.owner_name ?? "someone else"}`,
   };
@@ -487,7 +489,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
 
 /** The buddy's Welcome chat, where its chat-app tiles are drawn: the direct chat named so, on no messaging app. */
 function isWelcomeChat(chat: ChatSummary | undefined): boolean {
-  return chat !== undefined && chat.name === "Welcome" && chat.bridgeType === null;
+  return chat !== undefined && isBuddyWelcomeChatName(chat.name) && chat.bridgeType === null;
 }
 
 const DirectChatHeader = observer(function DirectChatHeader({
@@ -527,7 +529,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
-  const managedAgent = useManagedAgent(agent.owner_id === userId ? agentId : null);
+  const own = agent.owner_id === userId;
+  const managedAgent = useManagedAgent(own ? agentId : null);
+  // Only a workspace admin may manage someone else's agent, and only they see the workspace's managed agents.
+  const runForOwner = useWorkspaceManagedAgent(
+    !own && agent.can_manage && capabilities.features.agent_management ? agentId : null,
+  );
+  const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState(false);
@@ -623,7 +631,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           line={agentLine(agent, userId)}
           onOpenLine={
             agent.device
-              ? () => navigate(`/settings/devices?device=${encodeURIComponent(agent.device!.id)}`)
+              ? () => navigate(devicePath(agent.device!.id))
               : null
           }
         >
@@ -650,9 +658,9 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 }
               />
             )}
-            {managedAgent.error && (
+            {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
-                Could not read agent management status: {managedAgent.error.message}
+                Could not read agent management status: {managementError.message}
               </Alert>
             )}
             {toggleError && (
@@ -735,6 +743,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           <AgentSettingsView
             agentId={agentId}
             managedAgent={managedAgent.data ?? null}
+            runForOwner={runForOwner.data ?? null}
             onManagedChanged={managedAgent.refetch}
             onMove={openMove}
           />
@@ -934,6 +943,14 @@ const Chats = observer(function Chats() {
     }
   }, [shownRoom, agentId, params]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  // With nothing open, the Agents list opens its first agent, which opens its latest chat.
+  const firstAgentId =
+    tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
+      ? (listedAgents(agents.data, chats, userId)[0]?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
+  }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
       ? agents.data
@@ -963,7 +980,7 @@ const Chats = observer(function Chats() {
     const some = tab === "agents" ? listedAgents(agents.data, chats, userId).length > 0 : true;
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
-        <ChatBubbleOutlineOutlined sx={{ fontSize: 40, opacity: 0.4 }} />
+        <MessageCircle size={40} style={{ opacity: 0.4 }} />
         <Typography color="text.secondary">
           {tab === "rooms"
             ? "Pick a room."

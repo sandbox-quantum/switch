@@ -6,7 +6,12 @@ import { Input } from "@switch-console/chat-ui/primitives/input";
 import { Label } from "@switch-console/chat-ui/primitives/label";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useState } from "react";
+import { useNavigate } from "react-router";
+import { useAuth } from "../../data/AuthContext";
 import { createTenant } from "../../data/api";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
+import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 
 export default function CreateWorkspaceForm({
   landing,
@@ -15,6 +20,8 @@ export default function CreateWorkspaceForm({
   landing?: string;
   onCancel?: () => void;
 }) {
+  const { session, refresh } = useAuth();
+  const navigate = useNavigate();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -24,9 +31,21 @@ export default function CreateWorkspaceForm({
     setSubmitting(true);
     setError(null);
     try {
+      // Read before the server switches the session into the new workspace.
+      const inWorkspace = session?.tenant != null;
       await createTenant(name.trim());
-      window.location.assign(landing ?? "/");
+      reportDone("workspace_created");
+      if (inWorkspace) {
+        // Every page holds data for the workspace it was opened in: reload.
+        window.location.assign(landing ?? "/");
+        return;
+      }
+      // Someone in no workspace yet has nothing loaded for one: read the
+      // session again in place.
+      await refresh();
+      navigate(landing ?? "/", { replace: true });
     } catch (err) {
+      reportFailed("workspace_created", failureReason(err));
       setError(err instanceof Error ? err.message : "Could not create the organization");
       setSubmitting(false);
     }
@@ -39,6 +58,7 @@ export default function CreateWorkspaceForm({
         <Label htmlFor="org-name">Organization name</Label>
         <Input
           id="org-name"
+          className="h-10 bg-white"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. your company or team"
@@ -46,13 +66,13 @@ export default function CreateWorkspaceForm({
           autoFocus
         />
         <p className="mt-1 text-xs text-muted-foreground">
-          It starts with one workspace of the same name. You can add more later.
+          It starts with one workspace of the same name.
         </p>
       </Field>
       <div className="flex gap-2">
         <Button
           type="submit"
-          className="flex-1"
+          className={`${PRIMARY_BUTTON} flex-1`}
           disabled={submitting || name.trim() === ""}
         >
           {submitting && <Spinner className="size-4" />}

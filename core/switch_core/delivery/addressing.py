@@ -34,6 +34,7 @@ from switch_core.addressing import (
     can_address,
     parse_policy,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
@@ -84,8 +85,8 @@ def named_agents(
 # it there. The message is demoted to unaddressed room chatter; this reply is
 # the sender's only feedback that the attempt was rejected.
 ADDRESSING_DENIED_MESSAGE = (
-    "You're not permitted to direct messages to me in this room — my operator "
-    "has restricted who can address me here."
+    "You can't give me instructions in this room: my owner has limited who can "
+    "talk to me here. To use me, ask them to let you in."
 )
 
 
@@ -538,7 +539,9 @@ class AddressingResolver:
             return None
         agent = await self._agent_store.get_by_client_id(session, client.id)
         if agent is not None:
-            return SenderPrincipal("agent", agent.id, [], agent.owner_id)
+            return SenderPrincipal(
+                "agent", agent.id, [], await acting_owner_id(session, agent)
+            )
         external_user = await self._external_user_store.get_by_client_id(
             session, client.id
         )
@@ -557,7 +560,9 @@ class AddressingResolver:
                 # leaves a bare platform message, which is denied by default.
                 speaker = await self._agent_store.get(session, person.agent_id)
                 if speaker is not None:
-                    return SenderPrincipal("agent", speaker.id, [], speaker.owner_id)
+                    return SenderPrincipal(
+                        "agent", speaker.id, [], await acting_owner_id(session, speaker)
+                    )
                 person = None
             return SenderPrincipal(
                 "platform",

@@ -81,10 +81,15 @@ class MessageTransport(Protocol):
         progress: DeliveryProgress,
         *,
         row_types: frozenset[str] | None = None,
+        rooms_at_once: int = 1,
     ) -> None:
         """Deliver inbound events to the registered handlers until closed,
         starting each room where `progress` says and recording through it how
-        far the client got. With `row_types`, only events of those types."""
+        far the client got. With `row_types`, only events of those types.
+        Each room's events are handed over in order, one at a time; up to
+        `rooms_at_once` rooms are handed over at once. A handler that raises
+        `DeliveryDeferred` is handed its event again later, before the room's
+        later ones."""
         ...
 
     def held_back_released(self, room_id: str) -> None:

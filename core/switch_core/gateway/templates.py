@@ -74,6 +74,7 @@ from switch_core.official_templates import (
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
+from switch_core.telemetry.templates import template_of_run
 from switch_core.template_lint import lint_template
 
 router = APIRouter()
@@ -601,6 +602,19 @@ async def record_template_run(
     )
     counted = await template_store.record_reported_run(session, template_id, user.id)
     await session.commit()
+    if counted:
+        # A run Switch Console made itself, believed as it is counted above.
+        emit_safely(
+            current_telemetry(),
+            "template_run",
+            {
+                "template": template_of_run(template_id),
+                "run_by_kind": "user",
+                "ran_on": "client",
+                "room_count": None,
+                "agent_count": None,
+            },
+        )
     return TemplateRunRecorded(
         template_id=template_id,
         run_count=await template_store.run_count(session, template_id),

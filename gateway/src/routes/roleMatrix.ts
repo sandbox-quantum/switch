@@ -53,6 +53,9 @@ export interface MatrixPage {
   /** A flag the page needs beyond the ones every page assumes. Where it is
    * off, whoever `open` admits is told the page is not turned on. */
   flag?: string;
+  /** A page it moves on to by itself once its data loads, when there is one
+   * to show: Chats opens the first agent. */
+  opens?: string;
 }
 
 /** A settings area's own URL, which opens a page of the area. */
@@ -73,11 +76,15 @@ function page(path: string, open: readonly Persona[], flag?: string): MatrixPage
   return flag === undefined ? { path, open } : { path, open, flag };
 }
 
+function pageOpening(path: string, open: readonly Persona[], opens: string): MatrixPage {
+  return { path, open, opens };
+}
+
 export const PAGES: readonly MatrixPage[] = [
   page("/overview", EVERYONE),
   page("/ecosystem", EVERYONE),
   page("/get-started", EVERYONE),
-  page("/chats", EVERYONE),
+  pageOpening("/chats", EVERYONE, "/chats/agents/:agentId"),
   page("/chats/agents/:agentId", EVERYONE),
   page("/chats/rooms/:roomId", EVERYONE),
   page("/chats/:roomId", EVERYONE),
@@ -106,6 +113,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/message-routing", ADMINS, "decision_routing"),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
+  page("/settings/devices/:deviceId", EVERYONE),
   page("/settings/account", EVERYONE),
 
   page("/settings/org/general", ORGANIZATION_ADMIN_OR_OPERATOR),
@@ -118,6 +126,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/org/guardrails", ORGANIZATION_ADMIN),
   page("/settings/org/devices", ORGANIZATION_ADMIN),
   page("/settings/org/audit-log", ORGANIZATION_ADMIN),
+  page("/settings/org/billing", ORGANIZATION_ADMIN),
 ];
 
 export const AREAS: readonly MatrixArea[] = [
@@ -220,6 +229,7 @@ export const SETTINGS_MENUS: Record<MatrixSettingsArea, Record<Persona, readonly
         "Guardrails",
         "Devices",
         "Audit log",
+        "Plans & billing",
       ],
       workspaceAdmin: null,
       member: null,

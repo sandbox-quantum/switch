@@ -1,3 +1,4 @@
+import { policyHasDeadRule } from '@switch-console/chat-ui/components/addressing-policy-editor';
 import {
   NewAgentFooter,
   NewAgentHeader,
@@ -29,7 +30,6 @@ import {
   useRemoteHostReadiness,
 } from '@renderer/features/remote-hosts/host-readiness-notice';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
-import { policyHasDeadRule } from '@renderer/features/switch-servers/addressing-policy-editor';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
@@ -54,6 +54,7 @@ import type { UiEntryPoint } from '@shared/core/telemetry/reporting';
 import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
+import { cloudBoxesFull } from './cloud-boxes-full';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -428,12 +429,16 @@ export const NewAgentForm = observer(function NewAgentForm({
   });
   const machine = isCloudRun || isMachineRun ? undefined : machineQuery.data;
   const managedRun = isMachineRun || machine?.management === true;
+  // A limit, not a failure: said under Switch Cloud in the neutral style, with no retry.
+  const cloudFull = isCloudRun ? cloudBoxesFull(cloudMachineQuery.error) : null;
   const machineReason = isCloudRun
-    ? cloudMachineQuery.error
-      ? failureText(cloudMachineQuery.error, 'Your cloud machine could not be started.')
-      : cloudMachineQuery.data
-        ? cloudStartingText(cloudMachineQuery.data)
-        : null
+    ? cloudFull
+      ? cloudFull.line
+      : cloudMachineQuery.error
+        ? failureText(cloudMachineQuery.error, 'Your cloud machine could not be started.')
+        : cloudMachineQuery.data
+          ? cloudStartingText(cloudMachineQuery.data)
+          : null
     : askForMachines && machinesQuery.isPending
       ? 'Checking whether this server runs managed agents…'
       : askForMachines && machinesQuery.error
@@ -658,7 +663,8 @@ export const NewAgentForm = observer(function NewAgentForm({
           dir: trimmedRemoteDir || null,
           model: managedSettingsRef.current.model,
           advancedConfig: managedSettingsRef.current.advancedConfig,
-          // A Switch Cloud machine runs every agent as a user of its own.
+          // A Switch Cloud machine runs every agent in a process of its own; on a
+          // box they all share one OS user and disk.
           isolation: serverMachine.cloud ? 'isolated' : 'shared',
         });
         if (created.kind !== 'created') {
@@ -790,6 +796,15 @@ export const NewAgentForm = observer(function NewAgentForm({
           selected={{ icon: runLocationIcon, label: runLocationLabel }}
           entries={runLocationEntries}
         >
+          {cloudFull && (
+            <RunLocationLine icon="cloud" status>
+              <strong>{cloudFull.title}</strong>
+              <br />
+              {cloudFull.line}
+              <br />
+              {cloudFull.helper}
+            </RunLocationLine>
+          )}
           {cloudFallback && !isCloudRun && (
             <RunLocationLine icon="cloud" status>
               {cloudFallback}
@@ -896,7 +911,7 @@ export const NewAgentForm = observer(function NewAgentForm({
           />
         )}
 
-        {isCloudRun && machineReason && (
+        {isCloudRun && machineReason && !cloudFull && (
           <RunLocationLine icon="cloud" status>
             {machineReason}
           </RunLocationLine>

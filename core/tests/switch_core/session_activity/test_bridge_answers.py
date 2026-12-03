@@ -469,9 +469,23 @@ async def test_someone_who_could_answer_is_told_once_that_the_card_waits(
     first = await answers.waiting_notice(_typed(bridged, "did you do it?"))
     assert first is not None
     assert "waiting for an answer to A3" in first.text
-    assert "`A3 1`" in first.text
+    assert "Answer A3 first; its card shows how." in first.text
     assert first.card_ref == CONFIRM_THREAD
     assert await answers.waiting_notice(_typed(bridged, "hello?")) is None
+
+
+async def test_the_waiting_notice_promises_nothing_the_card_may_not_offer(
+    service, session_factory, bridged, confirm_card, people
+):
+    """Whether the card has buttons, which typed form fits it and where a reply
+    has to go are all the card's to say. A notice that guessed told people to
+    press buttons on cards that had none, and on Discord it arrives by direct
+    message, where a typed answer would land nowhere."""
+    answers = _answers(service, session_factory, bridged, people.owner)
+    waiting = await answers.waiting_notice(_typed(bridged, "did you do it?"))
+    assert waiting is not None
+    assert "button" not in waiting.text.lower()
+    assert "`" not in waiting.text
 
 
 async def test_nobody_is_told_once_the_card_is_answered(

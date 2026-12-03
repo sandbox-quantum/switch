@@ -1,5 +1,4 @@
-import CheckOutlined from "@mui/icons-material/CheckOutlined";
-import PersonAddOutlined from "@mui/icons-material/PersonAddOutlined";
+import { Check, UserPlus } from "lucide-react";
 import {
   Alert,
   Box,
@@ -15,6 +14,8 @@ import { useAuth } from "../data/AuthContext";
 import {
   type OrganizationName,
   countsLabel,
+  rowCaption,
+  soleRowName,
   switcherSections,
   switcherWorkspaces,
 } from "../data/workspaceSwitcher";
@@ -26,8 +27,9 @@ type CountsState =
 
 /** The workspace switcher the top bar's breadcrumb opens: the workspaces this
  * person may enter, by organization, with how many users and agents each
- * has, read when it opens. An admin of the current workspace may invite
- * people to it from here. */
+ * has, read when it opens. An organization with one workspace here is one
+ * row named for it (`soleRowName`). An admin of the current workspace may
+ * invite people to it from here. */
 export default function WorkspaceMenu({
   anchor,
   onClose,
@@ -102,7 +104,7 @@ export default function WorkspaceMenu({
         </Alert>
       )}
       {sections.flatMap((section) => [
-        ...(headed
+        ...(headed && soleRowName(section) === null
           ? [
               <ListSubheader
                 key={`organization:${section.organizationId ?? "none"}`}
@@ -114,6 +116,7 @@ export default function WorkspaceMenu({
           : []),
         ...section.workspaces.map((workspace) => {
           const isCurrent = workspace.id === current?.id;
+          const shown = soleRowName(section) ?? workspace.name;
           return (
             <MenuItem
               key={workspace.id}
@@ -124,21 +127,21 @@ export default function WorkspaceMenu({
             >
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap>
-                  {workspace.name}
+                  {shown}
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }} noWrap>
-                  {countsOf(workspace.id)}
+                  {rowCaption(workspace, shown, countsOf(workspace.id))}
                 </Typography>
               </Box>
-              {isCurrent && <CheckOutlined sx={{ fontSize: 16 }} />}
+              {isCurrent && <Check size={16} />}
             </MenuItem>
           );
         }),
       ])}
-      {capabilities.administersWorkspace && current !== null && [
+      {capabilities.administersWorkspace && !capabilities.membersFromDirectory && current !== null && [
         <Divider key="divider" sx={{ my: 0.5 }} />,
         <MenuItem key="invite" onClick={onInvite} sx={{ gap: 1, borderRadius: 1 }}>
-          <PersonAddOutlined sx={{ fontSize: 16 }} />
+          <UserPlus size={16} />
           Invite people to {current.name}
         </MenuItem>,
       ]}

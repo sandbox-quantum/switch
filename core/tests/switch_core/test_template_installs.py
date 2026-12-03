@@ -17,6 +17,7 @@ from switch_core.template_installs import (
     render_agents,
     vouched_source,
 )
+from tests.telemetry_records import recording_telemetry
 
 
 def _buddy() -> Any:
@@ -76,7 +77,9 @@ async def test_a_failure_to_record_is_logged_and_the_run_stands(caplog):
         description="d",
         icon_url=None,
         display_name=None,
+        provider="claude",
     )
+    telemetry, sink = recording_telemetry()
     with caplog.at_level(logging.ERROR):
         await record_install(
             broken,  # type: ignore[arg-type]
@@ -88,8 +91,19 @@ async def test_a_failure_to_record_is_logged_and_the_run_stands(caplog):
             builtins={},
             plans=[plan],  # type: ignore[list-item]
             created=[{"name": "switch-buddy-a", "agent_id": "a-1"}],
+            telemetry=telemetry,
+            created_by_kind="user",
         )
     assert "will not be updated" in caplog.text
+    # The buddy exists whatever became of the record, and is its owner's.
+    assert sink.events("buddy_created") == [
+        {
+            "known_agent_type": "claude-code",
+            "created_by_kind": "user",
+            "placement": "unknown",
+        }
+    ]
+    assert sink.sent[0].identity["user_id"]
 
 
 @pytest.mark.parametrize("created", [[], [{"name": "someone", "agent_id": "x"}]])
@@ -107,4 +121,6 @@ async def test_a_run_that_created_none_of_its_agents_records_nothing(created):
         builtins={},
         plans=[SimpleNamespace(name="switch-buddy-a")],  # type: ignore[list-item]
         created=created,
+        telemetry=None,
+        created_by_kind="user",
     )

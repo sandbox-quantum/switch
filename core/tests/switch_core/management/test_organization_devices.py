@@ -215,7 +215,7 @@ class TestRemoving:
 
 class _Served:
     """A `management_tenant_ids` a test can change, read through the shared
-    rule, as the authenticator reads it with hosted agents v2 on (with v2 off
+    rule, as the authenticator reads it with a box cluster (without a box cluster
     the setting has no effect: `test_workspace_allowed`)."""
 
     def __init__(self) -> None:

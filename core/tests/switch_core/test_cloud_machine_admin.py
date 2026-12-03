@@ -25,7 +25,7 @@ from switch_core.db.models import (
     ServerAuditEvent,
     User,
 )
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 from tests.conftest import RLSHarness
 from tests.switch_core.hosted_machine_helpers import seed_machine
 
@@ -196,7 +196,7 @@ async def test_an_operators_hold_is_counted_as_a_stop(rls_harness: RLSHarness) -
 async def test_an_operators_hold_on_a_box_is_counted_as_a_box(
     rls_harness: RLSHarness,
 ) -> None:
-    """A hosted agents v2 box held stopped counts under `backend:box`, not as
+    """A box held stopped counts under `backend:box`, not as
     a v1 machine."""
     from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 
@@ -207,6 +207,7 @@ async def test_an_operators_hold_on_a_box_is_counted_as_a_box(
         machine = await session.get(CloudMachine, machine_id)
         assert machine is not None
         machine.backend = "box"
+        machine.tenant_id = current_tenant_id()  # a box serves the bound workspace
         await session.commit()
     registry = MetricsRegistry()
     install(registry)
@@ -221,3 +222,81 @@ async def test_an_operators_hold_on_a_box_is_counted_as_a_box(
     finally:
         uninstall()
     assert events == [{"event": "stopped", "reason": "admin", "backend": "box"}]
+
+
+async def test_find_lists_a_box_in_each_workspace_and_can_pick_one(
+    rls_harness: RLSHarness,
+) -> None:
+    """A person has a box in each workspace they use: `find` lists them all,
+    each with the workspace it serves, and `--workspace-id` picks one."""
+    from datetime import UTC, datetime
+
+    owner_id = f"owner-{uuid.uuid4().hex[:8]}"
+    other_workspace = f"ws-{uuid.uuid4().hex[:8]}"
+    async with rls_harness.owner() as session:
+        session.add(
+            User(
+                id=owner_id,
+                name="Ada",
+                email=f"{owner_id}@example.com",
+                role="user",
+                password_hash="unused",
+            )
+        )
+        await session.commit()
+    with tenant_scope(TENANT_ZERO_ID):
+        async with rls_harness.owner() as session:
+            first = await seed_machine(
+                session,
+                owner_id=owner_id,
+                state="ready",
+                desired_state="running",
+                stop_reason=None,
+                revision=1,
+                backend="box",
+            )
+            await session.commit()
+    async with rls_harness.owner() as session:
+        now = datetime.now(UTC)
+        second = CloudMachine(
+            id=str(uuid.uuid4()),
+            owner_id=owner_id,
+            tenant_id=other_workspace,
+            backend="box",
+            state="ready",
+            desired_state="running",
+            revision=1,
+            active_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(second)
+        await session.commit()
+        second_id = second.id
+    restricted = rls_harness.restricted
+
+    found = await find_machines(restricted, f"{owner_id}@example.com")
+    assert [(m["machine_id"], m["backend"], m["tenant_id"]) for m in found] == [
+        (first.id, "box", TENANT_ZERO_ID),
+        (second_id, "box", other_workspace),
+    ]
+    [only] = await find_machines(restricted, f"{owner_id}@example.com", other_workspace)
+    assert only["machine_id"] == second_id
+    assert await find_machines(restricted, f"{owner_id}@example.com", "ws-none") == []
+
+
+async def test_find_with_a_workspace_still_lists_a_v1_machine(
+    rls_harness: RLSHarness,
+) -> None:
+    """A v1 machine serves every workspace it's in, so any workspace finds it."""
+    owner_id, machine_id = await _owner_with_machine(
+        rls_harness, state="ready", desired_state="running", stop_reason=None
+    )
+    [found] = await find_machines(
+        rls_harness.restricted, f"{owner_id}@example.com", "ws-anywhere"
+    )
+    assert (found["machine_id"], found["backend"], found["tenant_id"]) == (
+        machine_id,
+        "vm",
+        None,
+    )

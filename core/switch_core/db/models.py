@@ -423,6 +423,13 @@ class User(Base):
     hosted_paused_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When this account's deletion (or test-account reset) began tearing
+    # down its cloud machines, or None. While set, nothing claims or revives a
+    # machine for it (`CloudMachineStore.claim`), so a sign-in mid-teardown
+    # can't bring back a box whose disk is on its way out.
+    hosted_deleting_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -432,6 +439,19 @@ class User(Base):
     # admin does not free an allowance to create another.
     workspaces_created: Mapped[int] = mapped_column(
         Integer, server_default=text("0"), nullable=False
+    )
+    # Organizations this person has created through self-service, which is
+    # what `GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE` bounds to one. Only ever
+    # goes up, for the same reason as `workspaces_created`.
+    organizations_created: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
+    # The organization in the account every Switch product shares that the
+    # members service answered this person with when they created theirs:
+    # the one they created there, the same however often they ask
+    # (`gateway/workspace_creation.py`). None until they have.
+    created_directory_organization_id: Mapped[str | None] = mapped_column(
+        Text, nullable=True
     )
     # Every session cookie carries the value it was minted with, and one that
     # no longer matches is refused, so incrementing it signs the person out
@@ -543,6 +563,69 @@ class OidcIdentity(Base):
     )
 
 
+class IdentitySession(Base):
+    """A person's session at the identity provider behind a gateway sign-in.
+
+    Kept for sign-ins through WorkOS AuthKit, where the provider's session is
+    shared with every other application in its environment: the gateway
+    follows it, so a session ended there (revoked, its password reset, timed
+    out) ends the Switch session that came from it, and signing out of Switch
+    ends it there too (`gateway/identity_sessions.py`). Of the provider's,
+    Switch keeps the session id, the user id it lists that session under
+    (`provider_user_id`), and the session's refresh token, encrypted
+    (`encrypted_refresh_token`). That renews the person's access for one
+    organization at a time, for what the organization's account service takes
+    only from the person themselves (`IdentitySessions.organization_token`);
+    WorkOS rotates it on every renewal, so it is replaced each time, and it is
+    emptied when the session ends.
+
+    The session cookie names a row by `id` (its `isid` claim), never by the
+    provider's `session_id`, so a session id the provider hands back after a
+    sign-out gets a new row and the cookies from before stay ended. At most
+    one live row per provider session, hence the partial unique index.
+
+    `signed_in_at` is the latest sign-in that made or reused the row, which a
+    session cookie can stand on for at most 14 days after, so retention
+    prunes on it (`IdentitySessionStore.prune`); `checked_at` is when the
+    provider last said the session was alive.
+    """
+
+    __tablename__ = "identity_sessions"
+    __table_args__ = (
+        Index("ix_identity_sessions_user_id", "user_id"),
+        Index(
+            "uq_identity_sessions_live_session",
+            "provider",
+            "session_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    # The provider's own id for the person (a WorkOS user id), which their
+    # sessions are listed under there; `user_id` is Switch's account.
+    provider_user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_refresh_token: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    signed_in_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 # ── API Keys ─────────────────────────────────────────────────────────────────
 
 
@@ -604,7 +687,7 @@ class ProviderConnection(TenantScoped, Base):
 
 
 class HostedPoolBox(Base):
-    """A hosted agents v2 box made ahead of anyone asking: the warm pool.
+    """A box made ahead of anyone asking: the warm pool.
 
     Global, and no person's: it has no owner until a claim turns it into that
     person's `CloudMachine`, with the same id. Kept apart from
@@ -650,7 +733,7 @@ class HostedPoolBox(Base):
 
 
 class HostedOperatorReport(Base):
-    """What the hosted agents v2 box operator last said about itself when it
+    """What the box operator last said about itself when it
     polled for work: its template revision and its capabilities
     (`box_keyed_names`, `pool`, `bind`). One row (`id = "operator"`), global:
     every Core process reads the same answer. Refill and the pool's freshness
@@ -670,11 +753,14 @@ class HostedOperatorReport(Base):
 
 
 class CloudMachine(Base):
-    """One user's Switch Cloud VM, whichever workspaces it serves.
+    """One user's Switch Cloud machine: a box serves one workspace, a v1 VM
+    may serve several.
 
-    Global, as the person who owns it is: one VM and one disk per user, with
-    one lifecycle. What it runs in each workspace is that workspace's
-    `MachineWorkspace` row, which is scoped. Nothing here names a workspace.
+    Global, as the person who owns it is. A v1 machine is one VM and one disk
+    per user, whatever workspaces it serves. A box serves one workspace
+    (`tenant_id`), and a person has a box in each workspace they use it in.
+    What it runs in each workspace is that workspace's `MachineWorkspace` row,
+    which is scoped.
     """
 
     __tablename__ = "cloud_machines"
@@ -695,16 +781,31 @@ class CloudMachine(Base):
             "backend IN ('vm', 'box')",
             name="ck_cloud_machine_backend",
         ),
+        # A person's v1 machine is their one machine, whatever workspaces it
+        # serves; a box serves one workspace, and a person has at most one live
+        # box in each.
         Index(
-            "uq_cloud_machine_owner",
+            "uq_cloud_machine_owner_vm",
             "owner_id",
             unique=True,
-            postgresql_where=text("state <> 'deleted'"),
+            postgresql_where=text("state <> 'deleted' AND backend = 'vm'"),
+        ),
+        Index("ix_cloud_machines_tenant_id", "tenant_id"),
+        Index(
+            "uq_cloud_machine_owner_box",
+            "tenant_id",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
         ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    # The one workspace a box serves, or None for a v1 machine (which serves
+    # each of its `MachineWorkspace` rows). No foreign key: the table is
+    # global, and a workspace's purge tears its boxes down before its row goes.
+    tenant_id: Mapped[str | None] = mapped_column(Text)
     state: Mapped[str] = mapped_column(Text, nullable=False)
     desired_state: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="running"
@@ -716,6 +817,11 @@ class CloudMachine(Base):
     # provisioner makes and the scaler runs. Each side acts only on its own rows.
     backend: Mapped[str] = mapped_column(
         Text, nullable=False, default="vm", server_default="vm"
+    )
+    # Which of the machine's boxes is its current one: 0 until a migration
+    # retry gives it a box with a name of its own (`visibility/box_identity`).
+    box_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
     )
     instance_type: Mapped[str | None] = mapped_column(Text)
     data_volume_id: Mapped[str | None] = mapped_column(Text)
@@ -740,6 +846,9 @@ class CloudMachine(Base):
     #: When the machine first became ready, at any revision. Telemetry tells a
     #: new machine from one starting again by it.
     first_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When its owner last claimed it, new or brought back (`claim`): the
+    # onboarding grace runs from here while it has no agents yet.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
     error_code: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
@@ -794,6 +903,12 @@ class HostedMigration(Base):
     # The volume the copy job made from the snapshot and read from: never the
     # v1 disk itself. Kept here only, never in the audit.
     copy_source_volume_id: Mapped[str | None] = mapped_column(Text)
+    # 0 for the first move, then 1 and 2 after each operator retry.
+    attempt: Mapped[int] = mapped_column(
+        Integer, server_default="0", default=0, nullable=False
+    )
+    # The step the last rollback undid.
+    rolled_back_from: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -801,6 +916,38 @@ class HostedMigration(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+
+class BoxUpdateRecord(Base):
+    """What Core has done about one box's pending image update: when the
+    owner was told (a `critical` update only) and when the box was stopped
+    for it, with the update's severity and the time the stop was set for.
+
+    Global, as `cloud_machines` is: a box's update is about its machine row,
+    and the sweep that writes this reads every box at once, naming no
+    workspace. One row per box and target image (`image`, the digest), so
+    the owner is told once per update however many Core processes run the
+    sweep: the first insert wins. It goes with its machine.
+    """
+
+    __tablename__ = "box_update_records"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('critical', 'high', 'medium', 'low')",
+            name="ck_box_update_record_severity",
+        ),
+    )
+
+    machine_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("cloud_machines.id", ondelete="CASCADE"), primary_key=True
+    )
+    image: Mapped[str] = mapped_column(Text, primary_key=True)
+    severity: Mapped[str] = mapped_column(Text, nullable=False)
+    notified_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    stop_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MachineWorkspace(TenantScoped, Base):
@@ -906,6 +1053,33 @@ class Invitation(TenantScoped, Base):
     )
     created_by: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class SupportRequest(TenantScoped, Base):
+    """A message someone sent to Switch support from the dashboard
+    (`gateway/support.py`), kept only so that how many each person and each
+    workspace sends can be limited.
+
+    Who sent it, from which workspace, and when: never the subject or the
+    message, which go out in the e-mail and nowhere else. A row goes with its
+    workspace, and with the person who sent it.
+    """
+
+    __tablename__ = "support_requests"
+    __table_args__ = (
+        Index("ix_support_requests_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_support_requests_user_id_created_at", "user_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_support_requests_user", ondelete="CASCADE"),
+        nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -2542,6 +2716,9 @@ class ExternalUser(TenantScoped, Base):
     __tablename__ = "external_users"
     __table_args__ = (
         Index("ix_external_users_tenant_id", "tenant_id"),
+        # A room's people are read through its member clients
+        # (`RoomStore.external_user_names_by_room`).
+        Index("ix_external_users_client_id", "client_id", "tenant_id"),
         UniqueConstraint("bridge_id", "external_user_id"),
         UniqueConstraint("id", "tenant_id", name="uq_external_users_id_tenant"),
         ForeignKeyConstraint(
@@ -2769,6 +2946,13 @@ class AgentRuntimeState(TenantScoped, Base):
     __tablename__ = "agent_runtime_states"
     __table_args__ = (
         Index("ix_agent_runtime_states_tenant_id", "tenant_id"),
+        # The runtime-state sweep's cross-tenant question: which tenants have
+        # a state that is not idle (`tenants_with_active_runtime_states`).
+        Index(
+            "ix_agent_runtime_states_not_idle",
+            "tenant_id",
+            postgresql_where=text("state <> 'idle'"),
+        ),
         UniqueConstraint(
             "agent_id", "room_id", name="uq_agent_runtime_states_agent_room"
         ),
@@ -2980,6 +3164,11 @@ class BridgeMessageMap(TenantScoped, Base):
 # ── Telemetry bookkeeping ────────────────────────────────────────────────────
 
 
+# 32 bytes from two `gen_random_uuid()`s (a strong random source, built in
+# since PostgreSQL 13): 244 random bits, as no core function returns raw bytes.
+PSEUDONYM_KEY_DEFAULT = "decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex')"
+
+
 class DeploymentIdentity(Base):
     """Who this installation is to the telemetry relay, and when it began.
 
@@ -3012,6 +3201,14 @@ class DeploymentIdentity(Base):
     )
     telemetry_enabled_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # The key a person's telemetry pseudonyms are made with
+    # (`telemetry/pseudonyms.py`): 32 random bytes, made by the database, used
+    # for nothing else.
+    pseudonym_key: Mapped[bytes] = mapped_column(
+        LargeBinary,
+        nullable=False,
+        server_default=text(PSEUDONYM_KEY_DEFAULT),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -3246,51 +3443,43 @@ class OrganizationTrustSettings(OrganizationScoped, Base):
     )
 
 
-# The backends a workspace may choose for decision routing
-# (`decision/settings.py`): none (auto-route off in the workspace), its own
-# endpoint, or Haiku run by the server's decision service.
-DECISION_BACKENDS = (
-    "none",
-    "endpoint",
-    "haiku_anthropic",
-    "haiku_bedrock",
-    "self_hosted",
-    "gemini",
-)
-
-
 class DecisionSettings(TenantScoped, Base):
-    """A workspace's choice of decision backend for auto-route
-    (`decision/settings.py`): at most one row per workspace.
+    """A workspace's decision routing settings (`decision/settings.py`) and
+    its default routing mode for rooms (`decision/routing.py`): at most one
+    row per workspace.
 
-    No row means the workspace uses the server default, the decision service
-    in the server's configuration (`DECISION_ENDPOINT_URL`). A row with
-    backend `none` turns auto-route off in the workspace even when the server
-    has a default. `api_key_encrypted` is under `config.keyring`: the bearer
-    token for an `endpoint`, the Anthropic key for `haiku_anthropic`, never
-    set for the other choices the server's decision service runs
-    (`haiku_bedrock`, `self_hosted`, `gemini`). `threshold` is sent to the service as the
+    No row, or a row with no `backend` (NULL), means the workspace uses the
+    server's decision service (`DECISION_ENDPOINT_URL`); `endpoint` is the
+    workspace's own decision service, allowed only on a self-hosted server.
+    `api_key_encrypted` is under `config.keyring`: the bearer token for an
+    `endpoint`, never set otherwise. `threshold` is sent to the service as the
     confidence it needs to name an agent; None leaves it to the service.
+    `default_routing` is the mode the workspace's rooms follow until they
+    choose their own; None follows the server's (`DECISION_DEFAULT_ROUTING`).
     """
 
     __tablename__ = "decision_settings"
     __table_args__ = (
         PrimaryKeyConstraint("tenant_id", name="pk_decision_settings"),
         CheckConstraint(
-            "backend IN ('none', 'endpoint', 'haiku_anthropic', 'haiku_bedrock', "
-            "'self_hosted', 'gemini')",
+            "backend = 'endpoint'",
             name="ck_decision_settings_backend",
         ),
         CheckConstraint(
             "threshold IS NULL OR (threshold >= 0 AND threshold <= 1)",
             name="ck_decision_settings_threshold",
         ),
+        CheckConstraint(
+            "default_routing IN ('auto_route', 'follow_ups', 'mentions_only')",
+            name="ck_decision_settings_default_routing",
+        ),
     )
 
-    backend: Mapped[str] = mapped_column(Text, nullable=False)
+    backend: Mapped[str | None] = mapped_column(Text, nullable=True)
     endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     api_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_routing: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -3671,6 +3860,9 @@ class PendingAttachmentGroup(TenantScoped, Base):
     __table_args__ = (
         # The sweep's question: which of a tenant's groups are due.
         Index("ix_pending_attachment_groups_deadline", "tenant_id", "deadline"),
+        # The sweep's cross-tenant question: which tenants have a group due
+        # (`tenants_with_due_attachment_groups`), which names no tenant.
+        Index("ix_pending_attachment_groups_due", "deadline", "tenant_id"),
         ForeignKeyConstraint(
             ["tenant_id", "room_id"],
             ["rooms.tenant_id", "rooms.id"],
@@ -3687,8 +3879,8 @@ class PendingAttachmentGroup(TenantScoped, Base):
 
 
 class PendingDecision(TenantScoped, Base):
-    """A person's message waiting for the decision service to say who answers
-    it (`delivery/decision.py`).
+    """A person's message, or post of files, waiting for the decision service
+    to say who answers it (`delivery/decision.py`).
 
     Written by the router in the transaction that writes the message, when no
     rule delivered it to anyone in a room with auto-route on, and deleted in
@@ -3717,9 +3909,15 @@ class PendingDecision(TenantScoped, Base):
     )
 
     room_id: Mapped[str] = mapped_column(Text, nullable=False)
-    # The message's place in its room, and its key (`transport_event_id`).
+    # The message's place in its room, and its key (`transport_event_id`). For
+    # a post of files, the place of the file that completed it and the key its
+    # own events go under: its group's id, or its one file's id.
     room_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     message_key: Mapped[str] = mapped_column(Text, nullable=False)
+    # For a post of several files: its group, and the room row its files are
+    # counted from (`PendingAttachmentGroup.from_seq`). None otherwise.
+    group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -4079,6 +4277,9 @@ class MediaBlob(TenantScoped, Base):
     __tablename__ = "media_blobs"
     __table_args__ = (
         UniqueConstraint("tenant_id", "uri", name="uq_media_blobs_tenant_uri"),
+        # The orphaned-file sweep's walk through a tenant's files
+        # (`retention_store._FILES_AFTER`).
+        Index("ix_media_blobs_tenant_created", "tenant_id", "created_at", "id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -4570,7 +4771,9 @@ class TurnStatusPost(TenantScoped, Base):
     `reaction_message_ref` is the asking message as posted on this platform,
     and `mark` the work marker this turn has put on it (`queued` / `working`),
     or null. `attention_post_id` is the separate message that says the turn is
-    stuck, on a platform that uses one.
+    stuck, on a platform that uses one. `removed_at` is set once the message
+    has been taken down because the turn ended well, on a platform that marks
+    the asking message instead of keeping the status as a record.
     """
 
     __tablename__ = "turn_status_posts"
@@ -4606,6 +4809,9 @@ class TurnStatusPost(TenantScoped, Base):
     reaction_message_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     mark: Mapped[str | None] = mapped_column(Text, nullable=True)
     attention_post_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -4688,23 +4894,19 @@ class UsageMetric(StrEnum):
     # Hosted agents. Minutes an agent was awake, per agent,
     # from its controller's status reports; a budget may cap it.
     AWAKE_MINUTES = "awake_minutes"
-    # AI calls through a hosted box's gateway, from the count the box reports.
-    # A budget on it is the hosted daily cap, which the gateway enforces; Core
-    # never enforces it (`GATEWAY_ENFORCED_METRICS`), because the count comes
-    # from the box.
+    # AI calls through a hosted box's gateway, as boxes with a daily call cap
+    # counted them. Nothing counts them now; the value stays so usage and
+    # budget rows already stored still read (`RETIRED_METRICS`).
     HOSTED_AI_CALLS = "hosted_ai_calls"
 
 
-# Budgets on these are enforced where the work happens (the gateway), never by
-# `BudgetGuard` from usage a box reports.
-GATEWAY_ENFORCED_METRICS: frozenset[UsageMetric] = frozenset(
-    {UsageMetric.HOSTED_AI_CALLS}
-)
-# What the budgets API lets an admin create today. The hosted daily cap joins
-# it with the cap-from-budget set, once the gateway reads it; until then a
-# budget nothing enforces would only mislead.
+# Metrics nothing records or enforces any more: rows already stored read as
+# before, `BudgetGuard` never enforces a budget on one, and the budgets API
+# refuses a new one.
+RETIRED_METRICS: frozenset[UsageMetric] = frozenset({UsageMetric.HOSTED_AI_CALLS})
+# What the budgets API lets an admin create.
 BUDGET_METRICS: tuple[UsageMetric, ...] = tuple(
-    m for m in UsageMetric if m not in GATEWAY_ENFORCED_METRICS
+    m for m in UsageMetric if m not in RETIRED_METRICS
 )
 # What is counted per model; a budget on anything else names no model.
 PER_MODEL_METRICS: frozenset[UsageMetric] = frozenset(
@@ -4763,10 +4965,6 @@ class TenantUsage(TenantScoped, Base):
 # and the gateway's numbers from overflowing.
 MAX_BUDGET_PERIOD_HOURS = 8784
 MAX_BUDGET_AMOUNT = 2**53 - 1
-# The hosted daily AI cap set from a budget: a whole day, at
-# most this many calls. The gateway holds it again to its own floor and ceiling.
-DAILY_CAP_PERIOD_HOURS = 24
-MAX_DAILY_CAP = 1_000_000
 
 
 class UsageBudget(TenantScoped, Base):
@@ -5243,6 +5441,11 @@ class AgentControllerOperation(TenantScoped, Base):
         DateTime(timezone=True), nullable=True
     )
     result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # The controller's latest progress report while it holds the operation.
+    progress: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # What the owner sent the running operation (`{"code": ...}`), until the
+    # controller takes it; then only `{"taken_at": ...}`.
+    input: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_by: Mapped[str] = mapped_column(
         Text, ForeignKey("users.id"), nullable=False
     )
@@ -5617,6 +5820,29 @@ class ServerAuditEvent(Base):
     details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
+class ServerSetting(Base):
+    """A setting for the whole server that the operator changes while it
+    runs, with no restart: one row per `key` (`db/stores/server_settings_store.py`).
+
+    Each key's `value` has its own shape, read by whoever owns the key; the
+    first is `auto_route_disabled`, the operator's switch that turns
+    auto-route off on every replica (`switch-auto-route`, `decision/gate.py`).
+    Not tenant-scoped: a server-wide setting belongs to no workspace, and a
+    workspace's own would be a new scoped table.
+    """
+
+    __tablename__ = "server_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
 class AuthAttempt(Base):
     """Password sign-ins and sign-ups, counted against what they came with
     (`gateway/login_limits.py`), here so that a limit holds across replicas.
@@ -5718,6 +5944,10 @@ class BrowserHandoff(Base):
     session_version: Mapped[int] = mapped_column(Integer, nullable=False)
     console_sid: Mapped[str | None] = mapped_column(Text, nullable=True)
     browser_sid: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The identity session (`IdentitySession`) the minting session stands on,
+    # for a sign-in through WorkOS AuthKit, which the browser's session then
+    # stands on too, so it ends when that does.
+    identity_session: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

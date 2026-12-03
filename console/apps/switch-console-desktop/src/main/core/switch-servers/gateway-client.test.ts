@@ -1,3 +1,4 @@
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type LocalServerPhase,
@@ -8,7 +9,6 @@ import {
   HostUnreachableError,
   unknownHostReachability,
 } from '@shared/core/remote-hosts/reachability';
-import { ownerOnlyPolicy } from '@shared/core/switch-servers/owner-policy';
 import type { NewRoomChannel, RoomAccess } from '@shared/core/switch-servers/switch-servers';
 
 const getSessionCookie = vi.hoisted(() => vi.fn());
@@ -106,6 +106,7 @@ const {
   createRoom,
   deleteBridge,
   deleteRoom,
+  CloudBoxesFullError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -2454,7 +2455,27 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      deploymentKind: null,
     });
+  });
+
+  it('reads which kind of server it says it is, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'switch_cloud' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({
+      deploymentKind: 'switch_cloud',
+    });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, deployment_kind: 'mainframe' }));
+    await expect(fetchAuthConfig(SERVER)).resolves.toMatchObject({ deploymentKind: null });
+  });
+
+  it("says every request is Console's, to any server", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(config));
+    await fetchAuthConfig(SERVER);
+    const [, init] = fetchMock.mock.calls.at(-1) as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(init.headers['X-Switch-Client']).toBe('console');
   });
 
   it('reads the sign-in buttons and whether the browser can be used', async () => {
@@ -2770,6 +2791,44 @@ describe('sign-up support', () => {
     await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
       new Error('Cloud machines are not offered here.')
     );
+  });
+
+  it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
+    const detail = 'You have a cloud box in 2 workspaces, which is the most you can have.';
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail, code: 'person_boxes_full', max: 2 }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toMatchObject({ name: 'CloudBoxesFullError', message: detail, max: 2 });
+  });
+
+  it('leaves the limit unnumbered when the refusal carries no usable number', async () => {
+    for (const max of [undefined, 0, -1, 2.5, '8']) {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Full.', code: 'person_boxes_full', max }))
+      );
+      await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+        name: 'CloudBoxesFullError',
+        max: null,
+      });
+    }
+  });
+
+  it('no longer has a refusal of its own for a box serving another workspace', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
+    );
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
+  });
+
+  it('raises any other coded refusal as the server’s explanation, as before', async () => {
+    fetchMock.mockResolvedValueOnce(
+      errorResponse(409, JSON.stringify({ detail: 'None free.', code: 'no_machine_free' }))
+    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
+    expect(refusal).toEqual(new Error('None free.'));
   });
 });
 
@@ -3914,6 +3973,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: false,
       canAddWorkspace: true,
+      oneWorkspacePerOrganization: false,
+      organizations: true,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        one_workspace_per_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
       organizations: true,
     });
 
@@ -3923,18 +3996,21 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
       canCreate: true,
       canAddWorkspace: false,
+      oneWorkspacePerOrganization: false,
       organizations: false,
     });
   });

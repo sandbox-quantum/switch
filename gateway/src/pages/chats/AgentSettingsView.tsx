@@ -4,7 +4,6 @@ import {
   AdvancedConfigDisclosure,
   summariseValues,
 } from "@switch-console/chat-ui/components/advanced-config-disclosure";
-import { SectionLabel } from "@switch-console/chat-ui/components/agent-page-section";
 import {
   CanManageAgentsSetting,
   MidTurnDeliverySetting,
@@ -41,10 +40,15 @@ import {
   updateAgentDisplayName,
   updateAgentMidTurnDelivery,
 } from "../../data/api";
-import { fetchProviders, providerAutoModeUnreviewed, providerHasAutoMode } from "../../data/management";
+import {
+  type WorkspaceManagedAgent,
+  fetchProviders,
+  providerAutoModeUnreviewed,
+  providerHasAutoMode,
+} from "../../data/management";
 import { agentsClient } from "../../data/useManagedAgent";
-import AddressingPolicySection from "../agents/AddressingPolicySection";
-import ServiceAccessSection from "../agents/ServiceAccessSection";
+import AgentAddressingSetting from "../agents/AgentAddressingSetting";
+import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
 
 const serverId = "web";
@@ -188,17 +192,21 @@ function PageMessage({ children }: { children: React.ReactNode }) {
  * instructions, permissions, where it runs and its advanced configuration,
  * all saved together from the bar that appears with the first change. The
  * rows Switch holds (who can talk to it, steering, managing agents) save as
- * they change. Someone who may not change the agent sees it read-only.
+ * they change. Someone who may not change the agent sees it read-only, and a
+ * workspace admin is told that how someone else's agent runs is its owner's.
  */
 export function AgentSettingsView({
   agentId,
   managedAgent,
+  runForOwner,
   onManagedChanged,
   onMove,
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
   managedAgent: ManagedAgentView | null;
+  /** Someone else's agent Switch runs, as a workspace admin sees it; null otherwise. */
+  runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */
   onMove: (() => void) | null;
@@ -225,6 +233,7 @@ export function AgentSettingsView({
       key={agent.id}
       agent={agent}
       managed={managedAgent?.can_edit ? managedAgent : null}
+      runForOwner={runForOwner}
       refetchAgent={agentQuery.refetch}
       onManagedChanged={onManagedChanged}
       onMove={onMove}
@@ -235,12 +244,14 @@ export function AgentSettingsView({
 function AgentSettings({
   agent,
   managed,
+  runForOwner,
   refetchAgent,
   onManagedChanged,
   onMove,
 }: {
   agent: AgentDetail;
   managed: ManagedAgentView | null;
+  runForOwner: WorkspaceManagedAgent | null;
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
   onMove: (() => void) | null;
@@ -248,7 +259,8 @@ function AgentSettings({
   const navigate = useNavigate();
   const { capabilities } = useAuth();
   const canEdit = agent.can_manage;
-  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: managed !== null });
+  const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
+  const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
   const devices = useOwnDevices();
   const provider = managed ? (providers.data?.find((each) => each.id === managed.definition.provider) ?? null) : null;
   const providerFields = useMemo(() => provider?.advanced_fields ?? [], [provider]);
@@ -346,7 +358,7 @@ function AgentSettings({
   const reported = managed
     ? device?.status?.providers.map(providerReport).find((each) => each.provider === managed.definition.provider)
     : undefined;
-  const providerName = provider?.label ?? managed?.definition.provider ?? null;
+  const providerName = providers.data?.find((each) => each.id === providerId)?.label ?? providerId;
   const modelNote = (): { text: string; warning: boolean } =>
     reported && !reported.ready
       ? {
@@ -388,10 +400,19 @@ function AgentSettings({
             </Badge>
           ),
           titleActions: null,
-          actions: !canEdit && (
+          actions: !canEdit ? (
             <p className="text-sm text-foreground-muted">
               You can see this agent, but only its owner and this workspace's admins can change it.
             </p>
+          ) : (
+            runForOwner && (
+              <p className="text-sm text-foreground-muted">
+                {runForOwner.controller_name
+                  ? `This agent runs on ${runForOwner.owner_name}'s device ${runForOwner.controller_name}.`
+                  : `Switch runs this agent for ${runForOwner.owner_name}.`}{" "}
+                Only its owner can see and change how it runs.
+              </p>
+            )
           ),
         }}
         definition={
@@ -435,12 +456,7 @@ function AgentSettings({
                 error={saveNow.error}
               />
             )}
-            <AddressingPolicySection
-              agent={agent}
-              canEdit={canEdit}
-              canWiden={agent.can_widen_addressing}
-              onUpdated={() => void refetchAgent()}
-            />
+            <AgentAddressingSetting agent={agent} canEdit={canEdit} onUpdated={() => void refetchAgent()} />
           </>
         }
         machine={
@@ -486,7 +502,7 @@ function AgentSettings({
             </>
           )
         }
-        onDelete={managed?.can_delete ? () => setConfirmingDelete(true) : null}
+        onDelete={(managed ?? runForOwner)?.can_delete ? () => setConfirmingDelete(true) : null}
         deleting={deleting}
         machineWord="device"
       />
@@ -536,15 +552,10 @@ export function AgentConnectorsView({ agentId }: { agentId: string }) {
       </p>
     );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <section className="mx-auto flex w-full max-w-[900px] flex-col gap-6 px-8 pt-10 pb-20">
-        <SectionLabel>Service Access</SectionLabel>
-        <ServiceAccessSection
-          agent={agent}
-          canGrant={agent.can_grant_services}
-          onAgentUpdated={() => void agentQuery.refetch()}
-        />
-      </section>
-    </div>
+    <AgentConnectorsTab
+      agentId={agent.id}
+      agentName={agent.display_name ?? agent.name}
+      onAgentUpdated={() => void agentQuery.refetch()}
+    />
   );
 }

@@ -9,9 +9,10 @@ import { silentLogger } from './log';
 import { LocalRelay } from './relay';
 import { UpstreamForwarder } from './relay-forward';
 import { FakeCore } from './testing/fake-core';
+import { hubAuthorization } from './testing/hub-authorization';
 
 /**
- * The hub socket with box mode off (desktop and v1: as before) and on (the
+ * The hub socket with box mode off (desktop and self-installed machines: as before) and on (the
  * frame cap, and the valve's frames kept off the hub's own messages). The
  * real box valve is tested in `box/hub-valve.test.ts`; here a stand-in is enough.
  */
@@ -39,6 +40,8 @@ async function start(options: { box?: boolean; valve?: HubValve } = {}): Promise
   relay = new LocalRelay({
     log: silentLogger,
     roomFor: (agentId, sessionId) => hub.roomFor(agentId, sessionId),
+    runsOutdatedHost: async () => false,
+    now: () => Date.now(),
     hub: new HubSocket({ hub, log: silentLogger, ...options }),
     forwarder: new UpstreamForwarder({
       server: core.url,
@@ -54,7 +57,7 @@ async function start(options: { box?: boolean; valve?: HubValve } = {}): Promise
 
 async function connect(): Promise<WebSocket> {
   const socket = new WebSocket(relay.hubUrl, {
-    headers: { Authorization: `Bearer ${relay.mint('agent-1')}` },
+    headers: { Authorization: hubAuthorization(relay, 'agent-1') },
   });
   await new Promise((resolve) => socket.once('open', resolve));
   return socket;

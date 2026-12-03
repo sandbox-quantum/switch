@@ -38,8 +38,10 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.room import (
     AutoRouteRefused,
     AutoRouteState,
+    auto_route_from,
     auto_route_state,
     room_agent,
+    room_routing_state,
     set_auto_route_fallback,
     set_auto_route_on,
 )
@@ -72,6 +74,7 @@ from switch_core.gateway.dependencies import (
     get_template_store,
     get_user_store,
 )
+from switch_core.gateway.routing import get_decision_availability, routing_detail
 from switch_core.gateway.schemas import (
     BulkArchiveRequest,
     BulkArchiveResponse,
@@ -141,6 +144,8 @@ from switch_core.rooms_yaml import (
     template_json_schema,
 )
 from switch_core.telemetry import emit_after_commit
+from switch_core.telemetry.milestones import making_from_template
+from switch_core.telemetry.templates import report_template_run
 from switch_core.template_installs import record_install, vouched_source
 from switch_core.template_runs import (
     LISTEN_TIMEOUT_SECONDS,
@@ -307,10 +312,9 @@ async def _build_room_detail(
             for uid, name in await room_store.people_in_room(session, room.id)
             if uid not in taken
         ]
+    routing = await room_routing_state(session, decisions, room)
     auto_route = (
-        _auto_route_detail(await auto_route_state(session, decisions, room))
-        if decisions.enabled
-        else None
+        _auto_route_detail(auto_route_from(routing)) if decisions.enabled else None
     )
     # Not held across the deeplink, which can ask the platform on a cache miss.
     await session.commit()
@@ -381,6 +385,7 @@ async def _build_room_detail(
         room_admin_candidates=candidates,
         **flags,
         auto_route=auto_route,
+        routing=routing_detail(routing),
     )
 
 
@@ -426,14 +431,6 @@ def _auto_route_detail(state: AutoRouteState) -> RoomAutoRoute:
         assigned_agent=state.assigned_agent,
         assigned_agent_name=state.assigned_agent_name,
     )
-
-
-def get_decision_availability(
-    config: Annotated[SwitchConfig, Depends(get_config)],
-) -> DecisionAvailability:
-    """Whether auto-route can act in a room: the server's flag and default,
-    and the room's workspace's choice (`decision/settings.py`)."""
-    return DecisionAvailability.from_config(config)
 
 
 async def _list_room_role_details(
@@ -499,7 +496,6 @@ async def list_rooms(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     room_group_store: Annotated[RoomGroupStore, Depends(get_room_group_store)],
     bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
-    external_user_store: Annotated[ExternalUserStore, Depends(get_external_user_store)],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
@@ -517,10 +513,6 @@ async def list_rooms(
 
     bridge_ids = {r.bridge_id for r in rooms if r.bridge_id}
     bridges = {b.id: b for b in await bridge_store.get_many(session, bridge_ids)}
-    ext_client_to_name = {
-        eu.client_id: eu.external_username
-        for eu in await external_user_store.get_by_bridges(session, bridge_ids)
-    }
 
     if search:
         term = search.lower()
@@ -533,7 +525,9 @@ async def list_rooms(
     )
     room_ids = [room.id for room in rooms]
     agent_ids_by_room = await room_store.agent_ids_by_room(session, room_ids)
-    client_ids_by_room = await room_store.client_ids_by_room(session, room_ids)
+    external_names_by_room = await room_store.external_user_names_by_room(
+        session, room_ids, bridge_ids
+    )
     involved = await room_store.involved_room_ids(session, user.id, room_ids)
     administered = await room_store.admin_room_ids(session, user.id, list(involved))
     chat_members = await room_store.member_users_by_room(
@@ -550,11 +544,7 @@ async def list_rooms(
             # A Console chat's people are its members, not accounts on an app.
             connected_names = [name for _, name in chat_members.get(room.id, [])]
         else:
-            connected_names = sorted(
-                ext_client_to_name[cid]
-                for cid in client_ids_by_room.get(room.id, [])
-                if cid in ext_client_to_name
-            )
+            connected_names = external_names_by_room.get(room.id, [])
         bridge = bridges.get(room.bridge_id) if room.bridge_id else None
         bridge_display_name = bridge.display_name if bridge else None
         name = room.name
@@ -976,17 +966,18 @@ async def run_template_document(
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    result = await _run_as_person(
-        rooms_yaml,
-        protocol,
-        user,
-        is_admin,
-        plans=plan.new_agents,
-        document=plan.document,
-        inputs=plan.inputs or None,
-        template_name=body.template_name,
-        room_addressing=plan.room_addressing,
-    )
+    with making_from_template(None if source is None else source.template_id):
+        result = await _run_as_person(
+            rooms_yaml,
+            protocol,
+            user,
+            is_admin,
+            plans=plan.new_agents,
+            document=plan.document,
+            inputs=plan.inputs or None,
+            template_name=body.template_name,
+            room_addressing=plan.room_addressing,
+        )
     if source is not None and isinstance(result, dict):
         await record_install(
             protocol.session_factory,
@@ -998,6 +989,15 @@ async def run_template_document(
             builtins=builtins,
             plans=plan.new_agents,
             created=result["created_agents"],
+            telemetry=protocol.telemetry,
+            created_by_kind="user",
+        )
+    if isinstance(result, dict):
+        report_template_run(
+            protocol.telemetry,
+            template_id=None if source is None else source.template_id,
+            run_by_kind="user",
+            result=result,
         )
     if source is not None and loaded is not None and isinstance(result, dict):
         await _count_run(session, template_store, loaded.id, user.id)
@@ -1475,9 +1475,11 @@ async def put_auto_route(
 ) -> RoomAutoRoute:
     """Turn the room's auto-route on or off, and name or clear its triage
     agent: the same settings as `!auto-route` and `!auto-route fallback`.
-    Both are room settings, for the room's owner or a workspace admin.
-    Turning it on where it cannot act (`available` false) is refused with
-    409 and the reason."""
+    Both are room settings, for the room's owner or a workspace admin. On
+    sets the room's routing mode to Auto-route, off to Follow-ups
+    (`PUT /rooms/{id}/routing` sets every mode; this route is kept for a
+    release). Turning it on where it cannot act (`available` false) is
+    refused with 409 and the reason."""
     principal = Principal(user.id, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "configure")
     try:
@@ -1680,7 +1682,7 @@ async def post_room_users(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
     try:
-        await room_service.add_users_to_room(room_id, req.user_names)
+        await room_service.add_users_to_room(room_id, req.user_names, via="person")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     await session.commit()

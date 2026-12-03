@@ -227,6 +227,25 @@ async def test_refill_waits_for_a_capable_operator(provisioner_app) -> None:  # 
     assert await _refill(app, size=2) == []  # requested ones count
 
 
+async def test_a_server_with_no_box_cluster_makes_no_pool(
+    provisioner_app,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pool size reaches a server whatever its cluster (the chart passes it
+    on its own): without a box cluster no pool box is asked for, even with a
+    capable operator seen, and a claim takes none."""
+    from switch_core import box_cluster
+    from switch_core.visibility.box_provision import pool_pick_for
+
+    app = provisioner_app
+    await _claim(app, CAPABLE)
+    monkeypatch.setattr(box_cluster, "_process_on", False)
+    assert await _refill(app, size=3) == []
+    async with app.factory() as session:
+        assert (await session.scalars(select(HostedPoolBox))).all() == []
+    assert pool_pick_for(app.config, app.settings) is None
+
+
 async def test_a_pool_action_goes_only_to_a_pool_capable_operator(
     provisioner_app,  # noqa: F811
 ) -> None:
@@ -284,16 +303,10 @@ async def test_a_pool_box_not_made_retires_reapable(provisioner_app) -> None:  #
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_scaler_lists_pool_boxes_with_no_owner(provisioner_app) -> None:  # noqa: F811
-    from switch_core.hosted_v2 import _config as hosted_v2_config
     from tests.switch_core.gateway.test_hosted_controller import HEADERS
 
     app = provisioner_app
-    # The v2-only routes' gate reads the switch from the config.
-    app.client._transport.app.dependency_overrides[hosted_v2_config] = lambda: (
-        app.config
-    )
     await _claim(app, CAPABLE)
     (box_id,) = await _refill(app)
     listed = await app.client.get("/hosted-controller/pool", headers=HEADERS)

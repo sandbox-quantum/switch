@@ -1,5 +1,6 @@
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { CopyButton } from '@switch-console/chat-ui/primitives/copy-button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,7 +36,6 @@ import {
 } from './connector-apps';
 import { useLastChecks, useReloadConnectorApps } from './connector-apps-queries';
 import { useConnectorAppDialogs } from './connector-apps-tab';
-import { CopyButton } from './copy-button';
 
 /**
  * One connector app on its own page, in front of the tiles: whether it is

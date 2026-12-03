@@ -25,6 +25,7 @@ from switch_core.accounts.suspension import (
     agent_suspended_message,
 )
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.controller_presence import (
@@ -50,11 +51,11 @@ from switch_core.db.tenant_lookup import (
     tenant_of_agent_oauth_client,
     tenant_of_api_key,
 )
-from switch_core.hosted_v2 import process_hosted_v2
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.hosted import record_credential_refusal
 from switch_core.observability.metrics import metrics
+from switch_core.telemetry.attribution import attributed
 from switch_core.tenant_context import tenant_scope
 
 logger = logging.getLogger(__name__)
@@ -409,6 +410,7 @@ class BearerAuthMiddleware:
             with (
                 tenant_scope(tenant_id),
                 log_context(agent_id=agent.id, tenant_id=tenant_id),
+                attributed("agent", person=None),
             ):
                 await self.app(scope, receive, send)
             return
@@ -469,6 +471,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(tenant_id=principal.tenant_id, user_id=principal.owner_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -575,6 +578,7 @@ class BearerAuthMiddleware:
         with (
             tenant_scope(principal.tenant_id),
             log_context(agent_id=agent.id, tenant_id=principal.tenant_id),
+            attributed("agent", person=None),
         ):
             await self.app(scope, receive, send)
 
@@ -586,7 +590,7 @@ class BearerAuthMiddleware:
         They are never locked out: their secrets are long and random, so a
         lockout would add nothing against guessing, and behind a shared proxy
         it would let one client's bad secret block everyone's enrollment.
-        With hosted agents v2 off, served as before (no WARN); a 401 is still
+        Without a box cluster, served as before (no WARN); a 401 is still
         counted, by the management routes' error envelope."""
         status: list[int] = []
 
@@ -607,11 +611,11 @@ class BearerAuthMiddleware:
     def _record_refusal(self, reason: str, path: str, scope: Scope) -> None:
         """One WARN for a refused controller credential: the reason
         code, the kind of route, the method and the address the server saw.
-        Never the token, and never text the client chose. With hosted agents
-        v2 off, no log line and no lockout, as before. Not counted here: the
+        Never the token, and never text the client chose. Without a box
+        cluster, no log line and no lockout, as before. Not counted here: the
         401 that follows is counted where it is sent (`_controller_refusal`,
         or the management routes' error envelope)."""
-        if not process_hosted_v2():
+        if not box_cluster_on():
             return
         self._refusals.refused(
             client_address(scope),
@@ -634,9 +638,9 @@ class BearerAuthMiddleware:
         it carries a token whose signature and expiry check out: that one is
         served as usual, so controllers sharing an address behind a proxy are
         never locked out by another client's bad credential. True when the
-        request has been answered here. With hosted agents v2 off, never: as
+        request has been answered here. Without a box cluster, never: as
         before, no lockout."""
-        if not process_hosted_v2():
+        if not box_cluster_on():
             return False
         address = client_address(scope)
         if not self._refusals.locked(address):

@@ -1,12 +1,6 @@
-import ForumOutlined from "@mui/icons-material/ForumOutlined";
-import HomeOutlined from "@mui/icons-material/HomeOutlined";
-import LocalLibraryOutlined from "@mui/icons-material/LocalLibraryOutlined";
-import MeetingRoomOutlined from "@mui/icons-material/MeetingRoomOutlined";
-import PowerOutlined from "@mui/icons-material/PowerOutlined";
-import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
-import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import ViewQuiltOutlined from "@mui/icons-material/ViewQuiltOutlined";
-import { type ComponentType, type ReactNode, Suspense, lazy } from "react";
+import { Bot, DoorOpen, FileText, House, Library, type LucideIcon, MessagesSquare, Plug, Settings } from "lucide-react";
+import { type ReactNode, Suspense, lazy } from "react";
+import { matchPath } from "react-router";
 import {
   type Access,
   type Capabilities,
@@ -38,6 +32,7 @@ import ConnectorPage from "../pages/connectors/ConnectorPage";
 import ConnectorsPage from "../pages/connectors/ConnectorsPage";
 import {
   OrganizationAuditLogPage,
+  OrganizationBillingPage,
   OrganizationConnectorsPage,
   OrganizationGeneralPage,
   OrganizationDevicesPage,
@@ -51,6 +46,7 @@ import PackageDetailPage from "../pages/resources/PackageDetailPage";
 import ReferenceDetailPage from "../pages/resources/ReferenceDetailPage";
 import ResourcesPage from "../pages/resources/ResourcesPage";
 import TemplateDetailPage from "../pages/resources/TemplateDetailPage";
+import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import CreateRoomPage from "../pages/rooms/CreateRoomPage";
@@ -65,10 +61,12 @@ import WorkspaceConnectorsPage from "../pages/workspace/WorkspaceConnectorsPage"
 import WorkspaceGeneralPage from "../pages/workspace/WorkspaceGeneralPage";
 import WorkspaceUsersPage from "../pages/workspace/WorkspaceUsersPage";
 import MessageRoutingPage from "../pages/workspace/MessageRoutingPage";
+import { BuddyFrameBackdrop } from "../pages/onboarding/BuddyFrame";
 
 const GetStartedPage = lazy(() => import("../pages/get-started/GetStartedPage"));
+// While it loads, the first-run frame it opens in, so the step before runs straight on into it.
 const getStarted = (
-  <Suspense fallback={null}>
+  <Suspense fallback={<BuddyFrameBackdrop />}>
     <GetStartedPage />
   </Suspense>
 );
@@ -289,6 +287,8 @@ export const ROUTES: readonly AppRoute[] = [
   redirect("/usage", "/settings"),
   settingsPage("/settings/ai-providers", "workspace", "AI providers", agentManagement, <AIProvidersPage />),
   settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
+  // Opened from a device's card in Devices.
+  withinArea(page("/settings/devices/:deviceId", agentManagement, <DevicePage />), "workspace"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
 
   // Organization settings: the area admits the organization's admins, the
@@ -354,6 +354,13 @@ export const ROUTES: readonly AppRoute[] = [
     organizationAdminsOnly,
     <OrganizationAuditLogPage />,
   ),
+  settingsPage(
+    "/settings/org/billing",
+    "organization",
+    "Plans & billing",
+    organizationAdminsOnly,
+    <OrganizationBillingPage />,
+  ),
 ];
 
 /** Whether `path` (a page's own URL, not a pattern) may be opened: its
@@ -373,7 +380,7 @@ export function accessTo(path: string, caps: Capabilities): Access | null {
  * in none. */
 export function areaOf(pathname: string): SettingsArea | null {
   for (const route of ROUTES) {
-    if (route.kind === "redirect" || route.path !== pathname) continue;
+    if (route.kind === "redirect" || matchPath(route.path, pathname) === null) continue;
     return route.area ?? null;
   }
   return null;
@@ -421,7 +428,7 @@ export function menuOf(
 export interface RailItem {
   label: string;
   to: string;
-  icon: ComponentType<{ sx?: object }>;
+  icon: LucideIcon;
   /** The paths under which the item shows as the current one. */
   activeFor: readonly string[];
   /** Kept at the foot of the rail, beside the account button: an area for
@@ -435,7 +442,7 @@ export interface RailItem {
 function railItem(
   label: string,
   to: string,
-  icon: ComponentType<{ sx?: object }>,
+  icon: LucideIcon,
   {
     activeFor = [to],
     bottom = false,
@@ -453,16 +460,16 @@ function railItem(
  * glyph is the outline of the thing the page holds. The Settings cog needs no
  * label, like the account button below it. */
 export const RAIL: readonly RailItem[] = [
-  railItem("Home", "/overview", HomeOutlined, {
+  railItem("Home", "/overview", House, {
     activeFor: ["/overview", "/ecosystem"],
   }),
-  railItem("Chats", "/chats", ForumOutlined, { activeFor: ["/chats", "/rooms"] }),
-  railItem("Agents", "/agents", SmartToyOutlined),
-  railItem("Rooms", "/rooms", MeetingRoomOutlined),
-  railItem("Templates", "/templates", ViewQuiltOutlined),
-  railItem("Connectors", "/connectors", PowerOutlined),
-  railItem("Resources", "/resources", LocalLibraryOutlined),
-  railItem("Settings", "/settings", SettingsOutlined, {
+  railItem("Chats", "/chats", MessagesSquare, { activeFor: ["/chats", "/rooms"] }),
+  railItem("Agents", "/agents", Bot),
+  railItem("Rooms", "/rooms", DoorOpen),
+  railItem("Templates", "/templates", FileText),
+  railItem("Connectors", "/connectors", Plug),
+  railItem("Resources", "/resources", Library),
+  railItem("Settings", "/settings", Settings, {
     activeFor: ["/settings", "/usage"],
     bottom: true,
     labelled: false,

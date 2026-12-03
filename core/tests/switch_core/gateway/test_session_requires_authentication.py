@@ -38,7 +38,10 @@ from switch_core.gateway.auth import (
     require_admin,
 )
 from switch_core.gateway.dependencies import get_session, get_system_session
-from switch_core.gateway.hosted_controller import controller_session
+from switch_core.gateway.hosted_controller import (
+    box_controller_session,
+    controller_session,
+)
 
 # The only routes that may open a session with no tenant bound. `get_session`
 # is unavailable to them because there is no `get_current_user` to bind one:
@@ -57,6 +60,11 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # traded for the session cookie, before there is a session to bind from.
     ("POST", "/auth/oidc/exchange"),
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
     ("POST", "/tenants"),
     ("POST", "/tenants/{tenant_id}/switch"),
     # Locks the caller's `users` row, which has no tenant, while it creates a
@@ -83,6 +91,9 @@ _ROUTES_WITH_NO_TENANT_BOUND = {
     # and its audit event written, in a `tenant_session` of its own.
     ("POST", "/auth/handoff/peek"),
     ("POST", "/auth/handoff/redeem"),
+    # The dashboard's product events, which the sign-in page sends too. Reads
+    # only the global `users` and `revoked_sessions` to say whose they are.
+    ("POST", "/telemetry/events"),
 }
 
 # Every route that does not resolve a tenant, for any reason. `get_current_user`
@@ -109,6 +120,8 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("GET", "/service-connections/{service}/flows/callback"),
     # No caller yet: the sign-in surface and what it hands back.
     ("GET", "/auth/config"),
+    # The dashboard's product events, which the sign-in page sends too.
+    ("POST", "/telemetry/events"),
     # The license text, which sign-up links to before any account exists.
     ("GET", "/license"),
     ("GET", "/auth/oidc/login"),
@@ -135,6 +148,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # What a signed-in caller's session resolves to — including that it
     # resolves to no workspace, which is the answer a caller with none needs.
     ("GET", "/auth/session"),
+    # The license, read and accepted by someone in no workspace yet: where
+    # organizations are created in the shared account, it comes before the
+    # first one. Only the person's own global `users` row.
+    ("GET", "/auth/me/license"),
+    ("PUT", "/auth/me/license"),
     # A caller with several memberships and no selection cannot reach
     # `get_current_user` by construction, and these are the routes such a
     # caller needs: list the workspaces, make one, pick one.
@@ -203,6 +221,12 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     ("POST", "/hosted-provisioner/removals/{machine_id}/gone"),
     ("GET", "/hosted-provisioner/removals/{machine_id}"),
     ("POST", "/hosted-provisioner/removals/listed"),
+    # The box cluster's egress reporter, on its own bearer (`network_session`):
+    # per-box connection counts, logged and never stored.
+    ("POST", "/hosted-network/report"),
+    # Its threat-list hits, on a bearer of their own (`threat_factory`): the
+    # owner suspended and the box stopped, every hit audited.
+    ("POST", "/hosted-network/threat"),
 }
 
 
@@ -299,15 +323,24 @@ def test_the_routes_that_never_bind_a_tenant_are_exactly_these() -> None:
     assert {
         route.key
         for route in ROUTES
-        if not route.binds_a_tenant and controller_session not in route.calls
+        if not route.binds_a_tenant
+        and controller_session not in route.calls
+        and box_controller_session not in route.calls
     } == _ROUTES_THAT_NEVER_BIND_A_TENANT
 
 
 def test_controller_credential_is_confined_to_the_controller_routes() -> None:
+    """v1's controller and the box workers share these three; the box-only
+    ones below take the box workers' own session."""
     assert {route.key for route in ROUTES if controller_session in route.calls} == {
         ("GET", "/hosted-controller/machines"),
         ("POST", "/hosted-controller/machines/{machine_id}/prepare"),
         ("POST", "/hosted-controller/machines/{machine_id}/observation"),
+    }
+
+
+def test_box_controller_credential_is_confined_to_the_box_routes() -> None:
+    assert {route.key for route in ROUTES if box_controller_session in route.calls} == {
         # The cluster report. Node names, zones, memory shares and the
         # listed services' copies, nothing per tenant; the body is strict and
         # capped at 64 KiB, and nothing in it is echoed back.

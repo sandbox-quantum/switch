@@ -38,6 +38,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
     ChannelType,
@@ -51,6 +52,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     PrivateNoticeDelivery,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_QUEUED_NOTE,
@@ -91,6 +93,7 @@ from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorGone,
     BotConnectorRefused,
     BotConnectorThrottled,
+    BotConnectorUnavailable,
     checked_payload,
 )
 from switch_core.bridges.collaboration.teams.crypto import (
@@ -503,6 +506,20 @@ _LEADING_MENTION_TAG = re.compile(
 )
 
 
+def _teams_reaction(kind: str) -> str:
+    """A Teams reaction type as `reaction_of` reads it. The six classic ones
+    are words (`like`, `heart`, `laugh`, `surprised`, `sad`, `angry`); the
+    rest come as the emoji's code points and a name (`1f525_fire`), which are
+    turned back into the emoji."""
+    head, _, name = kind.partition("_")
+    if not name:
+        return kind
+    try:
+        return "".join(chr(int(part, 16)) for part in head.split("-"))
+    except ValueError:
+        return kind
+
+
 def _strip_leading_mention(text: str) -> str:
     """Drop a single leading ``<at>…</at>`` mention (optionally inside one wrapper
     tag) from Teams message markup.
@@ -831,6 +848,22 @@ class TeamsAdapter(PlatformAdapter):
     """
 
     display_name: ClassVar[str] = "Microsoft Teams"
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Bot Connector and Graph errors carry the status Teams answered
+        with. A Bot Connector call Teams never answered has none: the cause
+        it was raised from, when there is one, says why."""
+        if isinstance(exc, BotConnectorThrottled):
+            return "rate_limited"
+        if isinstance(exc, BotConnectorGone):
+            return "not_found"
+        if isinstance(exc, BotConnectorError | GraphError) and exc.status is not None:
+            return error_kind_for_status(exc.status)
+        if isinstance(exc, BotConnectorUnavailable) and exc.__cause__ is None:
+            return "network"
+        return None
+
     # Graph's people search matches a name, a handle or an address.
     directory_search_hint: ClassVar[str] = "Your name, handle or email"
     # Switch is not granted Channel.Delete.All, so a deleted room's channel
@@ -971,6 +1004,13 @@ class TeamsAdapter(PlatformAdapter):
         if connection_config.get("team_id"):
             return None
         return _NO_DEFAULT_TEAM
+
+    @classmethod
+    def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
+        service_url = connection_config.get("service_url")
+        if isinstance(service_url, str) and service_url:
+            return [service_url]
+        return []
 
     @classmethod
     async def verify_credentials(
@@ -3585,6 +3625,8 @@ class TeamsAdapter(PlatformAdapter):
             await self._dispatch_message_delete(activity, channel_id)
         elif activity_type == "messageUpdate":
             await self._dispatch_message_update(activity, channel_id)
+        elif activity_type == "messageReaction":
+            await self._dispatch_reaction(activity, channel_id)
         elif activity_type == "conversationUpdate":
             await self._dispatch_conversation_update(activity, channel_id, chat_type)
         elif activity_type == "installationUpdate":
@@ -4111,6 +4153,36 @@ class TeamsAdapter(PlatformAdapter):
             )
             return
         await self.report_message_deleted(channel_id, message_id)
+
+    async def _dispatch_reaction(
+        self, activity: dict[str, Any], channel_id: str
+    ) -> None:
+        """Reactions added to a message or taken off it. Teams sends them only
+        for the bot's own messages, so on Teams they are reactions to what an
+        agent or Switch posted. `replyToId` is the message's id, the one it
+        went out under."""
+        activity_id = str(activity.get("id", ""))
+        if self._seen_activity(activity_id):
+            return
+        message_id = str(activity.get("replyToId", ""))
+        sender = activity.get("from") or {}
+        sender_id = str(sender.get("aadObjectId") or sender.get("id") or "")
+        if not message_id or not channel_id or not sender_id:
+            return
+        if str(sender.get("id", "")) == f"28:{self._me.app_id}":
+            return
+        for key, added in (("reactionsAdded", True), ("reactionsRemoved", False)):
+            for reaction in activity.get(key) or []:
+                kind = str((reaction or {}).get("type") or "")
+                if kind:
+                    await self.report_reaction(
+                        channel_id,
+                        message_id,
+                        sender_id=sender_id,
+                        reaction=_teams_reaction(kind),
+                        custom=False,
+                        added=added,
+                    )
 
     async def _dispatch_message_update(
         self, activity: dict[str, Any], channel_id: str

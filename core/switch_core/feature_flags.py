@@ -53,16 +53,17 @@ SERVICE_CONNECTIONS = "service_connections"
 # messages reach nobody, as before.
 FOLLOW_THE_CONVERSATION = "follow_the_conversation"
 
-# Decision routing: in a room with auto-route on (`!auto-route on`, or
-# `DECISION_AUTO_ROUTE_DEFAULT_ON` in a room that has not chosen), a person's
+# Decision routing: in a room whose routing mode is Auto-route (`!routing
+# auto`, or a workspace or server default), a person's
 # message that no rule delivered to any agent is sent, once it is saved, to
 # the decision service its workspace uses (`decision/settings.py`: the
 # workspace's choice, else `DECISION_ENDPOINT_URL`), which picks the one agent
 # that should answer it, or nobody (`delivery/decision.py`). It builds on the
 # follow-the-conversation filters, so the server refuses it without that flag.
 # With it off nothing of auto-route is offered: the decision settings and room
-# auto-route routes are not mounted, rooms carry no `auto_route`, and
-# `!auto-route` is not a command (`bridges/agent/commands.py`).
+# auto-route routes are not mounted, rooms carry no `auto_route`, Auto-route
+# rooms act as Follow-ups, and `!auto-route` is not a command
+# (`bridges/agent/commands.py`).
 DECISION_ROUTING = "decision_routing"
 
 # Agent chats in Switch Console: an agent's page opens on its chats, and an
@@ -104,12 +105,6 @@ BUDDY_SLACK_HANDOFF = "buddy_slack_handoff"
 # (`connections/organization_apps.py`). With it off every workspace uses the
 # server's apps, as before organizations.
 ORGANIZATION_CONNECTOR_APPS = "organization_connector_apps"
-
-# The dashboard's settings-areas layout (Home, Templates and Connectors on
-# the rail, Workspace and Organization settings), which was built behind this
-# flag and is now the dashboard's only layout. Always on:
-# see ALWAYS_ON_FEATURE_FLAGS.
-GATEWAY_V2 = "gateway_v2"
 
 # Chats in the dashboard: a Chats page listing the person's chats and the
 # rooms they are in with agents, opened and answered on the web as in Switch
@@ -165,15 +160,16 @@ def without_flag(flags: frozenset[str], flag: str) -> frozenset[str]:
 # Flags whose feature no longer has an off. Each is still accepted in
 # FEATURE_FLAGS_ENABLED, so a deployment that names one keeps starting, and is
 # always reported on, so a client that still reads it sees what the server
-# does: Switch Console picks its links into the dashboard by gateway_v2.
+# does.
 ALWAYS_ON_FEATURE_FLAGS: frozenset[str] = frozenset(
-    {GATEWAY_V2, AGENT_MANAGEMENT, AGENT_CHATS, GROUP_CHATS}
+    {AGENT_MANAGEMENT, AGENT_CHATS, GROUP_CHATS}
 )
 
+# Flags only a server with a box cluster has: a list of flags leaves them out
+# without one, so it is exactly as before boxes.
+BOX_CLUSTER_ONLY_FLAGS: frozenset[str] = frozenset({HOSTED_AWAKE_BUDGETS})
+
 # Every flag the server recognises.
-# Flags only hosted agents v2 has, absent upstream: a list of flags leaves
-# them out with v2 off, so it is upstream's exactly.
-V2_ONLY_FLAGS: frozenset[str] = frozenset({HOSTED_AWAKE_BUDGETS})
 
 KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
     {
@@ -190,7 +186,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         HOSTED_AWAKE_BUDGETS,
         BUDDY_SLACK_HANDOFF,
         ORGANIZATION_CONNECTOR_APPS,
-        GATEWAY_V2,
         GATEWAY_CHATS,
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,

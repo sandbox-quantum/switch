@@ -1,5 +1,5 @@
 """`start` in the owner's machine summary: a v2 box still starting, as
-`{kind, since, waiting_for_room}`, else null; absent with v2 off. `since` is the start-timing clock
+`{kind, since, waiting_for_room}`, else null; absent without a box cluster. `since` is the start-timing clock
 already keeps (`note_start_click`), at the current revision. Against
 Postgres, with real agent management, apart from the pure cases."""
 
@@ -10,10 +10,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core import hosted_v2
 from switch_core.db.stores.hosted_machine_store import CloudMachineStore
 from switch_core.gateway.cloud_controllers import (
     ROOM_KEY,
@@ -21,7 +19,6 @@ from switch_core.gateway.cloud_controllers import (
     note_waiting_for_room,
     start_summary,
 )
-from switch_core.gateway.hosted_controller import Observation
 from tests.switch_core.gateway.test_box_missing import _app as _hosted_app
 from tests.switch_core.gateway.test_box_missing import keyed_id_key  # noqa: F401
 from tests.switch_core.gateway.test_box_ready_both_orders import (
@@ -97,6 +94,22 @@ def test_a_clock_from_another_revision_or_none_gives_no_since() -> None:
     assert start_summary(garbled, "queued") == nothing
 
 
+@pytest.mark.parametrize("from_pool", [True, False])
+def test_a_first_start_says_whether_it_took_a_pool_box(from_pool: bool) -> None:
+    machine = _machine()
+    machine.heartbeat = {**machine.heartbeat, "from_pool": from_pool}  # type: ignore[dict-item]
+    assert start_summary(machine, "queued")["from_pool"] is from_pool  # type: ignore[index]
+    # A wake was never a pool question: no field, so Console times its lines.
+    machine.first_ready_at = T0 - timedelta(days=1)
+    assert "from_pool" not in start_summary(machine, "provisioning")  # type: ignore[operator]
+
+
+def test_no_from_pool_where_the_claim_didnt_say_or_said_something_else() -> None:
+    assert "from_pool" not in start_summary(_machine(), "queued")  # type: ignore[operator]
+    odd = _machine(heartbeat={"from_pool": "yes"})
+    assert "from_pool" not in start_summary(odd, "queued")  # type: ignore[operator]
+
+
 def test_waiting_for_room_holds_at_its_own_revision_until_cleared() -> None:
     machine = _machine()
     note_waiting_for_room(machine, True, T0)  # type: ignore[arg-type]
@@ -124,7 +137,6 @@ async def _summary(hosted: httpx.AsyncClient) -> dict:
     return dict(machine)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_summary_shows_a_first_start_then_null_once_ready(
     harness: Harness,
 ) -> None:
@@ -158,7 +170,6 @@ async def _box_of(harness: Harness, owner, hosted, client) -> Box:
     return await _box(harness, owner, hosted, client)
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_a_wake_and_a_retry_each_show_their_own_start(harness: Harness) -> None:
     owner = await add_member(harness.session_factory, "ada")
     async with (
@@ -205,17 +216,6 @@ async def test_a_wake_and_a_retry_each_show_their_own_start(harness: Harness) ->
         )
 
 
-async def test_with_v2_off_the_summary_has_no_start(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
-    owner = await add_member(harness.session_factory, "ada")
-    async with _hosted_app(harness, owner) as hosted:
-        ensured = await hosted.post("/hosted-machines/ensure")
-        assert ensured.status_code == 200, ensured.text
-        assert "start" not in await _summary(hosted)
-
-
 async def _observe(box: Box, harness: Harness, **body: object) -> httpx.Response:
     machine = await _state(harness, box)
     return await box.hosted.post(
@@ -225,7 +225,6 @@ async def _observe(box: Box, harness: Harness, **body: object) -> httpx.Response
     )
 
 
-@pytest.mark.usefixtures("hosted_v2_on")
 async def test_the_scalers_waiting_for_room_shows_in_start_and_keeps_it_provisioning(
     harness: Harness,
 ) -> None:
@@ -247,16 +246,3 @@ async def test_the_scalers_waiting_for_room_shows_in_start_and_keeps_it_provisio
         placed = await _observe(box, harness, state="provisioning")
         assert placed.status_code == 200, placed.text
         assert (await _summary(hosted))["start"]["waiting_for_room"] is False
-
-
-def test_with_v2_off_the_field_is_refused_as_upstream_would(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The v1/v2 switch: with v2 off an observation naming it is checked by
-    upstream's model alone, which refuses the unknown field (the box scaler
-    then stops sending it)."""
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
-    with pytest.raises(ValidationError, match="waiting_for_room"):
-        Observation.model_validate(
-            {"state": "provisioning", "revision": 1, "waiting_for_room": True}
-        )

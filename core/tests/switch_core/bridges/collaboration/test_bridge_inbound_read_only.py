@@ -99,6 +99,10 @@ class _Adapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, root_or_ref: str | None, *, message_type: str
     ) -> None:
@@ -127,7 +131,7 @@ def _bridge(
         _bridge_id="bridge-1",
         _repair_placeholder_username=nothing,
         _is_registered_agent=no,
-        # Hosted agents v2's duplicate-post check: never a copy here.
+        # The duplicate-post check: never a copy here.
         _already_handed_in=AsyncMock(return_value=False),
         _ensure_human_in_room=ensure_human_in_room,
         _record_message_map=nothing,

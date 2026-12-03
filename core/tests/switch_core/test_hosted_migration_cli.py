@@ -1,17 +1,18 @@
 """`switch-hosted-migration`'s own checks, before anything touches the
-database: v2 must be on, `--operator` must be on the operators list, and the
+database: a box cluster must be configured, `--operator` must be on the operators list, and the
 copy report must be exactly its four counts."""
 
 from __future__ import annotations
 
-import argparse
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from switch_core import hosted_migration_cli as cli
+from switch_core.visibility.hosted_migration import Leftovers, MigrationRecord
 
 
 def _report(tmp_path: Path, body: object) -> Path:
@@ -87,8 +88,93 @@ def test_the_operator_must_be_on_the_list(tmp_path: Path) -> None:
         cli._require_operator(config, "someone-else")  # type: ignore[arg-type]
 
 
-async def test_with_v2_off_nothing_runs() -> None:
-    config = SimpleNamespace(hosted_box_provisioning=False)
-    arguments = argparse.Namespace(command="plan", person="u-1")
-    with pytest.raises(cli.CommandError, match="v2 is off"):
+def test_the_record_is_exactly_its_eight_keys() -> None:
+    empty = cli.record_body(
+        MigrationRecord(None, None, None, None, None, None, None, 0)
+    )
+    assert empty == {
+        **dict.fromkeys(
+            [
+                "machine_id",
+                "owner_keyed_id",
+                "step",
+                "v1_instance_id",
+                "v1_data_volume_id",
+                "snapshot_id",
+                "done_at",
+            ]
+        ),
+        "attempt": 0,
+    }
+    done = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+    full = cli.record_body(
+        MigrationRecord(
+            "m-1",
+            "k1.user.abc",
+            "done",
+            "i-0123456789abcdef0",
+            "vol-0123456789abcdef0",
+            "snap-0123456789abcdef0",
+            done,
+            2,
+        )
+    )
+    assert set(full) == set(empty)
+    assert full["attempt"] == 2
+    assert full["done_at"] == done.isoformat()
+    assert json.loads(json.dumps(full)) == full
+
+
+def test_record_takes_a_person_and_no_operator() -> None:
+    arguments = cli._parser().parse_args(["record", "u-1"])
+    assert arguments.command == "record" and arguments.person == "u-1"
+    assert not hasattr(arguments, "operator")
+
+
+async def test_without_a_box_cluster_nothing_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server with no box cluster configured refuses every command before it touches the database."""
+    monkeypatch.setattr(cli, "load_hosted_settings", lambda _path: None)
+    monkeypatch.setattr(cli, "load_keyed_id_key", lambda _config: None)
+    monkeypatch.setattr(cli, "set_box_cluster", lambda _settings, _key: False)
+
+    def no_database(_config: object) -> None:
+        raise AssertionError("the database was touched")
+
+    monkeypatch.setattr(cli, "create_engine_from_config", no_database)
+    config = SimpleNamespace(hosted_controller_config_path=None)
+    arguments = cli._parser().parse_args(["plan", "u-1"])
+    with pytest.raises(cli.CommandError, match="no box cluster is configured"):
         await cli._run(config, arguments)  # type: ignore[arg-type]
+
+
+def test_the_leftovers_commands_parse_and_the_close_needs_an_operator() -> None:
+    assert cli._parser().parse_args(["leftovers"]).command == "leftovers"
+    closed = cli._parser().parse_args(
+        ["leftovers-destroyed", "m-1", "--operator", "op-1", "--execute"]
+    )
+    assert (closed.machine_id, closed.operator, closed.execute) == ("m-1", "op-1", True)
+    with pytest.raises(SystemExit):
+        cli._parser().parse_args(["leftovers-destroyed", "m-1"])
+
+
+def test_a_leftovers_item_prints_the_machine_its_time_and_the_resources() -> None:
+    item = Leftovers(
+        "m-1",
+        datetime(2026, 11, 30, tzinfo=UTC),
+        {
+            "instance_id": "i-0abc",
+            "data_volume_id": "vol-0abc",
+            "snapshot_id": None,
+            "copy_source_volume_id": None,
+        },
+    )
+    assert cli.leftovers_body(item) == {
+        "machine_id": "m-1",
+        "handed_over_at": "2026-11-30T00:00:00+00:00",
+        "instance_id": "i-0abc",
+        "data_volume_id": "vol-0abc",
+        "snapshot_id": None,
+        "copy_source_volume_id": None,
+    }

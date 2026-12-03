@@ -24,12 +24,12 @@ import ntpath
 import posixpath
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
-from typing import Any, Literal
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import owner_is_suspended
 from switch_core.agent_icon import (
@@ -39,6 +39,7 @@ from switch_core.agent_icon import (
     normalise_icon_url,
 )
 from switch_core.archived_workspace import WORKSPACE_ARCHIVED, is_archived
+from switch_core.box_cluster import box_cluster_on, controller_backend, on_box
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
 from switch_core.bridges.agent.protocol.controller_presence import (
@@ -82,26 +83,31 @@ from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
-from switch_core.db.stores.budget_store import hosted_daily_cap
-from switch_core.db.stores.hosted_machine_store import CloudMachineStore
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineStore,
+    note_onboarding_activity,
+)
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
+    machine_of_controller,
+    note_enrolled,
     record_controller_status,
     wake_controller_machine,
 )
 from switch_core.gateway.known_agents import KnownAgent, provider_known_agent
-from switch_core.hosted_v2 import controller_backend, process_hosted_v2, v2_box
 from switch_core.management import reason_codes, tokens
 from switch_core.management.bindings import binding_of
 from switch_core.management.device_identity import device_hash, is_device_id
 from switch_core.management.errors import ManagementError, not_found
 from switch_core.management.placement import (
     ControllerState,
+    attached_report_within_s,
     controller_state,
     is_revoked,
+    provider_auth,
     require_placement,
 )
 from switch_core.management.schemas import (
@@ -126,10 +132,13 @@ from switch_core.providers.registry import (
     provider_ids,
     require_offered_provider,
 )
+from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.catalogue import PROVIDER
+from switch_core.telemetry.milestones import reach
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.user_changes import MACHINE, MANAGED_AGENT, UserChangePublisher
 from switch_core.visibility.awake_usage import (
     record_awake_minutes,
-    record_hosted_ai_calls,
 )
 from switch_core.visibility.stop_reason_sources import (
     ReasonSignals,
@@ -137,27 +146,11 @@ from switch_core.visibility.stop_reason_sources import (
     load_reason_signals,
 )
 
+if TYPE_CHECKING:
+    from switch_core.telemetry import TelemetryService
+
 _INSTALLS = TemplateInstallStore()
 logger = logging.getLogger(__name__)
-
-# Controllers whose old free-text memory note has been dropped, so each is
-# logged once per Core process rather than on every report.
-_OLD_NOTE_DROPPED: set[str] = set()
-
-
-def _note_dropped(controller_id: str) -> None:
-    """Count an older controller's dropped free-text memory note: its id only,
-    never the text, once per controller."""
-    if controller_id in _OLD_NOTE_DROPPED:
-        return
-    _OLD_NOTE_DROPPED.add(controller_id)
-    logger.info(
-        "Controller %s sent an old free-text memory note; it was dropped, not "
-        "stored (%d controllers so far)",
-        controller_id,
-        len(_OLD_NOTE_DROPPED),
-    )
-
 
 OPERATION_LEASE = timedelta(minutes=5)
 # An operation still open this long after it was created is expired rather
@@ -168,6 +161,25 @@ OPERATION_LIST_LIMIT = 200
 V1_OPERATION_KINDS = frozenset(
     {"agent.restart", "provider.recheck", "controller.restart"}
 )
+
+# A login sent to a machine only to be checked, never kept as its login: the
+# sealed copy rides in the operation until the machine answers, or until the
+# operation expires, sooner than others, and is then cut from it.
+CHECK_LOGIN_KIND = "provider.check_login"
+CHECK_LOGIN_TTL = timedelta(minutes=15)
+# Checks asked of one machine in a while: enough to fix a typo or two, too few
+# to try a list of keys through it.
+CHECK_LOGIN_LIMIT = 10
+CHECK_LOGIN_WINDOW = timedelta(hours=1)
+# The providers a machine's controller can sign in through a browser.
+BROWSER_SIGN_IN = frozenset({"claude", "codex", "cursor", "antigravity", "opencode"})
+# Those a cloud device can: all five its image carries. The provider gateway
+# holds Claude's setup token and Codex's and OpenCode's ChatGPT sign-in
+# (`gatewayPlanFor` in the controller's box mode), so its agents' CLIs never
+# do. Cursor and Antigravity read a login only from their own files, so the
+# box keeps theirs where its agents read it: those two agents hold the real
+# login, accepted as a box is one person's.
+CLOUD_BROWSER_SIGN_IN = BROWSER_SIGN_IN
 
 # What a Switch Cloud machine's controller is called, whatever enrolled it.
 CLOUD_MACHINE_NAME = "Switch Cloud"
@@ -283,8 +295,14 @@ class ManagementService:
         processes: SwitchCoreProcessStore,
         presence: ControllerPresence,
         clock: Callable[[], datetime],
+        telemetry: TelemetryService | None,
+        session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         self.settings = settings
+        self.telemetry = telemetry
+        # For the milestones, which are claimed after the request's own
+        # session has committed.
+        self.session_factory = session_factory
         self.signals = signals
         self.notifier = signals.notifier
         self.user_changes = user_changes
@@ -416,20 +434,25 @@ class ManagementService:
         which is left to it: the new one is a device of its own. The rows are
         locked until the caller commits.
 
-        With hosted agents v2 on, a Switch Cloud machine's controller (kind
-        `ec2`, every v2 box's) is never taken over, whatever device id is
-        sent: a box enrolls again only after its controller was revoked or
-        lost, and v2's own path (`_move_placed`, under the box's revocation
-        and removal rules) is the only one that moves its agents."""
-        if same_device is None or (process_hosted_v2() and kind == "ec2"):
+        A box's controller is never taken over, whatever device id is sent: a
+        box enrolls again only after its controller was revoked or lost, and
+        the box's own path (`_move_placed`, under the box's revocation and
+        removal rules) is the only one that moves its agents. A v1 machine's
+        controller (kind `ec2` too) is taken over as before boxes: hosted
+        agents v1 is frozen, not changed."""
+        if same_device is None:
             return None
-        twins = await self.controllers.lock_same_device(
-            session,
-            tenant_id,
-            owner_id=owner_id,
-            kind=kind,
-            device_hash=same_device,
-        )
+        twins = [
+            twin
+            for twin in await self.controllers.lock_same_device(
+                session,
+                tenant_id,
+                owner_id=owner_id,
+                kind=kind,
+                device_hash=same_device,
+            )
+            if not (twin.kind == "ec2" and await on_box(session, tenant_id, twin.id))
+        ]
         if not twins:
             return None
         leases = await self.leases(session)
@@ -702,9 +725,11 @@ class ManagementService:
         if workspace is not None:
             replaced = workspace.controller_id
             workspace.controller_id = controller.id
+            if machine is not None:
+                note_enrolled(machine, datetime.now(UTC))
             # The code is spent: forget the encrypted copy kept for retried
-            # prepares. A v2 box's only: a v1 machine keeps it, as upstream.
-            if process_hosted_v2() and machine is not None and machine.backend == "box":
+            # prepares. A box's only: a v1 machine keeps it, as upstream.
+            if machine is not None and machine.backend == "box":
                 workspace.enrollment_code_encrypted = None
                 workspace.enrollment_code_revision = None
             # A box enrolling while an operator moves the machine from v1 takes
@@ -838,23 +863,13 @@ class ManagementService:
             session, principal.tenant_id, controller.id
         )
         archived = await is_archived(session, principal.tenant_id)
-        assignment: dict[str, Any] = {
+        return {
             "revision": controller.assignment_revision,
             "agents": [
                 assignment_entry(row, agent, workspace_archived=archived)
                 for row, agent in rows
             ],
         }
-        if controller.kind == "ec2" and await v2_box(
-            session, principal.tenant_id, controller.id
-        ):
-            # The workspace's daily AI cap for this box's gateway,
-            # or null with none set. A person's own computer never gets one.
-            # With hosted agents v2 off, absent, as before v2.
-            assignment["gateway_daily_cap"] = await hosted_daily_cap(
-                session, principal.tenant_id
-            )
-        return assignment
 
     async def assignment_revision(
         self, session: AsyncSession, principal: ControllerPrincipal
@@ -887,19 +902,20 @@ class ManagementService:
         The owner's Console is told only when what the report says changed,
         not on every report: free disk and memory, and the times a report and
         its provider checks were taken, move on every one of them.
+
+        A report that changes nothing a person would see, from a controller
+        whose socket is attached, is not stored at all while the stored one is
+        recent (`_report_changes_nothing`): the socket says the controller is
+        alive, and a controller from before `attached_report_within_s` still
+        reports every status interval.
         """
-        # The v1/v2 switch: with v2 off, the report is stored as before v2, with
-        # no read of the bound agents, no lock on the previous report and every
-        # field kept as sent.
-        v2 = process_hosted_v2()
         status = report.model_dump(mode="json", exclude_unset=True)
-        if report.machine._dropped_old_note:
-            _note_dropped(principal.controller_id)
+        seen_at = self.now()
         bound_clients: dict[str, str] = {}
         previous_seen_at: datetime | None = None
-        previous_status: dict[str, Any] | None = None
-        seen_at = self.now()
-        if v2:
+        # Without a box cluster, the report is stored as before boxes: no read of
+        # the bound agents, no lock on the previous report, every field as sent.
+        if box_cluster_on():
             # A session state is kept only for agents bound to this controller,
             # so a box can't set "Resting" or "Running" on anyone else's agent.
             # (Each agent's view reads only its own controller's report anyway.)
@@ -919,14 +935,7 @@ class ManagementService:
                         principal.controller_id,
                         entry.get("agent_id"),
                     )
-            (
-                previous_seen_at,
-                previous_status,
-            ) = await self.controllers.lock_previous_report(
-                session, principal.tenant_id, principal.controller_id
-            )
         controller = await self._principal_controller(session, principal)
-        before = _status_signature(controller.status)
         new_status = status
         # Kept as the device hash only, never in the status the device's
         # owner and the workspace's admins are shown.
@@ -939,6 +948,33 @@ class ManagementService:
                 principal.controller_id,
             )
             reported = None
+        new_device_hash = (
+            None
+            if reported is None or controller.kind == "ec2"
+            else device_hash(controller.owner_id, reported)
+        )
+        platform = report.machine.platform.model_dump(mode="json")
+        if self._report_changes_nothing(
+            controller,
+            seq=report.seq,
+            status=new_status,
+            version=report.controller.version,
+            platform=platform,
+            device_hash=new_device_hash,
+            seen_at=seen_at,
+        ):
+            return self._status_answer(controller, on_a_box=False)
+        if box_cluster_on():
+            (
+                previous_seen_at,
+                previous_status,
+            ) = await self.controllers.lock_previous_report(
+                session, principal.tenant_id, principal.controller_id
+            )
+        else:
+            previous_status = controller.status
+        before = _status_signature(previous_status)
+        logins_before = _provider_logins(previous_status)
         stored = await self.controllers.record_status(
             session,
             principal.tenant_id,
@@ -946,12 +982,8 @@ class ManagementService:
             seq=report.seq,
             status=new_status,
             version=report.controller.version,
-            platform=report.machine.platform.model_dump(mode="json"),
-            device_hash=(
-                None
-                if reported is None or controller.kind == "ec2"
-                else device_hash(controller.owner_id, reported)
-            ),
+            platform=platform,
+            device_hash=new_device_hash,
             seen_at=seen_at,
         )
         if not stored:
@@ -964,7 +996,6 @@ class ManagementService:
         # above, and the release the controller is told depends on the status
         # it just reported.
         await session.refresh(controller)
-        revision = controller.assignment_revision
         owner_id = controller.owner_id
         if stored and controller.kind == "ec2":
             await record_controller_status(
@@ -975,12 +1006,11 @@ class ManagementService:
                 new_status.get("providers", []),
                 report.controller.started_at,
             )
-        on_v2_box = controller.kind == "ec2" and await v2_box(
+        on_a_box = controller.kind == "ec2" and await on_box(
             session, principal.tenant_id, controller.id
         )
-        if stored and on_v2_box:
+        if stored and on_a_box:
             # Hosted agents' awake time, for usage and awake-time budgets.
-            # With hosted agents v2 off, not recorded, as before v2.
             await record_awake_minutes(
                 session,
                 tenant_id=principal.tenant_id,
@@ -989,35 +1019,142 @@ class ManagementService:
                 agents=status.get("agents", []),
                 bound=bound_clients,
             )
-            # AI calls, as the day's rise, per agent (display only).
-            await record_hosted_ai_calls(
-                session,
-                tenant_id=principal.tenant_id,
-                previous_seen_at=previous_seen_at,
-                seen_at=seen_at,
-                previous_status=previous_status,
-                status=status,
-                bound=bound_clients,
-            )
         await session.commit()
         if stored and _status_signature(new_status) != before:
             self.user_changes.publish(
                 principal.tenant_id, owner_id, MACHINE, principal.controller_id
             )
+        if stored:
+            logins_after = _provider_logins(new_status) or {}
+            if logins_before is not None:
+                self._report_login_changes(logins_before, logins_after, controller)
+            self._reach_provider_connected(
+                logins_before or {}, logins_after, controller
+            )
+        return self._status_answer(controller, on_a_box=on_a_box)
+
+    def _status_answer(
+        self, controller: AgentController, *, on_a_box: bool
+    ) -> dict[str, Any]:
         return {
-            "assignment_revision": revision,
+            "assignment_revision": controller.assignment_revision,
             "report_within_s": self.settings.status_interval_seconds,
-            # v2's "waiting too long" limit, for a v2 box only; absent for any
-            # other controller and with v2 off, as before v2 (sweep row 6).
+            # The "waiting too long" limit, for a box only; absent for any
+            # other controller.
             **(
                 {"wait_limit_seconds": self.settings.wait_limit_seconds}
-                if on_v2_box
+                if on_a_box
                 else {}
             ),
             "controller_release": controller_release_view(
                 controller, self.settings.controller_release
             ),
         }
+
+    def _report_login_changes(
+        self,
+        before: dict[str, str],
+        after: dict[str, str],
+        controller: AgentController,
+    ) -> None:
+        """`provider_login_changed` for each provider whose login the device
+        reported in a different state than last time, as the device owner's.
+        A provider it did not report before is not a change: it was just
+        installed, or the device is new."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return
+        placement = (
+            controller.kind
+            if controller.kind in ("console", "daemon", "ec2")
+            else "unknown"
+        )
+        for provider, auth in sorted(after.items()):
+            if provider not in before or before[provider] == auth:
+                continue
+            if provider not in PROVIDER.values:
+                continue
+            emit_safely_as(
+                self.telemetry,
+                "provider_login_changed",
+                Attribution(
+                    source=current_attribution().source, person=controller.owner_id
+                ),
+                {"provider": provider, "auth": auth, "placement": placement},
+            )
+
+    def _reach_provider_connected(
+        self,
+        before: dict[str, str],
+        after: dict[str, str],
+        controller: AgentController,
+    ) -> None:
+        """The device owner's `provider_connected` milestone, the first time
+        one of their devices reports a provider it can sign in to, whether it
+        was given a login through Switch or signed in on the device itself."""
+        if self.telemetry is None or not self.telemetry.enabled:
+            return
+        if any(
+            auth == "ok" and before.get(provider) != "ok"
+            for provider, auth in after.items()
+        ):
+            reach(
+                self.telemetry,
+                self.session_factory,
+                person=controller.owner_id,
+                milestone="provider_connected",
+                route="none",
+                source=current_attribution().source,
+            )
+
+    def _report_changes_nothing(
+        self,
+        controller: AgentController,
+        *,
+        seq: int,
+        status: dict[str, Any],
+        version: str,
+        platform: dict[str, Any],
+        device_hash: str | None,
+        seen_at: datetime,
+    ) -> bool:
+        """Whether storing this report can be skipped: it says what the stored
+        one says, bar the fields that move on every report, and the stored one
+        is recent enough to keep the controller current.
+
+        Only while the controller's socket is attached, since the socket is
+        what says it is alive, and only once a report received a full status
+        interval after the socket attached is stored: Console reads a
+        machine's provider list as complete from such a report. Never for a
+        Switch Cloud machine, whose awake time is counted per stored report.
+        """
+        if controller.kind == "ec2":
+            return False
+        if (
+            controller.status is None
+            or controller.status_seq is None
+            or controller.last_seen_at is None
+            or controller.connected_at is None
+            or controller.disconnected_at is not None
+        ):
+            return False
+        if seq <= controller.status_seq:
+            return False
+        interval = timedelta(seconds=self.settings.status_interval_seconds)
+        if controller.last_seen_at < controller.connected_at + interval:
+            return False
+        attached = timedelta(
+            seconds=attached_report_within_s(
+                controller, self.settings.status_interval_seconds
+            )
+        )
+        if seen_at - controller.last_seen_at >= attached / 2:
+            return False
+        return (
+            version == controller.version
+            and platform == controller.platform
+            and (device_hash is None or device_hash == controller.device_hash)
+            and _status_signature(status) == _status_signature(controller.status)
+        )
 
     async def record_opened(
         self,
@@ -1037,8 +1174,8 @@ class ManagementService:
         that lands in between finds the new connection named there, or finds
         the earlier one while this process still holds only that one.
 
-        With hosted agents v2 off, a v2 box's controller can't reconnect."""
-        _refuse_box_while_v2_off(
+        Without a box cluster, a box's controller can't reconnect."""
+        _refuse_box_without_cluster(
             await _controller_backend(
                 session, principal.tenant_id, principal.controller_id
             )
@@ -1121,7 +1258,10 @@ class ManagementService:
 
         A holder that has not written the going yet may be about to: the
         refusal for that is `ConnectionNotLetGoError`, which the attach waits
-        out for a moment before passing it on."""
+        out for a moment before passing it on. A holder whose lease has
+        lapsed or stopped never will, since a process records its sockets
+        going before it marks its lease stopped, so the controller is told
+        to open again at once."""
         if controller.open_generation != generation or (
             controller.connection_id == connection_id
             and controller.disconnect_reason in _ENDING_REASONS
@@ -1131,6 +1271,9 @@ class ManagementService:
             controller.connection_id == connection_id
             and controller.disconnected_at is None
         ):
+            leases = await self.leases(session)
+            if not leases.holds(controller.connection_process_id):
+                raise UnknownControllerConnectionError(connection_id)
             raise ConnectionNotLetGoError(connection_id)
         resume_cursors = _resume_cursors(controller.open_cursors)
         if not await self.controllers.record_taken_up(
@@ -1156,10 +1299,14 @@ class ManagementService:
     async def connection_state(
         self, session: AsyncSession, principal: ControllerPrincipal
     ) -> dict[str, Any]:
+        controller = await self._principal_controller(session, principal)
         return {
             "controller_id": principal.controller_id,
-            "assignment_revision": await self.assignment_revision(session, principal),
+            "assignment_revision": controller.assignment_revision,
             "report_within_s": self.settings.status_interval_seconds,
+            "attached_report_within_s": attached_report_within_s(
+                controller, self.settings.status_interval_seconds
+            ),
         }
 
     # ── Operations, controller side ───────────────────────────────────────────
@@ -1167,6 +1314,14 @@ class ManagementService:
     async def _expire_overdue(
         self, session: AsyncSession, tenant_id: str, controller_id: str
     ) -> None:
+        await self.operations.expire_overdue(
+            session,
+            tenant_id,
+            controller_id,
+            self.now() - CHECK_LOGIN_TTL,
+            kind=CHECK_LOGIN_KIND,
+        )
+        await self._scrub_checks(session, tenant_id, controller_id)
         expired = await self.operations.expire_overdue(
             session, tenant_id, controller_id, self.now() - OPERATION_TTL
         )
@@ -1258,15 +1413,28 @@ class ManagementService:
         session: AsyncSession,
         principal: ControllerPrincipal,
         operation_id: str,
-    ) -> None:
+        progress: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Renew the lease and record `progress` when sent. Answers what the
+        owner sent the operation since (`{"code": ...}`), handed over once, or
+        None."""
         await self._controller_operation(session, principal, operation_id)
+        now = self.now()
         renewed = await self.operations.renew_lease(
-            session, principal.tenant_id, operation_id, self.now() + OPERATION_LEASE
+            session,
+            principal.tenant_id,
+            operation_id,
+            now + OPERATION_LEASE,
+            progress,
         )
         if renewed is None:
             current = await self._controller_operation(session, principal, operation_id)
             raise self._no_longer_yours(current)
+        given = await self.operations.take_input(
+            session, principal.tenant_id, operation_id, now
+        )
         await session.commit()
+        return given
 
     async def complete_operation(
         self,
@@ -1277,10 +1445,18 @@ class ManagementService:
     ) -> None:
         """Record the result. A repeat after the first result is accepted and
         changes nothing: the first result stands."""
-        await self._controller_operation(session, principal, operation_id)
+        operation = await self._controller_operation(session, principal, operation_id)
         state = "succeeded" if result["outcome"] == "succeeded" else "failed"
         completed = await self.operations.complete(
-            session, principal.tenant_id, operation_id, state=state, result=result
+            session,
+            principal.tenant_id,
+            operation_id,
+            state=state,
+            result=result,
+            # A login sent only to be checked goes once it is answered.
+            params=_without_sealed(operation.params)
+            if operation.kind == CHECK_LOGIN_KIND
+            else None,
         )
         if completed is None:
             current = await self._controller_operation(session, principal, operation_id)
@@ -1472,8 +1648,7 @@ class ManagementService:
                 # Already revoked for good: nothing to do.
                 return
             # Revoked by a pause or turn-off: the owner's removal now wins, so
-            # no resume may wake its box again. Whatever the switch says,
-            # so a removal while v2 is off still holds once it's on again.
+            # no resume may wake its box again.
             await self._revoke(session, tenant_id, locked.id)
             await session.commit()
             return
@@ -1659,6 +1834,18 @@ class ManagementService:
         rows = await self.controllers.sealed_logins(session, tenant_id, controller_id)
         return [sealed_login_view(row) for row in rows]
 
+    async def _note_setup(
+        self, session: AsyncSession, controller: AgentController
+    ) -> None:
+        """Its owner setting up a cloud box (giving, withdrawing or checking a
+        provider login on it) is activity on a box with no agents yet: it keeps
+        the idle clock from running out mid-onboarding."""
+        if controller.kind != "ec2":
+            return
+        found = await machine_of_controller(session, controller.id)
+        if found is not None:
+            await note_onboarding_activity(session, *found, self.now())
+
     async def give_sealed_login(
         self,
         session: AsyncSession,
@@ -1671,25 +1858,10 @@ class ManagementService:
         """Give the owner's machine a provider login the owner's client sealed
         to it, and have the controller take it up now: a `provider.login`
         operation, whose result says whether the provider signs in with it."""
-        controller = await self._sealing_target(
-            session, tenant_id, owner_id, controller_id, provider
+        controller = await self._sealed_to(
+            session, tenant_id, owner_id, controller_id, provider, sealed
         )
-        await _refuse_while_migrating(session, tenant_id, controller_id)
-        public_key = controller.public_key
-        if public_key is None:
-            raise ManagementError(
-                409,
-                reason_codes.VALIDATION_ERROR,
-                "This device has no key to seal a login to yet. Update its "
-                "controller, which registers one when it next runs.",
-            )
-        if sealed.key_id != key_id(public_key["key"]):
-            raise ManagementError(
-                409,
-                reason_codes.VALIDATION_ERROR,
-                "The login was sealed to a key this device no longer has. Seal "
-                "it again to the key the device shows now.",
-            )
+        await self._note_setup(session, controller)
         row = await self.controllers.put_sealed_login(
             session,
             tenant_id,
@@ -1722,6 +1894,338 @@ class ManagementService:
             agent_id=None,
         )
         return {"login": login, "operation": view}
+
+    async def check_sealed_login(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: SealedLogin,
+    ) -> dict[str, Any]:
+        """Have the owner's machine check a login sealed to it, without giving
+        it: a `provider.check_login` operation whose result is the machine's
+        verdict alone. Nothing is stored as the machine's login, and the
+        sealed copy is cut from the operation once it is answered or expires.
+        At most `CHECK_LOGIN_LIMIT` checks a machine in `CHECK_LOGIN_WINDOW`."""
+        await self._sealed_to(
+            session, tenant_id, owner_id, controller_id, provider, sealed
+        )
+        recent = await self.operations.count_created_since(
+            session,
+            tenant_id,
+            controller_id,
+            CHECK_LOGIN_KIND,
+            self.now() - CHECK_LOGIN_WINDOW,
+        )
+        if recent >= CHECK_LOGIN_LIMIT:
+            raise ManagementError(
+                429,
+                reason_codes.RATE_LIMITED,
+                "This device has checked too many logins in the last hour. Try "
+                "again later.",
+            )
+        await self._scrub_checks(session, tenant_id, controller_id)
+        operation = await self.operations.create(
+            session,
+            controller_id=controller_id,
+            agent_id=None,
+            kind=CHECK_LOGIN_KIND,
+            params={"provider": provider, "sealed": sealed.model_dump()},
+            created_by=owner_id,
+        )
+        view = operation_view(operation)
+        await session.commit()
+        # The provider and the operation only: nothing of the login.
+        logger.info(
+            "Asked agent controller %s to check a sealed %s login (operation %s)",
+            controller_id,
+            provider,
+            operation.id,
+        )
+        self.signals.operation_pending(
+            controller_id,
+            operation_id=operation.id,
+            kind=CHECK_LOGIN_KIND,
+            agent_id=None,
+        )
+        return {"operation": view}
+
+    async def _sealed_to(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        controller_id: str,
+        provider: str,
+        sealed: SealedLogin,
+    ) -> AgentController:
+        """The owner's machine a login was sealed to, refusing one that can't
+        take a login now or was sealed to a key it no longer has."""
+        controller = await self._sealing_target(
+            session, tenant_id, owner_id, controller_id, provider
+        )
+        await _refuse_while_migrating(session, tenant_id, controller_id)
+        public_key = controller.public_key
+        if public_key is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This device has no key to seal a login to yet. Update its "
+                "controller, which registers one when it next runs.",
+            )
+        if sealed.key_id != key_id(public_key["key"]):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "The login was sealed to a key this device no longer has. Seal "
+                "it again to the key the device shows now.",
+            )
+        return controller
+
+    async def _scrub_checks(
+        self, session: AsyncSession, tenant_id: str, controller_id: str
+    ) -> None:
+        """Cut the sealed copy from every finished check on the controller."""
+        await self.operations.scrub_finished(
+            session, tenant_id, controller_id, CHECK_LOGIN_KIND, keep=("provider",)
+        )
+
+    async def start_browser_login(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        controller_id: str,
+        provider: str,
+    ) -> dict[str, Any]:
+        """Have the owner's machine sign `provider` in through a browser: a
+        `provider.login` operation with `method: "browser"`, in which the
+        controller runs the provider's own sign-in, reports the page to open
+        as progress, takes a code pasted back (`give_sign_in_code`) when the
+        page shows one, and keeps the login it ends with as a login given to
+        it, sealed to its own key (`keep_browser_login`). A sign-in already
+        running for the provider there is cancelled: only the newest stands."""
+        controller = await self._sealing_target(
+            session, tenant_id, owner_id, controller_id, provider
+        )
+        await _refuse_while_migrating(session, tenant_id, controller_id)
+        offered = CLOUD_BROWSER_SIGN_IN if controller.kind == "ec2" else BROWSER_SIGN_IN
+        if provider not in offered:
+            raise ManagementError(
+                422,
+                reason_codes.VALIDATION_ERROR,
+                f"{provider} can't be signed in through a browser on this device; "
+                "give it a key or token instead.",
+            )
+        if controller.public_key is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This device has no key to keep a login with yet. Update its "
+                "controller, which registers one when it next runs.",
+            )
+        params = {"provider": provider, "method": "browser"}
+        replaced = await self.operations.cancel_open_matching(
+            session,
+            tenant_id,
+            controller_id=controller_id,
+            kind="provider.login",
+            params=params,
+        )
+        operation = await self.operations.create(
+            session,
+            controller_id=controller_id,
+            agent_id=None,
+            kind="provider.login",
+            params=params,
+            created_by=owner_id,
+        )
+        view = operation_view(operation)
+        await session.commit()
+        logger.info(
+            "Started a browser sign-in for %s on agent controller %s%s",
+            provider,
+            controller_id,
+            f", replacing {', '.join(replaced)}" if replaced else "",
+        )
+        self.signals.operation_pending(
+            controller_id,
+            operation_id=operation.id,
+            kind="provider.login",
+            agent_id=None,
+        )
+        return {"operation": view}
+
+    async def give_sign_in_code(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        operation_id: str,
+        code: str,
+    ) -> None:
+        """Send the code the sign-in page showed to the browser sign-in
+        waiting for it on the owner's machine. Once per sign-in: a second
+        code, or one the sign-in is not waiting for, is refused."""
+        operation = await self.operations.get(session, tenant_id, operation_id)
+        if operation is None:
+            raise not_found("Operation")
+        await self.owned_controller(
+            session, tenant_id, owner_id, operation.controller_id
+        )
+        if not _is_browser_login(operation):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "That operation is not a browser sign-in.",
+            )
+        sign_in = (operation.progress or {}).get("sign_in")
+        if (
+            operation.state != "claimed"
+            or not isinstance(sign_in, dict)
+            or sign_in.get("needs_code") is not True
+        ):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "The sign-in is not waiting for a code. Start it again.",
+            )
+        given = await self.operations.give_input(
+            session, tenant_id, operation_id, {"code": code}
+        )
+        if given is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "A code was already sent to this sign-in. Start it again to "
+                "send another.",
+            )
+        await session.commit()
+        logger.info(
+            "Sent a sign-in code to operation %s on agent controller %s",
+            operation_id,
+            operation.controller_id,
+        )
+
+    async def keep_browser_login(
+        self,
+        session: AsyncSession,
+        principal: ControllerPrincipal,
+        operation_id: str,
+        sealed: SealedLogin,
+    ) -> dict[str, Any]:
+        """Keep the login a browser sign-in on the machine ended with, sealed
+        by the controller to its own key, as a login its owner gave it: the
+        controller then takes it up as it would one pasted, and Switch never
+        sees inside. Only while the controller holds that sign-in."""
+        operation = await self._controller_operation(session, principal, operation_id)
+        if not _is_browser_login(operation):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "That operation is not a browser sign-in.",
+            )
+        if operation.state != "claimed":
+            raise self._no_longer_yours(operation)
+        controller = await self.controllers.get(
+            session, principal.tenant_id, principal.controller_id
+        )
+        if controller is None or controller.public_key is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This device has no key registered to keep a login with.",
+            )
+        if sealed.key_id != key_id(controller.public_key["key"]):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "The login is sealed to a key Switch does not hold for this device.",
+            )
+        provider = operation.params["provider"]
+        row = await self.controllers.put_sealed_login(
+            session,
+            principal.tenant_id,
+            principal.controller_id,
+            provider,
+            sealed.model_dump(),
+            operation.created_by,
+        )
+        await session.commit()
+        logger.info(
+            "Agent controller %s kept the %s login a browser sign-in ended with "
+            "(revision %s)",
+            principal.controller_id,
+            provider,
+            row.revision,
+        )
+        return sealed_login_view(row)
+
+    async def replace_own_sealed_login(
+        self,
+        session: AsyncSession,
+        principal: ControllerPrincipal,
+        provider: str,
+        sealed: SealedLogin,
+        replaces: int,
+    ) -> dict[str, Any]:
+        """Keep a login a box's controller renewed itself (a Codex ChatGPT
+        sign-in, whose refresh token rotates and is refused once used), sealed
+        to its own key, in place of revision `replaces`, which it came from.
+        Refused (409) once the owner has given another login or withdrawn it,
+        so a renewal never overwrites a newer login. Only a box's controller:
+        no other renews a login for its agents."""
+        backend = await _controller_backend(
+            session, principal.tenant_id, principal.controller_id
+        )
+        _refuse_box_without_cluster(backend)
+        if backend != "box":
+            raise ManagementError(
+                403,
+                reason_codes.VALIDATION_ERROR,
+                "Only a Switch Cloud box keeps a login it renewed itself.",
+            )
+        controller = await self.controllers.get(
+            session, principal.tenant_id, principal.controller_id
+        )
+        if controller is None or controller.public_key is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This device has no key registered to keep a login with.",
+            )
+        if sealed.key_id != key_id(controller.public_key["key"]):
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "The login is sealed to a key Switch does not hold for this device.",
+            )
+        row = await self.controllers.replace_sealed_login(
+            session,
+            principal.tenant_id,
+            principal.controller_id,
+            provider,
+            sealed.model_dump(),
+            replaces,
+            # A renewal only ever replaces the controller owner's own login.
+            controller.owner_id,
+        )
+        if row is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                f"The {provider} login is no longer at revision {replaces}.",
+            )
+        await session.commit()
+        logger.info(
+            "Agent controller %s kept the %s login it renewed (revision %s)",
+            principal.controller_id,
+            provider,
+            row.revision,
+        )
+        return sealed_login_view(row)
 
     async def withdraw_sealed_login(
         self,
@@ -1787,9 +2291,9 @@ class ManagementService:
     async def own_sealed_login(
         self, session: AsyncSession, principal: ControllerPrincipal, provider: str
     ) -> dict[str, Any]:
-        """The controller's sealed login for `provider`, as it opens it. With
-        hosted agents v2 off, never to a v2 box's controller."""
-        _refuse_box_while_v2_off(
+        """The controller's sealed login for `provider`, as it opens it. Without
+        a box cluster, never to a box's controller."""
+        _refuse_box_without_cluster(
             await _controller_backend(
                 session, principal.tenant_id, principal.controller_id
             )
@@ -1807,6 +2311,9 @@ class ManagementService:
             "provider": row.provider,
             "revision": row.revision,
             "sealed": row.sealed,
+            # Whose login it is: a box's gateway fronts it only for that
+            # person's agents.
+            "sealed_by": row.sealed_by,
         }
 
     # ── Managed agents, owner side ────────────────────────────────────────────
@@ -1836,8 +2343,8 @@ class ManagementService:
                     controllers[controller.id] = controller
         if templates is None:
             templates = await _INSTALLS.templates_of_agents(session, [agent.id])
-        v2 = process_hosted_v2()
-        if signals is None and v2:
+        on = box_cluster_on()
+        if signals is None and on:
             signals = await load_reason_signals(
                 session,
                 tenant_id,
@@ -1852,9 +2359,8 @@ class ManagementService:
             self.state_of(controller, leases) if controller is not None else None,
             templates.get(agent.id),
         )
-        if not v2 or signals is None:
-            # With hosted agents v2 off, no reason and nothing read for it, as
-            # upstream (sweep row 22).
+        if not on or signals is None:
+            # Without a box cluster, no reason and nothing read for it, as before.
             return view
         # Why it stopped: a fixed code and times, worked out by Core.
         provider = (row.definition or {}).get("provider")
@@ -1883,7 +2389,7 @@ class ManagementService:
             session, [agent.id for _, agent in rows]
         )
         # The reasons' signals for every agent at once: four queries, not four
-        # per agent. None with hosted agents v2 off: no reasons then.
+        # per agent. None without a box cluster: no reasons then.
         signals = (
             await load_reason_signals(
                 session,
@@ -1892,7 +2398,7 @@ class ManagementService:
                 controller_ids=list(controllers),
                 owner_ids=[owner_id],
             )
-            if process_hosted_v2()
+            if box_cluster_on()
             else None
         )
         return [
@@ -1965,8 +2471,14 @@ class ManagementService:
                 provider,
                 leases=await self.leases(session),
                 now=self.now(),
-                interval_seconds=self.settings.status_interval_seconds,
+                interval_seconds=attached_report_within_s(
+                    controller, self.settings.status_interval_seconds
+                ),
                 waking=machine is not None
+                and machine.desired_state == "running"
+                and machine.state != "ready",
+                box_starting=machine is not None
+                and machine.backend == "box"
                 and machine.desired_state == "running"
                 and machine.state != "ready",
             )
@@ -2111,6 +2623,8 @@ class ManagementService:
         owner_id: str,
         request: CreateManagedAgentRequest,
         protocol: AgentCore,
+        *,
+        from_template: bool = False,
     ) -> dict[str, Any]:
         """Register a new agent through the known-agent spec for its provider,
         and place it. Placement is checked before anything is registered, so a
@@ -2136,10 +2650,12 @@ class ManagementService:
         except InvalidIconUrl as exc:
             raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
         spec, options, metadata = _known_agent_registration(definition, None)
+        placement = controller.kind if controller is not None else "none"
         await session.commit()
         try:
             result = await protocol.register_agent(
-                registration_path="gateway",
+                registration_path="managed",
+                placement=placement,
                 name=request.name,
                 description=request.description,
                 display_name=request.display_name,
@@ -2150,6 +2666,7 @@ class ManagementService:
                 models=spec.models,
                 metadata=metadata,
                 owner_id=owner_id,
+                from_template=from_template,
             )
         except AgentExistsError as exc:
             raise ManagementError(409, reason_codes.VALIDATION_ERROR, str(exc)) from exc
@@ -2591,6 +3108,7 @@ class ManagementService:
                     "provider.recheck takes no agent_id and params.provider naming "
                     f"one of {', '.join(sorted(provider_ids()))}.",
                 )
+        await self._note_setup(session, controller)
         operation = await self.operations.create(
             session,
             controller_id=controller_id,
@@ -2629,6 +3147,28 @@ class ManagementService:
         return [operation_view(operation) for operation in operations]
 
 
+async def sweep_login_checks(session: AsyncSession, now: datetime) -> None:
+    """Expire every check left open past `CHECK_LOGIN_TTL` and cut the sealed
+    copy from every finished one, on every controller: so a check on a box
+    that never polls again (asleep, or gone) holds it no longer than that.
+    Run with no tenant bound, from the hosted sweep."""
+    expired, cut = await AgentControllerOperationStore().cut_sealed_everywhere(
+        session, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
+    )
+    if expired or cut:
+        logger.info(
+            "Login checks: expired %d left open past %s, cut the sealed login from %d",
+            expired,
+            CHECK_LOGIN_TTL,
+            cut,
+        )
+
+
+def _without_sealed(params: dict[str, Any] | None) -> dict[str, Any]:
+    """An operation's params with any sealed login cut out."""
+    return {k: v for k, v in (params or {}).items() if k != "sealed"}
+
+
 # Why a connection ended for good: a socket going for any of these leaves
 # nothing to reattach to, and the controller opens another.
 _ENDING_REASONS = frozenset(
@@ -2644,6 +3184,13 @@ def _resume_cursors(recorded: dict[str, Any] | None) -> dict[str, int | None]:
         agent_id: cursor if isinstance(cursor, int) else None
         for agent_id, cursor in recorded.items()
     }
+
+
+def _is_browser_login(operation: AgentControllerOperation) -> bool:
+    return (
+        operation.kind == "provider.login"
+        and operation.params.get("method") == "browser"
+    )
 
 
 def refuse_cloud(controller: AgentController, done: str) -> None:
@@ -2744,6 +3291,19 @@ def _known_agent_registration(
 _VOLATILE_MACHINE = ("disk_free_bytes", "mem_free_bytes")
 
 
+def _provider_logins(status: dict[str, Any] | None) -> dict[str, str] | None:
+    """Each provider's login state in a status report (`provider_auth`), or
+    None for no report at all: a device's first."""
+    if status is None:
+        return None
+    providers = status.get("providers")
+    return {
+        entry["provider"]: provider_auth(entry)
+        for entry in (providers if isinstance(providers, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("provider"), str)
+    }
+
+
 def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
     """A status report without the fields that move on every report, so two
     reports compare equal when nothing a person would see has changed."""
@@ -2770,11 +3330,12 @@ def _status_signature(status: dict[str, Any] | None) -> dict[str, Any] | None:
 _controller_backend = controller_backend
 
 
-def _refuse_box_while_v2_off(backend: str | None) -> None:
-    """The v1/v2 switch: with hosted agents v2 off, a v2 box's controller is
-    refused: no enrolment, no token, no reconnect, no sealed login, no
-    placement. A v1 machine's, and a person's own computer's, as before."""
-    if backend == "box" and not process_hosted_v2():
+def _refuse_box_without_cluster(backend: str | None) -> None:
+    """Without a box cluster, a box's controller is refused: no enrolment, no
+    token, no reconnect, no sealed login, no placement. A person's own
+    computer's never is. The reason code stays `hosted_v2_off`: released box
+    controllers read it as "keep the given login", never as withdrawn."""
+    if backend == "box" and not box_cluster_on():
         from switch_core.providers.hosted import NOT_AVAILABLE
 
         raise ManagementError(403, reason_codes.HOSTED_V2_OFF, NOT_AVAILABLE)
@@ -2783,10 +3344,7 @@ def _refuse_box_while_v2_off(backend: str | None) -> None:
 async def _machine_code_lifetime(
     session: AsyncSession, workspace: MachineWorkspace
 ) -> timedelta:
-    """15 minutes for a v2 box's code; upstream's 30 for a v1
-    machine's, and for any with v2 off, with nothing read (sweep row 18)."""
-    if not process_hosted_v2():
-        return tokens.V1_MACHINE_ENROLLMENT_CODE_LIFETIME
+    """15 minutes for a box's code; upstream's 30 for a v1 machine's."""
     backend = await session.scalar(
         select(CloudMachine.backend).where(CloudMachine.id == workspace.machine_id)
     )
@@ -2798,11 +3356,11 @@ async def _machine_code_lifetime(
 async def _refuse_for_box(
     session: AsyncSession, backend: str | None, owner_id: str, tenant_id: str
 ) -> None:
-    """The v1/v2 switch at a controller's doors: with v2 off a box is refused
-    (`hosted_v2_off`); with it on, a box is refused while its owner is paused or
-    turned off. Pause and turn-off are v2 powers over boxes, so a v1 machine and
-    a person's own computer are never refused here."""
-    _refuse_box_while_v2_off(backend)
+    """A box at a controller's doors: refused without a box cluster
+    (`hosted_v2_off`), and while its owner is paused or turned off. Pause and
+    turn-off are powers over boxes, so a person's own computer is never refused
+    here."""
+    _refuse_box_without_cluster(backend)
     if backend == "box":
         await _refuse_if_blocked(session, owner_id, tenant_id)
 
@@ -2812,9 +3370,7 @@ async def _refuse_while_migrating(
 ) -> None:
     """No login is given to a machine an operator is moving from v1 to a v2
     box, until the move is done: 409 `migration_in_progress` (the migration
-    design). With hosted agents v2 off there is no move, as before v2."""
-    if not process_hosted_v2():
-        return
+    design)."""
     machine_id = await session.scalar(
         select(MachineWorkspace.machine_id).where(
             MachineWorkspace.tenant_id == tenant_id,
@@ -2842,10 +3398,7 @@ async def _refuse_if_blocked(
     session: AsyncSession, owner_id: str, tenant_id: str
 ) -> None:
     """Refuse a cloud box's controller work for an owner an operator paused, or
-    a workspace admin turned off here. With hosted agents v2
-    off, nothing to refuse, as before v2."""
-    if not process_hosted_v2():
-        return
+    a workspace admin turned off here."""
     from switch_core.visibility.hosted_access import block_reason_in
     from switch_core.visibility.reason_codes import StopReason
 

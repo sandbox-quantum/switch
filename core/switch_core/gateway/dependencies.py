@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -33,14 +34,21 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.invite_mail import InviteMailer
+from switch_core.gateway.identity_sessions import (
+    IdentitySessions,
+    identity_sessions_of,
+)
+from switch_core.gateway.invite_mail import InviteMailer, SupportMailer
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.organization_directory import OrganizationDirectory
 from switch_core.room_service import RoomService
 from switch_core.rooms_yaml import RoomYamlService
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.pseudonyms import PersonIds
 from switch_core.trust.connection_check import TrustConnectionCheck
 from switch_core.user_changes import LocalUserChanges
+
+logger = logging.getLogger(__name__)
 
 _state: dict[str, Any] = {}
 
@@ -256,6 +264,11 @@ def get_config() -> SwitchConfig:
     return _state["config"]  # type: ignore[no-any-return]
 
 
+def get_identity_sessions(request: Request) -> IdentitySessions:
+    """The app's follower of identity-provider sessions (`main.py` sets it)."""
+    return identity_sessions_of(request)
+
+
 def trust_settings_changed(organization_id: str) -> None:
     """Tell every process the organization's Switch Trust settings changed,
     once the change has committed (`trust/signals.py`). Nothing is wired to
@@ -286,6 +299,26 @@ def current_telemetry() -> TelemetryService | None:
     return getattr(protocol, "telemetry", None) if protocol is not None else None
 
 
+def telemetry_user_id(user_id: str) -> str | None:
+    """The person's telemetry pseudonym, or None. Read on every response that
+    confirms a session, so it is never the reason one fails: whatever is
+    wired in its place that is not a service answering with ids (as a route
+    test's stand-in protocol is) gives None."""
+    telemetry = current_telemetry()
+    if telemetry is None:
+        return None
+    try:
+        ids = telemetry.person_ids(user_id)
+    except Exception:
+        logger.exception(
+            "Could not work out user %s's telemetry id; the session response "
+            "carries none.",
+            user_id,
+        )
+        return None
+    return ids.user_id if isinstance(ids, PersonIds) else None
+
+
 def get_install_store() -> MessagingInstallStore:
     """Built here rather than threaded through `init_dependencies`.
 
@@ -305,6 +338,15 @@ def get_invite_mailer() -> InviteMailer | None:
     """None when no SMTP relay is configured: an addressed invitation is
     still minted, and the response says nothing was sent."""
     return _state["invite_mailer"]  # type: ignore[no-any-return]
+
+
+def get_support_mailer() -> SupportMailer | None:
+    """The relay invitations go through, for the Contact support dialog
+    (`gateway/support.py`); None when there is none."""
+    mailer = _state["invite_mailer"]
+    if mailer is None or not hasattr(mailer, "send_support_request"):
+        return None
+    return mailer  # type: ignore[no-any-return]
 
 
 def get_organization_admin_notices(

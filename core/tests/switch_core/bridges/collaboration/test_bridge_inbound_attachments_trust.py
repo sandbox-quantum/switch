@@ -90,6 +90,10 @@ class _FakeAdapter:
     def unlinkable_account_reason(self, _external_user_id: str) -> str | None:
         return None
 
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
+
     async def admin_message(
         self, channel_id: str, body: str, root_or_ref: str | None, *, message_type: str
     ) -> None:
@@ -117,8 +121,8 @@ def _bridge(
         recorded.append(kwargs)
 
     async def _not_handed_in(_msg: object) -> bool:
-        # Hosted agents v2's once-only check (`_already_handed_in`): every post
-        # here is a first copy. With v2 off it is never asked.
+        # The once-only check (`_already_handed_in`): every post
+        # here is a first copy. Without a box cluster it is never asked.
         return False
 
     bridge = SimpleNamespace(

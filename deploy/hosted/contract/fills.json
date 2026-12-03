@@ -8,11 +8,14 @@
   "__CLUSTER_VPC_CIDR__": "198.51.100.0/22",
   "__CONTROLLER_IMAGE__": "registry.example/switch-hosted-controller@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "__EGRESS_LISTS_IMAGE__": "registry.example/switch-hosted-controller@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "__MIGRATION_COPIER_IMAGE__": "registry.example/switch-hosted-controller@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "__PAUSE_IMAGE__": "registry.example/pause@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
   "__PREVIOUS_BOX_IMAGE_1__": "registry.example/hosted-agents-box@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "__PREVIOUS_BOX_IMAGE_2__": "registry.example/hosted-agents-box@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "__PREVIOUS_BOX_IMAGE_3__": "registry.example/hosted-agents-box@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-  "__SERVER_IP__": "192.0.2.10",
+  "__SERVER_CIDR__": "192.0.2.0/28",
+  "__SERVER_HOST__": "switch-core.example.net",
+  "__SQUID_IP__": "203.0.113.53",
   "__ZONE__": "xx-example-1a",
   "kubernetes_service_ip": "203.0.113.1"
 }

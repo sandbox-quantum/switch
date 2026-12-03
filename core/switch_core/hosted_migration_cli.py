@@ -11,12 +11,18 @@ the operators list) is the actor of every audit entry. It adds no web route.
   step of the move.
 - `switch-hosted-migration manifest PERSON`: the agents the copy job copies,
   as JSON, named from Core's own record.
+- `switch-hosted-migration record PERSON`: the move's record as JSON, for the
+  cloud-side `snapshot` and `clean-up --execute` steps. Changes nothing.
 - `switch-hosted-migration rollback PERSON --operator ID [--execute]`.
+- `switch-hosted-migration retry PERSON --operator ID --cause CODE [--execute]`:
+  start a move rolled back past its flip again, under a fresh name, once its
+  box is confirmed gone. CODE is one of copy_failed, box_failed,
+  enrol_failed or other. At most twice.
 - `switch-hosted-migration clean-up PERSON --operator ID [--execute]`: after
   the rollback window, say which v1 resources may go, and record it.
 
 Every command is a dry run unless `--execute` is given. PERSON is the person's
-user id. Hosted agents v2 must be on (`HOSTED_BOX_PROVISIONING`).
+user id. The server must have a box cluster configured.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import set_box_cluster
 from switch_core.config import SwitchConfig
 from switch_core.db.engine import create_engine_from_config, create_session_factory
 from switch_core.db.models import CloudMachine
@@ -39,16 +46,20 @@ from switch_core.db.stores.agent_controller_operation_store import (
 )
 from switch_core.db.stores.agent_controller_store import AgentControllerStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
-from switch_core.hosted_v2 import set_process_hosted_v2
 from switch_core.management.service import revoke_controller_rows
 from switch_core.providers.hosted import load_hosted_settings
 from switch_core.visibility.box_provision import box_allowed
 from switch_core.visibility.dependencies import load_keyed_id_key
 from switch_core.visibility.hosted_migration import (
+    RETRY_CAUSES,
     CopyReport,
     HostedMigrations,
+    Leftovers,
+    MigrationRecord,
     MigrationRefused,
     Plan,
+    list_leftovers,
+    record_leftovers_destroyed,
 )
 from switch_core.visibility.operators import OperatorList
 
@@ -67,11 +78,25 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("person")
     manifest = commands.add_parser("manifest")
     manifest.add_argument("person")
-    for name in ("run", "rollback", "clean-up"):
+    record = commands.add_parser("record")
+    record.add_argument("person")
+    commands.add_parser(
+        "leftovers", help="deleted accounts' v1 copies still to destroy, as JSON"
+    )
+    destroyed = commands.add_parser(
+        "leftovers-destroyed",
+        help="record that a machine's leftovers were destroyed and read back gone",
+    )
+    destroyed.add_argument("machine_id")
+    destroyed.add_argument("--operator", required=True)
+    destroyed.add_argument("--execute", action="store_true")
+    for name in ("run", "rollback", "retry", "clean-up"):
         command = commands.add_parser(name)
         command.add_argument("person")
         command.add_argument("--operator", required=True)
         command.add_argument("--execute", action="store_true")
+        if name == "retry":
+            command.add_argument("--cause", required=True, choices=sorted(RETRY_CAUSES))
         if name == "run":
             command.add_argument("--snapshot-id")
             command.add_argument("--copy-report", type=Path)
@@ -124,8 +149,36 @@ def read_copy_report(path: Path) -> CopyReport:
     )
 
 
+def leftovers_body(item: Leftovers) -> dict[str, Any]:
+    """`leftovers`' JSON for one item: the machine, when it was handed over,
+    and the v1 resources to destroy."""
+    return {
+        "machine_id": item.machine_id,
+        "handed_over_at": item.handed_over_at.isoformat(),
+        **item.resources,
+    }
+
+
+def record_body(record: MigrationRecord) -> dict[str, Any]:
+    """`record`'s JSON: exactly these eight keys, null where not set
+    (`attempt` is always a number: 0 for the first move)."""
+    return {
+        "machine_id": record.machine_id,
+        "owner_keyed_id": record.owner_keyed_id,
+        "step": record.step,
+        "v1_instance_id": record.v1_instance_id,
+        "v1_data_volume_id": record.v1_data_volume_id,
+        "snapshot_id": record.snapshot_id,
+        "done_at": record.done_at.isoformat() if record.done_at else None,
+        "attempt": record.attempt,
+    }
+
+
 def _print_plan(plan: Plan) -> None:
     print(f"person: {plan.person}  box: {plan.box}  step: {plan.step or 'not started'}")
+    print(
+        f"  attempt: {plan.attempt}  namespace: {plan.namespace or 'decided as the box is made'}"
+    )
     for workspace in plan.workspaces:
         moves = "moves" if workspace.still_member else "doesn't move (person left)"
         print(f"  workspace {workspace.workspace}: {moves}")
@@ -181,8 +234,11 @@ def _migrations(
 
 
 async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
-    if not set_process_hosted_v2(config):
-        raise CommandError("Hosted agents v2 is off here (HOSTED_BOX_PROVISIONING).")
+    if not set_box_cluster(
+        load_hosted_settings(config.hosted_controller_config_path),
+        load_keyed_id_key(config),
+    ):
+        raise CommandError("Hosted agents are off here: no box cluster is configured.")
     operator: str | None = getattr(arguments, "operator", None)
     if operator is not None:
         _require_operator(config, operator)
@@ -193,10 +249,35 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     )
     engine = create_engine_from_config(config)
     try:
-        migrations = _migrations(config, create_session_factory(engine))
+        factory = create_session_factory(engine)
+        migrations = _migrations(config, factory)
+        if arguments.command == "leftovers":
+            items = await list_leftovers(factory)
+            print(json.dumps([leftovers_body(item) for item in items], indent=2))
+            return 0
+        if arguments.command == "leftovers-destroyed":
+            assert operator is not None
+            item = await record_leftovers_destroyed(
+                factory,
+                arguments.machine_id,
+                operator_id=operator,
+                execute=bool(arguments.execute),
+            )
+            print(
+                (
+                    "recorded destroyed: "
+                    if arguments.execute
+                    else "dry run (pass --execute): "
+                )
+                + json.dumps(leftovers_body(item))
+            )
+            return 0
         person = arguments.person
         if arguments.command == "plan":
             _print_plan(await migrations.plan(person))
+            return 0
+        if arguments.command == "record":
+            print(json.dumps(record_body(await migrations.record(person)), indent=2))
             return 0
         if arguments.command == "manifest":
             manifest = await migrations.copy_manifest(person)
@@ -206,7 +287,20 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 "namespace": manifest.namespace,
                 "snapshot_id": manifest.snapshot_id,
                 "workspaces": [
-                    {"tenant_id": tenant, "agent_ids": agents}
+                    {
+                        "tenant_id": tenant,
+                        "seat_key": manifest.seat_keys[tenant],
+                        "v1_controller_id": manifest.v1_controller_ids[tenant],
+                        "agent_ids": agents,
+                        "agents": [
+                            {
+                                "id": agent,
+                                "name": manifest.agents[agent][0],
+                                "directory": manifest.agents[agent][1],
+                            }
+                            for agent in agents
+                        ],
+                    }
                     for tenant, agents in manifest.workspaces
                 ],
             }
@@ -227,6 +321,10 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         elif arguments.command == "rollback":
             outcome = await migrations.rollback(
                 person, operator_id=operator, execute=execute
+            )
+        elif arguments.command == "retry":
+            outcome = await migrations.retry(
+                person, operator_id=operator, cause=arguments.cause, execute=execute
             )
         else:
             outcome, v1 = await migrations.clean_up(

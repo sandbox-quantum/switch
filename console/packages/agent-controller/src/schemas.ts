@@ -153,8 +153,13 @@ export const sealedLoginResponseSchema = z.object({
   provider: z.string(),
   revision: z.number().int().positive(),
   sealed: sealedLoginSchema,
+  /** The user who gave it. Absent from servers older than it. */
+  sealed_by: z.string().min(1).optional(),
 });
 export type SealedLoginResponse = z.infer<typeof sealedLoginResponseSchema>;
+
+/** A sealed login Switch kept for this machine: its new revision. */
+export const keptLoginResponseSchema = z.object({ revision: z.number().int() });
 
 // §2 Assignment (v1 definition)
 
@@ -176,6 +181,15 @@ export const agentDefinitionSchema = z.object({
     z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
   ),
   instructions: z.string(),
+  /** Template/agent skills (`{ name, content }`), installed as `<name>/SKILL.md`. */
+  skills: z
+    .array(
+      z.object({
+        name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+        content: z.string(),
+      })
+    )
+    .optional(),
   auto_approve: z.boolean(),
   /** The provider's own automatic review. Absent from servers older than the setting. */
   auto_mode: z.boolean().default(false),
@@ -188,6 +202,8 @@ export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
 
 export const agentAssignmentSchema = z.object({
   agent_id: id,
+  /** The agent's owner. Absent from servers older than it. */
+  owner_id: z.string().min(1).optional(),
   revision,
   desired_state: receivedEnum(['running', 'stopped']),
   definition: agentDefinitionSchema,
@@ -256,7 +272,7 @@ export const agentStatusSchema = z
     session: z.enum(['active', 'waking', 'parked']).nullable().optional(),
     /**
      * Box only: room messages waiting for room in a full box, and since when
-     * the oldest. Absent when none wait, and always on desktop and v1.
+     * the oldest. Absent when none wait, and always on desktop and self-installed machines.
      */
     waiting_for_room: z
       .object({ count: z.number().int().positive(), oldest_since: time.nullable() })
@@ -299,7 +315,7 @@ export const statusReportSchema = z.object({
     disk_total_bytes: z.number().nonnegative(),
     /**
      * Box only: which disk the figures are, `workspace` when they are the
-     * agents' own volume, `unknown` otherwise. Absent on desktop and v1.
+     * agents' own volume, `unknown` otherwise. Absent on desktop and self-installed machines.
      */
     disk_scope: z.enum(['workspace', 'unknown']).optional(),
     mem_free_bytes: z.number().nonnegative(),
@@ -333,6 +349,11 @@ export const statusReportSchema = z.object({
     /** Box only: `/proc/meminfo`'s `AnonPages` and `Cached`, in bytes. */
     mem_anon_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
     mem_cached_bytes: z.number().int().nonnegative().max(MEMINFO_MAX_BYTES).optional(),
+    /**
+     * Box only: how busy the box's processors were since the last report, as
+     * a share (0-100) of those it sees, from `/proc/stat`. For charts only.
+     */
+    cpu_used_percent: z.number().min(0).max(100).optional(),
     /** Which machine, OS account and data folder this is (`readDeviceId`); left out when unknown. */
     device_id: deviceIdSchema.optional(),
   }),
@@ -377,7 +398,23 @@ export type Operation = z.infer<typeof operationSchema>;
 
 export const operationListSchema = z.object({ operations: z.array(operationSchema) });
 
-export const operationProgressSchema = z.object({ message: z.string() });
+export const operationProgressSchema = z.object({
+  message: z.string(),
+  /** A browser sign-in's page, a code to type there, and whether one is pasted back. */
+  sign_in: z
+    .object({
+      url: z.string(),
+      user_code: z.string().optional(),
+      needs_code: z.boolean(),
+    })
+    .optional(),
+});
+export type OperationProgress = z.infer<typeof operationProgressSchema>;
+
+/** What the owner sent the operation since its last progress, answered once (200; else 204). */
+export const operationProgressAnswerSchema = z.object({
+  input: z.object({ code: z.string().min(1) }),
+});
 
 export const operationResultSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -433,6 +470,11 @@ export const connectionStateSchema = z.object({
   controller_id: id,
   assignment_revision: revision,
   report_within_s: z.number().int().positive(),
+  /**
+   * How often to report while this socket is attached and nothing changed, once a report
+   * taken `report_within_s` after it attached went out; absent from a server from before it.
+   */
+  attached_report_within_s: z.number().int().positive().optional(),
   connection_id: id,
   generation: z.number().int(),
   heartbeat_interval_s: z.number().positive(),

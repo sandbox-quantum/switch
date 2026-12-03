@@ -72,6 +72,10 @@ describe("areaOf", () => {
     expect(areaOf("/settings/org/connector-apps")).toBe("organization");
   });
 
+  it("names the area of a page reached by its own address within it", () => {
+    expect(areaOf("/settings/devices/c1")).toBe("workspace");
+  });
+
   it("names none for a page outside them, or a URL that only redirects", () => {
     expect(areaOf("/rooms")).toBeNull();
     expect(areaOf("/organization")).toBeNull();
@@ -90,6 +94,7 @@ describe("Connector apps", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom(
@@ -180,6 +185,7 @@ describe("Organization settings for everyone else", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: true,
       features: flags,
@@ -207,6 +213,7 @@ describe("Message routing", () => {
       inOrganization: true,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom([
@@ -250,6 +257,7 @@ describe("the rail", () => {
       inOrganization: true,
       canDeleteWorkspace: false,
       canManageDataProtection: false,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: null,
       features: featureFlagsFrom([{ key: "gateway_chats", enabled: chats }]),

@@ -27,6 +27,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from switch_core.authz import require_group_filing
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
+from switch_core.db.fingerprint import Fingerprint, row_hash
 from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     Agent,
@@ -44,6 +45,7 @@ from switch_core.db.models import (
     room_agents,
 )
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
+from switch_core.decision.routing import RoomRouting, room_routing_in, routing_metadata
 from switch_core.room_policy import PRIVATE_CHANNELS
 
 # Where a room's name came from, in its `metadata`. Both "channel" and
@@ -58,48 +60,15 @@ NAME_SOURCE_KEY = "name_source"
 # The linked platform channel's name as the bridge last saw it.
 LINKED_CHANNEL_NAME_KEY = "linked_channel_name"
 
-# Keys in a room's `metadata` for the follow-the-conversation settings. Both
-# are absent by default (follow-ups on, no main agent), so rooms made before
-# the settings existed need no backfill.
-# `!follow-ups off`:
-FOLLOW_UPS_OFF_KEY = "follow_ups_off"
-# `!assign-agent @name`: the agent id every message in the room goes to.
-MAIN_AGENT_KEY = "main_agent_id"
-# `!auto-route on` / `!auto-route off`: whether messages no rule delivers are
-# sent to the decision service. Absent until the room chooses, and then the
-# server's default (`DECISION_AUTO_ROUTE_DEFAULT_ON`) applies.
-AUTO_ROUTE_ON_KEY = "auto_route_on"
+# A room's routing mode (`!routing`) is its `routing` key, with the older
+# switches it replaced read and written beside it (`decision/routing.py`).
+
 # `!auto-route fallback @name`: the agent id that gets the messages auto-route
 # could not decide because the decision service failed. Absent by default.
 AUTO_ROUTE_FALLBACK_KEY = "auto_route_fallback_agent"
 # When Switch last told the room auto-route is unavailable, so it says so at
 # most once an hour however many processes and restarts there are.
 DECISION_NOTICE_AT_KEY = "decision_notice_at"
-
-
-def follow_ups_enabled_in(metadata: dict | None) -> bool:
-    """Whether a room's metadata leaves follow-ups on."""
-    return (metadata or {}).get(FOLLOW_UPS_OFF_KEY) is not True
-
-
-def main_agent_in(metadata: dict | None) -> str | None:
-    """The main agent a room's metadata names, if any."""
-    value = (metadata or {}).get(MAIN_AGENT_KEY)
-    return value if isinstance(value, str) else None
-
-
-def auto_route_choice_in(metadata: dict | None) -> bool | None:
-    """The room's own auto-route choice: True or False once someone turned it
-    on or off, None while the room has not chosen."""
-    value = (metadata or {}).get(AUTO_ROUTE_ON_KEY)
-    return value if isinstance(value, bool) else None
-
-
-def auto_route_on_in(metadata: dict | None, default_on: bool) -> bool:
-    """Whether a room's metadata leaves automatic routing on: the room's own
-    choice, or `default_on` (the server's default) while it has none."""
-    choice = auto_route_choice_in(metadata)
-    return default_on if choice is None else choice
 
 
 def auto_route_fallback_in(metadata: dict | None) -> str | None:
@@ -125,6 +94,15 @@ class AgentRoom(NamedTuple):
     archived: bool
 
 
+class ChannelMapping(NamedTuple):
+    """A bridged room as a bridge maps it to its channel."""
+
+    room_id: str
+    transport_room_id: str
+    external_channel_id: str
+    tenant_id: str
+
+
 class RoomStore:
     async def create(self, session: AsyncSession, room: Room) -> Room:
         session.add(room)
@@ -134,44 +112,32 @@ class RoomStore:
     async def get(self, session: AsyncSession, room_id: str) -> Room | None:
         return await session.get(Room, room_id)
 
-    async def follow_ups_enabled(self, session: AsyncSession, room_id: str) -> bool:
-        """Whether follow-ups are on in this room: the room's `!follow-ups`
-        setting, on unless someone turned it off."""
-        room = await session.get(Room, room_id)
-        if room is None:
-            return False
-        return follow_ups_enabled_in(room.metadata_)
-
-    async def set_follow_ups_enabled(
-        self, session: AsyncSession, room_id: str, enabled: bool
-    ) -> None:
-        """Turn follow-ups on or off for a room. Raises ValueError for a room
-        that does not exist."""
-        await self._set_metadata_key(
-            session, room_id, FOLLOW_UPS_OFF_KEY, None if enabled else True
-        )
-
-    async def main_agent_id(self, session: AsyncSession, room_id: str) -> str | None:
-        """The room's main agent (`!assign-agent`), or None."""
+    async def routing_choice(
+        self, session: AsyncSession, room_id: str
+    ) -> RoomRouting | None:
+        """The room's own routing choice, None while it follows the defaults
+        or when the room does not exist."""
         room = await session.get(Room, room_id)
         if room is None:
             return None
-        return main_agent_in(room.metadata_)
+        return room_routing_in(room.metadata_)
 
-    async def set_main_agent(
-        self, session: AsyncSession, room_id: str, agent_id: str | None
+    async def set_routing(
+        self, session: AsyncSession, room_id: str, choice: RoomRouting | None
     ) -> None:
-        """Set (or clear, with None) the room's main agent. Raises ValueError
-        for a room that does not exist."""
-        await self._set_metadata_key(session, room_id, MAIN_AGENT_KEY, agent_id)
-
-    async def set_auto_route_on(
-        self, session: AsyncSession, room_id: str, on: bool
-    ) -> None:
-        """Record the room's choice to turn automatic routing on or off, which
-        then holds whatever the server's default. Raises ValueError for a room
-        that does not exist."""
-        await self._set_metadata_key(session, room_id, AUTO_ROUTE_ON_KEY, on)
+        """Set the room's own routing choice, or with None return it to the
+        defaults. Raises ValueError for a room that does not exist."""
+        room = await session.get(Room, room_id)
+        if room is None:
+            raise ValueError(f"Room {room_id} does not exist")
+        metadata = dict(room.metadata_ or {})
+        for key, value in routing_metadata(choice).items():
+            if value is None:
+                metadata.pop(key, None)
+            else:
+                metadata[key] = value
+        room.metadata_ = metadata
+        await session.flush()
 
     async def auto_route_fallback(
         self, session: AsyncSession, room_id: str
@@ -824,11 +790,12 @@ class RoomStore:
                 room_agents.c.agent_id.in_(agent_ids),
             )
         )
-        # An agent that leaves stops being the room's main agent, as its alias
-        # goes with its membership row.
+        # An agent that leaves stops being the room's One agent, as its alias
+        # goes with its membership row; the room follows the defaults again.
         room = await session.get(Room, room_id)
-        if room is not None and main_agent_in(room.metadata_) in agent_ids:
-            await self.set_main_agent(session, room_id, None)
+        own = room_routing_in(room.metadata_) if room is not None else None
+        if own is not None and own.agent_id in agent_ids:
+            await self.set_routing(session, room_id, None)
         await session.flush()
         # Someone who took part only through an agent has left with it.
         await self.prune_admins(session, room_id)
@@ -1158,6 +1125,21 @@ class RoomStore:
         )
         return list(result.scalars().all())
 
+    async def bridge_rooms_without_client(
+        self, session: AsyncSession, bridge_id: str, client_id: str
+    ) -> list[str]:
+        """The ids of the bridge's rooms `client_id` is not recorded in, in one
+        query: only those come back, however many rooms the bridge carries."""
+        result = await session.execute(
+            select(Room.id).where(
+                Room.bridge_id == bridge_id,
+                ~exists().where(
+                    ClientRoom.room_id == Room.id, ClientRoom.client_id == client_id
+                ),
+            )
+        )
+        return list(result.scalars().all())
+
     async def client_ids_by_room(
         self, session: AsyncSession, room_ids: Collection[str]
     ) -> dict[str, list[str]]:
@@ -1203,6 +1185,35 @@ class RoomStore:
             members.sort(key=lambda member: (member[1], member[0]))
         return by_room
 
+    async def external_user_names_by_room(
+        self,
+        session: AsyncSession,
+        room_ids: Collection[str],
+        bridge_ids: Collection[str],
+    ) -> dict[str, list[str]]:
+        """The platform usernames of each room's members known to one of
+        `bridge_ids`, one per member client, sorted, for many rooms in one
+        query. A room with no such members has no key.
+
+        Read through the rooms' memberships, so it costs what the rooms hold
+        and not what the bridges' directories do."""
+        if not room_ids or not bridge_ids:
+            return {}
+        result = await session.execute(
+            select(
+                ClientRoom.room_id, ClientRoom.client_id, ExternalUser.external_username
+            )
+            .join(ExternalUser, ExternalUser.client_id == ClientRoom.client_id)
+            .where(
+                any_of(ClientRoom.room_id, room_ids),
+                any_of(ExternalUser.bridge_id, bridge_ids),
+            )
+        )
+        by_room: dict[str, dict[str, str]] = {}
+        for room_id, client_id, username in result.all():
+            by_room.setdefault(room_id, {}).setdefault(client_id, username)
+        return {room_id: sorted(names.values()) for room_id, names in by_room.items()}
+
     async def get_member_agent_clients(
         self, session: AsyncSession, room_id: str
     ) -> dict[str, str]:
@@ -1241,9 +1252,83 @@ class RoomStore:
             by_room.setdefault(room_id, {})[client_id] = transport_user_id
         return by_room
 
+    async def rooms_missing_clients(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        system_client_ids: Collection[str],
+    ) -> list[str]:
+        """The ids of `tenant_id`'s rooms, archived ones left out, that lack
+        one of `system_client_ids` or the client of one of their agents.
+
+        Only those rooms come back, so the rows read do not grow with the
+        rooms that are whole. Filtered on the room's own tenant, as a fan-out
+        over tenants must be (`db/tenant_lookup.py`)."""
+        live = and_(Room.tenant_id == tenant_id, Room.archived_at.is_(None))
+        missing_agent = (
+            select(room_agents.c.room_id)
+            .join(Room, Room.id == room_agents.c.room_id)
+            .join(Agent, Agent.id == room_agents.c.agent_id)
+            .join(Client, Client.id == Agent.client_id)
+            .where(
+                live,
+                ~exists().where(
+                    ClientRoom.room_id == room_agents.c.room_id,
+                    ClientRoom.client_id == Client.id,
+                ),
+            )
+        )
+        wanted = set(system_client_ids)
+        if not wanted:
+            result = await session.execute(missing_agent.distinct())
+            return list(result.scalars().all())
+        present = (
+            select(sa_func.count())
+            .where(ClientRoom.room_id == Room.id, any_of(ClientRoom.client_id, wanted))
+            .scalar_subquery()
+        )
+        missing_system = select(Room.id).where(live, present < len(wanted))
+        result = await session.execute(union(missing_agent, missing_system))
+        return list(result.scalars().all())
+
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())
+
+    async def channel_map(
+        self, session: AsyncSession, bridge_id: str
+    ) -> list[ChannelMapping]:
+        """The bridge's rooms that name a channel, with only the columns a
+        bridge maps them by."""
+        result = await session.execute(
+            select(
+                Room.id,
+                Room.transport_room_id,
+                Room.external_channel_id,
+                Room.tenant_id,
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        return [ChannelMapping(*row) for row in result.all()]
+
+    async def channel_map_fingerprint(
+        self, session: AsyncSession, bridge_id: str
+    ) -> Fingerprint:
+        """The fingerprint of what `channel_map` returns, without the rows."""
+        result = await session.execute(
+            select(
+                sa_func.count(),
+                sa_func.coalesce(
+                    sa_func.sum(
+                        row_hash(
+                            Room.id, Room.transport_room_id, Room.external_channel_id
+                        )
+                    ),
+                    0,
+                ),
+            ).where(Room.bridge_id == bridge_id, Room.external_channel_id.is_not(None))
+        )
+        count, total = result.one()
+        return int(count), int(total)
 
     async def get_by_external_channel(
         self,

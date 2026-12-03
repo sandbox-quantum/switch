@@ -43,11 +43,47 @@ describe('systemdUnit', () => {
     );
   });
 
+  it('escapes systemd specifiers and variables and refuses a newline', () => {
+    const unit = systemdUnit({
+      ...SPEC,
+      dataDir: '/srv/100%h $HOME',
+      path: '/opt/50%u/bin:/usr/bin',
+    });
+    expect(unit).toContain('"--data-dir" "/srv/100%%h $$HOME"');
+    expect(unit).toContain('Environment="PATH=/opt/50%%u/bin:/usr/bin"');
+    expect(() => systemdUnit({ ...SPEC, path: '/usr/bin\nExecStartPre=/bin/sh' })).toThrow(
+      /control characters/
+    );
+  });
+
   it('restarts on 7, restarting into an update', () => {
     const prevented = systemdUnit(SPEC)
       .split('\n')
       .find((line) => line.startsWith('RestartPreventExitStatus='))!;
     expect(prevented.split('=')[1]!.split(' ')).not.toContain(String(EXIT_RESTARTING));
+  });
+
+  it('escapes specifiers and refuses a newline, so no directive can be injected', () => {
+    const spec: ServiceSpec = {
+      ...SPEC,
+      sharedHostBundle: '/srv/bundle%n',
+      releasesDir: '/srv/releases%i',
+    };
+    const unit = systemdUnit(spec);
+    expect(unit).toContain('bundle%%n');
+    expect(unit).toContain('releases%%i');
+    expect(() =>
+      systemdUnit({
+        ...spec,
+        dataDir: '/srv/dir%u\nExecStartPre=/bin/evil\r\n',
+      })
+    ).toThrow(/control characters/);
+    expect(() =>
+      systemdUnit({
+        ...spec,
+        path: '/usr/bin\nExecStartPre=/bin/sh -c "touch /tmp/pwned"',
+      })
+    ).toThrow(/control characters/);
   });
 });
 
@@ -71,7 +107,11 @@ describe('launchdPlist', () => {
 
 describe('serviceIdentity', () => {
   it('names the default data directory plainly, and any other with a hash of its path', () => {
-    const home = defaultDataDir({ platform: process.platform, env: process.env, home: homedir() });
+    const home = defaultDataDir({
+      platform: process.platform,
+      env: process.env,
+      home: homedir(),
+    });
     expect(serviceIdentity(home)).toEqual({
       unit: 'switch-agent-controller',
       label: 'com.switch.agent-controller',

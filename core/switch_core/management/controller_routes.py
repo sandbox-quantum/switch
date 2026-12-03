@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.bridges.agent.commands import RESET_NOT_SENT
 from switch_core.bridges.agent.dependencies import get_protocol, get_session
@@ -72,7 +73,6 @@ from switch_core.delivery.restart_notice import (
     RESTART_NOTICE_TEXT,
     restart_notice_key,
 )
-from switch_core.hosted_v2 import require_hosted_v2_here
 from switch_core.management import reason_codes, socket_calls
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.management.dependencies import (
@@ -96,8 +96,14 @@ from switch_core.management.schemas import (
     TokenRequest,
     wire_time,
 )
+from switch_core.management.sealed_logins import (
+    PutSealedLoginRequest,
+    ReplaceSealedLoginRequest,
+)
 from switch_core.management.service import ManagementService
 from switch_core.management.wake_replay import resume_cursors_after_wake
+from switch_core.telemetry import emit_safely
+from switch_core.telemetry.attribution import attributed
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +212,7 @@ async def enroll_controller(
         async_sessionmaker[AsyncSession], Depends(get_management_session_factory)
     ],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, str | bool]:
     """Spend an enrollment code. `adopted`: the controller took over its
     owner's device on the same machine, account and data folder, which keeps its id and
@@ -231,6 +238,15 @@ async def enroll_controller(
                 broker,
                 ServiceTokenIssuance.controller_id == enrolled.controller.id,
             )
+    # The controller's own request, before it has a credential to say so (read
+    # by its shape, its Node user agent would pass for Console's), reported as
+    # the device's owner's, as the code was theirs.
+    with attributed("agent", person=enrolled.controller.owner_id):
+        emit_safely(
+            protocol.telemetry,
+            "device_enrolled",
+            {"kind": enrolled.controller.kind, "adopted": enrolled.adopted},
+        )
     return {
         "controller_id": enrolled.controller.id,
         "credential": enrolled.credential,
@@ -296,6 +312,25 @@ async def get_sealed_login(
     )
 
 
+@router.put(
+    "/v1/management/controllers/{controller_id}/provider-credentials/{provider}",
+    dependencies=[Depends(require_box_cluster_here)],
+)
+async def replace_sealed_login(
+    provider: str,
+    body: ReplaceSealedLoginRequest,
+    principal: PathController,
+    management: Management,
+    session: Session,
+) -> dict[str, Any]:
+    """Keep a login this box's controller renewed itself, sealed to its own
+    key, in place of the revision it came from; 409 when Switch holds
+    another revision by then."""
+    return await management.replace_own_sealed_login(
+        session, principal, provider, body.sealed, body.replaces
+    )
+
+
 @router.post("/v1/management/controllers/{controller_id}/credential/rotate")
 async def rotate_credential(
     principal: PathController, management: Management, session: Session
@@ -350,8 +385,8 @@ class RestartNoticeRequest(BaseModel):
 
 @router.post(
     "/v1/management/controllers/{controller_id}/agents/{agent_id}/restart-notice",
-    # v2's notices: with hosted agents v2 off, as if absent (404).
-    dependencies=[Depends(require_hosted_v2_here)],
+    # Box notices: without a box cluster, as if absent (404).
+    dependencies=[Depends(require_box_cluster_here)],
 )
 async def post_restart_notice(
     agent_id: str,
@@ -458,7 +493,7 @@ class RestNoticeRequest(BaseModel):
 
 @router.post(
     "/v1/management/controllers/{controller_id}/agents/{agent_id}/rest-notice",
-    dependencies=[Depends(require_hosted_v2_here)],
+    dependencies=[Depends(require_box_cluster_here)],
 )
 async def post_rest_notice(
     agent_id: str,
@@ -541,7 +576,7 @@ class ResetRefusedRequest(BaseModel):
 
 @router.post(
     "/v1/management/controllers/{controller_id}/agents/{agent_id}/reset-refused",
-    dependencies=[Depends(require_hosted_v2_here)],
+    dependencies=[Depends(require_box_cluster_here)],
 )
 async def post_reset_refused(
     agent_id: str,
@@ -630,8 +665,32 @@ async def operation_progress(
     session: Session,
     body: ProgressRequest | None = None,
 ) -> Response:
-    await management.renew_operation(session, principal, operation_id)
-    return Response(status_code=204)
+    """Renews the lease and records the report. 204, or 200 `{input}` with
+    what the owner sent the operation since, handed over once."""
+    given = await management.renew_operation(
+        session,
+        principal,
+        operation_id,
+        body.model_dump(exclude_none=True) if body is not None else None,
+    )
+    if given is None:
+        return Response(status_code=204)
+    return JSONResponse({"input": given}, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/v1/management/operations/{operation_id}/provider-login")
+async def keep_browser_login(
+    operation_id: str,
+    body: PutSealedLoginRequest,
+    principal: Principal,
+    management: Management,
+    session: Session,
+) -> dict[str, Any]:
+    """Keep the login a browser sign-in this controller holds ended with,
+    sealed to its own key, as one its owner gave it."""
+    return await management.keep_browser_login(
+        session, principal, operation_id, body.sealed
+    )
 
 
 @router.post("/v1/management/operations/{operation_id}/result", status_code=204)
@@ -901,8 +960,12 @@ async def connection_socket(
             generation=generation,
         )
     except ManagementError as error:
-        await websocket.send_json(_refused(error))
-        await websocket.close(code=4000 + error.status_code)
+        try:
+            await websocket.send_json(_refused(error))
+            await websocket.close(code=4000 + error.status_code)
+        except WebSocketDisconnect:
+            # The controller hung up before hearing why; it reattaches anyway.
+            pass
         return
 
     outbox = _Outbox(_SOCKET_OUTBOX)

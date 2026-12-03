@@ -1,16 +1,11 @@
-import { invitationSummary, joinableSummary } from "@switch-console/chat-ui/model/workspace-offers";
+import { invitationSummary } from "@switch-console/chat-ui/model/workspace-offers";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useCallback, useEffect, useState } from "react";
-import {
-  type AddressedInvitation,
-  type JoinableTenant,
-  acceptMyInvitation,
-  fetchJoinableTenants,
-  fetchMyInvitations,
-  joinTenantByDomain,
-} from "../../data/api";
+import { type AddressedInvitation, acceptMyInvitation, fetchMyInvitations } from "../../data/api";
+import { failureReason } from "../../telemetry/failure";
+import { reportDone, reportFailed } from "../../telemetry/onboarding";
 
 type Answer<T> = { rows: T[]; error: string | null; loading: boolean };
 
@@ -35,21 +30,16 @@ function useAnswer<T>(load: () => Promise<T[]>, failed: string): Answer<T> & { r
   return { ...answer, retry: () => setAttempt((n) => n + 1) };
 }
 
-/** Invitations addressed to the signed-in person, and workspaces open to
- * their email domain, as Console's workspace step offers them. */
+/** Invitations addressed to the signed-in person. */
 export function useWorkspaceOffers() {
   const invitations = useAnswer(fetchMyInvitations, "Could not check for invitations to your address.");
-  const joinable = useAnswer(
-    fetchJoinableTenants,
-    "Could not check which workspaces are open to your email domain.",
-  );
-  return { invitations, joinable, count: invitations.rows.length + joinable.rows.length };
+  return { invitations, count: invitations.rows.length };
 }
 
 const ROW =
   "flex w-full items-center gap-3 rounded-md border border-border bg-background px-4 py-3 text-left transition-colors hover:bg-background-3 disabled:cursor-not-allowed disabled:opacity-50";
 
-/** The rows to accept or join, each switching into its workspace and then
+/** The invitations to accept, each switching into its workspace and then
  * going to `landing`. */
 export function WorkspaceOfferRows({
   offers,
@@ -72,8 +62,10 @@ export function WorkspaceOfferRows({
       onBusy(true);
       try {
         await run();
+        reportDone("invitation_accepted");
         window.location.assign(landing);
       } catch (err) {
+        reportFailed("invitation_accepted", failureReason(err, { forbidden: "invite_invalid" }));
         setError(err instanceof Error ? err.message : failed);
         setPending(null);
         onBusy(false);
@@ -82,7 +74,7 @@ export function WorkspaceOfferRows({
     [landing, onBusy],
   );
 
-  const { invitations, joinable } = offers;
+  const { invitations } = offers;
   const busy = disabled || pending !== null;
   return (
     <div className="space-y-2">
@@ -109,43 +101,19 @@ export function WorkspaceOfferRows({
           {pending === invitation.id ? <Spinner className="size-4" /> : <span className="text-sm">Accept</span>}
         </button>
       ))}
-      {joinable.rows.map((offer: JoinableTenant) => (
-        <button
-          key={offer.tenant_id}
-          type="button"
-          className={ROW}
-          disabled={busy}
-          onClick={() =>
-            void enter(
-              offer.tenant_id,
-              () => joinTenantByDomain(offer.tenant_id),
-              `Could not join ${offer.tenant_name}.`,
-            )
-          }
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium text-foreground">{offer.tenant_name}</span>
-            <span className="block truncate text-xs text-muted-foreground">{joinableSummary(offer.domain)}</span>
-          </span>
-          {pending === offer.tenant_id ? <Spinner className="size-4" /> : <span className="text-sm">Join</span>}
-        </button>
-      ))}
       {invitations.loading && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-3" />
           Checking for invitations to your address…
         </p>
       )}
-      {[invitations, joinable].map(
-        (answer, index) =>
-          answer.error !== null && (
-            <Alert key={index} variant="destructive" className="flex items-center gap-3">
-              <span className="min-w-0 flex-1">{answer.error}</span>
-              <Button variant="outline" size="sm" onClick={answer.retry}>
-                Retry
-              </Button>
-            </Alert>
-          ),
+      {invitations.error !== null && (
+        <Alert variant="destructive" className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">{invitations.error}</span>
+          <Button variant="outline" size="sm" onClick={invitations.retry}>
+            Retry
+          </Button>
+        </Alert>
       )}
       {error && <Alert variant="destructive">{error}</Alert>}
     </div>

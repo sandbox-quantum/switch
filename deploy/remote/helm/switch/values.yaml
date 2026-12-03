@@ -168,12 +168,14 @@ secrets:
   # Kept apart from secretKeys so rotating either never invalidates the other.
   # Generate one with: openssl rand -hex 32
   controllerTokenSecret: ""
-  # Gateway OIDC client secret (required when switchCore.oidc.enabled).
+  # Gateway OIDC client secret (required when switchCore.oidc.enabled with
+  # switchCore.signIn.provider oidc).
   gatewayOidcClientSecret: ""
-  # WorkOS API key (required when switchCore.organizationDirectory.mode is
-  # workos). With member changes on, it must belong to the AuthKit application
-  # in organizationDirectory.workosClientId: WorkOS exchanges that
-  # application's sign-ins only with its own key.
+  # WorkOS API key (required when switchCore.signIn.provider is workos or
+  # switchCore.organizationDirectory.mode is workos). With sign-in through
+  # AuthKit or member changes on, it must belong to the AuthKit application in
+  # signIn.workosClientId or organizationDirectory.workosClientId: WorkOS
+  # exchanges that application's sign-ins only with its own key.
   workosApiKey: ""
   # SMTP relay password for invitation e-mails (required when
   # switchCore.smtp.enabled and a username is set, either way below).
@@ -240,11 +242,31 @@ switchCore:
   # Without it, Airtable shows as not set up.
   airtableClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # Web OAuth client of a Google app for the BigQuery connection, registered
+  # with the redirect URIs http://127.0.0.1:<port>/switch-services/callback
+  # for ports 39231 to 39235, where Switch Console takes the sign-in back, and
+  # <gatewayPublicUrl>/gateway/service-connections/bigquery/flows/callback.
+  # Without it or one saved under Connectors, BigQuery shows as not set up.
+  bigqueryClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # GitLab OAuth application for the GitLab connection, with the scopes mcp,
   # read_user and api, and the redirect URI
   # https://<public URL>/gateway/service-connections/gitlab/flows/callback.
   # Without it or one saved under Connectors, GitLab shows as not set up.
   gitlabClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # External Client App for the Salesforce connection (its consumer key and
+  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # callback URL
+  # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
+  # Without it or one saved under Connectors, Salesforce shows as not set up.
+  salesforceClientSecret: ""
+  # Asana MCP app for the Asana connection, with the redirect URLs
+  # https://<public URL>/gateway/service-connections/asana/flows/callback and
+  # http://127.0.0.1:<port>/switch-services/callback for ports 39231, 39232
+  # and 39233, distributed to the workspaces whose members will connect.
+  # Without it or one saved under Connectors, Asana shows as not set up.
+  asanaClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # Web OAuth client of an internal Google app, for the Google Workspace
   # connection. Register <gatewayPublicUrl>/gateway/service-connections/google-workspace/flows/callback
@@ -257,42 +279,39 @@ switchCore:
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
   hostedIdleStopMinutes: 30
-  # Hosted agents v2 (HOSTED_BOX_PROVISIONING): each person gets a box on a
-  # shared cluster instead of a cloud machine of their own. false is v1,
-  # exactly as before. switch-core reads it once at start-up, so switching
-  # between v1 and v2 is this value plus a rollout, with no code change.
-  # true needs hostedControllerSecret, hostedLaunchCapacity above 0,
-  # visibilityKeyedIdKeySecret, and the "hosted_agents" and
-  # "agent_management" feature flags (the chart refuses to render without
-  # them). The box side (gVisor nodes, the box provisioner
-  # and controller) is set up in the cluster separately, from the deployment repository.
-  # Only true (a real true, or the string "true") turns it on; anything else is off.
+  # No longer read: switch-core runs hosted agents (a box per person on a
+  # shared cluster) only when the hosted controller config carries the box
+  # operator's provisioner_token. Kept so values that set it still render.
   hostedBoxProvisioning: false
-  # v2 only. How many boxes switch-core asks for per minute (1-60), and how
+  # How many boxes switch-core asks for per minute (1-60), and how
   # many may exist at once (1-10000). Empty uses switch-core's defaults (5
   # and 50).
   hostedProvisionsPerMinute: ""
   hostedBoxCeiling: ""
-  # v2 only, and set only with hostedBoxProvisioning on. The warm pool: how
+  # Passed only with hostedControllerSecret set. The warm pool: how
   # many boxes wait, made ahead, for the next person's first start (0-50).
+  # 0 by default, so a server sets its pool on purpose.
   # Spare boxes count towards hostedLaunchCapacity and hostedBoxCeiling (empty:
-  # switch-core's 50), so the chart refuses to render v2 unless each is at
+  # switch-core's 50), so the chart refuses to render unless each is at
   # least the pool plus 2. 0 or empty makes none. Each spare is a running box,
   # so the pool is a standing cost: size it to how many new people arrive.
   # And the most live machines serving one workspace (0-100, 0 for no limit;
   # spares count against no workspace until they're bound to a person).
   # Empty uses switch-core's default (0).
-  hostedPoolSize: 10
+  hostedPoolSize: 0
   hostedLaunchCapacityPerWorkspace: ""
-  # v2's Hosted area for Switch operators. Each is an existing Secret,
+  # The most live boxes one person may have, one per workspace (1-100). Empty
+  # uses switch-core's default (8).
+  hostedBoxesPerPerson: ""
+  # The Hosted area for Switch operators. Each is an existing Secret,
   # mounted as a single file (subPath, mode 0400), because switch-core
   # refuses a key or operator list that is a link or that anyone else can
   # read. A subPath mount doesn't pick up changes to the Secret: restart
   # switch-core after changing either.
   # Secret with keyed-id.key: the key that turns ids into the keyed ids the
-  # Hosted area shows (VISIBILITY_KEYED_ID_KEY_PATH). Required with
-  # hostedBoxProvisioning on; with v2 off and no key, the Hosted area's pages
-  # say they're unavailable.
+  # Hosted area shows (VISIBILITY_KEYED_ID_KEY_PATH). Needed on a server with
+  # a box cluster; with no key, the Hosted area's pages say they're
+  # unavailable.
   visibilityKeyedIdKeySecret: ""
   # The key's version, prefixed to every keyed id ("k1", "k2", ...). Empty
   # uses switch-core's default, k1. Change it when the key changes.
@@ -439,6 +458,10 @@ switchCore:
   # Empty while serveDashboard is on, links to the dashboard use
   # gatewayPublicUrl, and a sign-in lands back on the host that set its cookie.
   frontendBaseUrl: ""
+  # Switch Trust's web app, which the dashboard's product switcher opens.
+  # Empty: the public one (https://app.switchagents.ai). Set it where this
+  # deployment pairs with another Trust, a staging one say.
+  trustAppUrl: ""
   # Public origin (scheme + host, no path) of the gateway HTTP API itself, used
   # to build the switchdash:// deeplink HTTP redirect so the "Open in Switch
   # Console" link is clickable on Discord, Telegram and other http-only
@@ -487,6 +510,8 @@ switchCore:
     issuerUrl: ""
     clientId: ""
     scopes: "openid profile email"
+    # The sign-in button's label ("Continue with …"). With signIn.provider
+    # workos the default "OIDC" is shown as "SSO".
     providerLabel: "OIDC"
     # One sign-in button per entry instead of one labelled providerLabel. Each
     # sends its params with the authorization request, so a provider that
@@ -502,8 +527,30 @@ switchCore:
     # authorization server, which reports false for every directory-provisioned
     # user and offers no way to change that.
     requireEmailVerified: true
-    # Set false to disable password login entirely (OIDC-only).
-    passwordLoginEnabled: true
+    # Switch's own email and password form. Unset: off when
+    # organizationDirectory.mode is workos (WorkOS holds every password there),
+    # on otherwise. A value that is set wins.
+    passwordLoginEnabled: null
+  # How single sign-on works once oidc.enabled turns it on
+  # (docs/old/GATEWAY_OIDC_SETUP.md).
+  #   oidc   — the generic OIDC client: oidc.issuerUrl, oidc.clientId,
+  #            oidc.scopes and secrets.gatewayOidcClientSecret, against any
+  #            provider
+  #   workos — WorkOS AuthKit's own sign-in, through the AuthKit application in
+  #            workosClientId with secrets.workosApiKey. Switch holds the
+  #            person's AuthKit session, which every application in the WorkOS
+  #            environment shares: signing out of Switch ends it, and one ended
+  #            at WorkOS ends the Switch session on it. Needs oidc.redirectUrl;
+  #            leave oidc.issuerUrl, oidc.clientId and oidc.loginOptions empty,
+  #            since AuthKit's page offers the ways to sign in.
+  # oidc.redirectUrl, providerLabel, requireEmailVerified and
+  # passwordLoginEnabled apply to both.
+  signIn:
+    provider: oidc
+    # The AuthKit application people sign in through (provider workos). A
+    # client id, not a secret. Member changes use the same application, so
+    # organizationDirectory.workosClientId, if set too, must match.
+    workosClientId: ""
   # Where someone signing in through the IdP for the first time lands. Who may
   # sign in at all is the IdP's decision; this decides what they get.
   #   default_tenant — joined to the deployment's one pre-existing workspace
@@ -526,22 +573,21 @@ switchCore:
   # Who keeps the record of organizations and their members
   # (docs/old/workos-directory.md).
   #   local  — this server, in its own tables
-  #   workos — the WorkOS environment behind the OIDC sign-in, read with
-  #            secrets.workosApiKey. Needs oidc.enabled against that
-  #            environment, and signup.mode invite_only or open (an
-  #            organization someone creates under open is Switch's own until
-  #            it is linked).
+  #   workos — the WorkOS environment behind the sign-in, read with
+  #            secrets.workosApiKey. Needs oidc.enabled with signIn.provider
+  #            workos (AuthKit) against that environment, and signup.mode
+  #            invite_only or open. With membersServiceUrl, an organization
+  #            someone creates is created in WorkOS too and linked; without,
+  #            it is Switch's own until an operator links it.
   organizationDirectory:
     mode: local
     # Member changes made from Switch to a linked organization, sent to the
     # service the WorkOS environment's members are changed through, with the
-    # admin's own WorkOS token. All three or none; workos mode only.
+    # admin's own WorkOS token, renewed from their sign-in; workos mode only.
     membersServiceUrl: ""
-    # The AuthKit application admins sign in to for that token.
+    # The AuthKit application people sign in through. Leave it empty:
+    # signIn.workosClientId names it, and this, if set, must match.
     workosClientId: ""
-    # Its callback, <gatewayPublicUrl>/gateway/auth/workos/callback, registered
-    # on that application.
-    workosRedirectUrl: ""
   # Answer a person with several workspaces and none selected with a 409 that
   # lists them, rather than a 403. The gateway UI does not need it; turn it on
   # once every API client authenticating against this deployment handles it.
@@ -566,10 +612,10 @@ switchCore:
     # 1 to 3600.
     windowSeconds: 300
   # Auto-route's server default: the decision service switch-core asks who
-  # should answer an untagged message in a room with auto-route on (the
+  # should answer an untagged message in an Auto-route room (the
   # "decision_routing" feature flag, featureFlags.enabled below). Every
-  # workspace that has not chosen its own backend in Switch Console's Decision
-  # routing settings uses it. With decision.enabled (below) the chart runs the
+  # workspace uses it, unless (not on Switch Cloud) it set its own endpoint in
+  # Switch Console's Settings → Message routing. With decision.enabled (below) the chart runs the
   # service itself and points switch-core at it; leave endpointUrl empty then.
   # Set endpointUrl instead to use a decision service run elsewhere.
   decision:
@@ -582,19 +628,27 @@ switchCore:
     apiKey:
       existingSecret: ""
       existingSecretKey: token
-    # DECISION_BEDROCK_ENABLED: workspaces may choose Claude Haiku on Amazon
-    # Bedrock, which runs inside the decision service on its own AWS
-    # credentials. With decision.enabled, decision.bedrock.enabled sets this.
-    # Read only when the decision service doesn't list its backends in
-    # /health; one that lists them decides what workspaces are offered.
-    bedrockEnabled: false
-    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default.
+    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default, 7 s: the
+    # decision service's own 6 s deadline (DECISION_DEADLINE_S) plus about a
+    # second for the queue and the network. Keep it above that deadline.
     timeoutSeconds: ""
-    # DECISION_AUTO_ROUTE_DEFAULT_ON: auto-route is on in every room that has
-    # not turned it on or off itself (`!auto-route`, or the room's toggle in
-    # the dashboard), wherever the room's workspace has a decision service.
-    # false leaves it off until a room turns it on.
-    autoRouteDefaultOn: true
+    # DECISION_BREAKER_FAILURES and DECISION_BREAKER_COOLOFF_S: after this many
+    # decisions in a row get no answer from the decision service, each
+    # switch-core pod stops asking for this many seconds, and auto-route rooms
+    # follow the follow-up rules meanwhile, with no notice. Empty keeps
+    # switch-core's defaults, 5 failures and 300 s.
+    breakerFailures: ""
+    breakerCooloffSeconds: ""
+    # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
+    # chosen its own (`!routing`, or the room's routing in Console or the
+    # dashboard) in a workspace that has not set a default: auto_route,
+    # follow_ups or mentions_only. Empty keeps switch-core's default,
+    # auto_route (which acts as follow_ups where the room's workspace has no
+    # decision service).
+    defaultRouting: ""
+    # Deprecated, replaced by defaultRouting: false, with defaultRouting
+    # empty, sets it to follow_ups.
+    autoRouteDefaultOn: null
   # The agent controller release switch-core tells every controller to run
   # (CONTROLLER_RELEASE_VERSION / _URL / _SHA256), except Switch Console's own,
   # which updates with Console. A controller that runs
@@ -628,8 +682,8 @@ switchCore:
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
   # Droid, Cline, Junie), hosted_awake_budgets (hosted agents v2), gateway_chats
   # (chats in the dashboard) and gateway_onboarding (getting started on Switch
-  # Cloud from the dashboard). gateway_v2, agent_chats, group_chats and
-  # agent_management are still accepted but always on. Some flags need others on
+  # Cloud from the dashboard). agent_chats, group_chats and agent_management
+  # are still accepted but always on. Some flags need others on
   # too, or switch-core refuses to start: decision_routing needs
   # follow_the_conversation, and gateway_onboarding needs gateway_chats,
   # switch_buddy and hosted_agents.

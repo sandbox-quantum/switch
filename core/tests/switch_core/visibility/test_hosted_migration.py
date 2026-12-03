@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.suspension import Suspender, suspend_user, unsuspend_user
@@ -24,11 +24,13 @@ from switch_core.db.models import (
     AgentDefinition,
     CloudMachine,
     HostedMigration,
+    HostedPoolBox,
     MachineWorkspace,
     ServerAuditEvent,
     TenantMember,
     User,
 )
+from switch_core.db.stores import hosted_machine_store
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_MIGRATING,
     MOVE_HOLD_STEPS,
@@ -37,18 +39,45 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     workspace_on,
 )
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway.cloud_controllers import (
     revoke_machine_controller,
     set_cloud_enrollment,
     wake_controller_machine,
 )
+from switch_core.hosted_migration_cli import record_body
 from switch_core.tenant_context import no_tenant, tenant_scope
+from switch_core.visibility import dependencies
+from switch_core.visibility.alerts import Condition, open_alerts
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import (
+    _namespace_to_issue,
+    box_namespace_for,
+    claim_provision,
+    migration_box_namespaces,
+    namespace_for,
+    request_box_if_needed,
+)
+from switch_core.visibility.box_removal import (
+    RemovalRefused,
+    claim_removal,
+    record_removal_gone,
+    removal_state,
+    removal_verdict,
+    unjustified_entries,
+)
 from switch_core.visibility.hosted_migration import (
     BEFORE_FLIP,
     HELD,
+    MAX_RETRIES,
     CopyReport,
     HostedMigrations,
     MigrationRefused,
+    hand_over_leftovers,
+    leftovers_alerts,
+    moving_refusals,
+    open_leftovers,
+    record_leftovers_destroyed,
 )
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 from switch_core.visibility.operator_actions import ActionRefused, OperatorActions
@@ -59,7 +88,9 @@ from tests.switch_core.gateway.test_cloud_controller_machines import (
 )
 from tests.switch_core.hosted_machine_helpers import (
     add_tenant,
+    add_workspace,
     link_controller,
+    no_revoke,
     place_managed_agent,
     seed_machine,
 )
@@ -69,8 +100,6 @@ from tests.switch_core.management.harness import (
     add_member,
     build_harness,
 )
-
-pytestmark = pytest.mark.usefixtures("hosted_v2_on")
 
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 VOLUME = "vol-0123456789abcdef0"
@@ -416,6 +445,13 @@ async def test_a_move_runs_step_by_step_and_keeps_what_a_rollback_needs(
     assert manifest.snapshot_id == SNAPSHOT
     assert manifest.namespace == "agents-user-" + KEY.keyed_id(KeyedIdKind.USER, ada.id)
     assert manifest.workspaces == [(TENANT_ZERO_ID, [agent_id])]
+    # The seat key on the v1 disk is the workspace row's id, the same row
+    # before and after the flip.
+    assert manifest.seat_keys == {TENANT_ZERO_ID: workspace.id}
+    assert manifest.v1_controller_ids == {TENANT_ZERO_ID: v1_controller}
+    # Each agent's name and own folder, from its definition.
+    assert manifest.agents == {agent_id: ("reviewer", None)}
+    assert (await world.workspace(machine_id)).id == workspace.id
     with pytest.raises(MigrationRefused) as refused:
         await world.step(
             ada,
@@ -473,6 +509,7 @@ async def test_a_move_runs_step_by_step_and_keeps_what_a_rollback_needs(
     assert entries[6].details == {
         "step": "copied",
         "box": KEY.keyed_id(KeyedIdKind.BOX, machine_id),
+        "attempt": 0,
         "files": 3,
         "bytes": 10,
         "symlinks_skipped": 1,
@@ -534,6 +571,10 @@ async def test_nothing_starts_a_box_held_for_the_copy(
                 owner_id=ada.id,
                 capacity=5,
                 now=datetime.now(UTC),
+                revoke=no_revoke,
+                per_workspace=0,
+                per_person=0,
+                pool_pick=None,
             )
         await session.rollback()
     # The person's start, and every other action on the machine, is refused.
@@ -580,6 +621,29 @@ async def test_a_failed_copy_leaves_the_box_held_to_run_again(
         machine_id, (TENANT_ZERO_ID,), files=1, bytes=1, symlinks_skipped=0, **COPY
     )
     assert await world.step(ada, op, copied=copied) == "copied"
+
+
+async def test_the_manifest_refuses_an_agent_without_a_definition_in_a_later_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    people: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each workspace's agents are checked on their own: one with no definition
+    is refused even when an earlier workspace's agents are already named."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, agent_id = await world.v1_machine(ada)
+    await world.to_held(ada, machine_id, op)
+    listed = await world.migrations._agents_by_workspace(machine_id, ada.id)
+    assert listed == [(TENANT_ZERO_ID, [agent_id])]
+
+    async def two_workspaces(_machine_id: str, _owner_id: str) -> list:
+        return [*listed, (TENANT_ZERO_ID, ["no-such-agent"])]
+
+    monkeypatch.setattr(world.migrations, "_agents_by_workspace", two_workspaces)
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.copy_manifest(ada.id)
+    assert refused.value.code == "bad_definition"
 
 
 async def test_a_rollback_before_the_flip_just_unfreezes_the_v1_machine(
@@ -714,6 +778,7 @@ async def test_a_box_of_another_person_is_refused(
                     ada.id,
                     world.revoke,
                     datetime.now(UTC),
+                    box_generation=0,
                 )
             await session.rollback()
 
@@ -964,6 +1029,10 @@ async def test_a_person_mid_move_takes_no_new_workspace(
                         owner_id=ada.id,
                         capacity=10,
                         now=datetime.now(UTC),
+                        revoke=no_revoke,
+                        per_workspace=0,
+                        per_person=0,
+                        pool_pick=None,
                     )
                 finally:
                     await session.rollback()
@@ -1057,23 +1126,6 @@ async def test_the_clean_up_waits_for_the_rollback_window(
         await world.migrations.rollback(ada.id, operator_id=op, execute=True)
 
 
-async def test_with_v2_off_nothing_runs(
-    session_factory: async_sessionmaker[AsyncSession],
-    people: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from switch_core import hosted_v2
-
-    world = World(session_factory)
-    ada = people["ada"]
-    await world.v1_machine(ada)
-    monkeypatch.setattr(hosted_v2, "_process_on", False)
-    assert (await world.migrations.plan(ada.id)).refusals == ["v2_off"]
-    with pytest.raises(MigrationRefused) as refused:
-        await world.step(ada, people["op"].id)
-    assert refused.value.code == "v2_off"
-
-
 async def test_a_workspace_the_person_left_does_not_move(
     session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
 ) -> None:
@@ -1085,18 +1137,283 @@ async def test_a_workspace_the_person_left_does_not_move(
         assert member is not None
         await session.delete(member)
         await session.commit()
-    [workspace] = (await world.migrations.plan(ada.id)).workspaces
+    plan = await world.migrations.plan(ada.id)
+    [workspace] = plan.workspaces
     assert not workspace.still_member
-    await world.to_flipped(ada, machine_id, op)
+    # A box serves one workspace the person is in: with none left, there's
+    # nothing to move them into, so nothing is frozen.
+    assert "no_workspace" in plan.refusals
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.run(ada.id, operator_id=op, execute=True)
+    assert refused.value.code == "no_workspace"
+    assert (await world.machine(machine_id)).stop_reason is None
+
+
+async def _serves_another_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    owner: User,
+    machine_id: str,
+    *,
+    member: bool = True,
+) -> None:
+    """The v1 machine serves a second workspace too (`t-second`), as older v1
+    machines can: its own row there, the person a member unless `member`."""
     async with session_factory() as session:
-        assert (
-            await session.scalar(
-                select(MachineWorkspace).where(
-                    MachineWorkspace.machine_id == machine_id
+        await add_tenant(session, "t-second")
+        await session.commit()
+    with tenant_scope("t-second"):
+        async with session_factory() as session:
+            if member:
+                session.add(
+                    TenantMember(tenant_id="t-second", user_id=owner.id, role="member")
                 )
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            await add_workspace(session, machine, created_at=datetime.now(UTC))
+            await session.commit()
+
+
+async def test_a_v1_machine_serving_several_workspaces_is_refused(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """A box serves one workspace, so a v1 machine with a seat in two the
+    person is in isn't moved: nothing frozen, nothing recorded, and the plan
+    says why. A later step copies each seat into its own box."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serves_another_workspace(session_factory, ada, machine_id)
+
+    plan = await world.migrations.plan(ada.id)
+    assert "several_workspaces" in plan.refusals
+    assert "one workspace" in plan.next or "more than one workspace" in plan.next
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.run(ada.id, operator_id=op, execute=True)
+    assert refused.value.code == "several_workspaces"
+    machine = await world.machine(machine_id)
+    assert (machine.desired_state, machine.stop_reason) == ("running", None)
+    async with session_factory() as session:
+        assert await session.get(HostedMigration, ada.id) is None
+
+
+async def test_a_second_workspace_the_person_left_doesn_t_stop_the_move(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """Only workspaces the person is still in count: a seat in one they left
+    doesn't move anyway, as before."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serves_another_workspace(session_factory, ada, machine_id, member=False)
+
+    plan = await world.migrations.plan(ada.id)
+    assert "several_workspaces" not in plan.refusals
+    assert await world.step(ada, op) == "freezing"
+    # And it gets through the flip: the box is the one workspace they're in.
+    await world.to_flipped(ada, machine_id, op)
+    assert (await world.machine(machine_id)).tenant_id == TENANT_ZERO_ID
+
+
+async def _member_of_tenant_b(
+    factory: async_sessionmaker[AsyncSession], person: User
+) -> None:
+    async with factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            session.add(
+                TenantMember(tenant_id="tenant-b", user_id=person.id, role="member")
             )
-            is None
-        )
+            await session.commit()
+
+
+async def _serve_tenant_b(
+    factory: async_sessionmaker[AsyncSession], person: User, machine_id: str
+) -> None:
+    """The person's machine also serves tenant-b, where they are a member."""
+    await _member_of_tenant_b(factory, person)
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            await add_workspace(session, machine, created_at=datetime.now(UTC))
+            await session.commit()
+
+
+async def _no_refusals(*_args: Any) -> list[str]:
+    """The plan's refusals left out, to reach the flip's own check."""
+    return []
+
+
+async def _flip_refused(
+    world: World, person: User, operator: str, machine_id: str, v1_controller: str
+) -> None:
+    """At the snapshot step, the flip is refused by the plan and, past it, by
+    the flip itself; the v1 machine stays frozen with both workspaces."""
+    for _check in ("plan", "flip"):
+        with pytest.raises(MigrationRefused) as refused:
+            await world.step(person, operator)
+        assert refused.value.code == "several_workspaces"
+        world.migrations._refusals = _no_refusals  # type: ignore[method-assign]
+    machine = await world.machine(machine_id)
+    assert (
+        machine.backend,
+        machine.desired_state,
+        machine.stop_reason,
+        machine.data_volume_id,
+    ) == ("vm", "stopped", "migration", VOLUME)
+    assert (await world.record(person)).step == "snapshot"
+    assert world.revoked() == []
+    assert await tenants_of_cloud_machine(world.factory, machine_id) == [
+        TENANT_ZERO_ID,
+        "tenant-b",
+    ]
+    assert (await world.workspace(machine_id)).controller_id == v1_controller
+
+
+async def test_a_move_past_its_start_does_not_flip_into_two_workspaces(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await world.step(ada, op)
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    assert await world.step(ada, op, snapshot_id=SNAPSHOT) == "snapshot"
+    await _serve_tenant_b(session_factory, ada, machine_id)
+
+    await _flip_refused(world, ada, op, machine_id, controller)
+
+
+async def test_a_workspace_joining_before_the_freeze_stops_the_flip(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The run reads its plan before it takes the locks: a workspace that
+    joins in between is caught at the flip."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await _member_of_tenant_b(session_factory, ada)
+    planned = world.migrations.plan
+
+    async def plan_then_join(owner_id: str) -> Any:
+        plan = await planned(owner_id)
+        world.migrations.plan = planned  # type: ignore[method-assign]
+        with tenant_scope("tenant-b"):
+            async with session_factory() as session:
+                await lock_claims(session)
+                await CloudMachineStore().claim(
+                    session,
+                    session_factory,
+                    owner_id=ada.id,
+                    capacity=10,
+                    now=datetime.now(UTC),
+                    revoke=no_revoke,
+                    per_workspace=0,
+                    per_person=0,
+                    pool_pick=None,
+                )
+                await session.commit()
+        return plan
+
+    world.migrations.plan = plan_then_join  # type: ignore[method-assign]
+    assert await world.step(ada, op) == "freezing"
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    assert await world.step(ada, op, snapshot_id=SNAPSHOT) == "snapshot"
+
+    await _flip_refused(world, ada, op, machine_id, controller)
+
+
+async def _to_snapshot(
+    world: World, person: User, operator: str, machine_id: str
+) -> None:
+    await world.step(person, operator)
+    await world.reports(machine_id, "stopped")
+    await world.step(person, operator)
+    assert await world.step(person, operator, snapshot_id=SNAPSHOT) == "snapshot"
+
+
+async def test_membership_regained_during_the_flip_leaves_one_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    people: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flip reads membership once and drops the rows of the workspaces it
+    read as left. One the person rejoins between that read and the cleanup
+    loses its row all the same, so the box never serves two."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serve_tenant_b(session_factory, ada, machine_id)
+    with tenant_scope("tenant-b"):
+        async with session_factory() as session:
+            await session.delete(await session.get(TenantMember, ("tenant-b", ada.id)))
+            await session.commit()
+    await _to_snapshot(world, ada, op, machine_id)
+    read = hosted_machine_store.member_workspaces
+
+    async def read_then_rejoin(factory: Any, machine: str, owner: str) -> list[str]:
+        members = await read(factory, machine, owner)
+        with tenant_scope("tenant-b"):
+            async with factory() as session:
+                session.add(
+                    TenantMember(tenant_id="tenant-b", user_id=owner, role="member")
+                )
+                await session.commit()
+        return members
+
+    monkeypatch.setattr(hosted_machine_store, "member_workspaces", read_then_rejoin)
+    assert await world.step(ada, op) == "flipped"
+    assert (await world.machine(machine_id)).backend == "box"
+    assert await tenants_of_cloud_machine(session_factory, machine_id) == [
+        TENANT_ZERO_ID
+    ]
+    with tenant_scope("tenant-b"):
+        async with session_factory() as session:
+            assert await session.get(TenantMember, ("tenant-b", ada.id)) is not None
+
+
+async def test_a_row_appearing_during_the_flip_refuses_it(
+    session_factory: async_sessionmaker[AsyncSession],
+    people: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flip counts the rows that survived its cleanup before the row
+    becomes a box. A row added then (only possible past the machine lock)
+    refuses the flip: the machine stays a frozen v1 machine, though the
+    cleanup's own commits (the v1 controller revoked) stand."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await _member_of_tenant_b(session_factory, ada)
+    await _to_snapshot(world, ada, op, machine_id)
+    store = world.migrations._store
+    forget = store._forget_controllers
+
+    async def forget_then_join(*args: Any) -> None:
+        await forget(*args)
+        with tenant_scope("tenant-b"):
+            async with session_factory() as session:
+                machine = await session.get(CloudMachine, machine_id)
+                assert machine is not None
+                await add_workspace(session, machine, created_at=datetime.now(UTC))
+                await session.commit()
+
+    monkeypatch.setattr(store, "_forget_controllers", forget_then_join)
+    with pytest.raises(MigrationRefused) as refused:
+        await world.step(ada, op)
+    assert refused.value.code == "several_workspaces"
+    machine = await world.machine(machine_id)
+    assert (machine.backend, machine.stop_reason, machine.data_volume_id) == (
+        "vm",
+        "migration",
+        VOLUME,
+    )
+    assert (await world.record(ada)).step == "snapshot"
+    assert world.revoked() == [controller]
 
 
 async def test_the_box_takes_no_agents_until_the_release(
@@ -1356,3 +1673,711 @@ async def test_a_release_whose_box_never_enrols_stays_released_and_rolls_back(
             )
         )
     assert placed == v1_controller
+
+
+async def test_the_record_says_where_the_move_is_and_changes_nothing(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    keyed = KEY.keyed_id(KeyedIdKind.USER, ada.id)
+
+    none = await world.migrations.record(ada.id)
+    assert dataclasses.asdict(none) == {
+        "machine_id": None,
+        "owner_keyed_id": keyed,
+        "step": None,
+        "v1_instance_id": None,
+        "v1_data_volume_id": None,
+        "snapshot_id": None,
+        "done_at": None,
+        "attempt": 0,
+    }
+
+    seen: list[tuple[str | None, str | None]] = []
+
+    async def note() -> None:
+        record = await world.migrations.record(ada.id)
+        assert (record.machine_id, record.owner_keyed_id) == (machine_id, keyed)
+        assert (record.v1_instance_id, record.v1_data_volume_id) == (INSTANCE, VOLUME)
+        seen.append((record.step, record.snapshot_id))
+
+    await world.step(ada, op)
+    await note()
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    await note()
+    await world.step(ada, op, snapshot_id=SNAPSHOT)
+    await note()
+    assert seen == [("freezing", None), ("frozen", None), ("snapshot", SNAPSHOT)]
+
+    audit_before = len(await _audit(session_factory))
+    for step in ("flipped", "holding", "held", "copy_failed", "copied", "released"):
+        await _set_step(session_factory, ada, step)
+        assert (await world.migrations.record(ada.id)).step == step
+    assert len(await _audit(session_factory)) == audit_before
+
+
+async def test_the_record_of_a_finished_and_cleaned_move_has_its_done_time(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+
+    done = await world.migrations.record(ada.id)
+    assert done.step == "done" and done.done_at == world.clock.now
+    assert done.snapshot_id == SNAPSHOT
+
+    world.clock.now += timedelta(days=7)
+    await world.migrations.clean_up(ada.id, operator_id=op, execute=True)
+    cleaned = await world.migrations.record(ada.id)
+    assert (cleaned.step, cleaned.done_at) == ("cleaned", done.done_at)
+    assert (cleaned.v1_instance_id, cleaned.v1_data_volume_id) == (INSTANCE, VOLUME)
+
+
+# ── a rollback past the flip removes the box ─────────────────────────────
+
+
+async def _removal_entries(
+    factory: async_sessionmaker[AsyncSession], machine_id: str
+) -> list[ServerAuditEvent]:
+    actions = (
+        ServerAuditAction.HOSTED_BOX_TO_REMOVE,
+        ServerAuditAction.HOSTED_BOX_REMOVAL_CLAIMED,
+        ServerAuditAction.HOSTED_BOX_REMOVED,
+    )
+    with no_tenant():
+        async with factory() as session:
+            rows = await session.scalars(
+                select(ServerAuditEvent)
+                .where(ServerAuditEvent.action.in_([a.value for a in actions]))
+                .order_by(ServerAuditEvent.occurred_at, ServerAuditEvent.id)
+            )
+            return [
+                e for e in rows if (e.details or {}).get("machine_id") == machine_id
+            ]
+
+
+@pytest.fixture
+def process_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The box provisioner and remover read the process's keyed-id key."""
+    monkeypatch.setitem(dependencies._process_key, "key", KEY)
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_rollback_past_the_flip_names_the_box_and_the_remover_takes_it(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The copied files sit on the box's disk: the rollback names the box for
+    removal under its namespace, the provisioner claims it for the row that's
+    a `vm` again, the remover's check passes for that namespace only, and
+    the provisioner's confirmation is accepted."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await world.to_held(ada, machine_id, op)
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+
+    namespace = namespace_for(KEY.keyed_id(KeyedIdKind.USER, ada.id))
+    [named] = await _removal_entries(session_factory, machine_id)
+    assert named.action == ServerAuditAction.HOSTED_BOX_TO_REMOVE
+    assert (named.details or {})["namespace"] == namespace
+    assert (await world.machine(machine_id)).backend == "vm"
+
+    now = datetime.now(UTC)
+    with no_tenant():
+        async with session_factory() as session:
+            claimed = await claim_removal(session, now)
+            await session.commit()
+    assert claimed is not None
+    assert (claimed.machine_id, claimed.namespace) == (machine_id, namespace)
+    with no_tenant():
+        async with session_factory() as session:
+            assert (await removal_verdict(session, machine_id, namespace)).removable
+            other = f"{namespace}-other"
+            assert not (await removal_verdict(session, machine_id, other)).removable
+            assert await record_removal_gone(
+                session, machine_id, claimed.claim_token, now
+            )
+            await session.commit()
+            assert await removal_state(session, machine_id) == "gone"
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_rollback_before_the_flip_names_no_box(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await world.step(ada, op)
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+    assert await _removal_entries(session_factory, machine_id) == []
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_second_move_is_refused_while_the_box_is_named_and_after_it_is_gone(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The removed box's namespace is never issued again, and a second move of
+    the same machine would be handed it: refused, pending or gone."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await world.to_held(ada, machine_id, op)
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+    await world.reports(machine_id, "ready")
+
+    plan = await world.migrations.plan(ada.id)
+    assert "box_name_retired" in plan.refusals
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.run(ada.id, operator_id=op, execute=True)
+    assert refused.value.code == "box_name_retired"
+
+    now = datetime.now(UTC)
+    with no_tenant():
+        async with session_factory() as session:
+            claimed = await claim_removal(session, now)
+            assert claimed is not None
+            await record_removal_gone(session, machine_id, claimed.claim_token, now)
+            await session.commit()
+    assert "box_name_retired" in (await world.migrations.plan(ada.id)).refusals
+    machine = await world.machine(machine_id)
+    assert (machine.backend, machine.stop_reason) == ("vm", None)
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_vm_row_without_a_rolled_back_move_is_never_removed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The remover only ever takes a rolled-back move's box: once the move's
+    record is anything but `rolled_back` (its move went on), the row is a
+    plain `vm`, and even a claim already made doesn't make it removable,
+    confirmable or backed."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await world.to_held(ada, machine_id, op)
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+    now = datetime.now(UTC)
+    with no_tenant():
+        async with session_factory() as session:
+            claimed = await claim_removal(session, now)
+            await session.commit()
+    assert claimed is not None
+    namespace = claimed.namespace
+    await _set_step(session_factory, ada, "freezing")
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert not (await removal_verdict(session, machine_id, namespace)).removable
+            assert await unjustified_entries(session, [(namespace, machine_id)]) == [
+                (namespace, machine_id)
+            ]
+            with pytest.raises(RemovalRefused):
+                await record_removal_gone(session, machine_id, claimed.claim_token, now)
+            # Nor is it claimed again, once its lease is over.
+            assert await claim_removal(session, now + timedelta(hours=1)) is None
+
+
+# ── a retry under a fresh name ──
+
+
+async def _remove_rolled_back_box(
+    factory: async_sessionmaker[AsyncSession], machine_id: str
+) -> str:
+    """The provisioner claims the rolled-back box and confirms it gone, as
+    on the cluster; the namespace it removed."""
+    now = datetime.now(UTC)
+    with no_tenant():
+        async with factory() as session:
+            claimed = await claim_removal(session, now)
+            assert claimed is not None and claimed.machine_id == machine_id
+            assert await record_removal_gone(
+                session, machine_id, claimed.claim_token, now
+            )
+            await session.commit()
+            return claimed.namespace
+
+
+async def _rolled_back_past_the_flip(
+    world: World, owner: User, machine_id: str, operator: str
+) -> None:
+    await world.to_held(owner, machine_id, operator)
+    await world.migrations.rollback(owner.id, operator_id=operator, execute=True)
+    await world.reports(machine_id, "ready")
+
+
+async def _issued(
+    factory: async_sessionmaker[AsyncSession],
+    machine_id: str,
+    capabilities: frozenset[str] = frozenset({"box_keyed_names"}),
+):
+    """Core asks for the machine's box and the operator claims the provision."""
+    now = datetime.now(UTC)
+
+    async def allow_all(*_args: object) -> bool:
+        return True
+
+    await request_box_if_needed(
+        factory,
+        machine_id=machine_id,
+        key=KEY,
+        now=now,
+        per_minute=50,
+        ceiling=50,
+        allowed=allow_all,
+    )
+    with no_tenant():
+        async with factory() as session:
+            handed = await claim_provision(session, now, capabilities=capabilities)
+            await session.commit()
+            return handed
+
+
+def _retry_namespace(machine_id: str, attempt: int) -> str:
+    return box_namespace_for(box_keyed_id_at(KEY, machine_id, attempt))
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_retry_waits_for_the_rolled_back_box_to_be_gone_then_freezes(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    assert (await world.record(ada)).rolled_back_from == "held"
+    plan = await world.migrations.plan(ada.id)
+    assert plan.refusals == ["box_name_retired"]
+    assert "retry the move" in plan.next
+
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.retry(
+            ada.id, operator_id=op, cause="copy_failed", execute=True
+        )
+    assert refused.value.code == "box_not_gone"
+    await _remove_rolled_back_box(session_factory, machine_id)
+
+    audit_before = len(await _audit(session_factory))
+    dry = await world.migrations.retry(ada.id, operator_id=op, cause="copy_failed")
+    assert (dry.executed, dry.step_after) == (False, "freezing")
+    assert (await world.record(ada)).attempt == 0
+    assert len(await _audit(session_factory)) == audit_before
+
+    done = await world.migrations.retry(
+        ada.id, operator_id=op, cause="copy_failed", execute=True
+    )
+    assert (done.step_before, done.step_after) == ("rolled_back", "freezing")
+    record = await world.record(ada)
+    assert (record.attempt, record.step, record.snapshot_id) == (1, "freezing", None)
+    assert record.rolled_back_from is None
+    machine = await world.machine(machine_id)
+    assert (machine.stop_reason, machine.desired_state) == ("migration", "stopped")
+    [retried] = [
+        e
+        for e in await _audit(session_factory)
+        if e.action == ServerAuditAction.HOSTED_MIGRATION_RETRIED
+    ]
+    assert retried.actor_user_id == op
+    assert retried.details["cause"] == "copy_failed"
+    assert retried.details["attempt"] == 1
+    assert "copy_failed" not in str(retried.target_id)
+    assert (await world.migrations.record(ada.id)).attempt == 1
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_retried_moves_box_has_a_name_of_its_own(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The retry's flip gives the machine generation 1: its provision names
+    the box by that generation's keyed id, under exactly
+    `agents-box-<that id>`, never the retired name. The plan and manifest
+    carry it."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    retired = await _remove_rolled_back_box(session_factory, machine_id)
+    await world.migrations.retry(ada.id, operator_id=op, cause="other", execute=True)
+    fresh = _retry_namespace(machine_id, 1)
+    assert fresh != retired
+    assert (await world.migrations.plan(ada.id)).namespace == fresh
+
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    assert await world.step(ada, op, snapshot_id=SNAPSHOT) == "snapshot"
+    assert await world.step(ada, op) == "flipped"
+    assert (await world.machine(machine_id)).box_generation == 1
+
+    handed = await _issued(session_factory, machine_id)
+    assert handed is not None
+    assert handed.box_keyed_id == box_keyed_id_at(KEY, machine_id, 1)
+    assert handed.namespace == fresh == box_namespace_for(handed.box_keyed_id)
+
+    await world.box_enrols(machine_id, ada)
+    await world.reports(machine_id, "ready")
+    assert await world.step(ada, op) == "holding"
+    await world.reports(machine_id, "stopped")
+    assert await world.step(ada, op) == "held"
+    assert (await world.migrations.copy_manifest(ada.id)).namespace == fresh
+    assert (await world.migrations.plan(ada.id)).namespace == fresh
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_retried_moves_box_is_never_handed_to_an_operator_without_box_names(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    await _remove_rolled_back_box(session_factory, machine_id)
+    await world.migrations.retry(ada.id, operator_id=op, cause="other", execute=True)
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    await world.step(ada, op, snapshot_id=SNAPSHOT)
+    await world.step(ada, op)
+    assert await _issued(session_factory, machine_id, frozenset()) is None
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_retried_move_rolled_back_again_has_its_own_box_removed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """Attempt 1 rolls back past its flip too: its box is named for removal
+    under the name it was given, claimed and confirmed gone, and a second
+    retry gives generation 2."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    await _remove_rolled_back_box(session_factory, machine_id)
+    await world.migrations.retry(
+        ada.id, operator_id=op, cause="box_failed", execute=True
+    )
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    await world.step(ada, op, snapshot_id=SNAPSHOT)
+    await world.step(ada, op)
+    handed = await _issued(session_factory, machine_id)
+    assert handed is not None
+    await world.box_enrols(machine_id, ada)
+    await world.reports(machine_id, "ready")
+    await world.step(ada, op)
+    await world.reports(machine_id, "stopped")
+    assert await world.step(ada, op) == "held"
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+    await world.reports(machine_id, "ready")
+
+    named = [
+        e
+        for e in await _removal_entries(session_factory, machine_id)
+        if e.action == ServerAuditAction.HOSTED_BOX_TO_REMOVE
+    ]
+    assert named[-1].details["namespace"] == handed.namespace
+    assert named[-1].target_id == handed.box_keyed_id
+    assert (
+        await _remove_rolled_back_box(session_factory, machine_id) == handed.namespace
+    )
+
+    await world.migrations.retry(
+        ada.id, operator_id=op, cause="box_failed", execute=True
+    )
+    assert (await world.record(ada)).attempt == 2
+    assert (await world.migrations.plan(ada.id)).namespace == _retry_namespace(
+        machine_id, 2
+    )
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_after_two_retries_a_further_one_is_the_leads(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    await _remove_rolled_back_box(session_factory, machine_id)
+    with no_tenant():
+        async with session_factory() as session:
+            record = await session.get(HostedMigration, ada.id)
+            assert record is not None
+            record.attempt = MAX_RETRIES
+            await session.commit()
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.retry(ada.id, operator_id=op, cause="other")
+    assert refused.value.code == "retries_exhausted"
+    assert (await world.record(ada)).attempt == MAX_RETRIES
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_a_retry_takes_only_a_fixed_cause_and_only_after_a_flip(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """A rollback before the flip retired no name: the move is just run
+    again, and `retry` refuses. A cause is one of the fixed codes."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await world.step(ada, op)
+    await world.migrations.rollback(ada.id, operator_id=op, execute=True)
+    assert (await world.record(ada)).rolled_back_from == "freezing"
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.retry(ada.id, operator_id=op, cause="free text here")
+    assert refused.value.code == "bad_cause"
+    with pytest.raises(MigrationRefused) as refused:
+        await world.migrations.retry(ada.id, operator_id=op, cause="other")
+    assert refused.value.code == "not_retryable"
+    assert await world.step(ada, op) in ("freezing", "frozen")
+    assert (await world.record(ada)).attempt == 0
+
+
+@pytest.mark.usefixtures("process_key")
+async def test_the_warm_pool_never_hands_out_a_retried_moves_name(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """Neither a pool action nor a waiting pool box is ever given a retried
+    move's namespace, and the retried move's box is no pool box."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _v1, _agent = await world.v1_machine(ada)
+    await _rolled_back_past_the_flip(world, ada, machine_id, op)
+    await _remove_rolled_back_box(session_factory, machine_id)
+    await world.migrations.retry(ada.id, operator_id=op, cause="other", execute=True)
+    taken = _retry_namespace(machine_id, 1)
+    with no_tenant():
+        async with session_factory() as session:
+            assert taken in await migration_box_namespaces(session)
+            request = await record_server_audit_event(
+                session,
+                actor_user_id=None,
+                action=ServerAuditAction.HOSTED_BOX_PROVISION,
+                target_type="box",
+                target_id=box_keyed_id_at(KEY, machine_id, 1),
+                details={
+                    "phase": "requested",
+                    "by": "core",
+                    "kind": "pool",
+                    "machine_id": "a-pool-box",
+                },
+            )
+            assert (
+                await _namespace_to_issue(
+                    session, request, frozenset({"box_keyed_names", "pool"})
+                )
+                is None
+            )
+            pool_boxes = await session.scalar(
+                select(func.count()).select_from(HostedPoolBox)
+            )
+            await session.rollback()
+    assert pool_boxes == 0
+
+
+async def test_the_record_carries_the_attempt(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    await world.v1_machine(ada)
+    assert (await world.migrations.record(ada.id)).attempt == 0
+    await world.step(ada, op)
+    body = record_body(await world.migrations.record(ada.id))
+    assert body["attempt"] == 0
+    assert len(body) == 8
+
+
+# ── an account's deletion ────────────────────────────────────────────────
+
+
+async def _leftover_events(
+    factory: async_sessionmaker[AsyncSession],
+) -> list[ServerAuditEvent]:
+    return [
+        e for e in await _audit(factory) if e.action == "hosted.migration_leftovers"
+    ]
+
+
+async def test_a_move_under_way_refuses_the_teardown_and_a_finished_one_does_not(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    others = {people["op"].id}
+    async with session_factory() as session:
+        assert await moving_refusals(session, {ada.id} | others) == []
+    await world.step(ada, op)
+    await _set_step(session_factory, ada, "frozen")
+    async with session_factory() as session:
+        [refusal] = await moving_refusals(session, {ada.id} | others)
+        assert "step frozen" in refusal and ada.id not in refusal
+        assert await moving_refusals(session, others) == []
+        assert await moving_refusals(session, set()) == []
+        with pytest.raises(MigrationRefused) as refused:
+            await hand_over_leftovers(session, ada.id, None)
+        assert refused.value.code == "moving"
+    for step in ("rolled_back", "cleaned"):
+        await _set_step(session_factory, ada, step)
+        async with session_factory() as session:
+            assert await moving_refusals(session, {ada.id}) == []
+
+
+async def test_a_finished_move_s_leftovers_are_handed_over_once_and_its_row_goes(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+            assert not await hand_over_leftovers(session, ada.id, op)
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_type, event.target_id) == ("cloud_machine", machine_id)
+    assert event.actor_user_id == op
+    assert event.details["instance_id"] == INSTANCE
+    assert event.details["data_volume_id"] == VOLUME
+    assert event.details["snapshot_id"] == SNAPSHOT
+    assert event.details["step"] == "done"
+    # Names the machine and the cloud resources, never the person.
+    assert ada.id not in str(event.details) and ada.email not in str(event.details)
+
+
+async def test_a_cleaned_move_is_handed_over_too_since_core_never_saw_it_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    await _set_step(session_factory, ada, "cleaned")
+
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, None)
+            await session.commit()
+        async with session_factory() as session:
+            assert await session.get(HostedMigration, ada.id) is None
+    [event] = await _leftover_events(session_factory)
+    assert (event.target_id, event.details["step"]) == (machine_id, "cleaned")
+    assert event.details["snapshot_id"] == SNAPSHOT
+
+
+async def _handed_over(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> tuple[World, str]:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await world.to_done(ada, machine_id, op)
+    with no_tenant():
+        async with session_factory() as session:
+            assert await hand_over_leftovers(session, ada.id, op)
+            await session.commit()
+    return world, machine_id
+
+
+async def test_leftovers_wait_on_the_queue_until_recorded_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    op = people["op"].id
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    assert item.machine_id == machine_id
+    assert item.resources["snapshot_id"] == SNAPSHOT
+
+    # A dry run says what it would close and closes nothing.
+    assert (
+        await record_leftovers_destroyed(session_factory, machine_id, operator_id=op)
+    ).machine_id == machine_id
+    async with session_factory() as session:
+        assert len(await open_leftovers(session)) == 1
+    with pytest.raises(MigrationRefused) as refused:
+        await record_leftovers_destroyed(
+            session_factory, "another-machine", operator_id=op, execute=True
+        )
+    assert refused.value.code == "no_leftovers"
+
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=op, execute=True
+    )
+    async with session_factory() as session:
+        assert await open_leftovers(session) == []
+    with pytest.raises(MigrationRefused):
+        await record_leftovers_destroyed(
+            session_factory, machine_id, operator_id=op, execute=True
+        )
+    [closed] = [
+        e
+        for e in await _audit(session_factory)
+        if e.action == "hosted.migration_leftovers_destroyed"
+    ]
+    assert (closed.target_id, closed.actor_user_id) == (machine_id, op)
+
+
+async def test_leftovers_alert_after_a_day_critically_past_seven_and_clear_once_destroyed(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    _world, machine_id = await _handed_over(session_factory, people)
+    async with session_factory() as session:
+        [item] = await open_leftovers(session)
+    target = KEY.keyed_id(KeyedIdKind.MACHINE, machine_id)
+
+    async def open_now() -> set[tuple[str, str]]:
+        with no_tenant():
+            async with session_factory() as session:
+                return {
+                    (a.condition.value, a.target_id)
+                    for a in await open_alerts(
+                        session,
+                        (
+                            Condition.V1_LEFTOVERS_WAITING,
+                            Condition.V1_LEFTOVERS_OVERDUE,
+                        ),
+                    )
+                }
+
+    start = item.handed_over_at
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=23))
+    assert await open_now() == set()
+    await leftovers_alerts(session_factory, KEY, start + timedelta(hours=25))
+    assert await open_now() == {("v1_leftovers_waiting", target)}
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=7, hours=1))
+    assert await open_now() == {
+        ("v1_leftovers_waiting", target),
+        ("v1_leftovers_overdue", target),
+    }
+    await record_leftovers_destroyed(
+        session_factory, machine_id, operator_id=people["op"].id, execute=True
+    )
+    await leftovers_alerts(session_factory, KEY, start + timedelta(days=8))
+    assert await open_now() == set()
+
+
+async def test_a_box_that_isn_t_the_person_s_is_refused_as_a_target(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The namespace a move acts on is only ever read for the person's own
+    machine: another person's is refused, never named."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"]
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    with no_tenant():
+        async with session_factory() as session:
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            assert await world.migrations._box_namespace(session, machine, ada.id)
+            with pytest.raises(MigrationRefused) as refused:
+                await world.migrations._box_namespace(session, machine, op.id)
+    assert refused.value.code == "target_mismatch"
