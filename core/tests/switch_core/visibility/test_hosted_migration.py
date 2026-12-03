@@ -30,6 +30,7 @@ from switch_core.db.models import (
     TenantMember,
     User,
 )
+from switch_core.db.stores import hosted_machine_store
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_MIGRATING,
     MOVE_HOLD_STEPS,
@@ -38,6 +39,7 @@ from switch_core.db.stores.hosted_machine_store import (
     lock_claims,
     workspace_on,
 )
+from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway.cloud_controllers import (
     revoke_machine_controller,
     set_cloud_enrollment,
@@ -1210,6 +1212,208 @@ async def test_a_second_workspace_the_person_left_doesn_t_stop_the_move(
     # And it gets through the flip: the box is the one workspace they're in.
     await world.to_flipped(ada, machine_id, op)
     assert (await world.machine(machine_id)).tenant_id == TENANT_ZERO_ID
+
+
+async def _member_of_tenant_b(
+    factory: async_sessionmaker[AsyncSession], person: User
+) -> None:
+    async with factory() as session:
+        await add_tenant(session, "tenant-b")
+        await session.commit()
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            session.add(
+                TenantMember(tenant_id="tenant-b", user_id=person.id, role="member")
+            )
+            await session.commit()
+
+
+async def _serve_tenant_b(
+    factory: async_sessionmaker[AsyncSession], person: User, machine_id: str
+) -> None:
+    """The person's machine also serves tenant-b, where they are a member."""
+    await _member_of_tenant_b(factory, person)
+    with tenant_scope("tenant-b"):
+        async with factory() as session:
+            machine = await session.get(CloudMachine, machine_id)
+            assert machine is not None
+            await add_workspace(session, machine, created_at=datetime.now(UTC))
+            await session.commit()
+
+
+async def _no_refusals(*_args: Any) -> list[str]:
+    """The plan's refusals left out, to reach the flip's own check."""
+    return []
+
+
+async def _flip_refused(
+    world: World, person: User, operator: str, machine_id: str, v1_controller: str
+) -> None:
+    """At the snapshot step, the flip is refused by the plan and, past it, by
+    the flip itself; the v1 machine stays frozen with both workspaces."""
+    for _check in ("plan", "flip"):
+        with pytest.raises(MigrationRefused) as refused:
+            await world.step(person, operator)
+        assert refused.value.code == "several_workspaces"
+        world.migrations._refusals = _no_refusals  # type: ignore[method-assign]
+    machine = await world.machine(machine_id)
+    assert (
+        machine.backend,
+        machine.desired_state,
+        machine.stop_reason,
+        machine.data_volume_id,
+    ) == ("vm", "stopped", "migration", VOLUME)
+    assert (await world.record(person)).step == "snapshot"
+    assert world.revoked() == []
+    assert await tenants_of_cloud_machine(world.factory, machine_id) == [
+        TENANT_ZERO_ID,
+        "tenant-b",
+    ]
+    assert (await world.workspace(machine_id)).controller_id == v1_controller
+
+
+async def test_a_move_past_its_start_does_not_flip_into_two_workspaces(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await world.step(ada, op)
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    assert await world.step(ada, op, snapshot_id=SNAPSHOT) == "snapshot"
+    await _serve_tenant_b(session_factory, ada, machine_id)
+
+    await _flip_refused(world, ada, op, machine_id, controller)
+
+
+async def test_a_workspace_joining_before_the_freeze_stops_the_flip(
+    session_factory: async_sessionmaker[AsyncSession], people: dict[str, Any]
+) -> None:
+    """The run reads its plan before it takes the locks: a workspace that
+    joins in between is caught at the flip."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await _member_of_tenant_b(session_factory, ada)
+    planned = world.migrations.plan
+
+    async def plan_then_join(owner_id: str) -> Any:
+        plan = await planned(owner_id)
+        world.migrations.plan = planned  # type: ignore[method-assign]
+        with tenant_scope("tenant-b"):
+            async with session_factory() as session:
+                await lock_claims(session)
+                await CloudMachineStore().claim(
+                    session,
+                    session_factory,
+                    owner_id=ada.id,
+                    capacity=10,
+                    now=datetime.now(UTC),
+                    revoke=no_revoke,
+                    per_workspace=0,
+                    per_person=0,
+                    pool_pick=None,
+                )
+                await session.commit()
+        return plan
+
+    world.migrations.plan = plan_then_join  # type: ignore[method-assign]
+    assert await world.step(ada, op) == "freezing"
+    await world.reports(machine_id, "stopped")
+    await world.step(ada, op)
+    assert await world.step(ada, op, snapshot_id=SNAPSHOT) == "snapshot"
+
+    await _flip_refused(world, ada, op, machine_id, controller)
+
+
+async def _to_snapshot(
+    world: World, person: User, operator: str, machine_id: str
+) -> None:
+    await world.step(person, operator)
+    await world.reports(machine_id, "stopped")
+    await world.step(person, operator)
+    assert await world.step(person, operator, snapshot_id=SNAPSHOT) == "snapshot"
+
+
+async def test_membership_regained_during_the_flip_leaves_one_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+    people: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flip reads membership once and drops the rows of the workspaces it
+    read as left. One the person rejoins between that read and the cleanup
+    loses its row all the same, so the box never serves two."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, _controller, _agent = await world.v1_machine(ada)
+    await _serve_tenant_b(session_factory, ada, machine_id)
+    with tenant_scope("tenant-b"):
+        async with session_factory() as session:
+            await session.delete(await session.get(TenantMember, ("tenant-b", ada.id)))
+            await session.commit()
+    await _to_snapshot(world, ada, op, machine_id)
+    read = hosted_machine_store.member_workspaces
+
+    async def read_then_rejoin(factory: Any, machine: str, owner: str) -> list[str]:
+        members = await read(factory, machine, owner)
+        with tenant_scope("tenant-b"):
+            async with factory() as session:
+                session.add(
+                    TenantMember(tenant_id="tenant-b", user_id=owner, role="member")
+                )
+                await session.commit()
+        return members
+
+    monkeypatch.setattr(hosted_machine_store, "member_workspaces", read_then_rejoin)
+    assert await world.step(ada, op) == "flipped"
+    assert (await world.machine(machine_id)).backend == "box"
+    assert await tenants_of_cloud_machine(session_factory, machine_id) == [
+        TENANT_ZERO_ID
+    ]
+    with tenant_scope("tenant-b"):
+        async with session_factory() as session:
+            assert await session.get(TenantMember, ("tenant-b", ada.id)) is not None
+
+
+async def test_a_row_appearing_during_the_flip_refuses_it(
+    session_factory: async_sessionmaker[AsyncSession],
+    people: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flip counts the rows that survived its cleanup before the row
+    becomes a box. A row added then (only possible past the machine lock)
+    refuses the flip: the machine stays a frozen v1 machine, though the
+    cleanup's own commits (the v1 controller revoked) stand."""
+    world = World(session_factory)
+    ada, op = people["ada"], people["op"].id
+    machine_id, controller, _agent = await world.v1_machine(ada)
+    await _member_of_tenant_b(session_factory, ada)
+    await _to_snapshot(world, ada, op, machine_id)
+    store = world.migrations._store
+    forget = store._forget_controllers
+
+    async def forget_then_join(*args: Any) -> None:
+        await forget(*args)
+        with tenant_scope("tenant-b"):
+            async with session_factory() as session:
+                machine = await session.get(CloudMachine, machine_id)
+                assert machine is not None
+                await add_workspace(session, machine, created_at=datetime.now(UTC))
+                await session.commit()
+
+    monkeypatch.setattr(store, "_forget_controllers", forget_then_join)
+    with pytest.raises(MigrationRefused) as refused:
+        await world.step(ada, op)
+    assert refused.value.code == "several_workspaces"
+    machine = await world.machine(machine_id)
+    assert (machine.backend, machine.stop_reason, machine.data_volume_id) == (
+        "vm",
+        "migration",
+        VOLUME,
+    )
+    assert (await world.record(ada)).step == "snapshot"
+    assert world.revoked() == [controller]
 
 
 async def test_the_box_takes_no_agents_until_the_release(

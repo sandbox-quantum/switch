@@ -33,7 +33,11 @@ from switch_core.addressing import (
 from switch_core.bridges.agent.commands import _cmd_agent_change
 from switch_core.bridges.agent.mcp.server import mcp
 from switch_core.bridges.agent.operations import agent_management as agent_ops
-from switch_core.bridges.agent.operations import all_operations, definitions
+from switch_core.bridges.agent.operations import (
+    agent_services,
+    all_operations,
+    definitions,
+)
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations.agent_management import (
     disable_agent_management,
@@ -171,6 +175,7 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
 
     monkeypatch.setattr(definitions, "require_connected_room", connected)
     monkeypatch.setattr(agent_ops, "require_connected_room", connected)
+    monkeypatch.setattr(agent_services, "require_connected_room", connected)
     harness.protocol.agent_requests = AgentRequests()
     host = object.__new__(CommandConsumer)
     seat = OwnersDesk(
@@ -2163,6 +2168,70 @@ class TestTheOwnerConfirms:
         assert "already exists" in taken.json()["detail"]
         assert desk.posted == []
 
+    async def test_a_service_grant_waits_and_taking_it_away_does_not(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+    ) -> None:
+        """Giving another agent the owner's connection to a service waits
+        for the owner; taking it away again applies at once."""
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        made = await _call(
+            client, helper_id, "create_agent", bearer(key), _create_body("laptop")
+        )
+        assert made.json()["result"]["name"] == "builder", made.text
+
+        async def grants() -> list[ServiceGrant]:
+            async with harness.session_factory() as session:
+                return list((await session.execute(select(ServiceGrant))).scalars())
+
+        held = await _call(
+            client,
+            helper_id,
+            "set_agent_service",
+            bearer(key),
+            {
+                "agent_name": "builder",
+                "service": "github",
+                "access": "write",
+                "resources": {"repositories": ["acme/widgets"]},
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
+        assert await grants() == []
+        assert "asks to give **builder** access to a service" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as helper asked"), reply
+        (grant,) = await grants()
+        assert (grant.service, grant.access) == ("github", "write")
+
+        removed = await _call(
+            client,
+            helper_id,
+            "remove_agent_service",
+            bearer(key),
+            {"agent_name": "builder", "service": "github"},
+        )
+
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["result"]["agent"] == "builder"
+        assert await grants() == []
+
 
 class TestGetAdvancedConfig:
     async def test_lists_the_providers_fields(
@@ -2253,6 +2322,22 @@ async def _template(harness: Harness, owner: User, content: str) -> str:
         return template.id
 
 
+async def _as_owner(
+    harness: Harness, client: httpx.AsyncClient, owner: User, content: str
+) -> httpx.Response:
+    """`content` run by its owner in Switch Console, once `_template` has
+    set the server up for templates."""
+    harness.gateway_app.include_router(rooms_router, prefix="/rooms")
+    harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = lambda: (
+        _NoRooms()
+    )
+    return await client.post(
+        "/gateway/rooms/from-template-document",
+        json={"template": content, "template_name": "solo"},
+        cookies=cookies_for(owner),
+    )
+
+
 @pytest.fixture
 def _short_listen(monkeypatch: pytest.MonkeyPatch) -> None:
     """No agent client starts in these tests; do not wait long for one."""
@@ -2269,6 +2354,8 @@ class TestRunTemplateCreatesManagedAgents:
     async def test_creates_the_agent_with_its_definition_and_grant(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
+        """An agent running the template is refused the connection, which its
+        owner has to confirm; the owner running it gets the agent and grant."""
         harness.protocol.service_broker = harness.broker
         owner = await add_member(harness.session_factory, "ada")
         async with harness.session_factory() as session:
@@ -2281,7 +2368,7 @@ class TestRunTemplateCreatesManagedAgents:
         )
         template_id = await _template(harness, owner, SOLO_TEMPLATE)
 
-        response = await _call(
+        refused = await _call(
             client,
             agent_id,
             "run_template",
@@ -2289,8 +2376,14 @@ class TestRunTemplateCreatesManagedAgents:
             {"template_id": template_id},
         )
 
-        assert response.status_code == 200, response.text
-        (created,) = response.json()["result"]["created_agents"]
+        assert refused.status_code == 400, refused.text
+        assert "(needs_owner_confirmation)" in refused.json()["detail"]
+        assert await _agent_row(harness, "solo") is None
+
+        response = await _as_owner(harness, client, owner, SOLO_TEMPLATE)
+
+        assert response.status_code == 201, response.text
+        (created,) = response.json()["created_agents"]
         assert created["name"] == "solo"
         assert created["machine"] == {"id": controller.controller_id, "name": "laptop"}
         agent = await _agent_row(harness, "solo")
@@ -2360,16 +2453,11 @@ class TestRunTemplateCreatesManagedAgents:
         owner = await add_member(harness.session_factory, "ada")
         controller = await enroll_console(harness, client, owner, name="laptop")
         await _online(client, controller)
-        agent_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=True
-        )
-        template_id = await _template(harness, owner, SOLO_TEMPLATE)
+        await _template(harness, owner, SOLO_TEMPLATE)
 
-        response = await _call(
-            client, agent_id, "run_template", bearer(key), {"template_id": template_id}
-        )
+        response = await _as_owner(harness, client, owner, SOLO_TEMPLATE)
 
-        assert response.status_code == 400, response.text
+        assert response.status_code == 409, response.text
         detail = response.json()["detail"]
         # Never connected GitHub: the broker's reason, and no agent.
         assert "solo: github: Connect GitHub" in detail

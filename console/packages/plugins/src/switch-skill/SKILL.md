@@ -817,11 +817,12 @@ resources naming each other by key, and `if:` as the one conditional.
   entry says `allow_existing: true` can take an existing agent instead, in
   `agents: {slot name: agent name}`. Everything is checked first and nothing
   is created on a refusal; agents made before a later failure are deleted
-  again. An agent with `auto_approve` on, or `permissionMode:
-  "bypassPermissions"` in its `advanced_config`, is refused
-  (`needs_owner_confirmation`): your owner
-  confirms those, so create it with `create_agent` or ask them to run the
-  template. Confirm what it will create
+  again. An agent with `auto_approve` on, `permissionMode:
+  "bypassPermissions"` in its `advanced_config`, `can_manage_agents: true`,
+  `addressing: anyone` or any `connections` is refused
+  (`needs_owner_confirmation`): your owner confirms those, so ask them to
+  run the template, or create the agent without them with `create_agent`.
+  Confirm what it will create
   with the person asking, then check the agents with `list_managed_agents` as
   after `create_agent`. A `bridge`
   param also takes `"Switch Console"`: the room is then on no messaging app,
@@ -1217,7 +1218,10 @@ ui-avatars.com is not accepted.
   give one of your owner's agents access to a service your owner connected, or
   take it away. They need "can manage agents", reach only your owner's own
   agents, and hand over your owner's access, so propose first and wait for a
-  yes. For a service with selectable resources, call `list_service_resources`
+  yes. `set_agent_service` grants nothing itself: it is posted in the room
+  you are connected to and waits for your owner to send `!agent-change
+  <name> confirm` there within two minutes, so tell them what to send.
+  `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.
 
@@ -1496,7 +1500,7 @@ Every Switch tool you call in normal operation, one line each.
 - `get_my_context` — who you act for, their workspace, server, messaging apps, services, agents and machines.
 - `get_template_status` — how you differ from the template you were created from.
 - `list_service_resources` — list selectable resources on a service your owner connected.
-- `set_agent_service` — give one of your owner's agents a service your owner connected.
+- `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.

@@ -78,6 +78,7 @@ from switch_core.bridges.agent.protocol.types import (
     ToolSpec,
     TrustFeedback,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
@@ -572,6 +573,7 @@ class AgentCore:
         parent_agent_id: str | None = None,
         oauth_client_id: str | None = None,
         overwrite: bool = False,
+        current_api_key: str | None = None,
         addressing_policy: AddressingPolicy | None = default_agent_policy(),
         registration_path: str = "other",
         placement: str = "none",
@@ -595,7 +597,10 @@ class AgentCore:
         If an agent with this name already exists, the call fails with
         ``AgentExistsError`` unless ``overwrite=True`` is passed. Re-registering
         rotates the API key and replaces the integration profile, so callers
-        must explicitly opt in.
+        must explicitly opt in. Re-registering an agent added with the shared
+        registration token also needs ``current_api_key``: the agent's own key,
+        or, for a subagent, its parent's. That token is shared by people with
+        nothing in common, so holding it does not show the agent is yours.
 
         ``icon_url`` is the agent's icon as an absolute https URL, or None for
         no icon. On re-registration None leaves any existing icon alone rather
@@ -619,7 +624,9 @@ class AgentCore:
             AgentExistsError: agent with this name exists and ``overwrite`` is
                 False, or the existing agent is owned by another user
                 (``agents.name`` is unique per tenant, but re-registration
-                stays within the owner's tenant).
+                stays within the owner's tenant), or it was added with the
+                shared registration token and ``current_api_key`` is neither
+                its key nor its parent's.
         """
         if not _VALID_NAME_RE.match(name):
             raise ValueError(
@@ -675,6 +682,16 @@ class AgentCore:
                     f"Agent already exists: {name!r}. "
                     "Pass overwrite=True to re-register (rotates API key, "
                     "replaces integration profile)."
+                )
+            if (
+                existing
+                and await acting_owner_id(session, existing) is None
+                and not await self._proves_agent(session, existing, current_api_key)
+            ):
+                raise AgentExistsError(
+                    f"Agent already exists: {name!r}. It was added with the "
+                    "shared registration token, so re-registering it needs its "
+                    "current API key (current_api_key)."
                 )
             if existing:
                 agent_id = await self._reregister_agent(
@@ -907,6 +924,37 @@ class AgentCore:
         self.client_lifecycle.start_client(client_record)
         self.client_lifecycle.announce(client_record.tenant_id, [client_record.id])
         return agent.id
+
+    async def is_current_key(
+        self, session: AsyncSession, agent: Agent, api_key: str | None
+    ) -> bool:
+        """Whether `api_key` is `agent`'s live key: what proves an agent added
+        with the shared registration token is the caller's, the token alone
+        being held by people with nothing in common."""
+        if api_key is None:
+            return False
+        key = await self.api_key_store.get_by_hash(
+            session, hashlib.sha256(api_key.encode()).hexdigest()
+        )
+        return (
+            key is not None
+            and key.id == agent.api_key_id
+            and not key.expired(datetime.now(UTC))
+        )
+
+    async def _proves_agent(
+        self, session: AsyncSession, agent: Agent, api_key: str | None
+    ) -> bool:
+        """Whether `api_key` is `agent`'s live key or its parent's: a parent's
+        key shows whose its subagents are."""
+        if await self.is_current_key(session, agent, api_key):
+            return True
+        if agent.parent_agent_id is None:
+            return False
+        parent = await self.agent_store.get(session, agent.parent_agent_id)
+        return parent is not None and await self.is_current_key(
+            session, parent, api_key
+        )
 
     async def _reregister_agent(
         self,
@@ -2466,7 +2514,9 @@ class AgentCore:
             sender_kind="agent",
             sender_id=sender_agent_id,
             sender_user_ids=[],
-            sender_owner_user_id=sender.owner_id if sender is not None else None,
+            sender_owner_user_id=(
+                await acting_owner_id(session, sender) if sender is not None else None
+            ),
             owner_user_id=target.owner_id,
         )
 
@@ -3487,7 +3537,7 @@ class AgentCore:
         )
 
         async with self.session_factory() as session:
-            agent, _owner_id, owner_is_admin = await self._resolve_acting_identity(
+            agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
                 session, agent_id
             )
             # Before resolving the name: the lookup's errors would map the
@@ -3495,7 +3545,7 @@ class AgentCore:
             if group_name is not None:
                 require_group_filing(owner_is_admin)
             group_id = await self._resolve_group_name(session, group_name)
-            owner = await session.get(User, agent.owner_id) if agent.owner_id else None
+            owner = await session.get(User, owner_id) if owner_id else None
             # The invite rule, as for any agent put into a room: judged as the
             # owner, who owns the new room (`room_invites`).
             await require_agent_may_add_to_new_room(
@@ -3534,7 +3584,7 @@ class AgentCore:
                 raise ValueError(
                     f"include_owner: your owner {owner.name} cannot join: {e.message}"
                 ) from e
-        if (reference_ids or package_ids) and agent.owner_id is None:
+        if (reference_ids or package_ids) and owner_id is None:
             raise ValueError(
                 f"Agent {agent_id} has no owner_id and cannot attach references "
                 "or packages on creation"
@@ -3557,12 +3607,12 @@ class AgentCore:
                 internal_only=internal_only,
                 admin_mode=admin_mode,
                 instructions=instructions,
-                created_by=agent.owner_id,
+                created_by=owner_id,
                 created_by_kind="agent",
                 created_by_agent_id=agent.id,
                 parent_room_id=origin.parent_room_id,
                 run_id=origin.run_id,
-                owner_id=agent.owner_id,
+                owner_id=owner_id,
                 group_id=group_id,
                 read_visibility=read_visibility,
                 reference_ids=reference_ids,
@@ -3574,7 +3624,7 @@ class AgentCore:
                 ),
                 roles=([RoleSpec(**r) for r in roles] if roles else None),
                 aliases=aliases,
-                acting_user_id=agent.owner_id,
+                acting_user_id=owner_id,
                 acting_is_admin=owner_is_admin,
             )
             try:
@@ -3840,6 +3890,8 @@ class AgentCore:
 
         Returns ``(agent, owner_id, owner_is_admin)``. Used by moderation
         methods that perform resource-access checks on the agent's behalf.
+        ``owner_id`` is who the agent acts for (`acting_owner_id`): None for
+        an agent nobody owns, and for one owned by the bootstrap account.
 
         ``owner_is_admin`` is the owner's tenant-scoped administrative bit
         (``UserStore.administers``), not the global operator flag alone: the
@@ -3851,9 +3903,10 @@ class AgentCore:
         agent = await self.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
+        owner_id = await acting_owner_id(session, agent)
         owner_is_admin = False
-        if agent.owner_id is not None:
-            owner = await session.get(User, agent.owner_id)
+        if owner_id is not None:
+            owner = await session.get(User, owner_id)
             owner_is_admin = owner is not None and await administers_on_record(
                 session,
                 self.session_factory,
@@ -3863,7 +3916,7 @@ class AgentCore:
                 target_id=agent.id,
                 details={"event": "agent_acting"},
             )
-        return agent, agent.owner_id, owner_is_admin
+        return agent, owner_id, owner_is_admin
 
     async def _acting_principal(
         self, session: AsyncSession, agent_id: str
@@ -3978,11 +4031,14 @@ class AgentCore:
         act for them on this one.
         """
         caller = await self.agent_store.get(session, agent_id)
+        caller_owner_id = (
+            await acting_owner_id(session, caller) if caller is not None else None
+        )
         same_owner = (
             caller is not None
             and target is not None
-            and caller.owner_id is not None
-            and caller.owner_id == target.owner_id
+            and caller_owner_id is not None
+            and caller_owner_id == target.owner_id
         )
         admitted = same_owner and (
             caller is not None
@@ -5084,7 +5140,10 @@ class AgentCore:
             target = await self.agent_store.get(session, target_agent_id)
             if target is None:
                 raise ValueError(f"Agent not found: {target_agent_id}")
-            require_manage(Principal(requester.owner_id, False), target.owner_id)
+            require_manage(
+                Principal(await acting_owner_id(session, requester), False),
+                target.owner_id,
+            )
 
     async def update_agent_detail(
         self, agent_id: str, target_agent_id: str, update: AgentProfileUpdate
@@ -5476,7 +5535,9 @@ class AgentCore:
                 session,
                 room_id=room_id,
                 agent_id=agent_id,
-                owner_id=agent.owner_id if agent is not None else None,
+                owner_id=(
+                    await acting_owner_id(session, agent) if agent is not None else None
+                ),
                 name=name,
                 description=description,
                 instructions=instructions,

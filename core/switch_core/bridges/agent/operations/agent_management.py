@@ -39,6 +39,7 @@ from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementPort,
     NewManagedAgent,
 )
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import User, require_tenant_id
 from switch_core.providers.registry import agent_provider, new_agent_auto_mode
 from switch_core.tenant_context import current_tenant_id
@@ -141,7 +142,8 @@ async def management_permission() -> Permitted | str:
         agent = await protocol.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
-        if agent.owner_id is None:
+        owner_id = await acting_owner_id(session, agent)
+        if owner_id is None:
             return (
                 f"Agent {agent.name} has no owner, and only an agent acting for "
                 "its owner can manage agents."
@@ -152,7 +154,7 @@ async def management_permission() -> Permitted | str:
                 f"owner to enable '{CAPABILITY_LABEL}' for {agent.name} on its "
                 "agent page in the Switch gateway."
             )
-        owner = await session.get(User, agent.owner_id)
+        owner = await session.get(User, owner_id)
         if owner is None:
             return (
                 f"Agent {agent.name}'s owner no longer exists, so it cannot "

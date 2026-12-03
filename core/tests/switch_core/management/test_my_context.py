@@ -56,6 +56,10 @@ from tests.switch_core.management.harness import (
     bearer,
     build_harness,
 )
+from tests.switch_core.management.test_agent_operations import OwnersDesk, desk
+
+# Re-exported so pytest finds the fixture the owner confirms a grant at.
+__all__ = ["desk"]
 
 
 class _Lifecycle:
@@ -609,9 +613,20 @@ async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     assert github["connection"] == "needs_reauthorization"
 
 
+async def _confirm(
+    harness: Harness, desk: OwnersDesk, owner_id: str, name: str
+) -> None:
+    """The owner confirms the change waiting for the agent `name`."""
+    async with harness.session_factory() as session:
+        owner = await session.get(User, owner_id)
+    assert owner is not None
+    reply = await desk.send(await desk.in_person(owner), f"{name} confirm")
+    assert reply.startswith(f"Changed `{name}`"), reply
+
+
 class TestGivingAgentsServices:
     async def test_gives_and_takes_away_an_agents_github(
-        self, harness: Harness, client: httpx.AsyncClient
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
         harness.protocol.service_broker = harness.broker
         buddy_id, key, ada_id = await _setup(harness)
@@ -633,7 +648,9 @@ class TestGivingAgentsServices:
         )
 
         assert given.status_code == 200, given.text
-        assert given.json()["result"]["summary"]
+        assert given.json()["result"]["status"] == "awaiting_confirmation"
+        assert await _grants(harness, "reviewer") == []
+        await _confirm(harness, desk, ada_id, "reviewer")
         assert await _grants(harness, "reviewer") == [("github", "write")]
         context = await _context(client, buddy_id, key)
         github = next(
@@ -771,7 +788,7 @@ class TestGivingAgentsServices:
         )
 
     async def test_lists_selectable_service_resources_and_resolves_names_on_grant(
-        self, harness: Harness, client: httpx.AsyncClient
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
         from switch_core.connections.adapters import (
             GrantResourceGroup,
@@ -905,6 +922,7 @@ class TestGivingAgentsServices:
             },
         )
         assert granted.status_code == 200, granted.text
+        await _confirm(harness, desk, ada_id, "reviewer")
         assert await _grants(harness, "reviewer") == [("github", "read")]
 
         unknown = await _op(

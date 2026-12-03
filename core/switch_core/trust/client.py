@@ -14,6 +14,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
@@ -74,6 +75,62 @@ _OUTCOME_BY_WIRE_VALUE: dict[str, TrustOutcome] = {
 }
 
 _REDACTION_PLACEHOLDER = "[redacted]"
+
+_MAX_REDACTION_FINDINGS = 64
+
+
+def _kmp_find_all(content: str, pattern: str) -> list[int]:
+    if not pattern:
+        return []
+    lps = [0] * len(pattern)
+    length = 0
+    i = 1
+    while i < len(pattern):
+        if pattern[i] == pattern[length]:
+            length += 1
+            lps[i] = length
+            i += 1
+        else:
+            if length != 0:
+                length = lps[length - 1]
+            else:
+                lps[i] = 0
+                i += 1
+    positions = []
+    i = 0
+    j = 0
+    while i < len(content):
+        if content[i] == pattern[j]:
+            i += 1
+            j += 1
+        if j == len(pattern):
+            positions.append(i - j)
+            j = lps[j - 1]
+        elif i < len(content) and content[i] != pattern[j]:
+            if j != 0:
+                j = lps[j - 1]
+            else:
+                i += 1
+    return positions
+
+
+def _redact_spans(content: str, detected_strings: set[str]) -> str:
+    n = len(content)
+    diff = [0] * (n + 1)
+    for detected in detected_strings:
+        positions = _kmp_find_all(content, detected)
+        for pos in positions:
+            diff[pos] += 1
+            diff[pos + len(detected)] -= 1
+    covered = 0
+    is_covered = []
+    for i in range(n):
+        covered += diff[i]
+        is_covered.append(covered > 0)
+    return "".join(
+        _REDACTION_PLACEHOLDER if cov else "".join(content[i] for i in run)
+        for cov, run in groupby(range(n), key=is_covered.__getitem__)
+    )
 
 
 class GuardrailsCheckError(RuntimeError):
@@ -145,10 +202,9 @@ class TrustCheckResult:
     policy_name: str | None
     findings: tuple[TrustFinding, ...] = ()
     # Set only when `outcome == "redacted"`: the checked content with each
-    # finding's detected text swapped for a placeholder. `None` otherwise,
-    # including when a REDACTED verdict carried no usable detected text to
-    # redact — callers must not send the original content in that case either,
-    # but that situation has not come up against the real endpoint yet.
+    # finding's detected text swapped for a placeholder. `None` otherwise. A
+    # REDACTED verdict whose detected text cannot all be found in the content
+    # comes back as BLOCKED instead, so the original is never delivered.
     redacted_content: str | None = None
     # Set when only the start of the message was checked ("the first 20,000
     # characters"): the rest reached the room unchecked (`check_message`).
@@ -489,13 +545,22 @@ class HttpTrustClient:
 
         redacted_content = None
         if outcome == "redacted":
-            redacted_content = content
-            for finding in raw_findings:
-                detected = finding.get("detected_string")
-                if detected:
-                    redacted_content = redacted_content.replace(
-                        detected, _REDACTION_PLACEHOLDER
-                    )
+            detected_strings = {
+                finding.get("detected_string") or "" for finding in raw_findings
+            }
+            if (
+                not raw_findings
+                or "" in detected_strings
+                or len(detected_strings) > _MAX_REDACTION_FINDINGS
+                or not all(detected in content for detected in detected_strings)
+            ):
+                logger.warning(
+                    "Switch Trust asked for a redaction that cannot be applied "
+                    "to the message; blocking it instead of delivering it unredacted"
+                )
+                outcome = "blocked"
+            else:
+                redacted_content = _redact_spans(content, detected_strings)
 
         return TrustCheckResult(
             outcome=outcome,
