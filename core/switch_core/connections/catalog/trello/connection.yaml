@@ -3,9 +3,16 @@ name: Trello
 category: Project management
 description: Read and update Trello boards, lists and cards, as you.
 enabled: true
+publisher: Atlassian
+links:
+  documentation: https://support.atlassian.com/trello/docs/connect-trello-to-ai-assistants-with-trello-mcp/
+  support: https://support.atlassian.com/trello/
+  privacy: https://www.atlassian.com/legal/privacy-policy
 adapter: oauth
 auth:
   type: oauth
+  # Every refresh hands out a new refresh token; the previous one still
+  # worked straight after (measured).
   refresh: rotating
   oauth:
     # Nothing to set up on the server: Core registers its own client.
