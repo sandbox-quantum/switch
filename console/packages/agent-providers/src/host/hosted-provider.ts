@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
 import {
@@ -112,6 +112,18 @@ async function writeAuthentication(root: string, relative: string, content: stri
   }
 }
 
+const CODEX_HOME = 'provider-home';
+const CODEX_LOGIN = 'auth.json';
+const CODEX_LOGIN_FILE = `${CODEX_HOME}/${CODEX_LOGIN}`;
+const OPENCODE_DATA_HOME = 'provider-data';
+const OPENCODE_LOGIN = 'opencode/auth.json';
+const ANTIGRAVITY_HOME = 'provider-home';
+const ANTIGRAVITY_LOGIN = 'antigravity-acp/acp_token.json';
+
+/**
+ * Writes the login files of `credential` under `root`, each one of
+ * `HOSTED_LOGIN_FILES`, which `clearHostedProvider` removes.
+ */
 export async function materializeHostedProvider(
   root: string,
   env: Record<string, string>,
@@ -142,20 +154,20 @@ export async function materializeHostedProvider(
     }
   }
   if (credential.provider === 'codex') {
-    const sourceHome = join(root, 'provider-home');
+    const sourceHome = join(root, CODEX_HOME);
     env.CODEX_HOME ||= sourceHome;
     const content =
       credential.kind === 'api-key'
         ? JSON.stringify({ OPENAI_API_KEY: credential.credential })
         : credential.credential;
-    await writeAuthentication(sourceHome, 'auth.json', content);
+    await writeAuthentication(sourceHome, CODEX_LOGIN, content);
     if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
-    env.XDG_DATA_HOME = join(root, 'provider-data');
+    env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
     if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
       await importOpenCodeConsole(env.XDG_DATA_HOME, env, binaryPath, credential.credential);
     } else {
-      await writeAuthentication(env.XDG_DATA_HOME, 'opencode/auth.json', credential.credential);
+      await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);
     }
   } else if (credential.provider === 'antigravity') {
     // The login Switch holds is the token file of the runtime Switch Console
@@ -166,24 +178,21 @@ export async function materializeHostedProvider(
       throw new Error(
         `This agent's Antigravity sign-in was made for Antigravity ACP (antigravity-acp), which Google's agy CLI cannot use. Sign in on the execution machine with ${AGY_LOGIN}, or set GEMINI_API_KEY there, and disconnect the Antigravity login Switch holds for the agent.`
       );
-    env.GEMINI_HOME = join(root, 'provider-home');
-    await writeAuthentication(
-      env.GEMINI_HOME,
-      'antigravity-acp/acp_token.json',
-      credential.credential
-    );
+    env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
+    await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
   }
 }
-
-const CODEX_LOGIN_FILE = 'provider-home/auth.json';
 
 /** The login files `materializeHostedProvider` writes under its root, whichever provider. */
 const HOSTED_LOGIN_FILES = [
   CODEX_LOGIN_FILE,
   VERTEX_CREDENTIALS_FILE,
-  'provider-data/opencode/auth.json',
-  'provider-home/antigravity-acp/acp_token.json',
+  `${OPENCODE_DATA_HOME}/${OPENCODE_LOGIN}`,
+  `${ANTIGRAVITY_HOME}/${ANTIGRAVITY_LOGIN}`,
 ];
+
+/** Directories under the root that hold nothing but a login: removed with it once empty. */
+const HOSTED_LOGIN_DIRECTORIES = [`${ANTIGRAVITY_HOME}/${dirname(ANTIGRAVITY_LOGIN)}`];
 
 /**
  * Where an OpenCode console login is imported: OpenCode's own database, which
@@ -234,6 +243,18 @@ export async function clearHostedProvider(
   };
   for (const path of candidates) if (!markers.includes(path)) await remove(path);
   if (!failures.length) for (const marker of markers) await remove(marker);
+  if (!failures.length)
+    for (const directory of HOSTED_LOGIN_DIRECTORIES) {
+      const path = join(root, directory);
+      try {
+        await rmdir(path);
+        removed.push(path);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST')
+          failures.push(`${path}: ${(error as Error).message}`);
+      }
+    }
   if (failures.length)
     throw new Error(`Could not remove the provider login files ${failures.join('; ')}`);
   return removed;
