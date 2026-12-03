@@ -537,10 +537,7 @@ class MessageTelemetry:
             if room.buddy_in_room == "true":
                 self._telemetry.emit_as(
                     "buddy_message_sent",
-                    Attribution(
-                        source=observed.attribution.source,
-                        person=observed.attribution.person or _the_owner_alone(room),
-                    ),
+                    _buddy_message_attribution(observed.attribution, room),
                     sender_kind=sender_kind,
                     bridge_platform=room.bridge_platform,
                     channel_type=room.channel_type,
@@ -1333,6 +1330,20 @@ class MessageTelemetry:
                 route="none",
                 source=source,
             )
+
+
+def _buddy_message_attribution(said: Attribution, room: _RoomFacts) -> Attribution:
+    """Whose `buddy_message_sent` is: the person who said it, with the chat
+    account they said it from; else the buddy's owner when they are the only
+    person in the room, without the chat account, since that is a guess and a
+    chat account reported beside an account is merged into it for good; else
+    the chat account alone."""
+    if said.person is not None:
+        return said
+    owner = _the_owner_alone(room)
+    if owner is not None:
+        return Attribution(source=said.source, person=owner)
+    return Attribution(source=said.source, person=None, chat_account=said.chat_account)
 
 
 def _the_owner_alone(room: _RoomFacts) -> str | None:

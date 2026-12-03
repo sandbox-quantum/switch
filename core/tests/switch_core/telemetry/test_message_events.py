@@ -1525,21 +1525,29 @@ class TestBuddies:
 
 
 class TestBuddyInAGroupRoom:
-    async def test_someone_unnamed_in_a_room_of_several_is_nobodys(
+    async def test_someone_unnamed_in_a_room_of_several_is_their_chat_accounts(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        """A messaging platform's sender cannot be named, and in a room of
-        several people it could be anyone, so it is not the owner's."""
+        """A messaging platform's sender with no Switch account could be anyone
+        in a room of several people, so it is not the owner's: it is the chat
+        account's it came from."""
         world, _ = await _buddy_world(session_factory)
         sink = _RecordingSink()
         service = _service(sink)
         messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        chat = chat_account_key("bridge-1", "U-stranger")
 
+        with attributed("messaging_app", person=None, chat_account=chat):
+            messages.observe(_said(world, world.humans[0].id, "human"))
         messages.observe(_said(world, world.humans[0].id, "human"))
 
         sent = await _all_reported(messages, service, sink)
-        (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
-        assert to_buddy.identity == {}
+        to_buddy = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
+        assert [r.identity for r in to_buddy] == [
+            {"switch_trust.client_id": Pseudonyms(bytes(32)).chat_device_id(chat)},
+            # Nothing named the sender at all.
+            {},
+        ]
 
     async def test_the_one_person_in_its_room_is_the_owner(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -1554,11 +1562,16 @@ class TestBuddyInAGroupRoom:
         service = _service(sink)
         messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
 
-        messages.observe(_said_in(alone.id, sender_client_id=world.humans[0].id))
+        chat = chat_account_key("bridge-1", "U-alone")
+        with attributed("messaging_app", person=None, chat_account=chat):
+            messages.observe(_said_in(alone.id, sender_client_id=world.humans[0].id))
 
         sent = await _all_reported(messages, service, sink)
         (to_buddy,) = [r for r in sent if r.name == "switch_core.buddy_message_sent"]
-        assert to_buddy.identity["user_id"] == Pseudonyms(bytes(32)).of(owner).user_id
+        # The owner's own ids, never the chat account's: that it is the owner
+        # is a guess, and a chat account reported beside an account is merged
+        # into it for good.
+        assert to_buddy.identity == Pseudonyms(bytes(32)).attributes(owner, None)
 
 
 class TestABuddyJoiningARoomAlreadyRead:

@@ -1189,7 +1189,7 @@ are one person's funnel in Amplitude:
 | Event | Properties | Sent when |
 |---|---|---|
 | `buddy_created` | `known_agent_type`: the runtime it was made with · `created_by_kind`: `user` (a person ran the template, in Console or on the web) / `agent` (an agent ran it for them) · `placement` | a run of the switch-buddy template made one, whether or not the install could be recorded |
-| `buddy_message_sent` | `sender_kind`, `bridge_platform`, `channel_type`, `console_chat`, `has_attachment`, as for `message_sent` | a person said something in a room a buddy is in. Reported as the person who said it when they were signed in to Console or the web; from a messaging platform, as the buddy's owner when they are the only person in the room (by the room's size as read in the last fifteen minutes), and as nobody's in a room of several |
+| `buddy_message_sent` | `sender_kind`, `bridge_platform`, `channel_type`, `console_chat`, `has_attachment`, as for `message_sent` | a person said something in a room a buddy is in. Reported as the person who said it when Switch can name them (signed in to Console or the web, or from a chat account exactly one person has linked); otherwise from a messaging platform, as the buddy's owner when they are the only person in the room (by the room's size as read in the last fifteen minutes), and by the chat account it came from in a room of several |
 | `buddy_replied` | `bridge_platform`, `channel_type`, `console_chat`, as for `message_sent` · `seconds_since_person_message`: from the last person's message in that room this process saw in the last hour, left out when it saw none | the buddy said something. How long a person waited for an answer |
 
 `message_sent` also says whether a buddy is in the room (`buddy_in_room`), and
