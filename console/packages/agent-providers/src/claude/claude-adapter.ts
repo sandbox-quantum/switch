@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -206,7 +206,10 @@ interface TextBlockState {
 
 interface SessionState {
   sessionId: string;
+  /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
   cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -447,6 +450,25 @@ function sessionSettings(
   };
 }
 
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export class ClaudeAdapter implements ProviderAdapter {
   readonly provider = PROVIDER;
 
@@ -510,6 +532,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (this.sessions.has(input.sessionId)) {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already started.');
     }
+
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
 
     const prompt = new PromptQueue();
     const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
@@ -576,16 +603,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       throw new ProviderUnavailableError(PROVIDER, 'Failed to start Claude Code.', { cause });
     }
 
-    let cwd: string;
-    try {
-      cwd = await realpath(input.cwd);
-    } catch {
-      cwd = resolve(input.cwd);
-    }
-
     const session: SessionState = {
       sessionId: input.sessionId,
       cwd,
+      attachmentRoots,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -820,28 +841,12 @@ export class ClaudeAdapter implements ProviderAdapter {
         `Invalid attachment path: ${String(attachmentPath)}`
       );
     }
-    const target = resolve(session.cwd, attachmentPath);
-    if (!withinDirectory(session.cwd, target)) {
+    const real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
       throw new ProviderSessionError(
         this.provider,
         session.sessionId,
-        `Attachment path '${attachmentPath}' is outside the session workspace.`
-      );
-    }
-    let real: string;
-    try {
-      real = await realpath(target);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return target;
-      }
-      throw error;
-    }
-    if (!withinDirectory(session.cwd, real)) {
-      throw new ProviderSessionError(
-        this.provider,
-        session.sessionId,
-        `Attachment path '${attachmentPath}' is outside the session workspace.`
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
       );
     }
     return real;

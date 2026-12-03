@@ -229,7 +229,7 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
     ]);
   });
 
-  it("ignores repository-local credential helpers in cwd", async () => {
+  it('ignores repository-local credential helpers in cwd', async () => {
     const home = await mkdtemp(join(tmpdir(), 'machine-helpers-home-'));
     const repo = await mkdtemp(join(tmpdir(), 'machine-helpers-repo-'));
     roots.push(home, repo);
@@ -255,12 +255,7 @@ describe.skipIf(process.platform === 'win32')('a session with a GitHub grant', (
       }),
     };
     await new Promise<void>((resolve) => {
-      const child = execFile(
-        'git',
-        ['credential', 'fill'],
-        { env: fallbackEnv },
-        () => resolve()
-      );
+      const child = execFile('git', ['credential', 'fill'], { env: fallbackEnv }, () => resolve());
       child.stdin!.end('protocol=https\nhost=github.com\n\n');
     });
     let markerExists = false;

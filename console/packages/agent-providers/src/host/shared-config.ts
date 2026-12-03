@@ -263,6 +263,7 @@ export async function prepareSharedConfig(
   // configuration, so a resume follows the grants as they are then.
   const started: ProviderSessionStartInput = {
     ...input,
+    attachmentRoot: join(root, 'attachments'),
     connectorMcpServers: Object.keys(vendors),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
