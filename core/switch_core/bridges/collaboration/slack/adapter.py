@@ -138,6 +138,14 @@ _AGENT_GROUP_MARKER = "Switch agent — "
 # within three seconds; the rest is left for the acknowledgement to arrive.
 SOCKET_ACK_WITHIN_SECONDS = 2.0
 
+#: The bridges in this process listening over Socket Mode, by app token and
+#: then by the workspace each is installed in. One Slack app installed in
+#: several workspaces (an organization's own app, say, in its main and its
+#: external workspace) has one app token, and Slack hands each envelope to any
+#: one of the app's open connections, whichever workspace it came from. This is
+#: how a bridge finds the one an envelope belongs to.
+_LISTENING_BY_APP: dict[str, dict[str, SlackAdapter]] = {}
+
 # A read-back reads a channel this many posts a page, newest first, and reads
 # channels for this long in all (`SlackAdapter.read_back`).
 _READ_BACK_PAGE = 200
@@ -758,11 +766,28 @@ def _failure_without_message(error: BaseException) -> str:
 # The ids Slack gives an app's bot, under which an app's posts with no user are
 # bridged. A person's id starts with U or W, but so does a bot user's.
 _SLACK_BOT_ID = re.compile(r"^B[A-Z0-9]+$")
+
+
+def _envelope_workspace(payload: Mapping[str, object]) -> str | None:
+    """The workspace a Socket Mode envelope came from: flat as `team_id` on an
+    event or a slash command, nested under `team` on an interaction."""
+    workspace = payload.get("team_id")
+    if isinstance(workspace, str) and workspace:
+        return workspace
+    team = payload.get("team")
+    if isinstance(team, dict):
+        nested = team.get("id")
+        if isinstance(nested, str) and nested:
+            return nested
+    return None
+
+
 _SLACK_BOT_ACCOUNT = "This is a Slack app's or bot's account, which isn't one person's."
 
 
 class SlackAdapter(PlatformAdapter):
     display_name: ClassVar[str] = "Slack"
+    account_ids_span_workspaces: ClassVar[bool] = True
     # Slack apps cannot delete a channel outside Enterprise Grid's admin API.
     channel_on_delete = "archived"
     docs_slug: ClassVar[str | None] = "slack"
@@ -1051,6 +1076,7 @@ class SlackAdapter(PlatformAdapter):
             )
             await self._socket_client.connect()
             self._socket_connected = True
+            self._listen_for_app()
             logger.info("Slack Socket Mode connected")
 
     def set_tenant_id(self, tenant_id: str) -> None:
@@ -1064,7 +1090,51 @@ class SlackAdapter(PlatformAdapter):
             )
         return self._tenant_id
 
+    def _listen_for_app(self) -> None:
+        """Be the bridge envelopes from this workspace are handed to, by any
+        other bridge in this process listening for the same app."""
+        if not self._config.app_token or not self._team_id:
+            return
+        _LISTENING_BY_APP.setdefault(self._config.app_token, {})[self._team_id] = self
+
+    def _stop_listening_for_app(self) -> None:
+        if not self._config.app_token:
+            return
+        workspaces = _LISTENING_BY_APP.get(self._config.app_token)
+        if workspaces is None or workspaces.get(self._team_id) is not self:
+            return
+        del workspaces[self._team_id]
+        if not workspaces:
+            del _LISTENING_BY_APP[self._config.app_token]
+
+    def _bridge_for_envelope(self, payload: Mapping[str, object]) -> SlackAdapter:
+        """The bridge in this process that should act on an envelope this one
+        was handed: the bridge of the workspace that sent it.
+
+        Itself, unless the envelope names another workspace that a bridge
+        listening for the same app is installed in. An envelope naming a
+        workspace no bridge here is listening for stays here, as it always
+        has, but is logged: if the bridge it belongs to runs in another
+        process, this one acts on it with the wrong workspace's records.
+        """
+        workspace = _envelope_workspace(payload)
+        if workspace is None or workspace in (self._team_id, self._config.workspace_id):
+            return self
+        owner = _LISTENING_BY_APP.get(self._config.app_token or "", {}).get(workspace)
+        if owner is not None and owner is not self:
+            return owner
+        logger.warning(
+            "Slack sent workspace %s's envelope to the bridge for workspace %s, "
+            "and no bridge in this process is listening for %s on the same "
+            "app: acting on it here",
+            workspace,
+            self._team_id,
+            workspace,
+        )
+        return self
+
     async def stop(self) -> None:
+        self._stop_listening_for_app()
         self._socket_connected = False
         if self._socket_client:
             try:
@@ -4407,6 +4477,10 @@ class SlackAdapter(PlatformAdapter):
         A slash command or a button press is acknowledged first, as before:
         Slack never sends one again, and the person waits on the answer.
         """
+        owner = self._bridge_for_envelope(req.payload or {})
+        if owner is not self:
+            await owner._handle_socket_event(client, req)
+            return
         if req.type != "events_api":
             await client.send_socket_mode_response(
                 SocketModeResponse(envelope_id=req.envelope_id)

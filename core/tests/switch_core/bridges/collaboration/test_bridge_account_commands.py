@@ -49,6 +49,8 @@ _STORE = ExternalUserStore()
 
 
 class _Adapter:
+    account_ids_span_workspaces = True
+
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
 
@@ -325,6 +327,163 @@ class TestLinkAccount:
         )
 
         assert adapter.answers[0][1] == LINK_USAGE
+
+
+async def _other_bridge(
+    world: _World, *, bridge_type: str = "slack", display_name: str = "Acme EXT"
+) -> ExternalUser:
+    """Ada's account as another bridge of the tenant records it: on Slack, the
+    same `U…` id, since a person keeps their id in a channel shared between
+    workspaces."""
+    async with world.session_factory() as session:
+        bridge = CollaborationBridge(
+            type=bridge_type,
+            display_name=display_name,
+            client_id=await _client(session, "bridge"),
+            status="active",
+        )
+        session.add(bridge)
+        await session.flush()
+        account = ExternalUser(
+            bridge_id=bridge.id,
+            external_user_id="U-ada",
+            external_username="ada",
+            client_id=await _client(session, "external_user"),
+        )
+        session.add(account)
+        await session.commit()
+        return account
+
+
+async def _code_for(world: _World, account: ExternalUser) -> str:
+    async with world.session_factory() as session:
+        request = await _STORE.request_link(
+            session, account, world.ada.id, requested_by_user_id=world.ada.id
+        )
+        code, _expires = await _STORE.issue_link_code(session, request)
+        await session.commit()
+    return code
+
+
+async def _verified_on(world: _World, account: ExternalUser) -> bool:
+    async with world.session_factory() as session:
+        claim = await _STORE.get_claim(session, account.id, world.ada.id)
+        return claim is not None and claim.verified_at is not None
+
+
+class TestASharedChannel:
+    """A person from another workspace posting in a Slack channel shared
+    with it. Switch is installed in both workspaces, the code was issued on
+    the other workspace's bridge, and Slack delivered the post to this one."""
+
+    async def test_the_code_confirms_the_account_it_was_issued_for(
+        self, world: _World
+    ) -> None:
+        ext = await _other_bridge(world)
+        code = await _code_for(world, ext)
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _in_channel("link-account", code)
+        )
+
+        assert await _verified_on(world, ext)
+        assert not await _verified(world)
+        [(_answered, text)] = adapter.answers
+        assert "Linked this Acme EXT account (ada)" in text
+
+    async def test_a_waiting_request_here_does_not_hide_the_one_there(
+        self, world: _World
+    ) -> None:
+        """What the reporter hit: an older link was waiting on this bridge's
+        record of him, and the code he posted was for the other bridge's."""
+        await _code(world)
+        ext = await _other_bridge(world)
+        code = await _code_for(world, ext)
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _in_channel("link-account", code)
+        )
+
+        assert await _verified_on(world, ext)
+        assert adapter.answers[0][1] != CODE_REFUSED
+
+    async def test_this_bridge_never_having_seen_him_does_not_matter(
+        self, world: _World
+    ) -> None:
+        ext = await _other_bridge(world)
+        code = await _code_for(world, ext)
+        async with world.session_factory() as session:
+            here = await session.get(ExternalUser, world.account.id)
+            assert here is not None
+            await session.delete(here)
+            await session.commit()
+        bridge, _adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        assert await _verified_on(world, ext)
+
+    async def test_a_wrong_code_is_refused_when_a_link_waits_there(
+        self, world: _World
+    ) -> None:
+        ext = await _other_bridge(world)
+        await _code_for(world, ext)
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _in_channel("link-account", "AAAA-AAAA")
+        )
+
+        assert not await _verified_on(world, ext)
+        assert adapter.answers[0][1] == CODE_REFUSED
+
+    async def test_someone_else_posting_the_code_links_nothing(
+        self, world: _World
+    ) -> None:
+        ext = await _other_bridge(world)
+        code = await _code_for(world, ext)
+        bridge, _adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _in_channel("link-account", code, sender="U-bob")
+        )
+
+        assert not await _verified_on(world, ext)
+
+    async def test_a_platform_whose_ids_are_per_workspace_checks_only_here(
+        self, world: _World
+    ) -> None:
+        ext = await _other_bridge(world)
+        code = await _code_for(world, ext)
+        bridge, adapter = _bridge(world)
+        adapter.account_ids_span_workspaces = False  # type: ignore[misc]
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        assert not await _verified_on(world, ext)
+        assert adapter.answers[0][1] == CODE_REFUSED
+
+    async def test_another_platform_with_the_same_id_is_not_tried(
+        self, world: _World
+    ) -> None:
+        other = await _other_bridge(
+            world, bridge_type="mattermost", display_name="Acme Mattermost"
+        )
+        code = await _code_for(world, other)
+        bridge, adapter = _bridge(world)
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+
+        assert not await _verified_on(world, other)
+        assert adapter.answers[0][1] == CODE_REFUSED
 
 
 class TestACommandPostRunsOnce:

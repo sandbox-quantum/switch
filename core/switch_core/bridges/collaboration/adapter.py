@@ -740,6 +740,17 @@ class PlatformAdapter(ABC):
     #: exactly those moments.
     supports_channel_creation: ClassVar[bool] = True
 
+    #: Whether one person's account id is the same in every workspace of the
+    #: platform, so the same id on two connections is the same account.
+    #:
+    #: True on Slack, where someone in a channel shared between two
+    #: workspaces posts with the id of their own workspace's account, and that
+    #: post reaches whichever of the workspaces' connections Slack delivers it
+    #: to. A link code that account posts is then checked against its record
+    #: on the tenant's other connections of the platform as well, since it may
+    #: have been issued on any of them.
+    account_ids_span_workspaces: ClassVar[bool] = False
+
     #: Whether this platform has a user directory Switch can search.
     #:
     #: False where the only people Switch can name are the ones who have
