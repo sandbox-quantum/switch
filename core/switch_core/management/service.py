@@ -2053,6 +2053,14 @@ class ManagementService:
                 "give it a key or token instead.",
             )
         if not can_sign_in_through_a_browser(controller):
+            if controller.status is None:
+                # Not reported yet (a box still starting): its features
+                # aren't known, so it isn't "too old" either.
+                raise ManagementError(
+                    409,
+                    reason_codes.VALIDATION_ERROR,
+                    "This machine is still starting. Try again in a moment.",
+                )
             raise ManagementError(
                 409,
                 reason_codes.VALIDATION_ERROR,

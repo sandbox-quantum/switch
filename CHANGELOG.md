@@ -536,8 +536,10 @@ version of their own to them without also giving them a release of their own.
   `browser_sign_in` in the machine's view. Where it is false the dashboard
   offers the key or token and says "Update this machine to sign in with a
   browser.", and Core refuses a browser sign-in with a 409 saying the
-  controller is too old for one. A Switch Cloud machine that has not reported yet is still offered
-  one in Get started.
+  controller is too old for one, or that it is still starting when it has
+  not reported yet. A Switch Cloud machine that has not reported yet is still offered
+  one in Get started. A feature name Core can't read is dropped, and the rest
+  of the report kept.
 - **A sign-in that fails while an earlier session still stands says why.**
   Signing in again for a change to a WorkOS-linked organization, from a
   browser whose session goes on, used to land on the home page with the

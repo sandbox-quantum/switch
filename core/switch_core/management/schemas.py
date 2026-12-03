@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -24,7 +24,6 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     StrictBool,
-    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -67,9 +66,7 @@ MAX_OPERATION_CODE_CHARS = 64
 # Absent from a controller older than the field, which can do none of them.
 MAX_CONTROLLER_FEATURES = 32
 CONTROLLER_FEATURE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
-ControllerFeature = Annotated[
-    str, StringConstraints(pattern=CONTROLLER_FEATURE_PATTERN)
-]
+_FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 
@@ -301,10 +298,26 @@ class StatusControllerInfo(_StatusBody):
     # older than this field.
     started_at: datetime | None = None
     # What it can do (`MAX_CONTROLLER_FEATURES`). Absent from a controller
-    # older than this field.
-    features: list[ControllerFeature] | None = Field(
-        default=None, max_length=MAX_CONTROLLER_FEATURES
-    )
+    # older than this field. An entry Core can't read is dropped rather than
+    # refusing the report, which carries everything else about the machine.
+    features: list[str] | None = None
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def _keep_readable_features(cls, value: object) -> list[str] | None:
+        if not isinstance(value, list):
+            return None
+        kept: list[str] = []
+        for entry in value:
+            if (
+                isinstance(entry, str)
+                and _FEATURE_RE.fullmatch(entry)
+                and entry not in kept
+            ):
+                kept.append(entry)
+            if len(kept) == MAX_CONTROLLER_FEATURES:
+                break
+        return kept
 
 
 class MachineStatus(_StatusBody):
