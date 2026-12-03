@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -185,6 +186,7 @@ class TestGetOrCreateOidcUser:
                 email="pat.linked@example.com",
                 role="user",
                 password_hash="h",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -274,6 +276,7 @@ class TestGetOrCreateOidcUser:
                 email="pat@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -361,6 +364,7 @@ class TestGetOrCreateOidcUser:
                 email="pat@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, existing)
             await session.commit()
@@ -480,6 +484,7 @@ class TestGetOrCreateOidcUser:
                 email="admin@example.com",
                 role="admin",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, admin)
             await session.commit()
@@ -525,6 +530,7 @@ class TestGetOrCreateOidcUser:
                 email="other@example.com",
                 role="user",
                 password_hash="bcrypt-hash",
+                email_verified_at=datetime.now(UTC),
             )
             await store.create(session, other)
             await session.commit()

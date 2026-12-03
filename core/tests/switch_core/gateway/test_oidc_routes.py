@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 from urllib.parse import parse_qs, urlsplit
@@ -157,6 +158,8 @@ class TestOidcCallback:
             assert user.role == "user"
             assert user.password_hash is None
             assert user.metadata_ is None
+            # The identity provider asserted the address verified.
+            assert user.email_verified_at is not None
             linked = await UserStore().get_by_oidc_identity(
                 session, iss="https://idp.example", sub="okta|123", match_legacy=True
             )
@@ -235,6 +238,9 @@ class TestOidcCallback:
                 session, iss="https://idp.example", sub="okta|55", match_legacy=True
             )
             assert linked is not None and linked.id == user.id
+            # Signing in is allowed; proving the address is not assumed, so
+            # what needs a confirmed address stays refused.
+            assert user.email_verified_at is None
 
     async def test_missing_email_claim_still_rejected_when_check_disabled(
         self,
@@ -316,6 +322,7 @@ class TestOidcCallback:
                 email="admin@example.com",
                 role="admin",
                 password_hash=hash_password("pw"),
+                email_verified_at=datetime.now(UTC),
             )
             await UserStore().create(session, admin)
             await session.commit()
@@ -359,6 +366,56 @@ class TestOidcCallback:
                 match_legacy=True,
             )
             assert linked is not None and linked.id == admin_id
+
+    async def test_verified_email_is_not_linked_to_an_unconfirmed_password_account(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Whoever made the password may not own the address: linking would let
+        # them into the account its owner then signs in to.
+        async with session_factory() as session:
+            squatter = User(
+                name="Squatter",
+                email="victim@example.com",
+                role="user",
+                password_hash=hash_password("pw"),
+            )
+            await UserStore().create(session, squatter)
+            await session.commit()
+
+        token = {
+            "userinfo": {
+                "email": "victim@example.com",
+                "email_verified": True,
+                "sub": "okta|victim",
+                "name": "Victim",
+            }
+        }
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
+
+        async with session_factory() as session:
+            exc = await oidc_routes.oidc_callback(
+                request=SimpleNamespace(session={}, client=None),  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=_config(),
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+            assert _sign_in_error(exc) == "account_conflict"
+            assert (
+                await UserStore().get_by_oidc_identity(
+                    session,
+                    iss="https://idp.example",
+                    sub="okta|victim",
+                    match_legacy=True,
+                )
+                is None
+            )
 
     async def test_bound_identity_is_not_relinked_by_a_different_claimed_email(
         self,
@@ -572,6 +629,7 @@ class TestOidcCallback:
                 email="member@example.com",
                 role="user",
                 password_hash=hash_password("pw"),
+                email_verified_at=datetime.now(UTC),
             )
             await UserStore().create(session, existing)
             await session.commit()
@@ -965,6 +1023,7 @@ class TestTheCallbackPlacesTheUserInATenant:
                 email="legacy@example.com",
                 role="user",
                 password_hash=hash_password("pw"),
+                email_verified_at=datetime.now(UTC),
             )
             session.add(existing)
             await session.commit()
@@ -1107,6 +1166,7 @@ class TestSignUpWithoutADefaultTenant:
                 email="unplaced@example.com",
                 role="user",
                 password_hash=hash_password("pw"),
+                email_verified_at=datetime.now(UTC),
             )
             session.add(existing)
             await session.commit()

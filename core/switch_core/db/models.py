@@ -43,6 +43,11 @@ from switch_core.db.auth_rows_notify_ddl import (
     DROP_CONTROLLER_NOTIFY_TRIGGER,
 )
 from switch_core.db.base import Base
+from switch_core.db.email_verification_ddl import (
+    CREATE_EMAIL_VERIFIED_FUNCTION,
+    CREATE_EMAIL_VERIFIED_TRIGGER,
+    DROP_EMAIL_VERIFIED_TRIGGER,
+)
 from switch_core.db.encrypted_json import EncryptedJSONB
 from switch_core.db.membership_notify_ddl import (
     CREATE_MEMBERSHIP_NOTIFY_FUNCTION,
@@ -487,6 +492,23 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person last proved they receive mail at `email`: a sign-in
+    # whose identity provider asserted the address verified, the
+    # confirmation link mailed to it, or an operator's word
+    # (`gateway/email_verification.py`). None until then, and again once
+    # `email` changes (`db/email_verification_ddl.py`). Joining a workspace
+    # by domain, accepting an invitation addressed to `email`, opening a
+    # workspace to its domain and having a sign-in linked by address all
+    # require it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # When the confirmation link that is still good was mailed, or None when
+    # there is none. Each link carries this time, so a newer one, a
+    # confirmation, or a change of address ends the ones before it.
+    email_confirmation_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 # Changing a password or losing the server-admin role ends every session. As
@@ -501,6 +523,18 @@ event.listen(
     User.__table__,
     "before_drop",
     DDL(DROP_SESSION_VERSION_TRIGGER).execute_if(dialect="postgresql"),
+)
+
+# A changed address forgets that the old one was confirmed. The SQL lives in
+# `db/email_verification_ddl.py`.
+for _ddl in (CREATE_EMAIL_VERIFIED_FUNCTION, CREATE_EMAIL_VERIFIED_TRIGGER):
+    event.listen(
+        User.__table__, "after_create", DDL(_ddl).execute_if(dialect="postgresql")
+    )
+event.listen(
+    User.__table__,
+    "before_drop",
+    DDL(DROP_EMAIL_VERIFIED_TRIGGER).execute_if(dialect="postgresql"),
 )
 
 

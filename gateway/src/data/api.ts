@@ -2961,6 +2961,30 @@ export async function previewInvitation(token: string): Promise<InvitationPrevie
   return jsonRequest<InvitationPreview>("/invitations/preview", "POST", { token });
 }
 
+/** Whether the server refused because the account hasn't confirmed its email
+ * address, which accepting an invitation sent to it and joining a workspace
+ * by its domain need. */
+export function emailUnverified(err: unknown): boolean {
+  if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
+  return (err.detail as Record<string, unknown>).error === "email_unverified";
+}
+
+/** Mails the signed-in account a link confirming its address. */
+export async function requestEmailConfirmation(): Promise<{ sent_to: string }> {
+  return jsonRequest<{ sent_to: string }>("/auth/email/confirmation", "POST");
+}
+
+/** `already_confirmed`: the address was confirmed before this link. */
+export interface EmailConfirmed {
+  email: string;
+  already_confirmed: boolean;
+}
+
+/** Confirms the signed-in account's address with the link mailed to it. */
+export async function confirmEmail(token: string): Promise<EmailConfirmed> {
+  return jsonRequest<EmailConfirmed>("/auth/email/confirm", "POST", { token });
+}
+
 // Unauthenticated: tells the login page which methods to offer.
 export async function fetchAuthConfig(): Promise<AuthConfig> {
   const config = await jsonRequest<AuthConfig>("/auth/config", "GET");

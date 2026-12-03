@@ -403,7 +403,10 @@ class SwitchConfig(BaseSettings):
     # addresses are authoritative (corporate directory, HR-provisioned).
     #
     # This only controls whether an unverified login is accepted at all — for
-    # a brand-new identity, or one already linked to an account. It never lets
+    # a brand-new identity, or one already linked to an account. Accepted,
+    # it leaves the account's address unconfirmed (`users.email_verified_at`),
+    # so it still can't accept an invitation sent to that address or join a
+    # workspace by its domain. It never lets
     # an unverified email link a *new* identity into a *different*,
     # pre-existing account: that always requires the IdP to assert
     # `email_verified=true`, regardless of this setting. See
@@ -431,9 +434,11 @@ class SwitchConfig(BaseSettings):
     # gateway can create an account. Only takes effect while password login is
     # enabled and gateway_signup_mode is "default_tenant", where the account
     # lands in tenant zero, or "open", where it lands in no workspace and the
-    # web dashboard has it create one. Sign-up does not verify that the address
-    # is the person's, so invitations to it are theirs to take: a public
-    # deployment needs email verification first.
+    # web dashboard has it create one. Sign-up does not prove the address is
+    # the person's, so the account starts unconfirmed and is mailed a link to
+    # confirm it (`gateway/email_verification.py`); until it does, it can't
+    # accept an invitation sent to that address or join a workspace by its
+    # domain. Without a mail relay (GATEWAY_SMTP_HOST) no link can be sent.
     gateway_signup_enabled: bool = False
     # Counts every user created in the last hour (sign-up, admin-created and
     # OIDC first sign-in alike), read from the users table so it holds across

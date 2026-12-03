@@ -187,6 +187,11 @@ _ROUTES_THAT_NEVER_BIND_A_TENANT = {
     # `accept_my_invitation`.
     ("GET", "/invitations/mine"),
     ("POST", "/invitations/mine/accept"),
+    # Confirming the caller's address reads and writes their own `users` row,
+    # which carries no tenant; an account in no workspace is the one that
+    # needs it most — see `gateway/email_verification.py`.
+    ("POST", "/auth/email/confirmation"),
+    ("POST", "/auth/email/confirm"),
     # Workspaces open to the caller's e-mail domain are ones they are not in
     # yet, for the same reason. Listing opens a `tenant_session` per tenant
     # `tenants_open_to` names; joining opens one around the tenant in the path
