@@ -2211,19 +2211,20 @@ async def _manage_authority(
     """Whether this command's sender may rename or delete `agent`.
 
     The same rule as the gateway: the agent's owner, or an admin of the
-    workspace. The sender is a person on a chat platform, known to Switch
-    through the Switch users who have linked that platform account; an
-    account nobody has linked cannot be told apart from anyone else, so it is
-    refused with what to do about it.
+    workspace. The sender is a person — from a chat account they linked, or
+    signed in to Switch Console — resolved the same way `!agent-change` does.
+    An unlinked chat account cannot be told apart from anyone else, so it is
+    refused with what to do about it; an agent or system sender is always
+    refused.
     """
-    external = await _sender_account(host, session, event)
-    if external is None:
+    sender = await _command_resolver(host).resolve_sender(session, event.user_id)
+    if sender is None or sender.kind != "user":
         return _Authority(
             None,
-            "Only a person can rename or delete an agent, from their own chat account.",
+            "Only a person can rename or delete an agent, from their own chat "
+            "account or Switch Console.",
         )
-    claimants = await host._external_user_store.claimant_ids(session, external.id)
-    if not claimants:
+    if not sender.user_ids:
         return _Authority(
             None,
             "This chat account isn't linked to a Switch user, so I can't tell "
@@ -2231,7 +2232,7 @@ async def _manage_authority(
             "Console (Messaging apps) and confirm it with the code shown there, "
             "then try again.",
         )
-    for user_id in claimants:
+    for user_id in sender.user_ids:
         user = await host._user_store.get(session, user_id)
         if user is None:
             continue
