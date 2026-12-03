@@ -250,13 +250,22 @@ async function renewIfExpiring(server: SwitchServer, jwt: string): Promise<strin
   if (expMs === null || expMs - Date.now() > SESSION_REFRESH_LEEWAY_MS) {
     return jwt;
   }
+  const renewed = await renewSession(server, jwt);
+  return renewed ?? jwt;
+}
+
+/**
+ * Exchange the session for a fresh one now (`refreshSession`), sharing a
+ * renewal already under way for the server. The new cookie is stored; null
+ * when the renewal did not happen.
+ */
+export function renewSession(server: SwitchServer, jwt: string): Promise<string | null> {
   let pending = inflightRefresh.get(server.id);
   if (!pending) {
     pending = refreshSession(server, jwt).finally(() => inflightRefresh.delete(server.id));
     inflightRefresh.set(server.id, pending);
   }
-  const renewed = await pending;
-  return renewed ?? jwt;
+  return pending;
 }
 
 export type GatewayErrorKind = 'unauthorized' | 'http' | 'network';
