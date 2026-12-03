@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.platforms import PLATFORMS
 from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.bridges.collaboration.signal import adapter as signal_adapter
 from switch_core.bridges.collaboration.signal.adapter import (
     MAX_MESSAGE,
     SignalAdapter,
@@ -32,7 +33,7 @@ from switch_core.bridges.collaboration.signal.adapter import (
     split_message,
     to_signal_text,
 )
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 
 from .session_fixtures import open_request
 
@@ -326,6 +327,49 @@ async def test_verify_credentials_explains_a_daemon_that_stops_answering(
         await SignalAdapter.verify_credentials(
             _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
         )
+
+
+@pytest.mark.parametrize(
+    "daemon_url",
+    [
+        "http://169.254.169.254:80",
+        "http://127.0.0.1:8080",
+        "http://metadata.google.internal",
+    ],
+)
+async def test_verify_credentials_refuses_a_daemon_the_policy_does_not_allow(
+    daemon_url: str,
+) -> None:
+    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
+        await SignalAdapter.verify_credentials(
+            _config(daemon_url=daemon_url).model_dump(),
+            outbound_policy=OutboundPolicy.parse(""),
+        )
+
+
+async def test_verify_credentials_passes_outbound_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policies: list[OutboundPolicy] = []
+    fake = Daemon()
+
+    def client(policy: OutboundPolicy, **kwargs: Any) -> httpx.AsyncClient:
+        policies.append(policy)
+        return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler), **kwargs)
+
+    monkeypatch.setattr(signal_adapter, "guarded_async_client", client)
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    await SignalAdapter.verify_credentials(
+        _config().model_dump(), outbound_policy=policy
+    )
+    assert policies == [policy, policy]
+
+
+def test_the_client_is_held_to_the_outbound_policy() -> None:
+    policy = OutboundPolicy.parse("10.0.0.0/8")
+    client = SignalAdapter._client(_config(), outbound_policy=policy)
+    assert isinstance(client, GuardedAsyncClient)
+    assert client.policy is policy
 
 
 def test_classify_failure() -> None:
