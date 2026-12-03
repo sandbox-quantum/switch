@@ -97,7 +97,7 @@ import {
   updateDecisionSettingsOnServer,
   updateDefaultRoutingOnServer,
 } from './decision-settings';
-import { agentsOwnedBySignedInAccount, stopForDeletedAccount } from './deleted-account-agents';
+import { ownedBySignedInAccount, stopForDeletedAccount } from './deleted-account-agents';
 import {
   getConnectionCatalog,
   getGitHubConnection,
@@ -1099,7 +1099,7 @@ export const switchServersController = createRPCController({
     email: string;
   }): Promise<StoppedForDeletedAccount> => {
     const server = await requireReachableServer(params.serverId);
-    const owned = await agentsOwnedBySignedInAccount(server);
+    const owned = await ownedBySignedInAccount(server);
     await deleteMyAccount(server, params.email);
     await forgetSession(params.serverId);
     return stopForDeletedAccount(params.serverId, owned);
@@ -1114,7 +1114,7 @@ export const switchServersController = createRPCController({
   }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
     // Asked on every try: a reset still waiting has deleted none of them yet.
-    const owned = await agentsOwnedBySignedInAccount(server);
+    const owned = await ownedBySignedInAccount(server);
     const progress = await resetMyTestAccount(server, params.email);
     if (progress.finished) {
       await forgetSession(params.serverId);

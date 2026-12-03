@@ -258,8 +258,18 @@ export type StoppedForDeletedAccount = {
   stopped: string[];
   /** Agents that could not be stopped now, and why. They stay stopped from the next launch. */
   failed: { name: string; error: string }[];
+  /**
+   * Agents left running because Switch could not be asked whether they were the
+   * account's: the deletion went ahead, and they are the person's to check.
+   */
+  unconfirmed: string[];
   /** Whether this computer's managed-agents machine for the server was stopped. */
   machine: boolean;
+  /**
+   * Why that machine was left running, when this computer is one and was: it
+   * is another account's, or Switch could not be asked whose it is.
+   */
+  machineLeftRunning: 'another_account' | 'unconfirmed' | null;
 };
 
 /** What a switch-core says about itself to an authenticated client (CHOO-1865).

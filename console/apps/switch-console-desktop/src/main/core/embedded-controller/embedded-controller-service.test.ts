@@ -622,6 +622,27 @@ describe('EmbeddedControllerService', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('tells whether the signed-in account is the one this computer is enrolled under', async () => {
+    expect(await service().enrolledBySignedInAccount(SERVER)).toBe('none');
+
+    const running = await enabled();
+    const listedAsTheirs = {
+      kind: 'ok' as const,
+      controller: { name: 'Mac', description: null, state: 'online' as const, lastSeenAt: null },
+      agents: [],
+    };
+    management.read.mockResolvedValueOnce(listedAsTheirs);
+    expect(await running.enrolledBySignedInAccount(SERVER)).toBe('yes');
+    expect(management.read).toHaveBeenLastCalledWith(WORKSPACE, 'controller-1');
+
+    // The server lists a person's own machines only.
+    management.read.mockResolvedValueOnce({ kind: 'ok', controller: null, agents: [] });
+    expect(await running.enrolledBySignedInAccount(SERVER)).toBe('no');
+
+    management.read.mockResolvedValueOnce({ kind: 'error', message: 'fetch failed' });
+    expect(await running.enrolledBySignedInAccount(SERVER)).toBe('unknown');
+  });
+
   it('has nothing to stop for a deleted account on a computer not enrolled', async () => {
     expect(await service().stopForDeletedAccount(SERVER)).toBe(false);
     expect(lastPhase()).toBeUndefined();

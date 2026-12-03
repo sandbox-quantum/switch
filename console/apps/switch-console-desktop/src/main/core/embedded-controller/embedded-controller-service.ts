@@ -609,6 +609,26 @@ export class EmbeddedControllerService {
   }
 
   /**
+   * Whether the account signed in to `serverId` is the one this computer is
+   * enrolled under there. The server lists a person's own machines only, so
+   * this computer's machine is theirs when it is on that list. `none` when
+   * this computer is not enrolled; `unknown`, with a warning, when the server
+   * could not be asked.
+   */
+  async enrolledBySignedInAccount(serverId: string): Promise<'none' | 'yes' | 'no' | 'unknown'> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return 'none';
+    const remote = await this.deps.management.read(record.workspaceId, record.controllerId);
+    if (remote.kind === 'ok') return remote.controller === null ? 'no' : 'yes';
+    this.deps.log.warn('Could not ask the server whose machine this computer is enrolled as', {
+      serverId,
+      controllerId: record.controllerId,
+      error: remote.kind === 'error' ? remote.message : 'agent management is turned off',
+    });
+    return 'unknown';
+  }
+
+  /**
    * The account this computer was enrolled under was deleted on the server,
    * which revoked the controller with it. Its agents are stopped, it is not
    * started again, and it reads as removed from Switch, as when the server

@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   db: undefined as AppDb | undefined,
   manageAgentSidecar: vi.fn(async (_agentId: string, _action: string) => {}),
   stopMachine: vi.fn(async (_serverId: string) => false),
+  machineOwner: vi.fn(
+    async (_serverId: string): Promise<'none' | 'yes' | 'no' | 'unknown'> => 'none'
+  ),
   fetchMe: vi.fn(async (_server: unknown) => ({ id: 'user-b' })),
   fetchTenants: vi.fn(async (_server: unknown) => [{ id: 't-shared' }]),
   /** The agents the server lists in each workspace, by workspace id. */
@@ -29,7 +32,10 @@ vi.mock('@main/core/sdk-host/sidecar-management', () => ({
   manageAgentSidecar: mocks.manageAgentSidecar,
 }));
 vi.mock('@main/core/embedded-controller/embedded-controllers', () => ({
-  embeddedControllerService: { stopForDeletedAccount: mocks.stopMachine },
+  embeddedControllerService: {
+    stopForDeletedAccount: mocks.stopMachine,
+    enrolledBySignedInAccount: mocks.machineOwner,
+  },
 }));
 // Asking the server who owns which agent: the gateway, each workspace in its own session.
 vi.mock('./gateway-client', () => ({
@@ -52,10 +58,22 @@ vi.mock('@main/core/agent-migration/managed-agents-store', () => ({
 
 const { AgentManagedByControllerError } =
   await import('@main/core/agent-migration/managed-agents-store');
-const { agentsOwnedBySignedInAccount, stopForDeletedAccount } =
-  await import('./deleted-account-agents');
+const { ownedBySignedInAccount, stopForDeletedAccount } = await import('./deleted-account-agents');
+const { log } = await import('@main/lib/logger');
 
 const SERVER = { id: 'deleted-on', url: 'https://deleted-on.example.com' } as never;
+
+/** What the account owns here, as asked before its deletion. */
+function owning(
+  agentIds: string[],
+  patch: { unconfirmed?: string[]; machine?: 'none' | 'yes' | 'no' | 'unknown' } = {}
+) {
+  return {
+    agents: new Set(agentIds),
+    unconfirmed: patch.unconfirmed ?? [],
+    machine: patch.machine ?? 'none',
+  };
+}
 
 describe('stopping what this computer ran for a deleted account', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
@@ -65,6 +83,7 @@ describe('stopping what this computer ran for a deleted account', () => {
     mocks.db = fixture.db;
     mocks.manageAgentSidecar.mockReset().mockResolvedValue(undefined);
     mocks.stopMachine.mockReset().mockResolvedValue(false);
+    mocks.machineOwner.mockReset().mockResolvedValue('none');
     mocks.fetchMe.mockClear();
     mocks.listed.clear();
     mocks.askedWorkspaces = [];
@@ -123,10 +142,16 @@ describe('stopping what this computer ran for a deleted account', () => {
       { id: 'sw-loaded', ownerId: 'user-a' },
     ]);
 
-    const owned = await agentsOwnedBySignedInAccount(SERVER);
+    const owned = await ownedBySignedInAccount(SERVER);
     const result = await stopForDeletedAccount('deleted-on', owned);
 
-    expect(result).toEqual({ stopped: ['mine-name'], failed: [], machine: false });
+    expect(result).toEqual({
+      stopped: ['mine-name'],
+      failed: [],
+      unconfirmed: [],
+      machine: false,
+      machineLeftRunning: null,
+    });
     expect(mocks.manageAgentSidecar.mock.calls).toEqual([['mine', 'stop']]);
     expect(await fixture.db.select().from(agents)).toHaveLength(5);
   });
@@ -136,25 +161,77 @@ describe('stopping what this computer ran for a deleted account', () => {
     await seedAgent('theirs', 'deleted-on', { workspaceId: 'ws-theirs' });
     mocks.listed.set('ws-deleted-on', [{ id: 'sw-mine', ownerId: 'user-b' }]);
 
-    const owned = await agentsOwnedBySignedInAccount(SERVER);
+    const owned = await ownedBySignedInAccount(SERVER);
 
-    expect([...owned]).toEqual(['sw-mine']);
+    expect([...owned.agents]).toEqual(['sw-mine']);
+    expect(owned.unconfirmed).toEqual([]);
     expect(mocks.askedWorkspaces).toEqual(['ws-deleted-on']);
   });
 
   it('asks nothing when this computer has no agents on that server', async () => {
     await seedAgent('elsewhere', 'other');
 
-    expect((await agentsOwnedBySignedInAccount(SERVER)).size).toBe(0);
+    expect((await ownedBySignedInAccount(SERVER)).agents.size).toBe(0);
     expect(mocks.fetchMe).not.toHaveBeenCalled();
   });
 
-  it('raises, before anything is deleted, when a workspace cannot be asked', async () => {
+  it('leaves the agents of a workspace it cannot ask running, names them, and warns', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
     await seedAgent('mine', 'deleted-on');
+    await seedAgent('also-unknown', 'deleted-on');
 
-    await expect(agentsOwnedBySignedInAccount(SERVER)).rejects.toThrow(
-      'Could not reach the server for ws-deleted-on'
+    const owned = await ownedBySignedInAccount(SERVER);
+    const result = await stopForDeletedAccount('deleted-on', owned);
+
+    expect(result.stopped).toEqual([]);
+    expect(result.unconfirmed.sort()).toEqual(['also-unknown-name', 'mine-name']);
+    expect(mocks.manageAgentSidecar).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('leaving them running'),
+      expect.objectContaining({
+        event: 'deleted_account_agents_unconfirmed',
+        workspaceId: 'ws-deleted-on',
+        error: 'Could not reach the server for ws-deleted-on',
+      })
     );
+    warn.mockRestore();
+  });
+
+  it('leaves every agent running, named, when the server cannot say who is signed in', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+    await seedAgent('mine', 'deleted-on');
+    mocks.fetchMe.mockRejectedValueOnce(new Error('fetch failed'));
+
+    const owned = await ownedBySignedInAccount(SERVER);
+
+    expect(owned).toEqual({ agents: new Set(), unconfirmed: ['mine-name'], machine: 'none' });
+    vi.mocked(log.warn).mockRestore();
+  });
+
+  it('retires this computer’s machine only when the deleted account enrolled it', async () => {
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+    mocks.stopMachine.mockResolvedValue(true);
+
+    const theirs = await stopForDeletedAccount('deleted-on', owning([], { machine: 'yes' }));
+    expect(theirs).toMatchObject({ machine: true, machineLeftRunning: null });
+    expect(mocks.stopMachine).toHaveBeenCalledOnce();
+
+    mocks.stopMachine.mockClear();
+    const another = await stopForDeletedAccount('deleted-on', owning([], { machine: 'no' }));
+    expect(another).toMatchObject({ machine: false, machineLeftRunning: 'another_account' });
+    const unknown = await stopForDeletedAccount('deleted-on', owning([], { machine: 'unknown' }));
+    expect(unknown).toMatchObject({ machine: false, machineLeftRunning: 'unconfirmed' });
+    const none = await stopForDeletedAccount('deleted-on', owning([], { machine: 'none' }));
+    expect(none).toMatchObject({ machine: false, machineLeftRunning: null });
+    expect(mocks.stopMachine).not.toHaveBeenCalled();
+    vi.mocked(log.warn).mockRestore();
+  });
+
+  it('asks whose machine this computer is with the rest', async () => {
+    mocks.machineOwner.mockResolvedValue('no');
+
+    expect((await ownedBySignedInAccount(SERVER)).machine).toBe('no');
+    expect(mocks.machineOwner).toHaveBeenCalledWith('deleted-on');
   });
 
   it('says which agents could not be stopped, and still stops the rest and the machine', async () => {
@@ -165,7 +242,10 @@ describe('stopping what this computer ran for a deleted account', () => {
     });
     mocks.stopMachine.mockResolvedValue(true);
 
-    const result = await stopForDeletedAccount('deleted-on', new Set(['sw-a', 'sw-b']));
+    const result = await stopForDeletedAccount(
+      'deleted-on',
+      owning(['sw-a', 'sw-b'], { machine: 'yes' })
+    );
 
     expect(result.stopped).toEqual(['b-name']);
     expect(result.failed).toEqual([
@@ -180,8 +260,17 @@ describe('stopping what this computer ran for a deleted account', () => {
     mocks.manageAgentSidecar.mockRejectedValue(new AgentManagedByControllerError('moved-name'));
     mocks.stopMachine.mockResolvedValue(true);
 
-    const result = await stopForDeletedAccount('deleted-on', new Set(['sw-moved']));
+    const result = await stopForDeletedAccount(
+      'deleted-on',
+      owning(['sw-moved'], { machine: 'yes' })
+    );
 
-    expect(result).toEqual({ stopped: [], failed: [], machine: true });
+    expect(result).toEqual({
+      stopped: [],
+      failed: [],
+      unconfirmed: [],
+      machine: true,
+      machineLeftRunning: null,
+    });
   });
 });

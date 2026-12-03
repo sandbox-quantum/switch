@@ -201,7 +201,14 @@ function StoppedHere({
   stopped: StoppedForDeletedAccount;
   serverName: string;
 }) {
-  if (stopped.stopped.length === 0 && stopped.failed.length === 0 && !stopped.machine) return null;
+  if (
+    stopped.stopped.length === 0 &&
+    stopped.failed.length === 0 &&
+    stopped.unconfirmed.length === 0 &&
+    !stopped.machine &&
+    stopped.machineLeftRunning === null
+  )
+    return null;
   return (
     <div className="mt-3 space-y-2 text-sm text-foreground-muted">
       {stopped.stopped.length > 0 && (
@@ -212,6 +219,30 @@ function StoppedHere({
         </p>
       )}
       {stopped.machine && <p>This computer no longer runs managed agents for {serverName}.</p>}
+      {(stopped.unconfirmed.length > 0 || stopped.machineLeftRunning === 'unconfirmed') && (
+        <div role="status" className="text-amber-600 dark:text-amber-500">
+          {stopped.unconfirmed.length > 0 && (
+            <p>
+              Still running, because {serverName} could not be asked whether they were yours:{' '}
+              <span className="font-medium">{stopped.unconfirmed.join(', ')}</span>. If they were,
+              they no longer work; stop or remove them from their pages.
+            </p>
+          )}
+          {stopped.machineLeftRunning === 'unconfirmed' && (
+            <p>
+              This computer still runs managed agents for {serverName}, because it could not be
+              asked whose device this computer is. If it was yours, it no longer works; turn it off
+              in Settings → Devices.
+            </p>
+          )}
+        </div>
+      )}
+      {stopped.machineLeftRunning === 'another_account' && (
+        <p>
+          This computer still runs managed agents for {serverName}: another account added it as a
+          device.
+        </p>
+      )}
       {stopped.failed.length > 0 && (
         <div role="alert" className="text-destructive">
           <p>Could not stop these now:</p>
