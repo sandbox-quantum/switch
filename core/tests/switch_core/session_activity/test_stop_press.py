@@ -44,6 +44,10 @@ class Platform:
     async def tell_actor(self, channel_id, actor_ref, actor_name, thread_ref, text):
         self.told.append(text)
 
+    @classmethod
+    def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
+        return None
+
 
 def _watching(registry: AgentConnectionRegistry):
     conn = registry.open(

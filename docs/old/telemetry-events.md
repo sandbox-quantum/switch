@@ -238,9 +238,14 @@ link, what they do from it carries their `user_id` beside the chat account's
 device id, and so does `chat_account_linked` itself, so Amplitude merges what
 the chat account did before the link into their account: one person, counted
 once, with their history. A post the platform marks as an app's (a workflow,
-an integration, another server's agent) is no one's. No platform says whether
-a reaction came from an app, so a reaction always counts its chat account. The
-same person on two platforms who links neither is two people.
+an integration, another server's agent) is no one's, and so is anything from
+an account several people post as and no one can link (a Telegram group's
+anonymous admins or a post made as a channel, a Slack app, a Mattermost
+webhook). No platform says whether a reaction came from an app, so a reaction
+otherwise counts its chat account. The same person on two platforms who links
+neither is two people. Amplitude never undoes a merge, so a chat account
+unlinked or linked to someone else later stays with the first person it was
+merged into.
 
 - **Which events carry them.** Those a signed-in person's request caused (the
   gateway binds the person when it authenticates the session; signing up and

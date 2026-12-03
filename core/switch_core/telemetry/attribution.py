@@ -144,12 +144,16 @@ def bind_person(person: str) -> None:
     )
 
 
-def bind_chat_account(chat_account: str) -> None:
-    """Name the chat account this task's work came from, until the task ends:
-    a person's message arriving from a messaging app (`chat_account_key`)."""
+def bind_sender(person: str | None, chat_account: str | None) -> None:
+    """Name who sent the message this task is handling, until the task ends:
+    the Switch account and the chat account (`chat_account_key`) of a
+    person's message arriving from a messaging app, or neither for one that
+    is no person's. Both at once, always, so nothing from a message handled
+    earlier in the task can be left on this one: a chat account reported
+    beside the wrong account is merged into it for good."""
     _binding.set(
         _Binding(
-            replace(current_attribution(), chat_account=chat_account),
+            replace(current_attribution(), person=person, chat_account=chat_account),
             _current_task(),
         )
     )

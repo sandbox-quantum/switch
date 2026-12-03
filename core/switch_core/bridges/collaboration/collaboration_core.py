@@ -145,8 +145,7 @@ from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import (
     Attribution,
     attributed,
-    bind_chat_account,
-    bind_person,
+    bind_sender,
     chat_account_key,
 )
 from switch_core.telemetry.origins import agent_origins
@@ -2144,13 +2143,31 @@ class CollaborationCore:
         still one person in the counts. A post the platform marks as an app's
         is no one's."""
         telemetry: TelemetryService | None = getattr(self, "_telemetry", None)
-        if telemetry is None or not telemetry.enabled or msg.sender_is_app:
+        if telemetry is None or not telemetry.enabled:
             return
-        bind_chat_account(chat_account_key(self._bridge_id, msg.sender_id))
-        if (
-            person := await CollaborationCore._linked_person(self, msg.sender_id)
-        ) is not None:
-            bind_person(person)
+        chat_account = (
+            None
+            if msg.sender_is_app
+            else CollaborationCore._counted_chat_account(self, msg.sender_id)
+        )
+        if chat_account is None:
+            bind_sender(None, None)
+            return
+        bind_sender(
+            await CollaborationCore._linked_person(self, msg.sender_id), chat_account
+        )
+
+    def _counted_chat_account(self, external_user_id: str) -> str | None:
+        """The telemetry key of a chat account on this connection, or None for
+        one that is no single person: an account several people post as (a
+        Telegram group's anonymous admins, a Slack app, a Mattermost webhook),
+        which can never be linked for the same reason."""
+        adapter = getattr(self, "_adapter", None)
+        if adapter is not None and isinstance(
+            adapter.unlinkable_account_reason(external_user_id), str
+        ):
+            return None
+        return chat_account_key(self._bridge_id, external_user_id)
 
     async def _linked_person(self, external_user_id: str) -> str | None:
         """The Switch account a chat account on this connection is linked to,
@@ -3479,7 +3496,7 @@ class CollaborationCore:
             Attribution(
                 source="messaging_app",
                 person=person,
-                chat_account=chat_account_key(self._bridge_id, event.sender_id),
+                chat_account=self._counted_chat_account(event.sender_id),
             ),
             {
                 "bridge_platform": normalise_platform(self._bridge_type),
@@ -4304,7 +4321,7 @@ class CollaborationCore:
             Attribution(
                 source="messaging_app",
                 person=await self._linked_person(interaction.sender_id),
-                chat_account=chat_account_key(self._bridge_id, interaction.sender_id),
+                chat_account=self._counted_chat_account(interaction.sender_id),
             ),
             {"action": "interrupt", "via": "room", "all_agents": False},
         )

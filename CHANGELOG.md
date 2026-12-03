@@ -94,8 +94,9 @@ version of their own to them without also giving them a release of their own.
   pseudonym of that chat account, made with the deployment's key like an
   account's, so someone with no Switch account is one person in the counts
   rather than part of the server. When they link the chat account, their
-  account's id goes with it and Amplitude joins the two. An app's posts are
-  still nobody's. A Stop press from a messaging app is now reported as the
+  account's id goes with it and Amplitude joins the two. An app's posts, and
+  an account several people post as (such as a Telegram group's anonymous
+  admins), are still nobody's. A Stop press from a messaging app is now reported as the
   person whose chat account pressed it.
 - **Product telemetry says where each event came from, and counts people.**
   Every event carries a `source`: Switch Console, the web dashboard, an agent,

@@ -305,3 +305,57 @@ async def test_an_apps_message_is_no_ones(
         bound = current_attribution()
 
     assert bound == Attribution(source="messaging_app", person=None)
+
+
+async def test_an_account_several_people_post_as_is_no_ones(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Telegram's stand-in for a group's anonymous admins, a Slack app, a
+    Mattermost webhook: the accounts no one can link, for the same reason."""
+    bridge, account, _ = await _linked_world(session_factory, 0, verified=True)
+    core = _bridge(session_factory, bridge.id)
+    core._adapter = SimpleNamespace(  # type: ignore[attr-defined]
+        unlinkable_account_reason=lambda _id: "Several people post as this."
+    )
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(account.external_user_id, from_app=False)
+        )
+        bound = current_attribution()
+
+    assert bound == Attribution(source="messaging_app", person=None)
+
+
+async def test_nothing_of_an_earlier_sender_is_left_on_the_next(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two messages handled in one task: the second sender, with no Switch
+    account, is not reported beside the first one's account, which would
+    merge their chat account into it for good."""
+    linked_bridge, linked, people = await _linked_world(
+        session_factory, 1, verified=True
+    )
+    core = _bridge(session_factory, linked_bridge.id)
+    stranger = f"U-{uuid.uuid4().hex[:6]}"
+
+    with attributed("messaging_app", person=None):
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(linked.external_user_id, from_app=False)
+        )
+        assert current_attribution().person == people[0]
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(stranger, from_app=False)
+        )
+        after_stranger = current_attribution()
+        await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
+            core, _message(stranger, from_app=True)
+        )
+        after_app = current_attribution()
+
+    assert after_stranger == Attribution(
+        source="messaging_app",
+        person=None,
+        chat_account=chat_account_key(linked_bridge.id, stranger),
+    )
+    assert after_app == Attribution(source="messaging_app", person=None)
