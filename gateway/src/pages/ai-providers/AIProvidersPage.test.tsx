@@ -272,7 +272,9 @@ describe("AIProvidersPage", () => {
     });
     renderPage();
     await waitFor(() => fireEvent.click(within(providerRow("Cursor CLI")).getByRole("button", { name: /Give login/ })));
-    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
+    // The browser sign-in is the only way, so the form shows it with no tabs to pick from.
+    expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
+    expect(screen.queryByLabelText("API key")).toBeNull();
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /Give login/ })).toBeTruthy();
   });
 

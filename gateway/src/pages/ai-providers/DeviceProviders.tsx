@@ -105,7 +105,8 @@ export function providerRows(device: Controller, label: (provider: string) => st
       report.installed &&
       online &&
       Boolean(device.public_key) &&
-      loginOffered(report.provider, device.kind === "ec2"),
+      (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
+        providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
     canRecheck: report.installed && online,
   }));
 }
@@ -172,7 +173,7 @@ export function DeviceLoginForm({
   );
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
   const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
-  if (pasted.length === 0) return null;
+  if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
   return (
     <GiveMachineLogin
