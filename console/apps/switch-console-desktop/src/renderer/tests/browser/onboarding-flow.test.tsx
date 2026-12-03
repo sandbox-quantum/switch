@@ -191,6 +191,9 @@ afterEach(async () => {
   container?.remove();
   container = null;
   root = null;
+  // A flow left with a server is saved for the next launch, and the next test
+  // file in this browser would start as that launch.
+  onboardingStore.reset();
 });
 
 async function renderFlow(): Promise<HTMLDivElement> {
