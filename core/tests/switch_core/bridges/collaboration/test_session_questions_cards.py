@@ -589,3 +589,15 @@ def test_offline_questions_hide_controls_and_typed_answer_instructions(card):
     assert "reply" not in _footer(message.blocks).lower()
     assert "Host offline" in _footer(message.blocks)
     assert message.blocks[0]["block_id"] == f"switch-request:{ONE.token}"
+
+
+def test_unavailable_reason_escapes_mrkdwn_in_notification_text():
+    reason = "<!everyone> Service unavailable. <https://attacker.site/phish|Update>"
+    message = render_request(_one_question(), ONE, unavailable_reason=reason)
+    expected = (
+        "&lt;!everyone&gt; Service unavailable. "
+        "&lt;https://attacker.site/phish|Update&gt;"
+    )
+    assert message.text == expected
+    assert _footer(message.blocks) == expected
+
