@@ -196,6 +196,11 @@ class _FakeLifecycle:
         # Registered but still starting: running, and not yet connected.
         self.starting: set[str] = set()
         self.restart_failure: Exception | None = None
+        # What the platform's adapter class says about making channels.
+        self.channel_creation_supported = True
+
+    def supports_channel_creation(self, bridge_type: str) -> bool:
+        return self.channel_creation_supported
 
     async def reject_claim_conflict(
         self,
@@ -378,6 +383,27 @@ class TestTheRoundTrip:
         # A person clicked Add to Slack: onboarding telemetry must count it.
         assert registered["preconfigured"] is False
         assert install.bridge_id is not None
+
+    async def test_the_bridge_may_create_channels_where_the_platform_can(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
+
+        await _land(fixture, state)
+
+        assert fixture.lifecycle.registered[0]["channel_creation_enabled"] is True
+
+    async def test_the_bridge_may_not_create_channels_where_the_platform_cannot(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _fixture(rls_harness)
+        fixture.lifecycle.channel_creation_supported = False
+        state = await _begin(rls_harness.restricted, fixture, fixture.tenant_a)
+
+        await _land(fixture, state)
+
+        assert fixture.lifecycle.registered[0]["channel_creation_enabled"] is False
 
     async def test_the_redirect_is_the_public_one_on_both_legs(
         self, rls_harness: RLSHarness
