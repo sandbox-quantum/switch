@@ -1348,9 +1348,12 @@ class OAuthAdapter:
                 f"{pronoun} working."
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
-            raise ConnectionNotRevocable(
-                f"Agents no longer have access. {self._oauth.remove_access}"
-            )
+            if self._oauth.remove_access is None:
+                raise ServiceAdapterError(
+                    f"The {self._name} entry says neither how to revoke a "
+                    "sign-in nor where people remove it."
+                )
+            raise ConnectionNotRevocable(self._oauth.remove_access)
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
         url = (

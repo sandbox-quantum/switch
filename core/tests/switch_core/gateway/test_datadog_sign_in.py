@@ -444,8 +444,7 @@ class TestUse:
             )
         assert removed.status_code == 200, removed.text
         assert removed.json()["warning"] == (
-            "Agents no longer have access. Remove it in Datadog "
-            "under Personal Settings, Authorized Apps."
+            "Remove it in Datadog under Personal Settings, Authorized Apps."
         )
         assert await _connection(session_factory, ada.id) is None
 
