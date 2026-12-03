@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select, update
 
 from switch_core.clients.admin_messages import SAID_FOR_AGENT_FLAG
-from switch_core.db.models import Agent, ApprovalRequest, Message
+from switch_core.db.models import Agent, ApprovalRequest, Client, ExternalUser, Message
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.session_activity.service import (
     AgentSessionActivityService,
@@ -22,8 +22,8 @@ from switch_core.session_activity.service import (
 from switch_core.session_activity.turn_telemetry import forget_model_families
 from switch_core.sessions.contract import Answer, QuestionsResult
 from switch_core.sessions.errors import SessionError
-from switch_core.telemetry.attribution import attributed
-from switch_core.telemetry.pseudonyms import Pseudonyms
+from switch_core.telemetry.attribution import attributed, chat_account_key
+from switch_core.telemetry.pseudonyms import DEVICE_ID_ATTRIBUTE, Pseudonyms
 from tests.telemetry_records import recording_telemetry
 
 from .conftest import AGENT, make_room, pick
@@ -271,6 +271,21 @@ async def test_nothing_is_read_or_sent_while_telemetry_is_off(session_factory, p
 # ── approvals ────────────────────────────────────────────────────────────────
 
 
+async def _chat_device(session_factory, transport_user_id: str) -> str:
+    """The telemetry device id of the chat account behind a platform person."""
+    async with session_factory() as db:
+        account = (
+            await db.execute(
+                select(ExternalUser)
+                .join(Client, Client.id == ExternalUser.client_id)
+                .where(Client.transport_user_id == transport_user_id)
+            )
+        ).scalar_one()
+    return Pseudonyms(bytes(32)).chat_device_id(
+        chat_account_key(account.bridge_id, account.external_user_id)
+    )
+
+
 async def _open(service, request_id: str, **overrides):
     values = dict(
         request_id=request_id,
@@ -349,6 +364,10 @@ async def test_a_platform_answer_is_the_room_s_and_the_linked_person_s(
     records = [r for r in sink.sent if r.name == "switch_core.approval_answered"]
     assert [r.properties["source"] for r in records] == ["messaging_app", "console"]
     assert [_user_id(r) for r in records] == [_ids(owner_id)] * 2
+    # With the chat account it was answered from, so Amplitude ties the two.
+    assert records[0].identity[DEVICE_ID_ATTRIBUTE] == await _chat_device(
+        session_factory, people.owner
+    )
 
 
 async def test_an_unlinked_answerer_is_nobody_and_a_web_answer_is_the_web_s(
@@ -378,6 +397,10 @@ async def test_an_unlinked_answerer_is_nobody_and_a_web_answer_is_the_web_s(
     ] == [("accept", "room"), ("accept", "web")]
     records = [r for r in sink.sent if r.name == "switch_core.approval_answered"]
     assert [_user_id(r) for r in records] == [None, _ids(owner_id)]
+    # Someone with no Switch account is still one person, by their chat account.
+    assert records[0].identity == {
+        DEVICE_ID_ATTRIBUTE: await _chat_device(session_factory, people.stranger)
+    }
     assert [e["in_room"] for e in sink.events("approval_requested")] == [True, False]
 
 

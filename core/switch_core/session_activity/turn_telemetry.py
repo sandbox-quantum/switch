@@ -34,12 +34,14 @@ from switch_core.db.models import (
     AgentDefinition,
     AgentSessionActivityItem,
     ApprovalRequest,
+    Client,
+    ExternalUser,
     Message,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.telemetry.agents import placement_of
-from switch_core.telemetry.attribution import Attribution, Source
+from switch_core.telemetry.attribution import Attribution, Source, chat_account_key
 from switch_core.telemetry.models import UNKNOWN_FAMILY, model_family
 from switch_core.telemetry.origins import agent_origins
 from switch_core.telemetry.service import emit_safely_as
@@ -386,8 +388,10 @@ async def report_approval_answered(
             if agent is None:
                 return
             person = settled.person
+            chat_account = None
             if settled.platform_mxid is not None and linked_person is not None:
                 person = await linked_person(db, settled.platform_mxid)
+                chat_account = await _chat_account_of(db, settled.platform_mxid)
             elif person is None:
                 person = agent.owner_id
             properties: dict[str, str | int | float | bool | None] = {
@@ -418,6 +422,22 @@ async def report_approval_answered(
     emit_safely_as(
         telemetry,
         "approval_answered",
-        Attribution(source=settled.source, person=person),
+        Attribution(source=settled.source, person=person, chat_account=chat_account),
         properties,
+    )
+
+
+async def _chat_account_of(db: AsyncSession, transport_user_id: str) -> str | None:
+    """The telemetry key of the chat account a platform person answered from,
+    or None for an identity no chat account stands behind."""
+    row = (
+        await db.execute(
+            select(ExternalUser.bridge_id, ExternalUser.external_user_id)
+            .join(Client, Client.id == ExternalUser.client_id)
+            .where(Client.transport_user_id == transport_user_id)
+            .limit(1)
+        )
+    ).first()
+    return (
+        None if row is None else chat_account_key(row.bridge_id, row.external_user_id)
     )

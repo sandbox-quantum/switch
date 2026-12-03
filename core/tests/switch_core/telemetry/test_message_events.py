@@ -33,7 +33,7 @@ from switch_core.db.models import (
 )
 from switch_core.telemetry import messages as messages_module
 from switch_core.telemetry import milestones
-from switch_core.telemetry.attribution import attributed
+from switch_core.telemetry.attribution import attributed, chat_account_key
 from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID
 from switch_core.telemetry.messages import MessageTelemetry, _RoomFacts, _TtlCache
 from switch_core.telemetry.pseudonyms import Pseudonyms
@@ -1729,6 +1729,33 @@ class TestOwnAgents:
         (used,) = [r for r in sent if r.name == "switch_core.person_milestone"]
         assert used.identity["user_id"] == owners_id
         assert isinstance(used.properties["seconds_since_signup"], float)
+
+    async def test_someone_asking_from_a_chat_account_is_counted_by_it(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A person with no Switch account asking from Slack is one person by
+        their chat account; a Switch Console member is never a chat account."""
+        world, owner, member = await self._owned_world(session_factory)
+        sink = _RecordingSink()
+        service = _service(sink)
+        messages = MessageTelemetry(telemetry=service, session_factory=session_factory)
+        chat = chat_account_key("bridge-1", "U-stranger")
+
+        with attributed("messaging_app", person=None, chat_account=chat):
+            self._ask(messages, world, world.humans[0].transport_user_id)
+        with attributed("console", person=None, chat_account=chat):
+            self._ask(messages, world, member.transport_user_id)
+
+        sent = await _milestones_reported(messages, service, sink)
+        received = [r for r in sent if r.name == "switch_core.agent_message_received"]
+        pseudonyms = Pseudonyms(bytes(32))
+        assert [r.identity for r in received] == [
+            {"switch_trust.client_id": pseudonyms.chat_device_id(chat)},
+            {
+                "user_id": pseudonyms.of(owner).user_id,
+                "switch_trust.client_id": pseudonyms.of(owner).device_id,
+            },
+        ]
 
     async def test_an_agent_a_template_made_was_reached_by_template(
         self, session_factory: async_sessionmaker[AsyncSession]

@@ -571,8 +571,15 @@ class MessageTelemetry:
             from_owner = "true" if sender and sender == agent[1] else "false"
         self._telemetry.emit_as(
             "agent_message_received",
-            # The person who asked, when Switch can name them.
-            Attribution(source=item.attribution.source, person=sender or None),
+            # The person who asked, when Switch can name them, and the chat
+            # account they asked from, which counts them when it cannot.
+            Attribution(
+                source=item.attribution.source,
+                person=sender or None,
+                chat_account=(
+                    item.attribution.chat_account if sender_kind == "user" else None
+                ),
+            ),
             sender_kind=sender_kind,
             known_agent_type=item.known_agent_type,
             agent_origin=origin,

@@ -88,6 +88,15 @@ version of their own to them without also giving them a release of their own.
   see `docs/old/salesforce-setup.md`. Sign-ins come back to the server, so it
   needs `GATEWAY_PUBLIC_URL`. Disconnecting and reconnecting revoke the
   sign-in at the org's own Salesforce host (#834).
+- **Product telemetry counts people who use agents only from a messaging
+  app.** What a person does from a chat account (a message, asking an agent, a
+  reaction, a command, an answer to an agent's request) is counted by a
+  pseudonym of that chat account, made with the deployment's key like an
+  account's, so someone with no Switch account is one person in the counts
+  rather than part of the server. When they link the chat account, their
+  account's id goes with it and Amplitude joins the two. An app's posts are
+  still nobody's. A Stop press from a messaging app is now reported as the
+  person whose chat account pressed it.
 - **Product telemetry says where each event came from, and counts people.**
   Every event carries a `source`: Switch Console, the web dashboard, an agent,
   a messaging app, another API caller, or Switch's own background work. An

@@ -159,7 +159,9 @@ back into the account, it means nothing on any other deployment, and the
 account id itself never leaves. This was decided in November 2026 because
 counting people from events was otherwise impossible: Amplitude counts a
 subject per id, and with only the deployment's id, every Switch Cloud user was
-one "user".
+one "user". In December 2026 it was extended to the chat account a person uses
+on a messaging app, the same way, because most people who use agents there
+never make a Switch account and were otherwise counted as the deployment.
 
 This is the same rule the Console holds itself to (`console/AGENTS.md`), and
 the Console enforces it with a test that tries to smuggle a room name into
@@ -224,21 +226,39 @@ column was added; `telemetry/pseudonyms.py`):
 | `user_id` | 32 hex characters, Amplitude's user id. The same for the person on every event their deployment sends, and on the events Switch Console sends for them (Console reads it from `GET /gateway/auth/me`, which carries it as `telemetry_user_id` while the server reports) |
 | `switch_trust.client_id` | a UUID the relay sends as Amplitude's device id for that event in place of the deployment's. Without it Amplitude would see the deployment's id and a user id together and merge the deployment's whole history, every background event included, onto the first person to appear |
 
+**Someone on a messaging app is counted by their chat account.** What a person
+does from a chat account (a message, asking an agent, a reaction, a command
+or Stop press, an answer to an agent's request)
+carries that chat account's own `switch_trust.client_id`: the same HMAC, of the
+connection's id and the platform's id for the account, under a purpose of its
+own, so it matches no account's ids and the platform's id never leaves. With no
+Switch account linked to it there is no `user_id`, and Amplitude counts the
+chat account as an anonymous person. Once exactly one person has confirmed a
+link, what they do from it carries their `user_id` beside the chat account's
+device id, and so does `chat_account_linked` itself, so Amplitude merges what
+the chat account did before the link into their account: one person, counted
+once, with their history. A post the platform marks as an app's (a workflow,
+an integration, another server's agent) is no one's. No platform says whether
+a reaction came from an app, so a reaction always counts its chat account. The
+same person on two platforms who links neither is two people.
+
 - **Which events carry them.** Those a signed-in person's request caused (the
   gateway binds the person when it authenticates the session; signing up and
   signing in bind the new session's person); the web dashboard's own events
   once someone is signed in; what a person says from a chat account linked to
   their Switch account, once exactly one person has confirmed the link (a
-  message, and the buddy events it leads to); and events about something of a
+  message, and the buddy events it leads to); what someone does from a chat
+  account no one has linked, by that chat account alone; and events about something of a
   person's that their own request did not cause, which are theirs: their
   agent coming online or starting a session (`agent_connected`,
   `session_started`), their cloud machine (`cloud_machine_*`), the messaging
   app they connected (`connector_added`, `bridge_connected`), a workspace an
   admin added them to, and their switch-buddy. Nothing else: an agent's own
-  actions, the snapshot, the period counts and what an unlinked chat account
-  says are the deployment's. So "active people" means people whose own
-  `source` is `console`, `web` or `messaging_app`; an agent working for
-  someone makes them a person with active agents, not an active person.
+  actions, the snapshot, the period counts and an app's posts are the
+  deployment's. So "active people" means people whose own `source` is
+  `console`, `web` or `messaging_app`, account holders and chat-only people
+  together (chat-only people are the ones with no `user_id`); an agent working
+  for someone makes them a person with active agents, not an active person.
 - **What it is, honestly.** Pseudonymous, not anonymous. Amplitude alone cannot
   say who anyone is, and the same person on two deployments is two unrelated
   ids. Whoever holds a deployment's key and its database can work out which
@@ -313,8 +333,9 @@ declared by any event (no event may declare either):
 | `source` | where the work that caused it came from: `console` / `web` / `agent` / `messaging_app` / `api` / `system` (see [Where an event came from](#where-an-event-came-from)) |
 
 An event a signed-in person caused also carries their pseudonym, as the
-record attributes `user_id` and `switch_trust.client_id` (see
-[People](#people)).
+record attributes `user_id` and `switch_trust.client_id`, and one a person
+caused from a chat account carries that chat account's
+`switch_trust.client_id` (see [People](#people)).
 
 A property rather than a resource attribute because the relay passes event
 properties to Amplitude and promotes only a fixed few resource attributes, so
@@ -372,12 +393,14 @@ reasons. Each is now answered rather than ignored:
    other: closed sets, booleans and counts. There is no property a message body,
    a name or an id could reach, and the catalogue test enforces it.
 
-**They count messages, more than people.** A message carries its sender's
-pseudonym when a signed-in person said it through Switch Console or the
-dashboard, or said it from a chat account exactly one person has linked to
-their Switch account (see [People](#people)); any other message from a
-messaging platform belongs to the deployment. So Amplitude's "active users" on
-these events counts Console, web and linked chat people, plus deployments. How many *people* are active across
+**They count messages, and the people who send them.** A message carries its
+sender's pseudonym when a signed-in person said it through Switch Console or
+the dashboard, or said it from a chat account exactly one person has linked to
+their Switch account, and a person's message from any other chat account
+carries that chat account's id (see [People](#people)); an app's post belongs
+to the deployment. So Amplitude's "active users" on these events counts
+Console, web and chat people, linked or not, plus deployments for apps and
+agents. How many *people* are active across
 every platform comes from the counts the server makes locally and reports as
 totals: the
 period events' `person_identity_active` (people who said something in a room
@@ -1105,8 +1128,9 @@ the requests an agent could act on as they arrived.
 | `from_owner` | tri-state — the person asking owns the agent: someone using their own agent, rather than a colleague's or a shared one. `false` for an agent, an integration or Switch asking, and for a chat account no Switch account has claimed, or that more than one has; `unknown` when either could not be looked up |
 
 Reported as the person who asked when Switch can name them: a person in Switch
-Console, or a chat account exactly one Switch account has claimed. Otherwise
-it is nobody's.
+Console, or a chat account exactly one Switch account has claimed. A person
+asking from a chat account no one has claimed is counted by that chat account;
+an app or an agent asking is nobody's.
 
 ### Switch Console chats
 
@@ -1216,9 +1240,9 @@ How an agent's work goes once it is asked, reported as the agent's owner's
 | Event | Properties | Sent when |
 |---|---|---|
 | `turn_ended` | `known_agent_type` · `agent_origin` · `placement` · `model_family`: the family of model the turn ran (see [Closed value sets](#closed-value-sets)) · `outcome`: `replied` (it posted in the room) / `no_reply` (it ended without posting, and Switch posted "I finished without replying" for it) / `interrupted` (someone stopped it) / `error` · `error_kind`: `none` / `rate_limited` / `auth` (the provider refused its login) / `overloaded` / `too_large` (the request was over the model's limit) / `network` / `other`, from the provider's error class, never its message · `seconds_since_asked` (number): from the message that started the turn to its end, left out when the host did not say · `steered_count` (number): messages delivered into the turn while it ran · `queued_count` (number): 1 when the message that started the turn waited for an earlier turn to end, 0 otherwise, so its sum is the messages that waited | a session host reported a turn finished, once per turn. A turn Switch ends itself, for a session that went away or a cloud machine that restarted, is not reported |
-| `session_control` | `action`: `reset` / `compact` / `interrupt` / `retry` · `via`: `room` (a command typed in a room) / `console_chat` (Switch Console's controls) · `all_agents` (boolean): the every-agent form, such as `!reset-all-agents` | a person reset, compacted, interrupted or retried an agent's session. Reported as the person who asked |
+| `session_control` | `action`: `reset` / `compact` / `interrupt` / `retry` · `via`: `room` (a command typed in a room) / `console_chat` (Switch Console's controls) · `all_agents` (boolean): the every-agent form, such as `!reset-all-agents` | a person reset, compacted, interrupted or retried an agent's session. Reported as the person who asked, and from a messaging app also by the chat account that asked |
 | `approval_requested` | `kind`: `approval` (a permission request) / `questions` (a question form) · `known_agent_type` · `agent_origin` · `model_family` · `in_room` (boolean): it was shown in a room, not only in Switch Console | an agent's session asked a person for a decision |
-| `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not |
+| `approval_answered` | `kind` · `decision`: `accept` / `accept_for_session` / `decline` / `cancel` (an approval) / `answered` (a question form) / `expired` (nobody answered in time) / `closed` (the session took it back) · `answered_via`: `room` / `console_chat` / `web` / `console_session` (Switch Console's session view) / `none` · `known_agent_type` · `model_family` · `seconds_to_answer` (number, left out when unknown) | the request was settled, by a person or not. An answer from a room's card is the chat account's that answered, and its linked person's when one is |
 | `provider_login_changed` | `provider` · `auth`: `ok` / `missing` / `expired` / `unknown` · `placement` | a device reported its login for an AI provider changed state. `missing` and `expired` are a provider failure someone has to fix; reported as the device's owner's |
 | `room_users_add_refused` | `reason`: `not_bridged` · `via`: `person` / `agent` | adding people to a room was refused because no messaging app carries the room, so it can never gain a person |
 
@@ -1238,8 +1262,8 @@ how often people say no.
 ### Reactions — `message_reaction`
 
 A person adding an emoji reaction to a message on a messaging app, or taking
-one off, reported as that person's when their chat account is linked, and as
-nobody's otherwise. The reaction itself is never sent as the platform named
+one off, counted by their chat account, and reported as that person's when
+their chat account is linked. The reaction itself is never sent as the platform named
 it: it is read against a fixed table of common emoji (`telemetry/reactions.py`)
 and only the table's name goes, with what it usually means.
 
