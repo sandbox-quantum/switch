@@ -72,7 +72,7 @@ afterEach(async () => {
   root = null;
 });
 
-async function render(): Promise<HTMLElement> {
+async function render(machine: OwnedMachine = MACHINE): Promise<HTMLElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -82,7 +82,7 @@ async function render(): Promise<HTMLElement> {
       <QueryClientProvider client={client}>
         <GiveMachineLogin
           serverId="server-1"
-          machine={MACHINE}
+          machine={machine}
           provider="claude"
           onClose={() => {}}
         />
@@ -120,6 +120,7 @@ describe('the key a machine’s login is sealed to', () => {
 
     expect(el.textContent).toContain(PINNED);
     expect(el.textContent).toContain('Console remembers it and refuses another');
+    expect(el.textContent).toContain('switch-agent-controller status');
     await typeToken(el, 'sk-ant-oat-placeholder');
     await act(async () => button(el, 'Sign in').click());
     await settle();
@@ -158,6 +159,33 @@ describe('the key a machine’s login is sealed to', () => {
     });
     expect(el.textContent).not.toContain('key changed');
     expect(button(el, 'Sign in').disabled).toBe(false);
+  });
+
+  it('does not send a cloud machine’s owner to a terminal they cannot open', async () => {
+    const cloudMachine: OwnedMachine = {
+      ...MACHINE,
+      name: 'Switch Cloud',
+      kind: 'ec2',
+      cloud: true,
+    };
+    machineSealingKey.mockResolvedValue({ state: 'first-use', fingerprint: PINNED });
+    const firstUse = await render(cloudMachine);
+
+    expect(firstUse.textContent).toContain(PINNED);
+    expect(firstUse.textContent).toContain('Only that machine can open the login');
+    expect(firstUse.textContent).not.toContain('switch-agent-controller status');
+
+    await act(async () => root!.unmount());
+    root = null;
+    machineSealingKey.mockResolvedValue({
+      state: 'changed',
+      fingerprint: SWAPPED,
+      previousFingerprint: PINNED,
+    });
+    const changed = await render(cloudMachine);
+
+    expect(changed.textContent).toContain('gets a new key when Switch Cloud replaces it');
+    expect(changed.textContent).not.toContain('switch-agent-controller status');
   });
 
   it('gives no way to send a login to a key Console refuses', async () => {

@@ -24,6 +24,7 @@ function Fingerprint({ value }: { value: string }) {
  */
 function SealingKeyNote({
   machineName,
+  cloud,
   sealingKey,
   error,
   trusting,
@@ -31,6 +32,8 @@ function SealingKeyNote({
   onTrust,
 }: {
   machineName: string;
+  /** A Switch Cloud machine, which its owner cannot open a terminal on to read its key. */
+  cloud: boolean;
   sealingKey: MachineSealingKey | undefined;
   error: unknown;
   trusting: boolean;
@@ -71,8 +74,16 @@ function SealingKeyNote({
           <span>
             Sealed to the key Switch reports for {machineName}:{' '}
             <Fingerprint value={sealingKey.fingerprint} />. Console remembers it and refuses
-            another. To be sure it is the machine’s, compare it with the login key{' '}
-            <code>switch-agent-controller status</code> shows there.
+            another.
+            {cloud ? (
+              ' Only that machine can open the login; Switch Cloud only passes it on.'
+            ) : (
+              <>
+                {' '}
+                To be sure it is the machine’s, compare it with the login key{' '}
+                <code>switch-agent-controller status</code> shows there.
+              </>
+            )}
           </span>
         </p>
       );
@@ -86,8 +97,16 @@ function SealingKeyNote({
               <Fingerprint value={sealingKey.previousFingerprint} />, and Switch now sends{' '}
               <Fingerprint value={sealingKey.fingerprint} />. A machine keeps its key until it is
               enrolled again, which makes it a new machine, so whoever runs the server may be trying
-              to read the login. Compare the new key with{' '}
-              <code>switch-agent-controller status</code> on the machine before trusting it.
+              to read the login.
+              {cloud ? (
+                ' A cloud machine gets a new key when Switch Cloud replaces it. Trust it if you restarted or replaced this machine; otherwise ask Switch support first.'
+              ) : (
+                <>
+                  {' '}
+                  Compare the new key with <code>switch-agent-controller status</code> on the
+                  machine before trusting it.
+                </>
+              )}
             </span>
           </p>
           {trustError ? (
@@ -187,6 +206,7 @@ export function GiveMachineLogin({
         note: (
           <SealingKeyNote
             machineName={machine.name}
+            cloud={machine.cloud}
             sealingKey={key}
             error={sealingKey.error}
             trusting={trust.isPending}
