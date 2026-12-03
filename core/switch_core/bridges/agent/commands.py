@@ -26,6 +26,7 @@ from switch_core.authz import Principal
 from switch_core.box_cluster import on_box
 from switch_core.bridges.agent.agent_change_requests import (
     CONFIRM_COMMAND,
+    apply_change_request,
     confirm_with,
     record_confirmed,
     suspension_refusal,
@@ -2440,7 +2441,7 @@ async def _cmd_delete_agent(
 
     meta = await host._resolve_room_meta(room.room_id)
     agent_request = (
-        host._agent_requests.take(meta.room_id, agent_id)
+        await host._agent_requests.take_async(meta.room_id, agent_id)
         if confirming and meta is not None
         else None
     )
@@ -2559,7 +2560,7 @@ async def _cmd_agent_change(
     action = _bare_name(parts[1]).lower() if len(parts) > 1 else ""
     meta = await host._resolve_room_meta(room.room_id)
     waiting = (
-        host._agent_requests.waiting_change(meta.room_id, name)
+        await host._agent_requests.waiting_change_async(meta.room_id, name)
         if meta is not None
         else None
     )
@@ -2578,8 +2579,8 @@ async def _cmd_agent_change(
             host,
             room,
             event,
-            f"{waiting.requested_by} asked for this, for `{waiting.agent_name}`:"
-            f"{lines}\nIts owner can make it so with `{confirm_with(waiting.agent_name)}`"
+            f"{waiting.requested_by} asked for this, for `{waiting.agent_name}`:\n"
+            f"{lines}\n\nIts owner can make it so with `{confirm_with(waiting.agent_name)}`"
             f", or drop it with `!{CONFIRM_COMMAND} {waiting.agent_name} drop`.",
         )
         return
@@ -2594,8 +2595,8 @@ async def _cmd_agent_change(
         await _reply(host, room, event, f"⚠️ {refusal} Nothing was changed.")
         return
     assert meta is not None
-    request = host._agent_requests.take_change(meta.room_id, name)
-    if request is not waiting:
+    request = await host._agent_requests.take_change_async(meta.room_id, name)
+    if request is None or request.to_payload() != waiting.to_payload():
         await _reply(
             host, room, event, f"The change to `{name}` was already dealt with."
         )
@@ -2630,7 +2631,10 @@ async def _cmd_agent_change(
         )
         return
     try:
-        await request.apply()
+        if request.apply is not None:
+            await request.apply()
+        else:
+            await apply_change_request(host._agent_admin.core, request)
     except ValueError as exc:
         # Management's refusals already say that nothing was changed.
         await _reply(host, room, event, f"⚠️ {exc}")

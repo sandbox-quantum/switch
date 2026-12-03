@@ -1295,7 +1295,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # The rename and delete commands reach AgentCore through this, bound once
     # AgentCore exists below.
     agent_admin = AgentAdministration()
-    agent_requests = AgentRequests()
+    agent_requests = AgentRequests(session_factory=session_factory)
 
     # Registered after RoomService is built: the command consumer owns the
     # `!invite-agent` command, which reuses RoomService to add agents to the

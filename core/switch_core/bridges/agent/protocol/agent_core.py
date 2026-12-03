@@ -1520,7 +1520,7 @@ class AgentCore:
             target_label = agent_label_with_identifier(target.display_name, target.name)
             transport_room_id = room.transport_room_id
 
-        self.agent_requests.add(room_id, target_agent_id, caller_name)
+        await self.agent_requests.add_async(room_id, target_agent_id, caller_name)
         admin = next(
             (
                 c

@@ -12,7 +12,14 @@ from __future__ import annotations
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import PendingAgentRequest, require_tenant_id
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -39,6 +46,9 @@ class AgentAdministration:
 # How long a request an agent makes waits for a person to confirm it.
 CONFIRM_SECONDS = 120.0
 
+_KIND_DELETE = "delete"
+_KIND_CHANGE = "change"
+
 
 @dataclass(frozen=True)
 class DeletionRequest:
@@ -53,8 +63,9 @@ class ChangeRequest:
 
     `agent_id` is None for an agent to create. `fields` names what it changes
     and `summary` says it, a line per change, as the owner is shown it.
-    `apply` makes it, for the owner, as the asking agent's call would have;
-    it raises when it is refused, as that call would have."""
+    `action` is the JSON-serializable payload stored in Postgres so any pod can
+    apply the change when confirmed; `apply` is an optional in-memory callback
+    used by unit tests that construct a `ChangeRequest` without a database."""
 
     requested_by_id: str
     requested_by: str
@@ -63,7 +74,34 @@ class ChangeRequest:
     agent_id: str | None
     fields: tuple[str, ...]
     summary: tuple[str, ...]
-    apply: Callable[[], Awaitable[None]]
+    apply: Callable[[], Awaitable[None]] | None = None
+    action: dict[str, Any] | None = None
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "requested_by_id": self.requested_by_id,
+            "requested_by": self.requested_by,
+            "owner_id": self.owner_id,
+            "agent_name": self.agent_name,
+            "agent_id": self.agent_id,
+            "fields": list(self.fields),
+            "summary": list(self.summary),
+            "action": self.action,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> ChangeRequest:
+        return cls(
+            requested_by_id=str(payload["requested_by_id"]),
+            requested_by=str(payload["requested_by"]),
+            owner_id=str(payload["owner_id"]),
+            agent_name=str(payload["agent_name"]),
+            agent_id=payload.get("agent_id"),
+            fields=tuple(payload.get("fields", ())),
+            summary=tuple(payload.get("summary", ())),
+            apply=None,
+            action=payload.get("action"),
+        )
 
 
 class ChangeAlreadyWaiting(ValueError):
@@ -88,14 +126,23 @@ class AgentRequests:
     change that widens what another agent may do on its own or who may reach
     it, or a new agent that may do more than usual, waits until the owner,
     and only the owner, confirms it with `!agent-change <name> confirm` there
-    (`agent_change_requests` says which). Kept in memory, so a restart drops
-    every pending request, which errs on the side of doing nothing.
+    (`agent_change_requests` says which).
+
+    Backed by Postgres (`pending_agent_requests`) when `session_factory` is
+    provided so multi-pod deployments share pending requests across processes.
+    Falls back to in-memory dicts when constructed with no `session_factory`
+    (unit tests).
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession] | None = None
+    ) -> None:
+        self._session_factory = session_factory
         self._pending: dict[tuple[str, str], DeletionRequest] = {}
         # (room id, agent name lowered) -> the change and when it lapses.
         self._changes: dict[tuple[str, str], tuple[ChangeRequest, float]] = {}
+
+    # ── Sync in-memory helpers (kept for pure-unit tests) ────────────────────
 
     def add(self, room_id: str, agent_id: str, requested_by: str) -> None:
         self._prune()
@@ -141,3 +188,157 @@ class AgentRequests:
         for change_key, (_change, expires) in list(self._changes.items()):
             if expires <= now:
                 del self._changes[change_key]
+
+    # ── Async Postgres-backed methods (multi-pod safe) ───────────────────────
+
+    async def add_async(self, room_id: str, agent_id: str, requested_by: str) -> None:
+        if self._session_factory is None:
+            self.add(room_id, agent_id, requested_by)
+            return
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(seconds=CONFIRM_SECONDS)
+        tenant_id = require_tenant_id()
+        stmt = (
+            pg_insert(PendingAgentRequest)
+            .values(
+                tenant_id=tenant_id,
+                room_id=room_id,
+                kind=_KIND_DELETE,
+                target_key=agent_id,
+                payload={"requested_by": requested_by},
+                expires_at=expires_at,
+            )
+            .on_conflict_do_update(
+                index_elements=["tenant_id", "room_id", "kind", "target_key"],
+                set_={
+                    "payload": {"requested_by": requested_by},
+                    "expires_at": expires_at,
+                },
+            )
+        )
+        async with self._session_factory() as session:
+            await session.execute(stmt)
+            await session.commit()
+
+    async def take_async(self, room_id: str, agent_id: str) -> DeletionRequest | None:
+        if self._session_factory is None:
+            return self.take(room_id, agent_id)
+        now = datetime.now(UTC)
+        tenant_id = require_tenant_id()
+        stmt = (
+            delete(PendingAgentRequest)
+            .where(
+                PendingAgentRequest.tenant_id == tenant_id,
+                PendingAgentRequest.room_id == room_id,
+                PendingAgentRequest.kind == _KIND_DELETE,
+                PendingAgentRequest.target_key == agent_id,
+            )
+            .returning(PendingAgentRequest.payload, PendingAgentRequest.expires_at)
+        )
+        async with self._session_factory() as session:
+            row = (await session.execute(stmt)).first()
+            await session.commit()
+        if row is None:
+            return None
+        payload, expires_at = row
+        if expires_at <= now:
+            return None
+        return DeletionRequest(
+            requested_by=str(payload["requested_by"]),
+            expires=expires_at.timestamp(),
+        )
+
+    async def hold_change_async(self, room_id: str, request: ChangeRequest) -> None:
+        if self._session_factory is None:
+            self.hold_change(room_id, request)
+            return
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(seconds=CONFIRM_SECONDS)
+        tenant_id = require_tenant_id()
+        target_key = request.agent_name.lower()
+        async with self._session_factory() as session:
+            # Drop any expired row for this target first so it doesn't block a new hold.
+            await session.execute(
+                delete(PendingAgentRequest).where(
+                    PendingAgentRequest.tenant_id == tenant_id,
+                    PendingAgentRequest.room_id == room_id,
+                    PendingAgentRequest.kind == _KIND_CHANGE,
+                    PendingAgentRequest.target_key == target_key,
+                    PendingAgentRequest.expires_at <= now,
+                )
+            )
+            existing = (
+                await session.execute(
+                    select(PendingAgentRequest.payload).where(
+                        PendingAgentRequest.tenant_id == tenant_id,
+                        PendingAgentRequest.room_id == room_id,
+                        PendingAgentRequest.kind == _KIND_CHANGE,
+                        PendingAgentRequest.target_key == target_key,
+                        PendingAgentRequest.expires_at > now,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                await session.commit()
+                raise ChangeAlreadyWaiting(ChangeRequest.from_payload(existing))
+            session.add(
+                PendingAgentRequest(
+                    tenant_id=tenant_id,
+                    room_id=room_id,
+                    kind=_KIND_CHANGE,
+                    target_key=target_key,
+                    payload=request.to_payload(),
+                    expires_at=expires_at,
+                )
+            )
+            await session.commit()
+
+    async def waiting_change_async(
+        self, room_id: str, agent_name: str
+    ) -> ChangeRequest | None:
+        if self._session_factory is None:
+            return self.waiting_change(room_id, agent_name)
+        now = datetime.now(UTC)
+        tenant_id = require_tenant_id()
+        target_key = agent_name.lower()
+        async with self._session_factory() as session:
+            payload = (
+                await session.execute(
+                    select(PendingAgentRequest.payload).where(
+                        PendingAgentRequest.tenant_id == tenant_id,
+                        PendingAgentRequest.room_id == room_id,
+                        PendingAgentRequest.kind == _KIND_CHANGE,
+                        PendingAgentRequest.target_key == target_key,
+                        PendingAgentRequest.expires_at > now,
+                    )
+                )
+            ).scalar_one_or_none()
+        return ChangeRequest.from_payload(payload) if payload is not None else None
+
+    async def take_change_async(
+        self, room_id: str, agent_name: str
+    ) -> ChangeRequest | None:
+        if self._session_factory is None:
+            return self.take_change(room_id, agent_name)
+        now = datetime.now(UTC)
+        tenant_id = require_tenant_id()
+        target_key = agent_name.lower()
+        stmt = (
+            delete(PendingAgentRequest)
+            .where(
+                PendingAgentRequest.tenant_id == tenant_id,
+                PendingAgentRequest.room_id == room_id,
+                PendingAgentRequest.kind == _KIND_CHANGE,
+                PendingAgentRequest.target_key == target_key,
+            )
+            .returning(PendingAgentRequest.payload, PendingAgentRequest.expires_at)
+        )
+        async with self._session_factory() as session:
+            row = (await session.execute(stmt)).first()
+            await session.commit()
+        if row is None:
+            return None
+        payload, expires_at = row
+        if expires_at <= now:
+            return None
+        return ChangeRequest.from_payload(payload)

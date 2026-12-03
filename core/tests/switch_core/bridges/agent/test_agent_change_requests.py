@@ -401,3 +401,34 @@ class TestHeldChanges:
 
     def test_the_command_names_the_agent(self) -> None:
         assert confirm_with("builder") == "!agent-change builder confirm"
+
+    def test_change_request_payload_round_trip(self) -> None:
+        req = ChangeRequest(
+            requested_by_id="agent-buddy",
+            requested_by="switch-buddy",
+            owner_id="user-1",
+            agent_name="stay-on-track",
+            agent_id="agent-2",
+            fields=("service",),
+            summary=("use Alex's `github` connection, access `read`",),
+            action={
+                "kind": "service_grant",
+                "tenant_id": "t-1",
+                "agent_id": "agent-2",
+                "service": "github",
+                "access": "read",
+                "resources": {"repositories": ["org/a", "org/b"]},
+            },
+        )
+        restored = ChangeRequest.from_payload(req.to_payload())
+        assert restored == req
+
+    def test_format_resources_avoids_raw_python_dict_repr(self) -> None:
+        from switch_core.bridges.agent.agent_change_requests import _format_resources
+
+        formatted = _format_resources(
+            {"repositories": ["org/repo-a", "org/repo-b"]}
+        )
+        assert formatted == "repositories: org/repo-a, org/repo-b"
+        assert "{" not in formatted
+        assert "[" not in formatted

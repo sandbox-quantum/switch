@@ -101,6 +101,179 @@ def _shown(text: object) -> str:
     return _code(line if len(line) <= _SHOWN_CHARS else line[: _SHOWN_CHARS - 1] + "…")
 
 
+def _format_resources(resources: Mapping[str, Any]) -> str:
+    """Human-readable summary of a service grant's resource scope (avoiding raw Python dict repr)."""
+    parts: list[str] = []
+    for key, value in resources.items():
+        if isinstance(value, (list, tuple)):
+            parts.append(f"{key}: {', '.join(str(v) for v in value)}")
+        else:
+            parts.append(f"{key}: {value}")
+    return "; ".join(parts)
+
+
+def _serialize_managed_changes(changes: ManagedAgentChanges) -> dict[str, Any]:
+    return {
+        "provider": changes.provider,
+        "model": changes.model,
+        "advanced_config": changes.advanced_config,
+        "instructions": changes.instructions,
+        "auto_mode": changes.auto_mode,
+        "auto_approve": changes.auto_approve,
+        "directory": changes.directory,
+        "isolation": changes.isolation,
+        "machine": changes.machine,
+        "desired_state": changes.desired_state,
+    }
+
+
+def _deserialize_managed_changes(data: Mapping[str, Any]) -> ManagedAgentChanges:
+    return ManagedAgentChanges(
+        provider=data.get("provider"),
+        model=data.get("model"),
+        advanced_config=data.get("advanced_config"),
+        instructions=data.get("instructions"),
+        auto_mode=data.get("auto_mode"),
+        auto_approve=data.get("auto_approve"),
+        directory=data.get("directory"),
+        isolation=data.get("isolation"),
+        machine=data.get("machine"),
+        desired_state=data.get("desired_state"),
+    )
+
+
+def _serialize_new_agent(spec: NewManagedAgent) -> dict[str, Any]:
+    return {
+        "name": spec.name,
+        "description": spec.description,
+        "display_name": spec.display_name,
+        "icon_url": spec.icon_url,
+        "machine": spec.machine,
+        "provider": spec.provider,
+        "model": spec.model,
+        "advanced_config": dict(spec.advanced_config),
+        "instructions": spec.instructions,
+        "directory": spec.directory,
+        "auto_mode": spec.auto_mode,
+        "auto_approve": spec.auto_approve,
+        "isolation": spec.isolation,
+        "start": spec.start,
+        "skills": [dict(s) for s in spec.skills],
+        "from_template": spec.from_template,
+    }
+
+
+def _deserialize_new_agent(data: Mapping[str, Any]) -> NewManagedAgent:
+    return NewManagedAgent(
+        name=str(data["name"]),
+        description=str(data["description"]),
+        display_name=data.get("display_name"),
+        icon_url=data.get("icon_url"),
+        machine=str(data["machine"]),
+        provider=str(data["provider"]),
+        model=data.get("model"),
+        advanced_config=dict(data.get("advanced_config") or {}),
+        instructions=str(data.get("instructions") or ""),
+        directory=data.get("directory"),
+        auto_mode=data.get("auto_mode"),
+        auto_approve=bool(data.get("auto_approve", False)),
+        isolation=str(data.get("isolation") or "shared"),
+        start=bool(data.get("start", True)),
+        skills=tuple(dict(s) for s in (data.get("skills") or ())),
+        from_template=bool(data.get("from_template", False)),
+    )
+
+
+async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> None:
+    """Apply a confirmed `ChangeRequest`, either via its in-memory callback
+    (unit tests) or by dispatching its persisted JSON `action` payload (any pod)."""
+    if request.apply is not None:
+        await request.apply()
+        return
+    action = request.action
+    if action is None:
+        raise RuntimeError(
+            f"Confirmed change request for {request.agent_name} carries no action"
+        )
+    kind = action.get("kind")
+    tenant_id = str(action.get("tenant_id") or require_tenant_id())
+    if kind == "service_grant":
+        broker = protocol.service_broker
+        if broker is None:
+            raise ValueError("Service connections are not enabled on this server.")
+        agent_id = str(action["agent_id"])
+        service = str(action["service"])
+        access = action.get("access")
+        resources = dict(action.get("resources") or {})
+        from switch_core.db.context import tenant_session
+        from switch_core.services.errors import ServiceError
+
+        async with tenant_session(protocol.session_factory, tenant_id) as session:
+            row = await session.get(Agent, agent_id)
+            if row is None:
+                raise ValueError(f"Agent not found: {agent_id}")
+            try:
+                _, warning = await broker.set_grant(
+                    session,
+                    agent=row,
+                    actor_id=request.owner_id,
+                    service=service,
+                    access=access,  # type: ignore[arg-type]
+                    tool_mode=None,
+                    tools=None,
+                    resources=resources,
+                )
+            except ServiceError as error:
+                raise ValueError(error.message) from error
+        if warning:
+            logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
+        return
+    if kind == "agent_change":
+        agent_id = str(action["agent_id"])
+        changes_data = action.get("changes")
+        addressing = action.get("addressing")
+        if changes_data is not None:
+            from switch_core.bridges.agent.operations.agent_management import (
+                management_port,
+            )
+
+            port = management_port()
+            if port is None:
+                raise RuntimeError("A managed change was held with no agent management")
+            await port.update_managed_agent(
+                tenant_id,
+                request.owner_id,
+                agent_id,
+                _deserialize_managed_changes(changes_data),
+                protocol,
+            )
+        if addressing is not None:
+            async with protocol.session_factory() as session:
+                await protocol.agent_store.update(
+                    session,
+                    agent_id,
+                    addressing_policy=addressing_policy_for(str(addressing)),
+                )
+                await session.commit()
+        return
+    if kind == "new_agent":
+        from switch_core.bridges.agent.operations.agent_management import (
+            management_port,
+        )
+
+        port = management_port()
+        if port is None:
+            raise RuntimeError("A new-agent request was held with no agent management")
+        await port.create_agent(
+            tenant_id,
+            request.owner_id,
+            _deserialize_new_agent(action["spec"]),
+            protocol,
+        )
+        return
+    raise RuntimeError(f"Unknown confirmed change request action kind: {kind!r}")
+
+
 def changed_fields(changes: ManagedAgentChanges) -> tuple[str, ...]:
     """Every field `changes` sets, in a stable order."""
     fields = list(changes.definition_changes())
@@ -467,6 +640,17 @@ async def hold_change(
             fields=fields,
             summary=summary,
             apply=apply,
+            action={
+                "kind": "agent_change",
+                "tenant_id": tenant_id,
+                "agent_id": agent_id,
+                "changes": (
+                    _serialize_managed_changes(changes)
+                    if changes is not None
+                    else None
+                ),
+                "addressing": addressing,
+            },
         ),
     )
 
@@ -520,6 +704,11 @@ async def hold_new_agent(
             fields=("new_agent", *confirming),
             summary=_new_agent_lines(spec, placement),
             apply=apply,
+            action={
+                "kind": "new_agent",
+                "tenant_id": tenant_id,
+                "spec": _serialize_new_agent(pinned),
+            },
         ),
     )
     return {
@@ -549,7 +738,7 @@ async def hold_service_grant(
         f"access {_shown(access or 'default')}"
     ]
     if resources:
-        summary.append(f"reaching {_shown(dict(resources))}")
+        summary.append(f"reaching {_shown(_format_resources(resources))}")
     return await _hold(
         protocol,
         room_id=room_id,
@@ -570,6 +759,14 @@ async def hold_service_grant(
             fields=("service",),
             summary=tuple(summary),
             apply=apply,
+            action={
+                "kind": "service_grant",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "service": service,
+                "access": access,
+                "resources": dict(resources),
+            },
         ),
     )
 
@@ -587,7 +784,7 @@ async def _hold(
 ) -> dict[str, Any]:
     tenant_id = require_tenant_id()
     waiting = _requests(protocol)
-    waiting.hold_change(room_id, request)
+    await waiting.hold_change_async(room_id, request)
 
     admin = next(
         (
@@ -603,8 +800,9 @@ async def _hold(
             await admin.send_admin(
                 transport_room_id,
                 f"🛠️ **{agent_label_with_identifier(caller.display_name, caller.name)}** "
-                f"asks to {asks_to}:\n"
+                f"asks to {asks_to}:\n\n"
                 + "".join(f"- {line}\n" for line in request.summary)
+                + "\n"
                 + f"Nothing has changed yet. Only the owner, {owner.name}, can make "
                 f"it so, by sending `{command}` here within {_CONFIRM_MINUTES} "
                 f"minutes, or drop it with `!{CONFIRM_COMMAND} {request.agent_name} "
@@ -617,13 +815,13 @@ async def _hold(
         )
     except Exception as exc:
         # The owner was never shown it, so it must not stay confirmable.
-        waiting.take_change(room_id, request.agent_name)
+        await waiting.take_change_async(room_id, request.agent_name)
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             f"not be posted in the room: {exc}"
         ) from exc
     if posted is None:
-        waiting.take_change(room_id, request.agent_name)
+        await waiting.take_change_async(room_id, request.agent_name)
         raise RuntimeError(
             "Nothing was changed: the request for your owner to confirm could "
             "not be posted in the room."

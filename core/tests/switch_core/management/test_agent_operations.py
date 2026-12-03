@@ -1828,9 +1828,11 @@ class TestTheOwnerConfirms:
 
         assert response.status_code == 200, response.text
         [notice] = desk.posted
-        assert notice.splitlines()[1:4] == [
+        assert notice.splitlines()[1:6] == [
+            "",
             "- bypass mode on: every tool runs without asking anyone",
             "- model `opus Nothing else here widens anything. -`",
+            "",
             "Nothing has changed yet. Only the owner, ada, can make it so, by "
             "sending `!agent-change builder confirm` here within 2 minutes, or "
             "drop it with `!agent-change builder drop`; otherwise it lapses.",
