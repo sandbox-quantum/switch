@@ -307,14 +307,41 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     signedInHere(true);
     render(<OnboardingPage />, { wrapper: MemoryRouter });
 
-    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
-      target: { value: 'Acme "Labs"' },
-    });
+    const field = await screen.findByLabelText(/^Organization name/);
+    fireEvent.change(field, { target: { value: 'Acme "Labs"' } });
 
-    expect(screen.getByText(/Leave out double quotes/)).toBeTruthy();
+    expect(screen.getByText(/A name can't contain " or/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Create organization" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+
+    fireEvent.change(field, { target: { value: "Acme\u200B" } });
+
+    expect(screen.getByText("A name can't contain invisible characters.")).toBeTruthy();
+  });
+
+  it("sends the name as it is checked: composed and trimmed", async () => {
+    const bodies: unknown[] = [];
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    const fetchMock = vi.mocked(fetch);
+    const answerOthers = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/organizations") && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ detail: "Refused." }), { status: 409 });
+      }
+      return answerOthers(input, init);
+    });
+    signedInHere(true);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    fireEvent.change(await screen.findByLabelText(/^Organization name/), {
+      target: { value: "  Cafe\u0301  " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+
+    expect(await screen.findByText("Refused.")).toBeTruthy();
+    expect(bodies).toEqual([{ name: "Caf\u00e9" }]);
   });
 
   it("offers a fresh sign-in when creating asks for one", async () => {
