@@ -268,6 +268,15 @@ version of their own to them without also giving them a release of their own.
   also says "To run agents on any device, use the CLI.", and the CLI link
   opens Add device, with its enrollment code and install commands, in the New
   agent dialog's place.
+- **The dashboard opens a channel in the messaging app's desktop app.** Open
+  Discord, Open Slack and the rest (switch-buddy's private channel, a room
+  whose conversation is on a messaging app, and a messaging app's Open in the
+  messaging-apps page) now open Slack, Discord, Teams, Telegram or Mattermost
+  in its desktop app. Discord opened in the browser even with the app
+  installed, Teams and Telegram went through their web launch page first, and
+  Slack and Mattermost opened nothing without the app. A web page cannot tell
+  whether the app is installed, so the web address for the same channel is
+  offered beside it ("or open in browser").
 - **Adding Switch's own messaging app no longer stops on a confirmation
   page.** After approving the app on Slack, Discord or Teams, the workspace is
   connected straight away. The install runs in a tab of its own, from the
@@ -6074,6 +6083,10 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Teams, Telegram and Mattermost channels open in their desktop app too.**
+  Like Slack and Discord already did, a room's channel opens in the Teams,
+  Telegram or Mattermost app when it is installed, and on the web otherwise,
+  instead of always going through the browser.
 - **Installing Switch's own app turns channel creation on.** A Slack, Discord
   or Teams workspace connected through the official app now lets Switch create
   a room's channel from the start, so switch-buddy's private channel and new

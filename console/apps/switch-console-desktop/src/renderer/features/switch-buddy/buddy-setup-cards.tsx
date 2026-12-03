@@ -118,6 +118,7 @@ const Cards = observer(function Cards({
         `Could not open ${label}`,
         url
       ),
+    channelInBrowser: () => null,
     stay: {
       icon: <SwitchConsoleMark size={28} />,
       name: 'Switch Console',

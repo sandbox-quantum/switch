@@ -12,12 +12,14 @@ import {
   buddyHandoffRequestId,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { useQuery } from "@tanstack/react-query";
 import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
+import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
 import { isListed } from "../../telemetry/events";
@@ -178,7 +180,8 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       },
     },
     manageLinkedAccounts: () => navigate("/settings/messaging-apps"),
-    openChannel: (url) => window.open(url, "_blank", "noopener,noreferrer"),
+    openChannel: (url) => openChannelLink(url),
+    channelInBrowser: (url) => webPageChannelLinks(url).browser,
     stay: {
       icon: (
         <>
