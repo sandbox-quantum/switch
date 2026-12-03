@@ -215,11 +215,13 @@ export default function GetStartedPage() {
   );
   // Where switch-buddy can be set up straight away, getting started opens on
   // choosing its AI provider; Meet switch-buddy is for everything else (a
-  // buddy they already have, no device to run one on yet).
+  // buddy they already have, no device to run one on yet, no cloud box to be
+  // had for them).
   const choosingFirst =
     page.kind === "meet" &&
     !buddy &&
     !unavailable &&
+    !cloud.limited &&
     (!useLocal || (local.snapshot !== null && local.snapshot.controllers.length > 0));
   useOnboardingPage(
     !pathKnown
@@ -826,11 +828,11 @@ function ProviderPage({
       leaving={false}
     >
       <div className="flex flex-col gap-4">
-        {localDevice === null && (
-          <p className="text-sm text-foreground-muted">
-            Your Switch Cloud starts with no AI logins. Pick one and sign in to it:
-          </p>
-        )}
+        <p className="text-sm text-foreground-muted">
+          {localDevice === null
+            ? "Your Switch Cloud starts with no AI logins. Pick one and sign in to it:"
+            : "Pick an AI provider to power switch-buddy:"}
+        </p>
         {localDevice === null && snapshot?.boxElsewhere && (
           <p className="text-sm text-foreground-muted">
             Each workspace has its own cloud box, so sign in to your AI provider once here.

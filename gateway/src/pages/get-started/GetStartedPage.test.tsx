@@ -18,6 +18,8 @@ vi.mock("../../data/AuthContext", () => ({
     user: { id: "me", name: "Ada Lovelace", email: "ada@example.com" },
     session: { tenant: { id: "t1" } },
     refresh: auth.refresh,
+    linkNotice: null,
+    dismissLinkNotice: vi.fn(),
   }),
 }));
 
@@ -376,7 +378,7 @@ describe("GetStartedPage", () => {
     renderPage();
     await pickClaudeWithToken("bad");
     expect(await screen.findByText("That token was refused.", {}, { timeout: 4000 })).toBeTruthy();
-    expect(screen.getByText(/Pick an AI provider to power switch-buddy/)).toBeTruthy();
+    expect(screen.getByText(/Pick one and sign in to it/)).toBeTruthy();
     expect(onboarding.createBuddy).not.toHaveBeenCalled();
   });
 
@@ -404,6 +406,7 @@ describe("GetStartedPage", () => {
     onboarding.createBuddy.mockResolvedValue({ agentId: "a1", name: buddy.name });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /Signed in on Switch Cloud/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Start with Claude Code" }));
     // buddy says it is ready for a moment before its chat opens.
     await waitFor(
       () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
@@ -644,7 +647,6 @@ describe("GetStartedPage", () => {
     device.snapshot = snapshot({ controller: codexConnected() });
     const user = userEvent.setup();
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "use other providers" }));
     const card = await screen.findByRole("button", { name: /^Codex/, pressed: false });
     expect(card.textContent).toMatch(/Connected/);
 
@@ -782,7 +784,6 @@ describe("GetStartedPage", () => {
       } as unknown as Controller,
     });
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "use other providers" }));
     await screen.findByRole("button", { name: /^Antigravity/, pressed: false });
     expect(screen.queryByRole("button", { name: "Sign in to Claude Code" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign in to OpenCode" })).toBeNull();
@@ -824,11 +825,15 @@ describe("GetStartedPage", () => {
   });
 
   it("skips to AI providers, from meeting switch-buddy and from picking a provider", async () => {
+    // Meet switch-buddy, where it runs on a device of the person's own.
+    device.snapshot = snapshot({ available: false, machine: null, controller: null });
+    setControllers([controller("missing")]);
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Skip" }, { timeout: 6000 }));
     expect(screen.getByTestId("where").textContent).toBe("/settings/ai-providers");
     cleanup();
 
+    device.snapshot = snapshot();
     renderPage();
     await screen.findByText(PROVIDER_ASK);
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
@@ -1141,8 +1146,10 @@ describe("what Get started reports", () => {
     renderPage();
     await pickClaudeWithToken("sk-ant-oat");
     setDevice(snapshot({ controller: controller("ok") }));
-    await waitFor(() =>
-      expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+    // buddy says it is ready for a moment before its chat opens.
+    await waitFor(
+      () => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?chat=r1"),
+      { timeout: 3000 },
     );
 
     expect(reported().filter((event) => event.name === "onboarding_page")).toEqual([
