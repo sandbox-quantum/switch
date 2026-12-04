@@ -969,7 +969,7 @@ def test_an_open_split_box_reaches_any_host_but_the_ai_providers_and_its_control
     # Google's token endpoint is left to the agents: their own Antigravity renews its login there.
     assert (
         "acl ai_ada dstdomain -n aiplatform.googleapis.com api.anthropic.com api.openai.com auth.openai.com "
-        "chatgpt.com platform.claude.com"
+        "chatgpt.com opencode.ai platform.claude.com"
     ) in conf
     assert "ada.list" not in files  # no list limits the agents
     assert files["ada.ctl.list"].split() == box.ctl_hosts()  # the controller's login is unchanged
