@@ -527,7 +527,8 @@ class SupportsSharedConnection(Protocol):
     A distributed bridge (currently only Discord) starts inert and is handed the
     one shared connection once it is up — at boot for installs that already
     exist, and lazily on first event for one added at runtime. Attaching also
-    re-runs whatever start-time work needed the connection (agent identities).
+    re-runs whatever start-time work needed the connection (agent identities,
+    connection notices, member sync).
 
     Structural on purpose: the lifecycle, the gateway and boot narrow to this
     with `isinstance` and stay ignorant of the concrete adapter, and an adapter

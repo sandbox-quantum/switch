@@ -529,6 +529,7 @@ class CollaborationCore:
     _active: bool = True
     _read_back_owed: datetime | None = None
     _read_back_task: asyncio.Task[None] | None = None
+    _connection_notice_task: asyncio.Task[None] | None = None
     _read_back_done: asyncio.Event | None = None
     _identities_begun: asyncio.Event | None = None
     _receipts = MessagingEventReceiptStore()
@@ -921,8 +922,9 @@ class CollaborationCore:
         )
         # A bridge on a shared connection that started before the connection
         # was up is attached later (when it comes up, or on its first event).
-        # Provisioning that ran at start unattached would have failed, so it is
-        # re-run on attach.
+        # What reaches the platform at start (provisioning, the connection
+        # notices, the member sync) would have failed unattached, so it runs
+        # on attach.
         if isinstance(self._adapter, SupportsSharedConnection):
             self._adapter.set_on_attached(self._on_shared_connection_attached)
         # Always, not only where approval cards are drawn: a link prompt's
@@ -985,13 +987,25 @@ class CollaborationCore:
             self._channel_type_refresh_task = asyncio.create_task(
                 self._run_channel_type_refresh()
             )
-            # Channels whose notice failed to post when they were bound.
+            # Both reach the platform, so a bridge waiting for its shared
+            # connection runs them once it is attached instead.
+            if not self._awaiting_shared_connection():
+                self._start_platform_sweeps()
+
+    def _start_platform_sweeps(self) -> None:
+        """Where the bridge is held: tell the channels whose notice failed to
+        post when they were bound, and line rooms up with the people who
+        joined or left while the bridge was down, or before Switch was in the
+        channel at all, who are only found by asking. Not a second notice run
+        beside one still going: an attach can land while the adapter starts,
+        before `start` asks for its own."""
+        if not self._active:
+            return
+        if self._connection_notice_task is None or self._connection_notice_task.done():
             self._connection_notice_task = asyncio.create_task(
                 self._run_connection_notices()
             )
-            # People who joined or left while the bridge was down, or before
-            # Switch was in the channel at all, are only found by asking.
-            self._sync_members_soon(None)
+        self._sync_members_soon(None)
 
     def read_back_from(self, since: datetime) -> None:
         """Read back what was said in the bridge's channels while no process
@@ -1205,7 +1219,7 @@ class CollaborationCore:
 
     def _awaiting_shared_connection(self) -> bool:
         """Whether the bridge waits to be attached to its platform's shared
-        connection, which provisions the agents' identities once it is."""
+        connection, which runs what start skipped once it is."""
         return (
             isinstance(self._adapter, SupportsSharedConnection)
             and self._adapter.awaiting_shared_connection()
@@ -1325,6 +1339,7 @@ class CollaborationCore:
         """A shared connection attached: what waited for it can run now."""
         self._provision_identities_on_attach()
         self._identities_under_way()
+        self._start_platform_sweeps()
 
     def _provision_identities_on_attach(self) -> None:
         """Run identity provisioning when a shared connection attaches.
