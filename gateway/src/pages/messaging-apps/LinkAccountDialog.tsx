@@ -1,10 +1,21 @@
-import { X } from "lucide-react";
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton } from "@mui/material";
-import { useCallback, useRef, useState } from "react";
+import { CircleCheck, X } from "lucide-react";
+import {
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Stack,
+  Typography,
+} from "@mui/material";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SCREEN_READER_ONLY } from "../../components/screenReaderOnly";
 import type { BridgeDetail, LinkCode } from "../../data/api";
 import { platformLabel } from "../../theme/format";
 import AccountSearch from "./AccountSearch";
+import BuddyInAppButton, { useBuddyInApp } from "./BuddyInAppButton";
 import { accountHandle, type LinkTarget } from "./chatAccounts";
 import LinkConfirmation from "./LinkConfirmation";
 
@@ -14,11 +25,13 @@ export type LinkDialogOpen =
   | { app: BridgeDetail; confirm: null }
   | { app: BridgeDetail; confirm: LinkTarget };
 
-/** How the dialog ended, when it ended in a link that counts: what the page
- * says once the dialog has gone. */
+/** A link that counts, made in the dialog: what it says once the account has
+ * confirmed, and what the page says once the dialog has gone. */
 export interface LinkOutcome {
   app: BridgeDetail;
   handle: string;
+  /** The account's id on the platform. */
+  externalUserId: string;
   /** A new link, or an older one now confirmed. */
   kind: "linked" | "confirmed";
 }
@@ -36,14 +49,22 @@ export interface LinkOutcome {
  *
  * Closing is not cancelling: a waiting link stays, and its row offers a new
  * code for it.
+ *
+ * Once the link counts the dialog stays open and says so, until it is closed:
+ * the person confirmed from the messaging app, and on coming back needs to
+ * see that it worked rather than find the dialog gone.
  */
 export default function LinkAccountDialog({
   open,
   currentUserId,
+  onLinked,
   onClose,
 }: {
   open: LinkDialogOpen | null;
   currentUserId: string | null;
+  /** The moment the link counts, while the dialog stays up saying so: for
+   *  the list behind it to show the account linked. */
+  onLinked: (outcome: LinkOutcome) => void;
   /** Called whenever the dialog closes, with the link it made if it made
    *  one; the caller re-reads the accounts either way. */
   onClose: (outcome: LinkOutcome | null) => void;
@@ -80,6 +101,7 @@ export default function LinkAccountDialog({
           currentUserId={currentUserId}
           busy={busy}
           onBusy={onBusy}
+          onLinked={onLinked}
           onClose={onClose}
         />
       )}
@@ -92,25 +114,32 @@ function LinkAccountFlow({
   currentUserId,
   busy,
   onBusy,
+  onLinked,
   onClose,
 }: {
   open: LinkDialogOpen;
   currentUserId: string | null;
   busy: boolean;
   onBusy: (busy: boolean) => void;
+  onLinked: (outcome: LinkOutcome) => void;
   onClose: (outcome: LinkOutcome | null) => void;
 }) {
   const [confirming, setConfirming] = useState(open.confirm !== null);
+  const [linked, setLinked] = useState<LinkOutcome | null>(null);
   const platform = platformLabel(open.app.bridge_type);
+  const title =
+    linked !== null
+      ? `Your ${platform} account is linked`
+      : confirming
+        ? `Confirm your ${platform} account`
+        : `Link your ${platform} account`;
 
   return (
     <>
-      <DialogTitle sx={{ fontSize: "1.0625rem", fontWeight: 600, pt: 3, pr: 8 }}>
-        {confirming ? `Confirm your ${platform} account` : `Link your ${platform} account`}
-      </DialogTitle>
+      <DialogTitle sx={{ fontSize: "1.0625rem", fontWeight: 600, pt: 3, pr: 8 }}>{title}</DialogTitle>
       <IconButton
         aria-label="Close"
-        onClick={() => onClose(null)}
+        onClick={() => onClose(linked)}
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
@@ -120,16 +149,25 @@ function LinkAccountFlow({
         <LinkAccountPanel
           open={open}
           currentUserId={currentUserId}
+          doneLabel="Done"
+          offerBuddy
           onBusy={onBusy}
           onConfirming={setConfirming}
+          onLinked={(outcome) => {
+            setLinked(outcome);
+            onLinked(outcome);
+          }}
           onDone={onClose}
         />
       </DialogContent>
-      <DialogActions sx={{ px: 3, py: 2, borderTop: "1px solid var(--sw-border)" }}>
-        <Button variant="outlined" onClick={() => onClose(null)} disabled={busy}>
-          Close
-        </Button>
-      </DialogActions>
+      {/* Once linked, the panel's own Done is the way out. */}
+      {linked === null && (
+        <DialogActions sx={{ px: 3, py: 2, borderTop: "1px solid var(--sw-border)" }}>
+          <Button variant="outlined" onClick={() => onClose(null)} disabled={busy}>
+            Close
+          </Button>
+        </DialogActions>
+      )}
     </>
   );
 }
@@ -137,24 +175,41 @@ function LinkAccountFlow({
 /**
  * Finding your account and confirming it, without a frame of its own: the
  * dialog above draws one, and so does a dialog that walks on to further steps
- * once the account is linked. `onDone` hears the link made, or null when a
- * confirmation it was opened on is cancelled.
+ * once the account is linked.
+ *
+ * A link that counts is said, with a `doneLabel` button, until that is
+ * pressed: `onLinked` hears it the moment it counts, `onDone` when the
+ * button is pressed, and `onDone` hears null when a confirmation the panel
+ * was opened on is cancelled. With `offerBuddy`, where the person's
+ * switch-buddy can go to that app, chatting with it there is offered in
+ * place of the button, and the frame's own close is the way out.
  */
 export function LinkAccountPanel({
   open,
   currentUserId,
+  doneLabel,
+  offerBuddy,
   onBusy,
   onConfirming,
+  onLinked,
   onDone,
 }: {
   open: LinkDialogOpen;
   currentUserId: string | null;
+  doneLabel: string;
+  offerBuddy: boolean;
   onBusy: (busy: boolean) => void;
   /** Whether the panel is confirming an account rather than finding one. */
   onConfirming: (confirming: boolean) => void;
+  onLinked: (outcome: LinkOutcome) => void;
   onDone: (outcome: LinkOutcome | null) => void;
 }) {
   const { app } = open;
+  const [linked, setLinkedState] = useState<LinkOutcome | null>(null);
+  const setLinked = (outcome: LinkOutcome) => {
+    setLinkedState(outcome);
+    onLinked(outcome);
+  };
   const [waiting, setWaitingState] = useState<{ target: LinkTarget; code: LinkCode | null } | null>(
     open.confirm === null ? null : { target: open.confirm, code: null },
   );
@@ -172,13 +227,23 @@ export function LinkAccountPanel({
       <Box role="status" aria-live="polite" sx={SCREEN_READER_ONLY}>
         {announcement}
       </Box>
-      {waiting === null ? (
+      {linked !== null ? (
+        <LinkSucceeded
+          outcome={linked}
+          doneLabel={doneLabel}
+          offerBuddy={offerBuddy}
+          onAnnounce={setAnnouncement}
+          onDone={() => onDone(linked)}
+        />
+      ) : waiting === null ? (
         <AccountSearch
           app={app}
           currentUserId={currentUserId}
           onBusy={onBusy}
           onAnnounce={setAnnouncement}
-          onLinked={(username) => onDone({ app, handle: accountHandle(username), kind: "linked" })}
+          onLinked={(username, externalUserId) =>
+            setLinked({ app, handle: accountHandle(username), externalUserId, kind: "linked" })
+          }
           onConfirm={(target, code) => setWaiting({ target, code })}
         />
       ) : (
@@ -189,10 +254,11 @@ export function LinkAccountPanel({
           initialCode={waiting.code}
           onBusy={onBusy}
           onAnnounce={setAnnouncement}
-          onConfirmed={() =>
-            onDone({
+          onConfirmed={(identity) =>
+            setLinked({
               app,
               handle: accountHandle(waiting.target.username),
+              externalUserId: identity.external_user_id,
               kind: waiting.target.kind === "pending" ? "linked" : "confirmed",
             })
           }
@@ -201,5 +267,68 @@ export function LinkAccountPanel({
         />
       )}
     </>
+  );
+}
+
+/** What the panel says once the link counts, kept up until its button is
+ * pressed. Takes focus, so a keyboard and a screen reader land on it. */
+function LinkSucceeded({
+  outcome,
+  doneLabel,
+  offerBuddy,
+  onAnnounce,
+  onDone,
+}: {
+  outcome: LinkOutcome;
+  doneLabel: string;
+  offerBuddy: boolean;
+  onAnnounce: (text: string) => void;
+  onDone: () => void;
+}) {
+  const text =
+    outcome.kind === "linked"
+      ? `Linked ${outcome.handle} to your Switch account.`
+      : `${outcome.handle} is confirmed as yours.`;
+  const detail = `Your agents now recognise you when you write from ${outcome.handle} in ${outcome.app.display_name}.`;
+  useEffect(() => {
+    onAnnounce(text);
+  }, [text, onAnnounce]);
+  const buddy = useBuddyInApp(outcome.app, outcome.externalUserId);
+  const buddyOffered = offerBuddy && buddy !== null;
+  const lead = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    lead.current?.focus();
+  }, []);
+  return (
+    <Stack spacing={2} alignItems="center" sx={{ py: 2, textAlign: "center" }} data-testid="link-succeeded">
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 56,
+          height: 56,
+          borderRadius: "50%",
+          bgcolor: "var(--sw-success-muted)",
+          color: "var(--sw-success-text)",
+        }}
+      >
+        <CircleCheck size={32} aria-hidden />
+      </Box>
+      <Typography ref={lead} tabIndex={-1} variant="body1" sx={{ outline: "none", fontWeight: 600 }}>
+        {text}
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        {detail}
+      </Typography>
+      {/* The buddy is the way on where it can go to the app; the dialog's corner still closes it. */}
+      {buddyOffered ? (
+        <BuddyInAppButton app={outcome.app} agentId={buddy.agentId} externalUserId={outcome.externalUserId} />
+      ) : (
+        <Button variant="contained" onClick={onDone}>
+          {doneLabel}
+        </Button>
+      )}
+    </Stack>
   );
 }

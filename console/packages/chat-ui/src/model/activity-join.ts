@@ -19,6 +19,8 @@ export type TurnActivity = {
   status: TurnStatus;
   roomId: string | null;
   messageId: string | null;
+  /** When Switch first stored the turn, on Switch's clock. */
+  startedAt: string;
   /** Tool activity and assistant text, in the order the host recorded them. */
   items: ChatActivityItem[];
   requests: ChatApproval[];
@@ -47,6 +49,7 @@ export function groupTurns(
         status: row.status as TurnStatus,
         roomId: row.roomId,
         messageId: row.messageId,
+        startedAt: row.createdAt,
         items: [],
         requests: [],
       });
@@ -305,6 +308,45 @@ export function toolState(item: Pick<ChatActivityItem, 'status'>, turn: TurnStat
   if (item.status === 'failed') return 'failed';
   if (item.status === 'declined') return 'declined';
   return turn === 'interrupted' || turn === 'error' ? 'failed' : 'running';
+}
+
+/**
+ * When a running tool call started, in ms. Its start and its end are both
+ * read from when Switch stored its revisions, so they share one clock.
+ */
+export function toolStartedAt(item: Pick<ChatActivityItem, 'createdAt'>): number | null {
+  const at = Date.parse(item.createdAt);
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * How long a finished tool call took, in ms, or null while it runs. A call
+ * Switch first heard of as finished reads as taking no time.
+ */
+export function toolDuration(
+  item: Pick<ChatActivityItem, 'status' | 'createdAt' | 'updatedAt'>
+): number | null {
+  if (item.status !== 'completed' && item.status !== 'failed') return null;
+  const elapsed = Date.parse(item.updatedAt) - Date.parse(item.createdAt);
+  return Number.isFinite(elapsed) ? Math.max(elapsed, 0) : null;
+}
+
+/**
+ * When the agent went back to thinking, in ms: the turn's start, or the
+ * latest finish of a tool call it ran since.
+ */
+export function thinkingSince(turn: TurnActivity): number | null {
+  const times = [
+    Date.parse(turn.startedAt),
+    ...turn.items
+      .filter(
+        (item) =>
+          item.kind === 'tool-activity' &&
+          (item.status === 'completed' || item.status === 'failed' || item.status === 'declined')
+      )
+      .map((item) => Date.parse(item.updatedAt)),
+  ].filter(Number.isFinite);
+  return times.length > 0 ? Math.max(...times) : null;
 }
 
 /** Tool calls whose only output is the room message the user already sees. */

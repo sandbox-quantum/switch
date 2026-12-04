@@ -5,7 +5,6 @@ import {
   TEMPLATE_NAME_MAX,
   consoleBuddyLink,
   consoleRunLink,
-  consoleTemplatesLink,
   copyName,
   createsLine,
   ownerLabel,
@@ -128,12 +127,9 @@ describe("Switch Console links", () => {
     );
   });
 
-  it("opens a chat with the person's own agent, or the Templates page", () => {
+  it("opens a chat with the person's own agent", () => {
     expect(consoleBuddyLink("ten-1", "https://switch.example.com")).toBe(
       "switchdash://open/buddy?server=https%3A%2F%2Fswitch.example.com&workspace=ten-1",
-    );
-    expect(consoleTemplatesLink("ten-1", "https://switch.example.com")).toBe(
-      "switchdash://open/templates?server=https%3A%2F%2Fswitch.example.com&workspace=ten-1",
     );
   });
 });

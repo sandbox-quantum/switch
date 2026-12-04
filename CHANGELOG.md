@@ -53,6 +53,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Ask switch-buddy from the dashboard's New agent and New room dialogs and
+  the Create template menu.** A button with switch-buddy's face closes the
+  dialog and opens a new chat with your switch-buddy, its first message asking
+  for help with what you were doing and carrying what you had typed (the name,
+  description, participants or instructions). It is offered where the
+  dashboard has chats and you have a switch-buddy. The Create template menu
+  drops "Create in Console"; where the dashboard has no chats, its switch-buddy
+  item still opens the chat in Switch Console.
+
 - **The Supabase connection.** A person connects Supabase from Switch Console,
   choosing one organization at Supabase's consent screen, and a granted agent
   inspects its projects, runs SQL, applies migrations, reads logs and deploys
@@ -297,6 +306,32 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Linking a chat account on the dashboard says it worked.** Once the account
+  confirms (the number tapped, or the code posted), the link dialog stays open
+  with a check mark, "Linked @handle to your Switch account" and a Done button,
+  rather than closing itself after a moment while the person was still in the
+  messaging app; the accounts list behind it updates straight away. Where the
+  person has a switch-buddy and the app is one it moves to (Slack, Discord),
+  "Chat with buddy on Slack" takes Done's place and opens their channel with
+  it there, made by the same hand-off as the Welcome chat's cards. The link
+  step of the switch-buddy walk-through waits for Continue the same way, and
+  offers no buddy button, its next step being that hand-off. The
+  messages Switch's bot sends about a link (the numbers to tap, what a tap
+  did, and the answers to `link-account` and `unlink-account`) end with "Back
+  to Switch:" and the dashboard's Messaging apps page, where the server knows
+  its dashboard address (FRONTEND_BASE_URL, or GATEWAY_PUBLIC_URL where
+  switch-core serves the dashboard); without one the line is left off and a
+  warning is logged once. They no longer show a link preview: on Slack the
+  requester's email domain was unfurled into a preview of that site, which
+  stayed under the confirmation. Slack posts them with unfurling off and drops
+  any earlier preview when the prompt is answered, and Discord suppresses
+  embeds on the slash-command answer as it already did on the prompt.
+- **A chat's work log shows that something is happening.** "Thinking…" now
+  breathes and counts seconds once a turn has run a moment. A running tool call
+  shows a spinner, "Running" and live seconds; a finished one shows "Ran",
+  how long it took and a check, and the folded "N tool calls" line says how
+  many are still running. The dashboard also gets the label shimmer, which its
+  stylesheet lacked, and a running command's text no longer disappears.
 - **The dashboard's New agent dialog no longer links to adding an agent that
   runs elsewhere.** "Add an agent that runs elsewhere" is gone from its footer;
   the Agents page still offers that dialog from Add agent where agent
@@ -640,6 +675,13 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A messaging app an installed app created is disconnected from its row.**
+  On the dashboard's Messaging apps page, the row menu of a Slack, Discord or
+  Microsoft Teams app created by installing this deployment's own app offered
+  Delete…, which the server refuses for such an app. It now offers
+  Disconnect…, the same confirmation and call as Disconnect under Installed
+  apps. Other apps, and a Telegram app (whose chats Delete disconnects first),
+  keep Delete….
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
   offered a browser sign-in to every machine, but a controller from before
@@ -6036,6 +6078,11 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Ask switch-buddy from the New agent and New room dialogs and the Create
+  template menu.** A button with switch-buddy's face closes the dialog and
+  opens a new chat with your switch-buddy, its first message asking for help
+  with what you were doing and carrying what you had typed. It is offered once
+  you have a switch-buddy on that server.
 - **Choosing a workspace says when the account's e-mail address isn't
   confirmed yet**, which a server now needs before it shows invitations to
   that address or workspaces open to its domain, and sends the link that
@@ -6128,6 +6175,15 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Linking a chat account says it worked and stays open.** Once the account
+  confirms, the link dialog and the sign-in walk-through's link step show a
+  check mark and "Linked @handle to your Switch account" until Done (Continue
+  in the walk-through), instead of moving on after a moment. Where switch-buddy
+  can move to that app (Slack, Discord), "Chat with buddy on Slack" takes
+  Done's place and opens the person's channel with it there.
+- **A chat's work log shows that something is happening.** "Thinking…"
+  breathes and counts seconds; a running tool call shows a spinner and live
+  seconds, and a finished one how long it took and a check.
 - **Teams, Telegram and Mattermost channels open in their desktop app too.**
   Like Slack and Discord already did, a room's channel opens in the Teams,
   Telegram or Mattermost app when it is installed, and on the web otherwise,

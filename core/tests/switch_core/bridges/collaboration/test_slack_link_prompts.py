@@ -174,6 +174,8 @@ class TestAnsweringAccountCommands:
         assert str(request.url) == _RESPONSE_URL
         body = request.read().decode()
         assert '"response_type":"ephemeral"' in body.replace(" ", "")
+        assert '"unfurl_links":false' in body.replace(" ", "")
+        assert '"unfurl_media":false' in body.replace(" ", "")
         assert "*Linked*" in body
         assert web.calls == []
 
@@ -306,6 +308,30 @@ class TestDirectPrompts:
         assert kwargs["ts"] == "111.1"
         assert [block["type"] for block in kwargs["blocks"]] == ["section"]
         assert "*Linked*" in kwargs["text"]
+
+    async def test_nothing_the_bot_sends_about_a_link_unfurls(self) -> None:
+        # The requester's address is defused against mentions, which leaves
+        # its domain a bare link Slack unfurled into a preview of that site,
+        # and an update keeps a preview unless told to drop it.
+        adapter = _adapter()
+        web = _WebClient()
+        adapter._web_client = web  # type: ignore[assignment]
+
+        await adapter.send_direct_prompt("U-ada", _PROMPT)
+        await adapter.settle_direct_prompt(
+            "D42:111.1",
+            "✅ **Linked**\n\nBack to Switch: https://switch.example/settings/messaging-apps",
+        )
+
+        posted = dict(web.calls)["chat_postMessage"]
+        assert posted["unfurl_links"] is False
+        assert posted["unfurl_media"] is False
+        updated = dict(web.calls)["chat_update"]
+        assert updated["attachments"] == []
+        assert updated["unfurled_attachments"] == []
+        assert updated["text"].endswith(
+            "Back to Switch: https://switch.example/settings/messaging-apps"
+        )
 
     async def test_settling_never_raises(self) -> None:
         adapter = _adapter()

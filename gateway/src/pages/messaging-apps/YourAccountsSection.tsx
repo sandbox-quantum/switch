@@ -197,7 +197,7 @@ export default function YourAccountsSection({
       )}
       {body}
 
-      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onClose={closeDialog} />
+      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onLinked={refresh} onClose={closeDialog} />
 
       <ConfirmDialog
         open={toUnlink !== null}

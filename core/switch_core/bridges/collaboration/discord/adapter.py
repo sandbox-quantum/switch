@@ -2295,6 +2295,7 @@ class DiscordAdapter(PlatformAdapter):
                     await interaction.followup.send(
                         answer,
                         ephemeral=True,
+                        suppress_embeds=True,
                         allowed_mentions=self._mentions_allowed(answer, everyone=False),
                     )
                     return

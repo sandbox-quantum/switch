@@ -89,6 +89,7 @@ export function ChatAppChecklist({
         onIdentitiesChanged();
         showClaimIdentity({
           workspaceId,
+          offerBuddy: false,
           bridgeId: bridge.id,
           confirm: {
             identityId: result.pending.id,
@@ -231,6 +232,7 @@ export function ChatAppChecklist({
                 onClick={() =>
                   showClaimIdentity({
                     workspaceId,
+                    offerBuddy: false,
                     bridgeId: bridge.id,
                     onSuccess: onIdentitiesChanged,
                     onClose: onIdentitiesChanged,
@@ -250,6 +252,7 @@ export function ChatAppChecklist({
               onClick={() =>
                 showClaimIdentity({
                   workspaceId,
+                  offerBuddy: false,
                   bridgeId: bridge.id,
                   confirm: {
                     identityId: linked.id,

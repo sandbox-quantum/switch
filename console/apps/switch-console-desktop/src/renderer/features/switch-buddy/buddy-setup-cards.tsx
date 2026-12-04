@@ -109,7 +109,8 @@ const Cards = observer(function Cards({
     steps: {
       kind: 'modals',
       connect: (platform, onClosed) => showConnect({ serverId, platform, onClosed }),
-      linkAccount: (bridge) => showClaimIdentity({ workspaceId, bridgeId: bridge.id }),
+      linkAccount: (bridge) =>
+        showClaimIdentity({ workspaceId, bridgeId: bridge.id, offerBuddy: false }),
     },
     manageLinkedAccounts: () => appState.navigation.navigate('settings', { tab: 'messaging-apps' }),
     openChannel: (url, label) =>

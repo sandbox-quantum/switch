@@ -257,8 +257,11 @@ function LinkAccountStep({
     <LinkAccountPanel
       open={{ app, confirm: null }}
       currentUserId={currentUserId}
+      doneLabel="Continue"
+      offerBuddy={false}
       onBusy={onBusy}
       onConfirming={() => {}}
+      onLinked={() => {}}
       onDone={(outcome) => {
         if (outcome !== null) onLinked();
       }}
