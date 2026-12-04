@@ -1063,7 +1063,7 @@ class DiscordAdapter(PlatformAdapter):
                 command_guild_id=self._guild_id,
             )
         # Fired the moment a shared connection is attached, so the start-time
-        # work that needed it (agent-identity provisioning) can re-run. Set by
+        # work that needed it (identities, notices, member sync) can run. Set by
         # CollaborationCore; None on an own-connection bridge, which is never attached.
         self._on_attached: Callable[[], None] | None = None
         # (channel id, webhook name) -> webhook the bridge posts through there.
@@ -1252,7 +1252,8 @@ class DiscordAdapter(PlatformAdapter):
         before anything in it runs; the rest are attached when the connection
         first comes up, and an event reaching a bridge attaches it too, as a
         backstop. An attach after start fires `_on_attached`, which re-runs the
-        start-time provisioning that needed the connection (agent identities).
+        start-time work that needed the connection (agent identities,
+        connection notices, member sync).
         Idempotent and set-once: an own-connection bridge already has one and
         is left alone, and repeated calls after the first are no-ops.
         """
