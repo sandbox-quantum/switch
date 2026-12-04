@@ -684,9 +684,9 @@ def reconcile_once(
                         elif hasattr(kube, "box_pods"):
                             pods = kube.box_pods(namespace)
                     if pods and starter_waiting(pods):
-                        codes.starter_waiting(machine_id, namespace)
+                        wrote = codes.starter_waiting(machine_id, namespace)
                         if nudge is not None:
-                            nudge.waiting(machine_id, namespace)
+                            nudge.waiting(machine_id, namespace, fresh=wrote is True)
                     elif nudge is not None:
                         nudge.done(machine_id)
                 if error is not None or waiting_for_room:
