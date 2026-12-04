@@ -128,6 +128,8 @@ _AFTER_SEVENTEENTH = (
     "f4b9c2e8a3d1",  # pending_agent_requests
     "b1cd35fd8d20",  # channel_connection_notices.predates_notice
     "b8d3f1a6c2e4",  # pending_agent_requests.lapsed_at and its lookup
+    "038de743f2c5",  # tenants_with_login_checks_to_sweep
+    "c35549201790",  # tenants.services_on_by_default on
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

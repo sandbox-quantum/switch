@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
  * itself carries no explanatory prose. Hover, keyboard focus and a tap all
  * open it, and the text wraps: it is written in sentences.
  *
- *   <InfoTip>Connectors are off by default for new workspaces.</InfoTip>
+ *   <InfoTip>Connectors are on by default in a new workspace.</InfoTip>
  */
 export default function InfoTip({ children, label = "More information" }: { children: ReactNode; label?: string }) {
   return (

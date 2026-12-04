@@ -2,9 +2,9 @@
 is made one by a platform operator.
 
 Once the change has committed, every `org_admin` of the organization is
-e-mailed, and so is the person it was made to: who made it (or that they
-made it themselves), whom it was made to, the organization, when, and a link
-to the organization's audit log, which records each of these changes.
+e-mailed, and so is the person it was made to unless they made it themselves:
+who made it, whom it was made to, the organization, when, and a link to the
+organization's audit log, which records each of these changes.
 
 A request sends them after its response (FastAPI's background tasks), and
 a server command once its session is closed: talking to the relay can take a
@@ -151,8 +151,8 @@ class OrganizationAdminNotices:
 
     async def send(self, change: AdminChange) -> None:
         """E-mail `change`, which has committed, to the organization's
-        `org_admin`s as they now stand and to the person it was made to.
-        Never raises: a failure is logged, with the change's ids rather than
+        `org_admin`s as they now stand and to the person it was made to,
+        unless they made it themselves. Never raises: a failure is logged, with the change's ids rather than
         anyone's address, and the change stands."""
         try:
             await self._send(change)
@@ -204,8 +204,11 @@ class OrganizationAdminNotices:
                 "link to (FRONTEND_BASE_URL)"
             )
         subject, summary = describe(change, name)
+        made_it_themselves = (
+            change.actor is not None and change.actor.user_id == change.target.user_id
+        )
         recipients: dict[str, str] = {}
-        for email in [*admins, change.target.email]:
+        for email in admins if made_it_themselves else [*admins, change.target.email]:
             recipients.setdefault(email.lower(), email)
         link = self.dashboard_base_url.rstrip("/") + AUDIT_LOG_PATH
         # Only an admin can open the log: not the person it was made to, once

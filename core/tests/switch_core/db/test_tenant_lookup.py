@@ -49,6 +49,8 @@ import switch_core
 from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
 from switch_core.db.models import (
     Agent,
+    AgentController,
+    AgentControllerOperation,
     AgentEventRow,
     AgentPositionTicket,
     AgentRuntimeState,
@@ -94,6 +96,7 @@ from switch_core.db.tenant_lookup import (
     tenants_with_agent_events_before,
     tenants_with_approvals_due,
     tenants_with_due_attachment_groups,
+    tenants_with_login_checks_to_sweep,
     tenants_with_open_erasures,
     tenants_with_pending_decisions,
     tenants_with_room_schedules_due,
@@ -144,6 +147,7 @@ _ADDED_SINCE = {
     "tenants_with_approvals_due": "6ad4b2e3b0ea",
     "tenants_with_room_schedules_due": "6ad4b2e3b0ea",
     "tenants_with_agent_changes_lapsed": "b8d3f1a6c2e4",
+    "tenants_with_login_checks_to_sweep": "038de743f2c5",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later
@@ -724,6 +728,57 @@ class TestWhatTheyAnswer:
 
         assert fixture.tenant_b in found
         assert fixture.tenant_a not in found
+
+    async def test_tenants_with_login_checks_to_sweep_finds_stale_and_sealed_only(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        kind = "provider.check_login"
+        async with rls_harness.owner() as session:
+            controllers: dict[str, tuple[str, str]] = {}
+            for tenant_id in (fixture.tenant_a, fixture.tenant_b):
+                user = User(
+                    name=tenant_id, email=f"ops-{tenant_id}@example.test", role="user"
+                )
+                session.add(user)
+                await session.flush()
+                controller = AgentController(
+                    tenant_id=tenant_id, owner_id=user.id, name="box", kind="console"
+                )
+                session.add(controller)
+                await session.flush()
+                controllers[tenant_id] = (controller.id, user.id)
+            for tenant_id, op_kind, state, params in (
+                (fixture.tenant_a, kind, "succeeded", {"sealed": "x"}),
+                (fixture.tenant_b, kind, "pending", {}),
+                (fixture.tenant_b, kind, "succeeded", {}),
+                (fixture.tenant_b, "provider.login", "succeeded", {"sealed": "x"}),
+            ):
+                controller_id, user_id = controllers[tenant_id]
+                session.add(
+                    AgentControllerOperation(
+                        tenant_id=tenant_id,
+                        controller_id=controller_id,
+                        kind=op_kind,
+                        params=params,
+                        state=state,
+                        created_by=user_id,
+                        created_at=now - timedelta(minutes=1),
+                    )
+                )
+            await session.commit()
+
+        recent = await tenants_with_login_checks_to_sweep(
+            rls_harness.restricted, kind, now - timedelta(hours=1)
+        )
+        stale = await tenants_with_login_checks_to_sweep(
+            rls_harness.restricted, kind, now
+        )
+
+        assert fixture.tenant_a in recent
+        assert fixture.tenant_b not in recent
+        assert fixture.tenant_b in stale
 
     async def test_a_moment_with_no_time_zone_is_refused(
         self, rls_harness: RLSHarness

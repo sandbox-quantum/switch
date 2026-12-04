@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react';
-import { createContext, type ReactNode, useState } from 'react';
+import { createContext, type ReactNode, useContext, useState } from 'react';
 
 /** Which of a chat's first messages slide in as it opens. */
 export type ChatEntrance = {
@@ -18,6 +18,25 @@ export const NO_ENTRANCE: ChatEntrance = { firstAgent: false, firstOwn: false, t
 
 /** Told by the agent's typed first message once it is all said. */
 export const TypedEntranceSaid = createContext<() => void>(() => {});
+
+/**
+ * Set by the host while something covers its chats, as a dialog that opens by
+ * itself: a chat that opens meanwhile keeps the messages it brings in, and
+ * what waits under them, off screen, and brings them in once this is false.
+ */
+export const EntranceHeld = createContext(false);
+
+/**
+ * Whether this chat still holds its entrance back (`EntranceHeld`). Once let
+ * go it is not held again, so an entrance that has played is not hidden and
+ * played a second time.
+ */
+export function useEntranceHeld(): boolean {
+  const held = useContext(EntranceHeld);
+  const [released, setReleased] = useState(!held);
+  if (!held && !released) setReleased(true);
+  return held && !released;
+}
 
 /**
  * Chats opened from somewhere else (the end of onboarding, Home) that should

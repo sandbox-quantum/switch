@@ -7,7 +7,7 @@ import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import type { UseQueryResult } from "../../data/hooks";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
-import MessagingAppsPage from "./MessagingAppsPage";
+import MessagingAppsPage, { NEW_APP_READ_GAP_MS, NEW_APP_READS } from "./MessagingAppsPage";
 
 /** The order the table opens in. */
 const openingOrder = vi.hoisted(() => ({ current: undefined as unknown }));
@@ -24,6 +24,32 @@ vi.mock("../../components/DataTable", async () => {
 });
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+
+/** Stands in for the connect dialog: each button is an app it reports added,
+ * by install or by details entered, which reach the page the same way. */
+vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
+  default: ({ open, onSuccess, onClose }: { open: boolean; onSuccess: (app: unknown) => void; onClose: () => void }) =>
+    open ? (
+      <div>
+        <button
+          onClick={() => {
+            onSuccess({ bridgeId: "b-new", displayName: "New Slack", directorySearchSupported: true });
+            onClose();
+          }}
+        >
+          Report Slack added
+        </button>
+        <button
+          onClick={() => {
+            onSuccess({ bridgeId: "b-new", displayName: "New Telegram", directorySearchSupported: false });
+            onClose();
+          }}
+        >
+          Report Telegram added
+        </button>
+      </div>
+    ) : null,
+}));
 
 vi.mock("../../data/hooks", () => ({
   useBridges: vi.fn(),
@@ -42,6 +68,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   requireLinkConfirmation: vi.fn(),
   fetchMyIdentities: vi.fn(),
   fetchMyPendingIdentities: vi.fn(),
+  fetchBridges: vi.fn(),
 }));
 
 function signIn(isAdmin: boolean, standsHere = true) {
@@ -420,5 +447,94 @@ describe("MessagingAppsPage", () => {
 
     expect(vi.mocked(api.fetchMyIdentities).mock.calls.length).toBeGreaterThan(before);
     vi.useRealTimers();
+  });
+
+  describe("after adding an app", () => {
+    const added = bridgeDetail({ bridge_id: "b-new", bridge_type: "slack", display_name: "New Slack" });
+
+    const add = async (which: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Add messaging app" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: which })));
+    };
+
+    it("goes straight on to linking your account there", async () => {
+      vi.mocked(api.fetchBridges).mockResolvedValue([bridgeDetail(), added]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+
+      expect(await screen.findByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      expect(vi.mocked(hooks.useBridges).mock.results.at(-1)?.value.refetch).toHaveBeenCalled();
+    });
+
+    it("offers no linking where the app has no directory to search", async () => {
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Telegram added");
+
+      expect(api.fetchBridges).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
+
+    it("reads the apps again until the new one is running", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(api.fetchBridges)
+        .mockResolvedValueOnce([bridgeDetail()])
+        .mockResolvedValueOnce([{ ...added, status: "starting" }])
+        .mockResolvedValue([added]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(2 * NEW_APP_READ_GAP_MS));
+
+      expect(api.fetchBridges).toHaveBeenCalledTimes(3);
+      expect(await screen.findByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      vi.useRealTimers();
+    });
+
+    it("says linking didn't start when the app never shows as running", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.mocked(api.fetchBridges).mockResolvedValue([{ ...added, status: "error" }]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      await act(async () => vi.advanceTimersByTimeAsync(NEW_APP_READS * NEW_APP_READ_GAP_MS));
+
+      expect(api.fetchBridges).toHaveBeenCalledTimes(NEW_APP_READS);
+      expect(screen.getByText(/New Slack isn't running yet, so linking your account there didn't start/)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+      vi.useRealTimers();
+    });
+
+    it("says linking didn't start when the apps can't be read", async () => {
+      vi.mocked(api.fetchBridges).mockRejectedValue(new Error("Bad gateway"));
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+
+      expect(
+        await screen.findByText(/Couldn't check that New Slack is running, so linking your account there didn't start \(Bad gateway\)/),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
+
+    it("leaves linking closed where you already have an account there", async () => {
+      vi.mocked(api.fetchBridges).mockResolvedValue([bridgeDetail(), added]);
+      vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ bridge_id: "b-new" })]);
+      setup();
+      render(<MessagingAppsPage />);
+
+      await add("Report Slack added");
+      await waitFor(() => expect(api.fetchBridges).toHaveBeenCalled());
+      await act(async () => {});
+
+      expect(screen.queryByRole("dialog", { name: /Link your/ })).toBeNull();
+    });
   });
 });

@@ -19,14 +19,17 @@ each service's direct web URL (`services[].url`).
 - **Not connected:** say so in the proposal and link where to connect it, then grant it
   once it's "active". Don't create the agent expecting it to find its own way in, and don't
   let it guess.
-  - **Switched off on the workspace (`workspace_enabled: false`):**
+  - **Switched off on the workspace (`workspace_enabled: false`):** connectors are on by
+    default in a workspace, so this means a workspace admin or the organization switched
+    it off on purpose. Say that, rather than implying it starts off.
     - If `person.workspace_admin` is true, link straight to the connector's own page
       (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
       `[Connectors](switchdash://open/connections)` if there's no web URL): admins get a
       **Turn on** button right on that page and can connect immediately without a detour
       through **Settings → Connectors**.
-    - If `person.workspace_admin` is false, tell them it's switched off for the workspace
-      and to ask a workspace admin to turn it on (don't link them to toggle it themselves).
+    - If `person.workspace_admin` is false, tell them an admin switched it off for the
+      workspace and to ask a workspace admin to turn it back on (don't link them to toggle
+      it themselves).
   - Keep **Settings → Connectors** (`switchdash://open/admin?tab=connectors`, where
     workspace admins bulk-toggle connectors on/off) distinct from the main **Connectors**
     page (`server.connectors_url` or `[Connectors](switchdash://open/connections)`, where

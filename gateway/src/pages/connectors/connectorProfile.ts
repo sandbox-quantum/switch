@@ -196,7 +196,7 @@ export function offNotice(
       ? `Off in ${workspace} by your organization's default.`
       : connection.decided_by === "workspace"
         ? `Switched off in ${workspace} by a workspace admin.`
-        : `Off in ${workspace}: connectors start off in a new workspace.`;
+        : `Off in ${workspace} by default.`;
   return { text: `${why} ${after} A workspace admin can turn it on.`, fixedIn: "workspace" };
 }
 

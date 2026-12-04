@@ -329,6 +329,23 @@ version of their own to them without also giving them a release of their own.
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
   refusal.
+- **Connectors are on by default in a workspace.** A new workspace starts
+  with every connector on, and every existing workspace is switched on too,
+  since none chose off. A connector a workspace admin switched off stays off,
+  and an organization's setting still comes first. switch-buddy now says a
+  switched-off connector was turned off on purpose.
+
+- **The "no longer an organization admin" e-mail skips whoever made the
+  change themselves.** Deleting your own account, stepping down or leaving no
+  longer e-mails you about it in the third person; the other organization
+  admins are still told.
+
+- **Dashboard polish.** The buddy's first message waits for the Free Beta
+  popup to close before it types. Chats on the rail reopens the chat you last
+  had open. Adding a messaging app goes straight on to linking your account
+  there. A room's member list in Switch chats offers Add participants again,
+  and agents show only their status dot, in Switch Console too.
+
 - **Service connections, organizations' connector apps, follow the
   conversation, auto-route, switch-buddy, switch-buddy's chat on a messaging
   app and the dashboard's Chats are always on.** Their feature flags
@@ -751,6 +768,15 @@ version of their own to them without also giving them a release of their own.
   rather than waiting for the ten-minute sweep. Refused, with nothing changed,
   before two minutes, while the box waits for room or is still being made, and
   for a box that is ready.
+- **The hosted sweep no longer fails every pass on a deployment with a box
+  cluster.** Its login-check upkeep wrote across every workspace with none
+  bound, which row-level security refuses for the restricted runtime role as
+  soon as a finished login check exists. It now binds each workspace with a
+  check to sweep in turn, found through a new tenant lookup
+  (`tenants_with_login_checks_to_sweep`, an expand-only migration). Each step
+  of a pass (machines, login checks, box image update) now runs on its own and
+  a failed one is logged by name, so one failing no longer skips the box image
+  update after it.
 - **A messaging app an installed app created is disconnected from its row.**
   On the dashboard's Messaging apps page, the row menu of a Slack, Discord or
   Microsoft Teams app created by installing this deployment's own app offered

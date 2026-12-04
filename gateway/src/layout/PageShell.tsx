@@ -1,6 +1,8 @@
 import { Alert, Box, Button, Stack } from "@mui/material";
+import { EntranceHeld } from "@switch-console/chat-ui/components/chat-entrance";
 import { type ReactNode, Suspense, lazy } from "react";
 import { Outlet, useLocation } from "react-router";
+import { FreeBetaProvider, useFreeBetaOpeningByItself } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../data/featureFlags";
 import { GET_STARTED, sentToGetStarted } from "../pages/get-started/paths";
@@ -66,6 +68,11 @@ function WithChats({ children }: { children: ReactNode }) {
   );
 }
 
+/** Chats wait to bring in their first messages while the Free Beta, opening by itself, covers them. */
+function ChatsWaitForFreeBeta({ children }: { children: ReactNode }) {
+  return <EntranceHeld.Provider value={useFreeBetaOpeningByItself()}>{children}</EntranceHeld.Provider>;
+}
+
 /** Switch Rooms' brand-blue wash, from the top left. Light theme only: on dark
  *  it reads as a colour cast, so dark keeps its flat canvas. */
 const SHELL_WASH =
@@ -113,39 +120,43 @@ function Shell() {
         },
       }}
     >
-      <WithChats>
-        <TopBar />
-        <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
-          {withRail && <NavRail />}
-          <Stack
-            component="main"
-            sx={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
-              overflowY: "auto",
-              ml: withRail ? 0 : "var(--surface-gutter)",
-              mr: "var(--surface-gutter)",
-              mb: "var(--surface-gutter)",
-              borderRadius: "16px",
-              backgroundColor: "background.paper",
-              color: "text.primary",
-              boxShadow: "var(--sw-shadow-surface)",
-              ...(area === null ? { p: 4 } : { overflowY: "hidden" }),
-            }}
-          >
-            <Box sx={area === null ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
-              <WarmUp />
-              <WorkspaceMismatchBanner />
-              <StaleSessionBanner />
-              <LinkNoticeBanner />
+      <FreeBetaProvider>
+        <ChatsWaitForFreeBeta>
+          <WithChats>
+            <TopBar />
+            <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
+              {withRail && <NavRail />}
+              <Stack
+                component="main"
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  ml: withRail ? 0 : "var(--surface-gutter)",
+                  mr: "var(--surface-gutter)",
+                  mb: "var(--surface-gutter)",
+                  borderRadius: "16px",
+                  backgroundColor: "background.paper",
+                  color: "text.primary",
+                  boxShadow: "var(--sw-shadow-surface)",
+                  ...(area === null ? { p: 4 } : { overflowY: "hidden" }),
+                }}
+              >
+                <Box sx={area === null ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
+                  <WarmUp />
+                  <WorkspaceMismatchBanner />
+                  <StaleSessionBanner />
+                  <LinkNoticeBanner />
+                </Box>
+                <PageErrorBoundary resetKey={pathname}>
+                  <Outlet />
+                </PageErrorBoundary>
+              </Stack>
             </Box>
-            <PageErrorBoundary resetKey={pathname}>
-              <Outlet />
-            </PageErrorBoundary>
-          </Stack>
-        </Box>
-      </WithChats>
+          </WithChats>
+        </ChatsWaitForFreeBeta>
+      </FreeBetaProvider>
     </Stack>
   );
 }
