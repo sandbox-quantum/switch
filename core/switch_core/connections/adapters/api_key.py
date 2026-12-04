@@ -40,6 +40,7 @@ from switch_core.connections.loader import (
     ApiKeyField,
     ApiKeySignIn,
     ConnectionDefinition,
+    fits_placement,
     render,
     url_placements,
 )
@@ -47,10 +48,6 @@ from switch_core.connections.loader import (
 # A key may carry any printable character but a space, which keeps it a
 # single header value or argument; longer than this is not a key.
 FIELD_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,1024}$")
-# What a pattern field may hold where a URL puts it, whatever its pattern
-# allows: one DNS label in a host, one unreserved segment in a path.
-HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-PATH_SEGMENT_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._~-]{1,255}$")
 MAX_IDENTITY_BYTES = 256 * 1024
 
 
@@ -111,8 +108,7 @@ def checked_fields(
             if (
                 not FIELD_VALUE_RE.fullmatch(value)
                 or not re.fullmatch(field.pattern, value)
-                or ("host" in places and not HOST_LABEL_RE.fullmatch(value))
-                or ("path" in places and not PATH_SEGMENT_RE.fullmatch(value))
+                or not fits_placement(value, places)
             ):
                 raise InvalidKeyError(f"{field.label} is not in the form {name} uses.")
         elif not FIELD_VALUE_RE.fullmatch(value):

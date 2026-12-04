@@ -318,7 +318,9 @@ def _credentials(answer: dict[str, Any]) -> OAuthClientCredentials:
     method = answer.get("token_endpoint_auth_method", "client_secret_basic")
     secret = answer.get("client_secret")
     if method == "none" or not isinstance(secret, str) or not secret:
-        return OAuthClientCredentials(client_id, None, authentication=None)
+        return OAuthClientCredentials(
+            client_id, None, authentication=None, pinned_choices={}
+        )
     if method not in ("client_secret_basic", "client_secret_post"):
         # The method is the vendor's text, so only the log names it.
         logger.warning("Unsupported client authentication method: %r", method)
@@ -326,4 +328,6 @@ def _credentials(answer: dict[str, Any]) -> OAuthClientCredentials:
             "The vendor registered Switch with a client authentication method "
             "that Switch does not support."
         )
-    return OAuthClientCredentials(client_id, secret, authentication=method)
+    return OAuthClientCredentials(
+        client_id, secret, authentication=method, pinned_choices={}
+    )

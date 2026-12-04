@@ -125,7 +125,9 @@ class _SentryMcp:
 def _adapter(http: httpx.AsyncClient) -> OAuthAdapter:
     return OAuthAdapter(
         SENTRY,
-        StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+        StaticClient(
+            OAuthClientCredentials("synthetic-client", None, None, pinned_choices={})
+        ),
         http,
     )
 

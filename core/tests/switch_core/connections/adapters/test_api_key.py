@@ -185,6 +185,7 @@ def test_a_pattern_field_takes_a_value_that_fits_its_place() -> None:
         "evil.test",  # a second host label
         "evil.test/x",
         "a@evil.test",
+        "xn--acme-9ta",  # an internationalized label, which can spell a look-alike
         "-acme",
         "acme!",  # outside the pattern
         "..",

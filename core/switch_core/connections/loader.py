@@ -33,7 +33,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -258,6 +259,14 @@ class OAuthClient(BaseModel):
     them as `{name}`, and are rendered with the choices each sign-in and each
     connection was made with. A client Core registers is registered once per
     choice, since each may be another authorization server.
+
+    A choice may instead be typed to a `pattern` (an account): it is then
+    pinned by whoever saves the entry's static client, the operator or an
+    organization admin, since that client was made in the one account, and
+    is kept in the app's settings (`settings["choices"]`). Its people never
+    type or pick it. A URL may hold it only as a whole host label of a domain
+    the template fixes, or a whole path segment (`url_placements`), and
+    every value is checked against both again each time it is used.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -296,7 +305,13 @@ class OAuthClient(BaseModel):
             raise ValueError("two choices share a name")
         if any(field.secret for field in self.choices):
             raise ValueError(
-                "a choice before a sign-in is picked from a list, never a secret"
+                "a choice before a sign-in is picked from a list or pinned by "
+                "the app, never a secret"
+            )
+        if self.pinned_names() and self.registration != "static":
+            raise ValueError(
+                "a choice typed to a pattern is pinned by the static client "
+                "made in that account, so only a static client takes one"
             )
         if self.prompt is not None:
             prompts = self.prompt.split(" ")
@@ -367,17 +382,38 @@ class OAuthClient(BaseModel):
             )
         return self
 
-    def checked_choices(self, submitted: Mapping[str, str]) -> dict[str, str]:
-        """`submitted` as this entry's choices: each one picked from its list,
-        and nothing else. `ChoicesError` says what does not fit."""
+    def pinned_names(self) -> set[str]:
+        """The choices the entry's app pins, rather than people pick."""
+        return {field.name for field in self.choices if field.pattern is not None}
+
+    def checked_choices(
+        self, submitted: Mapping[str, str], pinned: Mapping[str, str]
+    ) -> dict[str, str]:
+        """`submitted` as this entry's choices: each listed one picked from
+        its list, each pinned one the app's own (`pinned`, already held to
+        its pattern by `ConnectionDefinition.checked_pins`), which may be
+        left out, and nothing else. `ChoicesError` says what does not fit."""
         expected = {field.name: field for field in self.choices}
         unknown = sorted(set(submitted) - set(expected))
         if unknown:
             raise ChoicesError(f"There is no choice named {', '.join(unknown)}.")
         values: dict[str, str] = {}
         for name, field in expected.items():
-            listed = field.choices or []
             value = submitted.get(name)
+            if field.pattern is not None:
+                own = pinned.get(name)
+                if own is None:
+                    raise ChoicesError(
+                        f"The app that signs people in sets no {field.label}."
+                    )
+                if value is not None and value != own:
+                    raise ChoicesError(
+                        f"{field.label} is set by the app that signs people in, "
+                        f"to {own}."
+                    )
+                values[name] = own
+                continue
+            listed = field.choices or []
             if value is None:
                 raise ChoicesError(f"{field.label} is required.")
             if value not in listed:
@@ -385,9 +421,16 @@ class OAuthClient(BaseModel):
             values[name] = value
         return values
 
-    def first_choices(self) -> dict[str, str]:
-        """The first of each choice's list."""
-        return {field.name: (field.choices or [])[0] for field in self.choices}
+    def first_choices(self, pinned: Mapping[str, str]) -> dict[str, str]:
+        """The first of each listed choice's list, and the pinned ones."""
+        return self.checked_choices(
+            {
+                field.name: (field.choices or [])[0]
+                for field in self.choices
+                if field.pattern is None
+            },
+            pinned,
+        )
 
 
 class ConnectionIdentity(BaseModel):
@@ -498,16 +541,21 @@ class ApiKeySignIn(BaseModel):
 def url_placements(url: str) -> dict[str, set[str]]:
     """Where a URL template puts each field it names: `host` for a whole host
     label followed only by labels the template fixes (at least a domain and
-    its suffix), `path` for a whole path segment, `other` for anywhere else."""
+    its suffix), `path` for a whole path segment, `other` for anywhere else.
+    Nothing in an authority with user info or a port is `host`: the host may
+    then be another name than the labels suggest."""
     template_fields(url)
     rest = url.removeprefix("https://")
-    host, _, tail = rest.partition("/")
-    path = re.split(r"[?#]", tail, maxsplit=1)[0]
+    host = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    tail = rest[len(host) :]
+    path = re.split(r"[?#]", tail, maxsplit=1)[0].removeprefix("/")
+    tail = tail.removeprefix("/")
     placed: dict[str, set[str]] = {}
+    plain = "@" not in host and ":" not in host
     labels = host.split(".")
     for index, label in enumerate(labels):
         after = labels[index + 1 :]
-        fixed = len(after) >= 2 and not any("{" in part for part in after)
+        fixed = plain and len(after) >= 2 and not any("{" in part for part in after)
         for name in TEMPLATE_FIELD_RE.findall(label):
             whole = label == "{" + name + "}"
             placed.setdefault(name, set()).add("host" if whole and fixed else "other")
@@ -518,6 +566,23 @@ def url_placements(url: str) -> dict[str, set[str]]:
     for name in TEMPLATE_FIELD_RE.findall(tail[len(path) :]):
         placed.setdefault(name, set()).add("other")
     return placed
+
+
+# What a pattern field may hold where a URL puts it, whatever its pattern
+# allows: one DNS label in a host, never an internationalized one (`xn--`),
+# which can spell a look-alike of another name; one unreserved segment in a
+# path.
+HOST_LABEL_RE = re.compile(
+    r"^(?![Xx][Nn]--)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+PATH_SEGMENT_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._~-]{1,255}$")
+
+
+def fits_placement(value: str, places: set[str]) -> bool:
+    """Whether `value` stays where `places` (`url_placements`) put it."""
+    return ("host" not in places or bool(HOST_LABEL_RE.fullmatch(value))) and (
+        "path" not in places or bool(PATH_SEGMENT_RE.fullmatch(value))
+    )
 
 
 def check_templates(
@@ -1259,6 +1324,7 @@ class ConnectionDefinition(BaseModel):
         """An OAuth entry's URLs name only its choices, and only as `{name}`."""
         oauth = self.auth.oauth
         choices = set() if oauth is None else {field.name for field in oauth.choices}
+        pinned = set() if oauth is None else oauth.pinned_names()
         urls: list[tuple[str, str | None]] = [
             *(
                 (f"MCP server {server.name}", server.url)
@@ -1277,15 +1343,91 @@ class ConnectionDefinition(BaseModel):
             ]
         for where, url in urls:
             if url is not None:
-                # An OAuth entry's URLs name only its choices, never a pattern field.
                 check_templates(
                     fields=choices,
-                    choices=choices,
-                    patterns=set(),
+                    choices=choices - pinned,
+                    patterns=pinned,
                     urls=[url],
                     values=[],
                     where=where,
                 )
+
+    def _oauth_urls(self) -> list[str]:
+        """Every URL an OAuth entry renders with its choices."""
+        oauth = self.auth.oauth
+        identity = self.auth.identity
+        urls = [server.url for server in (self.mcp.servers if self.mcp else [])]
+        if identity is not None and identity.url is not None:
+            urls.append(identity.url)
+        if oauth is not None:
+            urls += [
+                url
+                for url in (
+                    oauth.authorization_url,
+                    oauth.token_url,
+                    oauth.revocation_url,
+                )
+                if url is not None
+            ]
+        return urls
+
+    def tenant_of(self, choices: Mapping[str, str]) -> str | None:
+        """The account an entry's app pins, as people know it: the host of
+        the entry's first URL with a pinned choice in its host
+        (`acme.example.com`), or else the pinned choices; None for an entry
+        whose app pins nothing."""
+        oauth = self.auth.oauth
+        pinned = set() if oauth is None else oauth.pinned_names()
+        if not pinned:
+            return None
+        for url in self._oauth_urls():
+            if any(
+                "host" in places
+                for name, places in url_placements(url).items()
+                if name in pinned
+            ):
+                host = urlsplit(render(url, choices)).hostname
+                assert host is not None
+                return host
+        assert oauth is not None
+        return "/".join(
+            choices[field.name] for field in oauth.choices if field.name in pinned
+        )
+
+    def checked_pins(self, pins: Mapping[str, Any]) -> dict[str, str]:
+        """An app's pinned choices (`settings["choices"]`): exactly the
+        entry's pinned ones, each a string that matches its pattern and stays
+        where the entry's URLs put it. `ChoicesError` says what does not fit,
+        for whoever saves the app."""
+        oauth = self.auth.oauth
+        fields = (
+            {}
+            if oauth is None
+            else {field.name: field for field in oauth.choices if field.pattern}
+        )
+        unknown = sorted(set(pins) - set(fields))
+        if unknown:
+            raise ChoicesError(f"{self.name} has no setting {', '.join(unknown)}.")
+        placements: dict[str, set[str]] = {}
+        for url in self._oauth_urls():
+            for name, places in url_placements(url).items():
+                placements.setdefault(name, set()).update(places)
+        values: dict[str, str] = {}
+        for name, field in fields.items():
+            value = pins.get(name)
+            if value is None:
+                raise ChoicesError(f"Enter the {field.label}.")
+            assert field.pattern is not None
+            if (
+                not isinstance(value, str)
+                or not re.fullmatch(field.pattern, value)
+                or not fits_placement(value, placements.get(name, set()))
+            ):
+                raise ChoicesError(
+                    f"{field.label} is not in the form {self.name} uses."
+                )
+            values[name] = value
+        return values
 
     def methods(self) -> list[ConnectionMethod]:
         """The ways a person connects the service: pasted keys for an api_key

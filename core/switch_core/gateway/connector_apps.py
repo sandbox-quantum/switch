@@ -96,6 +96,9 @@ class SaveApp(BaseModel):
     client_secret: str | None = Field(default=None, min_length=1, max_length=4096)
     private_key: str | None = Field(default=None, min_length=1, max_length=16384)
     replace: bool
+    # The choices the app pins (the account it was made in), for an entry
+    # with any; left out, the saved ones stay.
+    choices: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -392,6 +395,23 @@ async def saved_app(
     )
 
 
+def pinned_fields(apps: ConnectorApps, spec: AppSpec) -> list[dict[str, Any]]:
+    """The choices `spec`'s app pins, as its form asks for them."""
+    oauth = apps.definition(spec.service).auth.oauth
+    if spec.kind != "oauth_client" or oauth is None:
+        return []
+    return [
+        {
+            "name": field.name,
+            "label": field.label,
+            "help": field.help,
+            "pattern": field.pattern,
+        }
+        for field in oauth.choices
+        if field.pattern is not None
+    ]
+
+
 def entry_body(
     apps: ConnectorApps,
     spec: AppSpec,
@@ -435,6 +455,10 @@ def entry_body(
         ),
         "saved_client_id": None if saved is None else saved.client_id,
         "fields": {"slug": slug} if spec.kind == "github_app" else {},
+        # What the app pins, for an entry that has the account it was made
+        # in typed when it is saved: each field, and the values saved.
+        "choice_fields": pinned_fields(apps, spec),
+        "choices": dict(settings.get("choices", {})),
         "secrets": secret_views(
             spec, None if shown is None else shown.secrets, saved is not None
         ),
@@ -690,14 +714,13 @@ async def checked_save(
     if missing:
         names = " and ".join(name.replace("_", " ") for name in sorted(missing))
         raise HTTPException(422, f"Enter the {names}.")
+    settings = {} if previous is None else dict(previous.settings)
+    if body.choices is not None:
+        settings["choices"] = body.choices
     result = await check_values(
         apps,
         spec,
-        AppValues(
-            body.client_id,
-            {} if previous is None else previous.settings,
-            candidate_secrets,
-        ),
+        AppValues(body.client_id, settings, candidate_secrets),
         redirects,
     )
     if not result.ok:

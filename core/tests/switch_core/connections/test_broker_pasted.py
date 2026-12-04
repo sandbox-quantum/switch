@@ -89,7 +89,11 @@ def _broker(
         adapters={
             "example": OAuthAdapter(
                 catalog["example"].definition,
-                StaticClient(OAuthClientCredentials("synthetic-client", None, None)),
+                StaticClient(
+                    OAuthClientCredentials(
+                        "synthetic-client", None, None, pinned_choices={}
+                    )
+                ),
                 sites.client(),
             )
         },

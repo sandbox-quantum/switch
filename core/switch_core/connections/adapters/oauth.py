@@ -162,6 +162,10 @@ class OAuthClientCredentials:
     # How the secret goes, where the client's registration says; None to send
     # it as the vendor's endpoints take it.
     authentication: ClientAuthentication | None
+    # The choices the app holding a static client pins (the account it was
+    # made in: `OAuthClient.pinned_names`), each already checked against the
+    # entry; none for any other client.
+    pinned_choices: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -500,6 +504,11 @@ class OAuthAdapter:
         )
         self._client = client
         self._http = http
+        self._pinned = (
+            dict(client.client.pinned_choices)
+            if isinstance(client, StaticClient)
+            else {}
+        )
         # By choice key: each choice may be another authorization server.
         self._endpoints: dict[str, AuthorizationEndpoints] = {}
 
@@ -550,21 +559,32 @@ class OAuthAdapter:
                 )
         raise ServiceAdapterError(f"{self._name} publishes no {what}.")
 
+    @property
+    def pinned_choices(self) -> dict[str, str]:
+        """The choices this adapter's app pins; none for most entries."""
+        return dict(self._pinned)
+
+    def checked_choices(self, submitted: Mapping[str, str]) -> dict[str, str]:
+        """`submitted` as the entry's choices, with the app's pinned ones,
+        each checked again against the entry before it is rendered into a
+        URL. `ChoicesError` says what does not fit."""
+        pins = self._definition.checked_pins(self._pinned)
+        return self._oauth.checked_choices(submitted, pins)
+
     def _checked(self, choices: Mapping[str, str]) -> dict[str, str]:
         """A sign-in's choices, as the entry offers them."""
         try:
-            return self._oauth.checked_choices(choices)
+            return self.checked_choices(choices)
         except ChoicesError as error:
             raise ServiceAdapterError(str(error)) from None
 
     def _choices_of(self, secret: ConnectionSecret) -> dict[str, str]:
         """The choices a connection was made with, which its secret keeps;
-        none for one made before an entry offered any."""
+        none for one made before an entry offered any. One made in another
+        account than the app now pins must be made again."""
         stored = secret.values.get("choices", {})
         try:
-            return self._oauth.checked_choices(
-                stored if isinstance(stored, dict) else {}
-            )
+            return self.checked_choices(stored if isinstance(stored, dict) else {})
         except ChoicesError as error:
             raise ReauthorizationRequiredError(
                 f"The {self._name} connector was made for a choice Switch no "
@@ -919,7 +939,18 @@ class OAuthAdapter:
                     f"(HTTP {response.status_code})."
                 )
             body = self._json(response, "account", MAX_IDENTITY_BYTES)
-        return self._identity_of(body)
+        return self._in_tenant(self._identity_of(body), checked)
+
+    def _in_tenant(self, identity: Identity, choices: Mapping[str, str]) -> Identity:
+        """`identity` within the account the app pins, for an entry whose
+        app pins one: a vendor's user ids are its own only inside one
+        account, and people see which account an agent acts in."""
+        tenant = self._definition.tenant_of(choices)
+        if tenant is None:
+            return identity
+        return Identity(
+            f"{tenant}:{identity.account_id}", f"{identity.label} ({tenant})"
+        )
 
     def _identity_from(self, response: httpx.Response) -> Identity:
         """The account the identity call's answer names."""
@@ -1288,12 +1319,15 @@ class OAuthAdapter:
             )
         )
         if response.status_code == 200:
-            return self._identity_from(response)
+            return self._in_tenant(self._identity_from(response), choices)
         words, _ = credential_words(method.name)
-        return Identity(
-            secret_digest([values[field.name] for field in method.fields]),
-            method.alias_of(values)
-            or " · ".join([f"{self._name} {words}", *choices.values()]),
+        return self._in_tenant(
+            Identity(
+                secret_digest([values[field.name] for field in method.fields]),
+                method.alias_of(values)
+                or " · ".join([f"{self._name} {words}", *choices.values()]),
+            ),
+            choices,
         )
 
     # ── ServiceAdapter ───────────────────────────────────────────────────────

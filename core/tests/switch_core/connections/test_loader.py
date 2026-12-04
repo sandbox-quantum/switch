@@ -1739,7 +1739,7 @@ def test_an_entry_without_choices_has_none(catalog_copy):
     _write_example(catalog_copy)
     oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
     assert oauth is not None and oauth.choices == []
-    assert oauth.checked_choices({}) == {}
+    assert oauth.checked_choices({}, {}) == {}
 
 
 def test_a_static_client_may_name_its_choices_in_its_endpoints(catalog_copy):
@@ -1896,17 +1896,17 @@ def test_checks_choices_against_the_entrys_lists(catalog_copy):
     _write_example(catalog_copy, CHOICES_ENTRY)
     oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
     assert oauth is not None
-    assert oauth.checked_choices({"site": "eu.example.test"}) == {
+    assert oauth.checked_choices({"site": "eu.example.test"}, {}) == {
         "site": "eu.example.test"
     }
     with pytest.raises(ChoicesError, match="Example site is required"):
-        oauth.checked_choices({})
+        oauth.checked_choices({}, {})
     with pytest.raises(
         ChoicesError, match="Example site must be one of example.test, eu.example.test"
     ):
-        oauth.checked_choices({"site": "elsewhere.test"})
+        oauth.checked_choices({"site": "elsewhere.test"}, {})
     with pytest.raises(ChoicesError, match="no choice named region"):
-        oauth.checked_choices({"site": "example.test", "region": "eu"})
+        oauth.checked_choices({"site": "example.test", "region": "eu"}, {})
 
 
 def test_keys_choices_by_one_stable_string():
