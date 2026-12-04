@@ -1,4 +1,5 @@
 import { parseVertexLogin } from '@switch-console/agent-providers';
+import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
@@ -42,6 +43,25 @@ export const BOX_BROWSER_SIGN_IN: readonly string[] = [
   'cursor',
   'antigravity',
 ];
+
+/**
+ * A host each browser sign-in reaches, asked of the box's egress proxy before
+ * the sign-in starts. Each is on the hosted egress lists (`ai-providers` or
+ * `provider-clis`), so the proxy refuses a tunnel to it only for the login.
+ */
+export const SIGN_IN_PROXY_HOSTS: Record<BrowserSignInProvider, string> = {
+  claude: 'platform.claude.com',
+  codex: 'auth.openai.com',
+  opencode: 'auth.openai.com',
+  cursor: 'api2.cursor.sh',
+  antigravity: 'oauth2.googleapis.com',
+};
+/** How often a sign-in asks the box's proxy again while it refuses the login (407). */
+export const SIGN_IN_PROXY_RETRY_MS = 5_000;
+/** How long a sign-in waits for the box's proxy to take its login. */
+export const SIGN_IN_PROXY_WAIT_MS = 2 * 60_000;
+/** How long one ask of the proxy may take. */
+export const SIGN_IN_PROXY_ASK_MS = 10_000;
 
 /** One `VertexTokens` per login revision, shared by every agent using it. */
 export class VertexTokenCache {
