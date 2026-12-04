@@ -290,11 +290,12 @@ class RoomStore:
         Parents are set when a room is created and never change, so the walk
         cannot loop; the bound is only there so a corrupted row cannot hang a
         request."""
+        tenant_id = require_tenant_id()
         path: list[Room] = []
         current: str | None = room_id
         while current is not None and len(path) < 1000:
             room = await session.get(Room, current)
-            if room is None:
+            if room is None or room.tenant_id != tenant_id:
                 break
             path.append(room)
             current = room.parent_room_id

@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from switch_core.agent_runs import RunService
+from switch_core.agent_runs import AgentOrigin, RunService, kickoff_fingerprint
 from switch_core.db.models import TENANT_ZERO_ID, User
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.dependencies import (
@@ -33,6 +33,12 @@ class _FakeSession:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
+    async def execute(self, *_: object) -> Any:
+        return SimpleNamespace(
+            scalar=lambda: True,
+            scalar_one=lambda: datetime.now(UTC),
+        )
+
     async def commit(self) -> None:
         return None
 
@@ -43,6 +49,24 @@ class _FakeRoomStore:
 
     async def get(self, session: Any, room_id: str) -> Any:
         return self._by_id.get(room_id)
+
+    async def path_to_root(self, session: Any, room_id: str) -> list[Any]:
+        path: list[Any] = []
+        current: str | None = room_id
+        while current is not None and len(path) < 1000:
+            room = self._by_id.get(current)
+            if room is None:
+                break
+            path.append(room)
+            current = room.parent_room_id
+        return path
+
+    async def set_run_control(
+        self, session: Any, root_id: str, control: dict[str, object] | None
+    ) -> None:
+        room = self._by_id.get(root_id)
+        if room is not None:
+            room.run_control = control
 
     async def run_rooms(self, session: Any, root_id: str) -> list[Any]:
         return [
@@ -59,16 +83,20 @@ def _room(
     created_by: str | None = "u-1",
     template_name: str | None = "starter",
     created_by_agent_id: str | None = None,
+    description: str = "",
+    kickoff_hash: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=room_id,
         tenant_id=tenant_id,
         name=room_id,
+        description=description,
         parent_room_id=None,
         run_id=None,
         created_by=created_by,
         created_by_agent_id=created_by_agent_id,
         template_name=template_name,
+        kickoff_hash=kickoff_hash,
         created_at=datetime.now(UTC),
         archived_at=None,
         run_control=None,
@@ -151,3 +179,74 @@ async def test_template_run_control_routes_refuse_cross_tenant_admin(
 
     assert response.status_code == 403
     assert state_changes == []
+
+
+async def test_origin_and_agent_creating_isolate_cross_tenant_rooms() -> None:
+    kickoff = "Start the confidential task."
+    own_room = _room(
+        "room-a",
+        tenant_id=TENANT_ZERO_ID,
+        description="Tenant A room",
+    )
+    victim_room = _room(
+        "room-b",
+        tenant_id=TENANT_B,
+        created_by_agent_id="agent-a",
+        description="Confidential Tenant B room",
+        kickoff_hash=kickoff_fingerprint(kickoff),
+    )
+    store = _FakeRoomStore([own_room, victim_room])
+    service = RunService(
+        room_store=store,  # type: ignore[arg-type]
+        agent_store=SimpleNamespace(get=lambda *_: None),  # type: ignore[arg-type]
+        session_factory=_FakeSession,  # type: ignore[arg-type]
+    )
+    agent = SimpleNamespace(
+        id="agent-a",
+        name="helper",
+        owner_id="u-1",
+        tenant_id=TENANT_ZERO_ID,
+    )
+
+    with tenant_scope(TENANT_ZERO_ID):
+        same_tenant_origin = await service._origin(
+            agent,  # type: ignore[arg-type]
+            "Alice",
+            own_room.id,
+        )
+        assert same_tenant_origin.parent_room_id == own_room.id
+        assert same_tenant_origin.run_id == own_room.id
+
+        cross_tenant_origin = await service._origin(
+            agent,  # type: ignore[arg-type]
+            "Alice",
+            victim_room.id,
+        )
+        assert cross_tenant_origin.parent_room_id is None
+        assert cross_tenant_origin.run_id is None
+
+        async with service.agent_creating(
+            agent,  # type: ignore[arg-type]
+            owner_name="Alice",
+            from_room_id=victim_room.id,
+            kickoffs=[(kickoff, [], {})],
+        ) as origin:
+            assert origin.parent_room_id is None
+            assert origin.run_id is None
+            assert origin.trace is None
+
+        assert victim_room.run_control is None
+
+        assert (
+            await service._trace(
+                AgentOrigin(
+                    agent_id=agent.id,
+                    agent_name=agent.name,
+                    owner_id=agent.owner_id,
+                    owner_name="Alice",
+                    parent_room_id=victim_room.id,
+                    run_id=victim_room.id,
+                )
+            )
+            is None
+        )

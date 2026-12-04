@@ -30,6 +30,7 @@ from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.db.models import require_tenant_id
 from switch_core.db.tenant_session import CrossTenantIdentityMapError
+from switch_core.tenant_context import current_tenant_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -176,12 +177,19 @@ class RunService:
         """
         async with self._one_at_a_time(agent.id):
             origin = await self._origin(agent, owner_name, from_room_id)
-            await self._check_open(origin)
+            tenant_id = (
+                self._agent_tenant_id(agent)
+                if origin.parent_room_id is not None or origin.run_id is not None
+                else None
+            )
+            await self._check_open(origin, tenant_id=tenant_id)
             hashes = [kickoff_fingerprint(text) for text, _, _ in kickoffs or []]
-            await self._check_repeat(origin, hashes)
+            await self._check_repeat(origin, hashes, tenant_id=tenant_id)
             await self._check_audience(agent, kickoffs or [], pending or {})
             if kickoffs:
-                origin = replace(origin, trace=await self._trace(origin))
+                origin = replace(
+                    origin, trace=await self._trace(origin, tenant_id=tenant_id)
+                )
             yield origin
 
     @asynccontextmanager
@@ -206,27 +214,119 @@ class RunService:
             finally:
                 await session.execute(select(func.pg_advisory_unlock(key)))
 
+    def _agent_tenant_id(self, agent: Agent) -> str | None:
+        bound_tenant_id = current_tenant_id()
+        agent_tenant_id = getattr(agent, "tenant_id", None)
+        if not isinstance(agent_tenant_id, str):
+            agent_tenant_id = None
+        if (
+            bound_tenant_id is not None
+            and agent_tenant_id is not None
+            and bound_tenant_id != agent_tenant_id
+        ):
+            return None
+        if agent_tenant_id is not None:
+            return agent_tenant_id
+        return require_tenant_id()
+
+    async def _get_room(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> Room | None:
+        expected_tenant_id = (
+            tenant_id if tenant_id is not None else require_tenant_id()
+        )
+        bound_tenant_id = current_tenant_id()
+        if bound_tenant_id is not None and expected_tenant_id != bound_tenant_id:
+            return None
+        try:
+            room = await self._room_store.get(session, room_id)
+        except CrossTenantIdentityMapError:
+            return None
+        if room is None or getattr(room, "tenant_id", None) != expected_tenant_id:
+            return None
+        return room
+
+    async def _path_to_root(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> list[Room]:
+        expected_tenant_id = (
+            tenant_id if tenant_id is not None else require_tenant_id()
+        )
+        bound_tenant_id = current_tenant_id()
+        if bound_tenant_id is not None and expected_tenant_id != bound_tenant_id:
+            return []
+        if hasattr(self._room_store, "path_to_root"):
+            try:
+                raw_path = await self._room_store.path_to_root(session, room_id)
+            except CrossTenantIdentityMapError:
+                return []
+            path: list[Room] = []
+            for room in raw_path:
+                if getattr(room, "tenant_id", None) != expected_tenant_id:
+                    break
+                path.append(room)
+            return path
+        path = []
+        current: str | None = room_id
+        while current is not None and len(path) < 1000:
+            candidate = await self._get_room(
+                session, current, tenant_id=expected_tenant_id
+            )
+            if candidate is None:
+                break
+            path.append(candidate)
+            current = getattr(candidate, "parent_room_id", None)
+        return path
+
     async def _origin(
         self, agent: Agent, owner_name: str | None, from_room_id: str | None
     ) -> AgentOrigin:
         parent = None
+        run_id = None
         if from_room_id is not None:
-            async with self._session_factory() as session:
-                parent = await self._room_store.get(session, from_room_id)
+            tenant_id = self._agent_tenant_id(agent)
+            if tenant_id is not None:
+                async with self._session_factory() as session:
+                    parent = await self._get_room(
+                        session, from_room_id, tenant_id=tenant_id
+                    )
+                    if parent is not None:
+                        run_id = _run_of(parent)
+                        if run_id is not None and run_id != parent.id:
+                            try:
+                                root = await self._room_store.get(session, run_id)
+                            except CrossTenantIdentityMapError:
+                                run_id = None
+                            else:
+                                if (
+                                    root is not None
+                                    and getattr(root, "tenant_id", None) != tenant_id
+                                ):
+                                    run_id = None
         return AgentOrigin(
             agent_id=agent.id,
             agent_name=agent.name,
             owner_id=agent.owner_id,
             owner_name=owner_name,
             parent_room_id=parent.id if parent else None,
-            run_id=_run_of(parent) if parent else None,
+            run_id=run_id,
         )
 
-    async def _check_open(self, origin: AgentOrigin) -> None:
+    async def _check_open(
+        self, origin: AgentOrigin, *, tenant_id: str | None = None
+    ) -> None:
         if origin.run_id is None:
             return
         async with self._session_factory() as session:
-            root = await self._room_store.get(session, origin.run_id)
+            root = await self._get_room(session, origin.run_id, tenant_id=tenant_id)
         control = run_control(root) if root is not None else None
         if control is None or control.state == "running":
             return
@@ -242,13 +342,23 @@ class RunService:
             f"{control.by_name or 'its owner'}. No more rooms can be created in it.",
         )
 
-    async def _check_repeat(self, origin: AgentOrigin, hashes: list[str]) -> None:
+    async def _check_repeat(
+        self,
+        origin: AgentOrigin,
+        hashes: list[str],
+        *,
+        tenant_id: str | None = None,
+    ) -> None:
         if origin.parent_room_id is None or origin.run_id is None or not hashes:
             return
         async with self._session_factory() as session:
-            path = await self._room_store.path_to_root(session, origin.parent_room_id)
-            root = await self._room_store.get(session, origin.run_id)
-            control = run_control(root) if root is not None else None
+            path = await self._path_to_root(
+                session, origin.parent_room_id, tenant_id=tenant_id
+            )
+            root = await self._get_room(session, origin.run_id, tenant_id=tenant_id)
+            if not path or root is None:
+                return
+            control = run_control(root)
             resumed_at = control.resumed_at if control else None
             repeated = next(
                 (
@@ -285,7 +395,9 @@ class RunService:
                 ).model_dump(mode="json"),
             )
             await session.commit()
-            parent = await self._room_store.get(session, origin.parent_room_id)
+            parent = await self._get_room(
+                session, origin.parent_room_id, tenant_id=tenant_id
+            )
         if parent is not None:
             await self._notice(
                 parent,
@@ -373,21 +485,35 @@ class RunService:
             + ". Nobody would start work in the room (kickoff_ignored).",
         )
 
-    async def _trace(self, origin: AgentOrigin) -> str | None:
+    async def _trace(
+        self, origin: AgentOrigin, *, tenant_id: str | None = None
+    ) -> str | None:
         """The run so far, top down, as the woken agents are shown it."""
         if origin.parent_room_id is None:
             return None
+        expected_tenant_id = (
+            tenant_id if tenant_id is not None else require_tenant_id()
+        )
         async with self._session_factory() as session:
             path = list(
                 reversed(
-                    await self._room_store.path_to_root(session, origin.parent_room_id)
+                    await self._path_to_root(
+                        session, origin.parent_room_id, tenant_id=expected_tenant_id
+                    )
                 )
             )
+            if not path:
+                return None
             agent_ids = {r.created_by_agent_id for r in path if r.created_by_agent_id}
             names = {
                 a.id: a.name
-                for a in [await self._agent_store.get(session, i) for i in agent_ids]
+                for a in [
+                    await self._agent_store.get(session, i)
+                    for i in agent_ids
+                    if hasattr(self._agent_store, "get")
+                ]
                 if a is not None
+                and getattr(a, "tenant_id", expected_tenant_id) == expected_tenant_id
             }
         lines = []
         for i, room in enumerate(path, start=1):
