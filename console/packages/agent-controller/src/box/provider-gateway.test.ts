@@ -547,6 +547,8 @@ describe('OpenCode on an OpenCode Go key', () => {
       const token = gateway.mint('agent-g', goRoute);
       const answer = await call(gateway.endpoint, path, {
         method,
+        // A GET carries no body: Node sends one unframed, which the stand-in can't read.
+        ...(method === 'GET' ? { body: '' } : {}),
         headers: {
           [keyIn]: keyIn === 'authorization' ? `Bearer ${token}` : token,
           'user-agent': 'opencode/1.19.6',
