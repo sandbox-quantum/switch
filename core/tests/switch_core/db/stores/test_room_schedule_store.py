@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Room, RoomSchedule, User
+from switch_core.db.models import Room, RoomSchedule, Tenant, User
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
+from switch_core.tenant_context import tenant_scope
 
 NOW = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
 
@@ -135,3 +136,29 @@ async def test_a_rooms_schedules_are_listed_oldest_first_and_go_with_it(
 
     async with session_factory() as session:
         assert await store.for_room(session, room_id) == []
+
+
+async def test_a_schedule_is_not_visible_from_another_tenant(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RoomScheduleStore()
+    async with session_factory() as session:
+        session.add(Tenant(id="tenant-other", slug="tenant-other", name="Other"))
+        room, user = await _room_and_user(session)
+        schedule = await store.create(session, _schedule(room, user, next_run_at=NOW))
+        await session.commit()
+        schedule_id = schedule.id
+        room_id = room.id
+
+    with tenant_scope("tenant-other"):
+        async with session_factory() as session:
+            assert await store.get(session, schedule_id) is None
+            assert await store.for_room(session, room_id) == []
+            assert await store.count_in_room(session, room_id) == 0
+            assert (
+                await store.claim(
+                    session, schedule_id, due_at=NOW, next_run_at=None, fired_at=NOW
+                )
+                is False
+            )
+
