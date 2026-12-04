@@ -204,6 +204,7 @@ describe('refreshSession', () => {
       'X-Switch-Console-Id': 'console-1',
       'X-Switch-Console-Name': 'alice@laptop',
     });
+    getSessionCookie.mockResolvedValueOnce('old-jwt');
     fetchMock.mockResolvedValue({
       ok: true,
       headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
@@ -226,6 +227,17 @@ describe('refreshSession', () => {
       ok: false,
       status: 401,
       headers: { get: () => null, getSetCookie: () => [] },
+    });
+
+    expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
+    expect(setSessionCookie).not.toHaveBeenCalled();
+  });
+
+  it('drops a renewal that finishes after the session was signed out', async () => {
+    getSessionCookie.mockResolvedValueOnce(null);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
     });
 
     expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();

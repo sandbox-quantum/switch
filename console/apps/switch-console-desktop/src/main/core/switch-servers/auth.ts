@@ -390,6 +390,14 @@ export async function refreshSession(
     return null;
   }
 
+  // Signed out (or signed in afresh) while the renewal was in flight: keeping
+  // its token would sign this server back in behind the person's back.
+  if ((await getSessionCookie(server.id)) !== currentJwt) {
+    log.warn('Switch session renewal finished after the session it renewed was replaced; dropped', {
+      server: server.id,
+    });
+    return null;
+  }
   await setSessionCookie(server.id, jwt);
   return jwt;
 }
