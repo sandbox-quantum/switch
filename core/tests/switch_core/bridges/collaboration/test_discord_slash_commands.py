@@ -36,7 +36,6 @@ from switch_core.bridges.collaboration.discord.slash import (
     validate_args_spec,
 )
 from switch_core.bridges.collaboration.models import InboundCommand
-from switch_core.feature_flags import DECISION_ROUTING
 
 GUILD_ID = 900
 CHANNEL_ID = 100
@@ -179,8 +178,7 @@ def _invoke(
 # ── Registration ─────────────────────────────────────────────────────────────
 
 
-# Every flag that adds a command, so every command is there to check.
-ALL_ON = {DECISION_ROUTING: True}
+FLAGS: dict[str, bool] = {}
 
 
 async def _noop(interaction: Any, command: Any, values: Any) -> None:
@@ -192,7 +190,7 @@ async def _no_suggestions(interaction: Any, current: str) -> list[Any]:
 
 
 def test_every_visible_registry_command_is_registered() -> None:
-    built = {c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
+    built = {c.name for c in build_app_commands(_noop, _no_suggestions, FLAGS)}
     expected = {
         c.name
         for c in COMMANDS
@@ -258,26 +256,26 @@ def test_hidden_and_handlerless_commands_are_not_registered(
         ],
     )
 
-    built = {c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
+    built = {c.name for c in build_app_commands(_noop, _no_suggestions, FLAGS)}
     assert "kept-quiet" not in built
     assert "does-nothing" not in built
     assert "admin" not in built
 
 
 def test_every_registered_command_has_a_handler() -> None:
-    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, FLAGS):
         assert COMMANDS_BY_NAME[command.name].handler is not None, command.name
 
 
 def test_registered_descriptions_fit_discord_cap() -> None:
-    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, FLAGS):
         assert 1 <= len(command.description) <= MAX_DESCRIPTION, command.name
         for param in command.parameters:
             assert 1 <= len(param.description) <= MAX_DESCRIPTION, param.name
 
 
 def test_declared_options_match_the_registry_spec() -> None:
-    built = {c.name: c for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
+    built = {c.name: c for c in build_app_commands(_noop, _no_suggestions, FLAGS)}
     for command in COMMANDS:
         if command.hidden or not command.description:
             continue
@@ -305,7 +303,7 @@ def test_registered_descriptions_never_teach_the_bang_form() -> None:
     # These render in Discord's command picker. Registry descriptions are
     # written for `!help` and end in a `Usage:` clause naming the `!` form —
     # telling someone who just typed `/reset` to type `!reset` instead.
-    for command in build_app_commands(_noop, _no_suggestions, ALL_ON):
+    for command in build_app_commands(_noop, _no_suggestions, FLAGS):
         assert "!" not in command.description, command.name
         assert "Usage:" not in command.description, command.name
 
@@ -897,22 +895,17 @@ def test_free_text_must_come_last() -> None:
         validate_args_spec(bad)
 
 
-def test_a_command_whose_flag_is_off_is_not_registered() -> None:
-    """A server without auto-route registers no `/auto-route` with Discord."""
-    off = {c.name for c in build_app_commands(_noop, _no_suggestions, {})}
+def test_the_routing_commands_are_registered() -> None:
+    built = {c.name for c in build_app_commands(_noop, _no_suggestions, FLAGS)}
 
-    assert "auto-route" not in off
-    assert {"help", "follow-ups", "assign-agent"} <= off
-    assert "auto-route" in {
-        c.name for c in build_app_commands(_noop, _no_suggestions, ALL_ON)
-    }
+    assert {"help", "follow-ups", "assign-agent", "auto-route"} <= built
 
 
 # ── What members are shown ───────────────────────────────────────────────────
 
 
 def _built() -> dict[str, app_commands.Command[Any, ..., Any]]:
-    return {c.name: c for c in build_app_commands(_noop, _no_suggestions, ALL_ON)}
+    return {c.name: c for c in build_app_commands(_noop, _no_suggestions, FLAGS)}
 
 
 def _payload(app_command: app_commands.Command[Any, ..., Any]) -> dict[str, Any]:
@@ -982,7 +975,7 @@ def test_a_suggestion_is_asked_of_the_bridge_and_capped_at_discord_s_limit() -> 
         asked.append((interaction, current))
         return [app_commands.Choice(name=f"a{i}", value=f"a{i}") for i in range(40)]
 
-    reset = {c.name: c for c in build_app_commands(_noop, suggest, ALL_ON)}["reset"]
+    reset = {c.name: c for c in build_app_commands(_noop, suggest, FLAGS)}["reset"]
     interaction = object()
 
     choices = _run(reset._params["target"].autocomplete(interaction, "re"))

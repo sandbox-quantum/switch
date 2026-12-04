@@ -15,7 +15,6 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { useAuth } from "../../data/AuthContext";
-import type { Capabilities } from "../../data/capabilities";
 import { type CloudMachine, cloudMachineLifecycle } from "../../data/management";
 import { listScopeOf } from "../../data/listScope";
 import { absoluteTitle, formatRelative } from "../../theme/format";
@@ -35,7 +34,6 @@ export default function DevicePage() {
         deviceId={deviceId}
         showOwner={listScopeOf(capabilities) === "workspace"}
         user={{ id: session.user.id, name: session.user.name }}
-        capabilities={capabilities}
       />
     </QueryClientProvider>
   );
@@ -45,12 +43,10 @@ function Device({
   deviceId,
   showOwner,
   user,
-  capabilities,
 }: {
   deviceId: string;
   showOwner: boolean;
   user: { id: string; name: string };
-  capabilities: Capabilities;
 }) {
   const navigate = useNavigate();
   const data = useDevicesData(user);
@@ -59,7 +55,6 @@ function Device({
     userId: user.id,
     devices: data.devices,
     label: data.label,
-    capabilities,
     showOwner,
     setNotice,
     refresh: data.refresh,

@@ -611,8 +611,6 @@ switchCore:
   # Follow the conversation: a person's message that names nobody can reach the
   # agent they are talking to (a thread it owns, their next message in a
   # channel exchange with it that nobody interrupted, a room's assigned agent).
-  # Turned on by the "follow_the_conversation" feature flag
-  # (featureFlags.enabled below).
   followTheConversation:
     # A channel exchange counts only while every gap in it (request to answer,
     # answer to the next message) is within this many seconds; after a break,
@@ -620,8 +618,7 @@ switchCore:
     # 1 to 3600.
     windowSeconds: 300
   # Auto-route's server default: the decision service switch-core asks who
-  # should answer an untagged message in an Auto-route room (the
-  # "decision_routing" feature flag, featureFlags.enabled below). Every
+  # should answer an untagged message in an Auto-route room. Every
   # workspace uses it, unless (not on Switch Cloud) it set its own endpoint in
   # Switch Console's Settings → Message routing. With decision.enabled (below) the chart runs the
   # service itself and points switch-core at it; leave endpointUrl empty then.
@@ -650,9 +647,9 @@ switchCore:
     # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
     # chosen its own (`!routing`, or the room's routing in Console or the
     # dashboard) in a workspace that has not set a default: auto_route,
-    # follow_ups or mentions_only. Empty keeps switch-core's default,
-    # auto_route (which acts as follow_ups where the room's workspace has no
-    # decision service).
+    # follow_ups or mentions_only. Empty keeps switch-core's default:
+    # auto_route where switch-core has a decision service (decision.enabled or
+    # endpointUrl), follow_ups where it has none.
     defaultRouting: ""
     # Deprecated, replaced by defaultRouting: false, with defaultRouting
     # empty, sets it to follow_ups.
@@ -683,18 +680,15 @@ switchCore:
   # ["ecosystem.show_owners"]. Every other flag is off, and no one can change
   # them while the server runs. An unknown flag stops switch-core at startup.
   # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
-  # service_connections, follow_the_conversation, switch_buddy,
-  # buddy_slack_handoff, decision_routing,
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
   # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
-  # Droid, Cline, Junie), hosted_awake_budgets (hosted agents v2), gateway_chats
-  # (chats in the dashboard) and gateway_onboarding (getting started on Switch
-  # Cloud from the dashboard). agent_chats, group_chats and agent_management
-  # are still accepted but always on. Some flags need others on
-  # too, or switch-core refuses to start: decision_routing needs
-  # follow_the_conversation, and gateway_onboarding needs gateway_chats,
-  # switch_buddy and hosted_agents.
+  # Droid, Cline, Junie) and hosted_awake_budgets (hosted agents v2).
+  # agent_chats, group_chats, agent_management, service_connections,
+  # follow_the_conversation, decision_routing, switch_buddy,
+  # buddy_slack_handoff, organization_connector_apps and gateway_chats are
+  # still accepted but always on. gateway_onboarding (getting started from
+  # the dashboard) is still accepted and is on exactly when hosted_agents is.
   featureFlags:
     enabled: []
   # Catalog services turned off on this server, each with the reason people
@@ -1123,8 +1117,6 @@ clientIdentity:
 # second): it requests nvidia.com/gpu, so the cluster needs the NVIDIA device
 # plugin and a GPU node; point nodeSelector/tolerations at it. Strands Decider
 # 4B also requests 24Gi of memory, so the node needs 32 GiB (a g6.2xlarge).
-# Turn on the "decision_routing" and "follow_the_conversation" feature flags
-# (switchCore.featureFlags.enabled) for auto-route to be offered in rooms.
 decision:
   enabled: false
   image: switch-decision:latest

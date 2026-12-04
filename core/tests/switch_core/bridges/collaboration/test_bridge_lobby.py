@@ -4,10 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import (
-    LOBBY_NOTICE_EVERY_SECONDS,
     CollaborationCore,
 )
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
@@ -23,9 +21,8 @@ async def _no_text_answer(_msg: object) -> None:
     return None
 
 
-# The Slack app's DM ("lobby") is deprecated as a place to talk to agents.
-# A message there must NOT auto-create a room or route — the bridge replies with
-# a generic pointer to use a channel instead and stops.
+# The app's direct chat ("lobby") is a room only with the sender's
+# switch-buddy (`_buddy_dm_room`); a command there never makes one.
 
 
 def _msg(channel_type: str, sender_id: str = "U1") -> InboundMessage:
@@ -73,43 +70,14 @@ def _lobby_bridge(adapter: SimpleNamespace) -> SimpleNamespace:
     return bridge
 
 
-async def test_lobby_message_posts_deprecation_notice() -> None:
-    adapter = _adapter_fake()
-    bridge = _lobby_bridge(adapter)
-
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
-
-    assert len(adapter.notices) == 1
-    channel_id, content, thread_root_id = adapter.notices[0]
-    assert channel_id == "D123"
-    # Threads under the triggering message.
-    assert thread_root_id == "D123:500.5"
-    # Tells the user this isn't where agents live and points them to a channel,
-    # without leaking any internal onboarding-doc links.
-    assert "isn't where you talk to agents" in content
-    assert "channel" in content
-    assert "atlassian.net" not in content
-
-
-async def test_a_hello_where_there_is_no_directory_is_answered_as_one() -> None:
-    """On Telegram a direct message is how Switch comes to know someone."""
-    adapter = _adapter_fake(directory=False)
-    await CollaborationCore._handle_lobby_message(_lobby_bridge(adapter), _msg("lobby"))
-    assert "Switch has seen your account" in adapter.notices[0][1]
-    # A mention alone never reaches the bot in a group with Group Privacy
-    # on (BotFather's default); a reply to an agent's message does.
-    assert "reply to its messages" in adapter.notices[0][1]
-    assert "mention" not in adapter.notices[0][1]
-
-
-async def test_inbound_lobby_message_short_circuits_routing() -> None:
+async def test_a_lobby_message_with_no_buddy_room_goes_no_further() -> None:
     handled: list[InboundMessage] = []
     ensure_calls: list[dict[str, str]] = []
 
     async def _is_registered_agent(name: str) -> bool:
         return False
 
-    async def _handle_lobby_message(msg: InboundMessage) -> None:
+    async def _buddy_dm_room(msg: InboundMessage) -> None:
         handled.append(msg)
 
     async def _ensure_human_in_room(**kwargs: str) -> None:
@@ -122,7 +90,7 @@ async def test_inbound_lobby_message_short_circuits_routing() -> None:
     bridge = SimpleNamespace(
         _is_registered_agent=_is_registered_agent,
         _already_handed_in=_not_handed_in,
-        _handle_lobby_message=_handle_lobby_message,
+        _buddy_dm_room=_buddy_dm_room,
         _remember_lobby_sender=_remember_lobby_sender,
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_text_answer=_no_text_answer,
@@ -132,7 +100,7 @@ async def test_inbound_lobby_message_short_circuits_routing() -> None:
 
     await CollaborationCore._handle_inbound_message(bridge, _msg("lobby"))
 
-    # Routed to the deprecation handler; never created a room / human actor.
+    # Asked for the buddy's room, and with none, created no human actor.
     assert len(handled) == 1
     assert ensure_calls == []
 
@@ -143,7 +111,7 @@ async def test_inbound_non_lobby_message_is_not_short_circuited() -> None:
     async def _is_registered_agent(name: str) -> bool:
         return False
 
-    async def _handle_lobby_message(msg: InboundMessage) -> None:
+    async def _buddy_dm_room(msg: InboundMessage) -> None:
         handled.append(msg)
 
     # No room mapping + a no-op creator that returns None stops the flow right
@@ -154,7 +122,7 @@ async def test_inbound_non_lobby_message_is_not_short_circuited() -> None:
     bridge = SimpleNamespace(
         _is_registered_agent=_is_registered_agent,
         _already_handed_in=_not_handed_in,
-        _handle_lobby_message=_handle_lobby_message,
+        _buddy_dm_room=_buddy_dm_room,
         _create_room_for_channel=_create_room_for_channel,
         _handle_text_answer=_no_text_answer,
         _channel_to_room={},
@@ -163,7 +131,7 @@ async def test_inbound_non_lobby_message_is_not_short_circuited() -> None:
 
     await CollaborationCore._handle_inbound_message(bridge, _msg("channel_public"))
 
-    # A normal channel message does not hit the lobby deprecation handler.
+    # A normal channel message is not taken for the buddy's direct chat.
     assert handled == []
 
 
@@ -255,28 +223,6 @@ async def test_another_command_where_there_is_no_directory_gets_advice_that_work
     assert "@-mention" not in notices[0][1]
 
 
-async def test_a_conversation_in_the_direct_chat_is_told_once(monkeypatch) -> None:
-    """The direct chat may carry link prompts and private notices from the
-    bot, and every message written back is not answered with the same
-    pointer: once per person in the window, then again once it has passed."""
-    now = [1000.0]
-    monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: now[0])
-    adapter = _adapter_fake()
-    bridge = _lobby_bridge(adapter)
-
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
-    assert len(adapter.notices) == 1
-
-    # Somebody else is told, whatever the first person was.
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby", "U2"))
-    assert len(adapter.notices) == 2
-
-    now[0] += LOBBY_NOTICE_EVERY_SECONDS
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
-    assert len(adapter.notices) == 3
-
-
 @pytest.mark.parametrize("command", ["start", "invite-agent"])
 async def test_a_command_in_the_direct_chat_is_answered_every_time(
     command: str,
@@ -290,7 +236,7 @@ async def test_a_command_in_the_direct_chat_is_answered_every_time(
 
     bridge = _lobby_bridge(adapter)
     bridge._remember_lobby_sender = _remember_lobby_sender
-    await CollaborationCore._handle_lobby_message(bridge, _msg("lobby"))
+    bridge._lobby_notice_due("U1")
     for _ in range(2):
         await CollaborationCore._handle_inbound_command(
             bridge,
@@ -304,4 +250,4 @@ async def test_a_command_in_the_direct_chat_is_answered_every_time(
                 message_ref="D123:7",
             ),
         )
-    assert len(adapter.notices) == 3
+    assert len(adapter.notices) == 2

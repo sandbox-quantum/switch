@@ -1111,8 +1111,8 @@ class MessageRouter:
         media_limits: MediaLimits,
         fan_out: FanOutLimits,
     ) -> None:
-        """`decisions` is the decision client, None when this server does
-        not route by decision (the `decision_routing` flag is off), and
+        """`decisions` is the decision client, None for a router that never
+        routes by decision (an admin tool's), and
         `decision_gate` the operator's kill switch and this process's breaker
         in front of it (`decision/gate.py`). A message still waiting for a
         decision after `decision_max_age_seconds` is dropped. `send_limits` are

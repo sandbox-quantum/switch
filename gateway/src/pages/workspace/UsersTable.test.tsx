@@ -336,7 +336,7 @@ describe("UsersTable", () => {
     const dialog = screen.getByRole("dialog");
 
     expect(await within(dialog).findByText(/Bob still owns 2 agents here/)).toBeTruthy();
-    expect(within(dialog).getByRole("link", { name: "Helper" }).getAttribute("href")).toBe("/agents/a1");
+    expect(within(dialog).getByRole("link", { name: "Helper" }).getAttribute("href")).toBe("/chats/agents/a1");
     expect(within(dialog).getByRole("link", { name: "laptop" })).toBeTruthy();
     expect(within(dialog).getByText(/managed on its owner's device/)).toBeTruthy();
     expect(within(dialog).queryByRole("link", { name: "mine" })).toBeNull();

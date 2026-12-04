@@ -1676,10 +1676,9 @@ class PlatformAdapter(ABC):
             "in the room, reply to its messages to talk to it."
         )
 
-    def lobby_notice(self, command: str | None) -> str:
-        """What a direct message to the app is answered with: the app's
-        direct chat is never a room. `command` is the in-room command the
-        message ran, or None for an ordinary message.
+    def lobby_notice(self, command: str) -> str:
+        """What a command run in the app's direct chat is answered with.
+        `command` is the in-room command the message ran.
 
         Where there is no directory (Telegram), writing to the bot is how
         Switch comes to know someone and Start is how they first do, so it is

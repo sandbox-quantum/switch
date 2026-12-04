@@ -10,7 +10,7 @@ until that restart; one the vendor can revoke (GitHub's) is revoked here, and
 one no vendor can revoke alone is marked withdrawn and stays valid until it
 expires, which the answer's warning says.
 
-With `organization_connector_apps` on, the workspace's organization has a say
+The workspace's organization has a say
 (`gateway/organization_services.py`): a service it locked is out of the
 workspace admin's reach, and one it set unlocked is the workspace's default.
 

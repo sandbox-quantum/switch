@@ -39,6 +39,7 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import collaborations
 from switch_core.gateway.auth_routes import my_identities, my_pending_identities
 from switch_core.gateway.collaborations import (
     _drop_older_link,
@@ -56,6 +57,9 @@ from switch_core.gateway.schemas import (
     UnconfirmedLinkRef,
     VerifyIdentitySessionRequest,
 )
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.pseudonyms import Pseudonyms
+from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
 _STAND_IN = "stand-in"
@@ -593,6 +597,29 @@ class TestVerifyingWithASession:
             (c.user_id, c.verified)
             for c in summary.claimed_by  # type: ignore[attr-defined]
         ] == [(world.ada.id, True)]
+
+    async def test_a_confirmed_link_is_reported_with_both_ids(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """As the person, with the chat account's device beside their account,
+        so Amplitude merges what that chat account did before into it."""
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(collaborations, "current_telemetry", lambda: telemetry)
+        await _claim(world, world.ada)
+
+        await _verify(world, world.ada, _Adapter("U-ada"))
+
+        assert [e["method"] for e in sink.events("chat_account_linked")] == ["session"]
+        (linked,) = [
+            r for r in sink.sent if r.name == "switch_core.chat_account_linked"
+        ]
+        pseudonyms = Pseudonyms(bytes(32))
+        assert linked.identity == {
+            "user_id": pseudonyms.of(world.ada.id).user_id,
+            "switch_trust.client_id": pseudonyms.chat_device_id(
+                chat_account_key(world.bridge_id, "U-ada")
+            ),
+        }
 
     async def test_another_accounts_session_confirms_nothing(
         self, world: _World

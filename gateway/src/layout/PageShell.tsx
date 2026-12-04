@@ -4,7 +4,7 @@ import { type ReactNode, Suspense, lazy } from "react";
 import { Outlet, useLocation } from "react-router";
 import { FreeBetaProvider, useFreeBetaOpeningByItself } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
-import { AGENT_MANAGEMENT, GATEWAY_CHATS, GATEWAY_ONBOARDING } from "../data/featureFlags";
+import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../data/featureFlags";
 import { GET_STARTED, sentToGetStarted } from "../pages/get-started/paths";
 import { FULL_WINDOW } from "../routes/roleMatrix";
 import { AREAS, enteredArea } from "../routes/routeTable";
@@ -13,16 +13,16 @@ import NavRail from "./NavRail";
 import PageErrorBoundary from "./PageErrorBoundary";
 import TopBar from "./TopBar";
 
-// Loaded only on a server with chats in the dashboard: it carries the chat UI.
+// Loaded on its own: it carries the chat UI.
 const WebChatHost = lazy(() => import("../pages/chats/WebChatHost"));
 
-// Loaded only on a server with getting started on the web.
+// Loaded only on a server with cloud machines.
 const CloudWarmUp = lazy(() => import("../pages/get-started/CloudWarmUp"));
 
-/** Warms the person's cloud device under every page, where the server has getting started on the web. */
+/** Warms the person's cloud device under every page, where the server has cloud machines. */
 function WarmUp() {
   const { capabilities } = useAuth();
-  if (!capabilities.features[GATEWAY_ONBOARDING]) return null;
+  if (!capabilities.features[HOSTED_AGENTS]) return null;
   return (
     <Suspense fallback={null}>
       <CloudWarmUp />
@@ -35,8 +35,8 @@ const FirstVisitGate = lazy(() =>
 );
 
 /**
- * On an arrival that may be someone's first, where the server has getting
- * started on the web, shows nothing until it is known whether to open Get
+ * On an arrival that may be someone's first, where the server has cloud
+ * machines, shows nothing until it is known whether to open Get
  * started, so they land there rather than on Home first.
  */
 function FirstVisit({ children }: { children: ReactNode }) {
@@ -45,7 +45,7 @@ function FirstVisit({ children }: { children: ReactNode }) {
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
   const deciding =
-    capabilities.features[GATEWAY_ONBOARDING] === true &&
+    capabilities.features[HOSTED_AGENTS] === true &&
     capabilities.features[AGENT_MANAGEMENT] === true &&
     userId !== null &&
     tenantId !== null &&
@@ -59,10 +59,8 @@ function FirstVisit({ children }: { children: ReactNode }) {
   );
 }
 
-/** Keeps the person's chats live under every page, where the server has them. */
+/** Keeps the person's chats live under every page. */
 function WithChats({ children }: { children: ReactNode }) {
-  const { capabilities } = useAuth();
-  if (!capabilities.features[GATEWAY_CHATS]) return <>{children}</>;
   return (
     <Suspense fallback={null}>
       <WebChatHost>{children}</WebChatHost>

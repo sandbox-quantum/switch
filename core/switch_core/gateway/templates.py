@@ -43,7 +43,6 @@ from switch_core.db.stores.template_store import (
     TemplateStore,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.dependencies import (
     current_telemetry,
@@ -208,17 +207,14 @@ def _official_detail(
 
 
 async def _official_or_none(
-    template_id: str, config: SwitchConfig, session: AsyncSession, store: TemplateStore
+    template_id: str, session: AsyncSession, store: TemplateStore
 ) -> OfficialTemplate | None:
     """The official template an ``official:`` id names, or a 404 for one
     this release does not ship or this workspace removed; None for any
     other id."""
     if not is_official(template_id):
         return None
-    template = official_template(
-        template_id,
-        config.feature_flags[SWITCH_BUDDY],
-    )
+    template = official_template(template_id)
     if template is None or slug_of(template_id) in await store.hidden_official_slugs(
         session
     ):
@@ -234,10 +230,9 @@ async def readable_template(
     store: TemplateStore,
     user: User,
     is_admin: bool,
-    config: SwitchConfig,
 ) -> Template | OfficialTemplate:
     """A template the caller may read, official or saved; 404 otherwise."""
-    official = await _official_or_none(template_id, config, session, store)
+    official = await _official_or_none(template_id, session, store)
     if official is not None:
         return official
     return await _load_for("read", session, store, template_id, user, is_admin)
@@ -388,7 +383,6 @@ async def list_templates(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
     q: Annotated[str | None, Query()] = None,
     kind: Annotated[str | None, Query()] = None,
     owner_id: Annotated[str | None, Query()] = None,
@@ -411,9 +405,7 @@ async def list_templates(
         if owner_id
         else [
             t
-            for t in official_templates(
-                config.feature_flags[SWITCH_BUDDY],
-            )
+            for t in official_templates()
             if matches(t, q, kind) and slug_of(t.id) not in hidden
         ]
     )
@@ -528,9 +520,8 @@ async def get_template(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> TemplateDetail:
-    official = await _official_or_none(template_id, config, session, template_store)
+    official = await _official_or_none(template_id, session, template_store)
     if official is not None:
         return _official_detail(
             official, is_admin, await _runs_of(session, template_store, template_id)
@@ -553,11 +544,10 @@ async def get_template_content(
     template_store: Annotated[TemplateStore, Depends(get_template_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
     """The stored document itself, byte for byte, with no envelope around it."""
     template: Template | OfficialTemplate | None = await _official_or_none(
-        template_id, config, session, template_store
+        template_id, session, template_store
     )
     if template is None:
         template = await _load_for(
@@ -585,7 +575,6 @@ async def record_template_run(
     template_store: Annotated[TemplateStore, Depends(get_template_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> TemplateRunRecorded:
     """Count a run of a template the caller may read, as Switch Console
     reports once a whole run has succeeded, however it ran: through the
@@ -597,9 +586,7 @@ async def record_template_run(
     that window of a run the server counted for them itself
     (``from-template-document`` with the template's id), which Console
     reports as well. ``counted`` says whether this one was."""
-    await readable_template(
-        template_id, session, template_store, user, is_admin, config
-    )
+    await readable_template(template_id, session, template_store, user, is_admin)
     counted = await template_store.record_reported_run(session, template_id, user.id)
     await session.commit()
     if counted:
@@ -705,11 +692,10 @@ async def delete_template(
     template_store: Annotated[TemplateStore, Depends(get_template_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> TemplateDeleteResponse:
     if is_official(template_id):
         return await _remove_official(
-            template_id, session, template_store, user, is_admin, config
+            template_id, session, template_store, user, is_admin
         )
     template = await _load_for(
         "delete", session, template_store, template_id, user, is_admin
@@ -734,14 +720,10 @@ async def _remove_official(
     store: TemplateStore,
     user: User,
     is_admin: bool,
-    config: SwitchConfig,
 ) -> TemplateDeleteResponse:
     """Remove an official template from this workspace, for an admin. It stays
     on every other workspace, and nothing made from it changes."""
-    official = official_template(
-        template_id,
-        config.feature_flags[SWITCH_BUDDY],
-    )
+    official = official_template(template_id)
     if official is None:
         raise HTTPException(
             status_code=404, detail=f"Template not found: {template_id}"

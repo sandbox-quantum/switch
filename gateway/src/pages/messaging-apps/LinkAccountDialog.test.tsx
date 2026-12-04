@@ -4,7 +4,7 @@ import { useAuth } from "../../data/AuthContext";
 import * as api from "../../data/api";
 import type { LinkCode } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
-import { ALL_OFF, AGENT_MANAGEMENT, BUDDY_SLACK_HANDOFF } from "../../data/featureFlags";
+import { ALL_OFF, AGENT_MANAGEMENT } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
 import { fetchManagedAgents, type ManagedAgent } from "../../data/management";
 import { ChatRequestError, webChatsClient } from "../chats/webChatClient";
@@ -31,12 +31,12 @@ vi.mock("../../data/api", async (importOriginal) => ({
   fetchRoom: vi.fn(),
 }));
 
-/** Signed in as Ada, with switch-buddy's hand-off to messaging apps on or off. */
-function signedIn(buddyHandoff: boolean) {
+/** Signed in as Ada, on a server that manages agents (and so hands switch-buddy off to messaging apps) or not. */
+function signedIn(agentManagement: boolean) {
   vi.mocked(useAuth).mockReturnValue({
     user: { id: "u-ada", name: "Ada Lovelace", email: "ada@example.com", is_operator: false },
     capabilities: {
-      features: { ...ALL_OFF, [BUDDY_SLACK_HANDOFF]: buddyHandoff, [AGENT_MANAGEMENT]: buddyHandoff },
+      features: { ...ALL_OFF, [AGENT_MANAGEMENT]: agentManagement },
     },
   } as unknown as ReturnType<typeof useAuth>);
 }

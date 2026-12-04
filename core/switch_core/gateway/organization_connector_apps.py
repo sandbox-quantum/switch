@@ -13,10 +13,8 @@ page shows, beside each of its own apps, whether the server's would serve
 its workspaces meanwhile (`server_app`). There is nothing to import:
 configuration is the server's alone.
 
-Mounted only with both `service_connections` and
-`organization_connector_apps` on. A save or removal takes effect at once in
-every process (`OrganizationApps.changed`), and is recorded in the
-organization's audit log.
+A save or removal takes effect at once in every process
+(`OrganizationApps.changed`), and is recorded in the organization's audit log.
 """
 
 from __future__ import annotations

@@ -248,7 +248,7 @@ export class GatewayUi {
   }
 
   /**
-   * Where the dashboard onboards people (gateway_onboarding), a first sign-in
+   * Where the dashboard onboards people (with cloud machines), a first sign-in
    * asks for the license to be accepted and, of someone who set up their
    * organization, about their team before the app opens: accept, and answer
    * the first choice of each question, in whichever order they come.

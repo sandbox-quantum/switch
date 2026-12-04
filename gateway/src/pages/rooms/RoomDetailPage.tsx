@@ -64,7 +64,7 @@ import RoomResourcesSection from "./RoomResourcesSection";
 import RoomRoutingPanel from "./RoomRoutingPanel";
 import ExportRoomYamlDialog from "./ExportRoomYamlDialog";
 import { RoomAccessChip } from "./RoomAccessChip";
-import { useRoomsListPath } from "./roomsListPath";
+import { ROOMS_LIST_PATH } from "./roomsListPath";
 import {
   ROOM_STANDING_LABELS,
   type RoomViewer,
@@ -100,7 +100,6 @@ export default function RoomDetailPage() {
   const { roomId } = useParams<{ roomId: string }>();
   const navigate = useNavigate();
   const { canAdminTenant, capabilities, session } = useAuth();
-  const roomsList = useRoomsListPath();
   // Who is looking, to offer taking out their own agent and unlinking their
   // own resources: the server allows those by ownership alone.
   const viewerId = session?.user.id ?? null;
@@ -118,7 +117,7 @@ export default function RoomDetailPage() {
   if (error || !room) {
     return (
       <Box>
-        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(roomsList)}>
+        <Button startIcon={<ArrowLeft size="1em" />} onClick={() => navigate(ROOMS_LIST_PATH)}>
           Back to rooms
         </Button>
         <Alert severity="error" sx={{ mt: 2 }}>
@@ -139,7 +138,7 @@ export default function RoomDetailPage() {
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate(roomsList)} size="small" aria-label="Back to rooms">
+        <IconButton onClick={() => navigate(ROOMS_LIST_PATH)} size="small" aria-label="Back to rooms">
           <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1, minWidth: 0, overflowWrap: "anywhere" }}>
@@ -207,7 +206,6 @@ export default function RoomDetailPage() {
           room={room}
           canWrite={canWrite}
           viewerId={viewerId}
-          capabilities={capabilities}
           onChanged={refetch}
         />
         {showRoomAdmins(room) && (
@@ -260,7 +258,7 @@ export default function RoomDetailPage() {
               room={room}
               onDeleted={(notice) =>
                 navigate(
-                  roomsList,
+                  ROOMS_LIST_PATH,
                   notice ? { state: { notice } satisfies RoomsNotice } : undefined,
                 )
               }
@@ -818,13 +816,11 @@ function ParticipantsSection({
   room,
   canWrite,
   viewerId,
-  capabilities,
   onChanged,
 }: {
   room: RoomDetail;
   canWrite: boolean;
   viewerId: string | null;
-  capabilities: import("../../data/capabilities").Capabilities;
   onChanged: () => void;
 }) {
   const { data: allAgents, loading: agentsLoading, error: agentsError } = useAgents();
@@ -981,7 +977,6 @@ function ParticipantsSection({
               name={agentNameById.get(id) ?? id}
               status={room.agent_statuses[id]}
               receivesJoinEvents={room.join_event_listeners.includes(id)}
-              capabilities={capabilities}
               onToggleJoinEvents={
                 // Whoever may change the room, or the agent's own owner.
                 !(canWrite || ownAgentIds.has(id)) || working
@@ -1169,7 +1164,6 @@ function AgentRow({
   name,
   status,
   receivesJoinEvents,
-  capabilities,
   onToggleJoinEvents,
   onRemove,
 }: {
@@ -1177,7 +1171,6 @@ function AgentRow({
   name: string;
   status: string | undefined;
   receivesJoinEvents: boolean;
-  capabilities: import("../../data/capabilities").Capabilities;
   // Absent while the switch cannot be changed; it still shows the setting.
   onToggleJoinEvents?: (next: boolean) => void;
   onRemove?: () => void;
@@ -1193,7 +1186,7 @@ function AgentRow({
       direction="row"
       alignItems="center"
       spacing={1.5}
-      onClick={() => navigate(agentPath(agentId, capabilities))}
+      onClick={() => navigate(agentPath(agentId))}
       sx={{
         px: 1.5,
         py: 0.75,

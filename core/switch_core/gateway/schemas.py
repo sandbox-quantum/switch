@@ -305,9 +305,8 @@ class RoomDetail(RoomSummary):
     # when it has not seen one. A room not named after its channel can take
     # it with `POST /rooms/{id}/sync-name`.
     linked_channel_name: str | None = None
-    # Null on a server with the `decision_routing` flag off, where rooms have
-    # no auto-route to show. Deprecated for `routing`, and derived from it.
-    auto_route: RoomAutoRoute | None
+    # Deprecated for `routing`, and derived from it.
+    auto_route: RoomAutoRoute
     routing: RoomRoutingDetail
 
 
@@ -2099,7 +2098,7 @@ class AuthConfigResponse(BaseModel):
     # Sign-up that lands the account in a workspace, which Console offers.
     signup_enabled: bool
     # Whether the web dashboard's sign-in page offers sign-up too, behind
-    # `gateway_onboarding`: also under "open" sign-up, where the account
+    # `hosted_agents`: also under "open" sign-up, where the account
     # starts in no workspace and the dashboard has it create one.
     web_signup_enabled: bool
     test_account_reset_enabled: bool

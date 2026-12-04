@@ -29,7 +29,7 @@ import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { useAuth } from "../../data/AuthContext";
 import { type TemplateSummary, deleteTemplate } from "../../data/api";
-import { AGENT_MANAGEMENT, SWITCH_BUDDY } from "../../data/featureFlags";
+import { AGENT_MANAGEMENT } from "../../data/featureFlags";
 import { useTemplates } from "../../data/hooks";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import CreateTemplateDialog, { type TemplateDraft } from "../resources/CreateTemplateDialog";
@@ -145,9 +145,9 @@ export default function TemplatesPage() {
   const filtering = query.trim().length > 0 || kinds.length > 0;
 
   // Where the dashboard has chats, switch-buddy is asked here; without them,
-  // its chat is in Switch Console. It is served only with both flags on.
+  // its chat is in Switch Console. It is served only with agent management.
   const chatHost = useOptionalChatHost();
-  const buddyServed = capabilities.features[AGENT_MANAGEMENT] && capabilities.features[SWITCH_BUDDY];
+  const buddyServed = capabilities.features[AGENT_MANAGEMENT];
 
   const open = (template: TemplateSummary) => navigate(`/templates/${encodeURIComponent(template.id)}`);
 

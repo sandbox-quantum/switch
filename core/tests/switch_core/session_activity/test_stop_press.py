@@ -18,6 +18,7 @@ from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.db.models import Agent
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.session_activity.publisher import StopTarget
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import current_tenant_id
 from tests.telemetry_records import recording_telemetry
@@ -42,6 +43,10 @@ class Platform:
 
     async def tell_actor(self, channel_id, actor_ref, actor_name, thread_ref, text):
         self.told.append(text)
+
+    @classmethod
+    def unlinkable_account_reason(cls, external_user_id: str) -> str | None:
+        return None
 
 
 def _watching(registry: AgentConnectionRegistry):
@@ -130,12 +135,23 @@ async def test_a_press_is_relayed_to_the_session_as_an_interrupt(service, people
     assert "asked the agent to stop" in platform.told[0]
 
 
-async def test_a_press_is_counted_as_the_person_who_pressed_it(service, people, room):
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_press_is_counted_as_the_person_who_pressed_it(
+    service, people, room, linked
+):
+    """As the Switch account the presser's chat account is linked to, if one
+    is, and always by that chat account, never by its Switch identity."""
     registry = AgentConnectionRegistry()
     _watching(registry)
     bridge, _ = _bridge(service, registry, _target(room), people.owner)
     telemetry, sink = recording_telemetry()
     bridge._telemetry = telemetry
+
+    async def linked_person(external_user_id: str) -> str | None:
+        assert external_user_id == "U1"
+        return people.owner if linked else None
+
+    bridge._linked_person = linked_person  # type: ignore[method-assign]
 
     await bridge._handle_inbound_interaction(_press())
 
@@ -144,7 +160,15 @@ async def test_a_press_is_counted_as_the_person_who_pressed_it(service, people, 
     ]
     (record,) = sink.sent
     assert record.properties["source"] == "messaging_app"
-    assert record.identity["user_id"] == Pseudonyms(bytes(32)).of(people.owner).user_id
+    pseudonyms = Pseudonyms(bytes(32))
+    chat_device = pseudonyms.chat_device_id(chat_account_key("bridge-1", "U1"))
+    if linked:
+        assert record.identity == {
+            "user_id": pseudonyms.of(people.owner).user_id,
+            "switch_trust.client_id": chat_device,
+        }
+    else:
+        assert record.identity == {"switch_trust.client_id": chat_device}
 
 
 async def test_a_press_naming_a_turn_that_is_no_longer_running_is_refused(

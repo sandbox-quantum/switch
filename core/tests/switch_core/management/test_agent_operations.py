@@ -2730,7 +2730,6 @@ async def _template(harness: Harness, owner: User, content: str) -> str:
     harness.protocol.config.template_max_bytes = 64 * 1024  # type: ignore[attr-defined]
     harness.protocol.config.feature_flags = {
         "agent_management": True,
-        "switch_buddy": False,
         "additional_agent_providers": True,
     }  # type: ignore[attr-defined]
     harness.protocol.room_yaml_service = _NoRooms  # type: ignore[assignment,method-assign]
@@ -3105,7 +3104,7 @@ async def _installs(harness: Harness, template_id: str) -> list[Any]:
 
 
 def _buddy_document() -> str:
-    buddy = official_template("official:switch-buddy", switch_buddy=True)
+    buddy = official_template("official:switch-buddy")
     assert buddy is not None
     return buddy.content
 

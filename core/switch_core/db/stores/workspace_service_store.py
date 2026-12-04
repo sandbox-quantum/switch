@@ -7,8 +7,7 @@ With `organizations`, the workspace's organization has a say too
 (`organization_service_settings`), and whether a service is on is the first
 of: the organization's setting, if locked; the workspace's own; the
 organization's, unlocked; the workspace's default. Without, the organization's
-settings are never read: that is a server with `organization_connector_apps`
-off.
+settings are never read.
 """
 
 from __future__ import annotations

@@ -835,13 +835,9 @@ async def deletion_services(
             registration=registration,
         )
         await connector_apps.load()
-        organization_apps = (
-            OrganizationApps(
-                apps=connector_apps,
-                store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None
+        organization_apps = OrganizationApps(
+            apps=connector_apps,
+            store=OrganizationAppCredentialStore(config.keyring),
         )
         broker = build_service_broker(
             config,

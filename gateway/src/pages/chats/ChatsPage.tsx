@@ -17,7 +17,6 @@ import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/c
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
-import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
@@ -539,7 +538,6 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const [params, setParams] = useSearchParams();
   const { user, capabilities } = useAuth();
   const userId = user?.id ?? null;
-  const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
@@ -660,18 +658,16 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "settings" })
               }
             />
-            {capabilities.features.service_connections && (
-              <ProfileButton
-                label="Connectors"
-                icon={Plug}
-                pressed={section === "connectors"}
-                onClick={() =>
-                  section === "connectors"
-                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
-                    : setParams({ section: "connectors" })
-                }
-              />
-            )}
+            <ProfileButton
+              label="Connectors"
+              icon={Plug}
+              pressed={section === "connectors"}
+              onClick={() =>
+                section === "connectors"
+                  ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                  : setParams({ section: "connectors" })
+              }
+            />
             {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
                 Could not read agent management status: {managementError.message}
@@ -778,7 +774,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 serverId={serverId}
                 roomId={roomId}
                 afterMessages={
-                  setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                  isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                     <WebBuddySetupCards
                       serverId={serverId}
                       roomId={roomId}
@@ -795,7 +791,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               serverId={serverId}
               roomId={roomId}
               afterMessages={
-                setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                   <WebBuddySetupCards
                     serverId={serverId}
                     roomId={roomId}
