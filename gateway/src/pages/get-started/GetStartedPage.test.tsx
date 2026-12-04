@@ -17,6 +17,7 @@ vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "me", name: "Ada Lovelace", email: "ada@example.com" },
     session: { tenant: { id: "t1" } },
+    capabilities: { administersWorkspace: true },
     refresh: auth.refresh,
     linkNotice: null,
     dismissLinkNotice: vi.fn(),
@@ -297,6 +298,7 @@ describe("GetStartedPage", () => {
     expect(onboarding.welcomeChat).toHaveBeenCalledWith({
       agentId: "a1",
       agentName: buddy.name,
+      administers: true,
     });
   });
 

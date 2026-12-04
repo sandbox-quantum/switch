@@ -271,6 +271,7 @@ async def test_it_purges_an_organization_nobody_else_is_in(
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     assert 'switch_auth=""' in response.headers["set-cookie"]
     assert installer.released == [f"T-{solo}"]
@@ -337,10 +338,10 @@ async def test_its_sign_ins_at_workos_end_with_it(
         )
 
     assert response.status_code == 200, response.text
-    # The other device's sign-in is revoked; this browser goes to end its own.
     # The others with the account, this browser's after it.
     assert workos.revoked == ["s-reset-laptop", "s-reset-here"]
     assert response.json()["end_session_url"] is None
+    assert response.json()["identity_session_ended"] is True
     assert 'switch_auth=""' in response.headers["set-cookie"]
     async with session_factory() as session:
         assert await store.get(session, here) is None
@@ -704,6 +705,7 @@ async def test_in_a_shared_organization_a_cloud_machine_is_torn_down_first(
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     assert 'switch_auth=""' in response.headers["set-cookie"]
     async with session_factory() as session:
@@ -745,6 +747,7 @@ async def test_starting_over_purges_what_the_account_owns_and_keeps_the_login(
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     assert 'switch_auth=""' in response.headers["set-cookie"]
     async with session_factory() as session:
@@ -784,6 +787,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again_and_allow
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     async with session_factory() as session:
         user = await session.get(User, user_id)
@@ -831,6 +835,7 @@ async def test_starting_over_waits_for_the_cloud_machine_signing_nobody_out(
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     async with session_factory() as session:
         assert await session.get(User, user_id) is not None
@@ -952,7 +957,12 @@ async def test_starting_over_waits_for_the_box_disk_and_never_revives_it(
         await _removal_runs(session_factory, machine_id)
         done = await client.post("/auth/me/start-over", json={"email": email})
 
-    assert done.json() == {"finished": True, "waiting": None, "end_session_url": None}
+    assert done.json() == {
+        "finished": True,
+        "waiting": None,
+        "end_session_url": None,
+        "identity_session_ended": False,
+    }
     async with session_factory() as session:
         assert await session.get(Tenant, solo) is None
         assert await removal_state(session, machine_id) == "gone"
@@ -1015,3 +1025,38 @@ async def test_a_sole_organization_reset_also_waits_for_the_box_disk(
     async with session_factory() as session:
         assert await session.get(User, user_id) is None
         assert await removal_state(session, machine_id) == "gone"
+
+
+async def test_deleting_the_last_members_account_purges_the_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Their membership of a directory kept outside Switch outlives the
+    account, so an organization left behind would take them back, rooms and
+    all, the next time they sign in."""
+    user_id, email, solo, organization_id = await _solo_workspace(session_factory)
+    async with tenant_session(session_factory, solo) as session:
+        session.add(
+            Room(
+                tenant_id=solo,
+                transport_room_id=f"!{uuid.uuid4().hex}:test",
+                name="room",
+                description="",
+                created_by=user_id,
+                owner_id=user_id,
+            )
+        )
+        await session.commit()
+
+    app, _, _ = _app(session_factory, enabled=False)
+    async with _client(app, user_id, email, solo) as client:
+        response = await client.request(
+            "DELETE", "/auth/me", params={"progress": "1"}, json={"email": email}
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["finished"] is True
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert await session.get(Tenant, solo) is None
+        assert await session.get(Organization, organization_id) is None
+        assert not await session.scalar(select(Room.id).where(Room.tenant_id == solo))

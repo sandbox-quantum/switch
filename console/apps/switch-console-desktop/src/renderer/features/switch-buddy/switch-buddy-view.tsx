@@ -10,6 +10,7 @@ import { AgentProfile } from '@renderer/features/managed-agents/agent-profile';
 import { agentSections } from '@renderer/features/managed-agents/agent-sections';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
+import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
@@ -122,6 +123,7 @@ const SwitchBuddyPanel = observer(function SwitchBuddyPanel() {
             <BuddyWelcome
               firstName={firstNameOf(person.name)}
               agentName={expectedBuddyName(person)}
+              administers={administersWorkspaceInScope(serverId)}
             />
           </div>
         </div>

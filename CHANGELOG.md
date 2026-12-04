@@ -325,6 +325,24 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Deleting your account takes with it what only you were in.** An
+  organization nobody else is in, and any workspace you are alone in, are
+  deleted with the account, rooms and agents included, as resetting a test
+  account already did; the organization's WorkOS side (shared with Switch
+  Trust) is left as it is. Signing in again no longer puts you back into the
+  old workspace. A refusal because messaging apps are still connected names
+  the workspace and lists every app, and once the account is gone the
+  dashboard goes straight to the WorkOS sign-in instead of its own signed-out
+  page.
+
+- **Directory organizations name their roles Member and Admin**, as Switch
+  does, instead of Switch Trust's Viewer and Org Admin.
+
+- **switch-buddy's Welcome chat for someone who isn't a workspace admin**
+  offers only the messaging apps the workspace already has, to link an
+  account on, or none and stays in the dashboard when it has none; its first
+  message no longer promises a move to a messaging app.
+
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -6184,6 +6202,9 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **switch-buddy's welcome for someone who isn't a workspace admin** offers
+  only the messaging apps the workspace already has, and promises no move to
+  one when it has none, as the dashboard does.
 - **Sign a machine's provider in with a browser.** Giving a machine (a Switch
   Cloud machine included) a provider login now offers "Sign in with browser"
   first where the machine's controller can run one, so a login no longer needs

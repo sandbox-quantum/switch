@@ -15,6 +15,7 @@ import {
   isBuddyWelcomeChatName,
 } from '@switch-console/chat-ui/model/buddy-welcome-message';
 import { chatsStore, chatTitler } from '@renderer/features/chats/stores/chats';
+import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -112,6 +113,7 @@ async function findOrMakeBuddyChat(
     greeting: buddyWelcomeMessage({
       firstName: firstNameOf(buddyPerson(serverId).name),
       agentName: agent.name,
+      administers: administersWorkspaceInScope(serverId),
     }),
   });
   rememberBuddyChat(serverId, chat.roomId, agentId, Date.now());

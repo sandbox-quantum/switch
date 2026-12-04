@@ -1446,12 +1446,14 @@ class DeleteAccountProgress(BaseModel):
     saying what it waits on, having deleted nothing yet; asking again carries
     on. `end_session_url`, once finished, is where the browser goes next when
     the session stood on a WorkOS AuthKit session, to end it there too
-    (`SignOutResponse`)."""
+    (`SignOutResponse`). `identity_session_ended`: that session was revoked
+    here instead, so none is left to sign the person straight back in."""
 
     ok: bool
     finished: bool
     waiting: str | None
     end_session_url: str | None
+    identity_session_ended: bool
 
 
 class StartOverResponse(BaseModel):
@@ -1459,11 +1461,14 @@ class StartOverResponse(BaseModel):
     `finished` once the account is wiped and signed out; otherwise `waiting`
     says what it waits on, to ask again. `end_session_url`, once finished,
     is where the browser goes next when the session stood on a WorkOS
-    AuthKit session, to end it there too (`SignOutResponse`)."""
+    AuthKit session, to end it there too (`SignOutResponse`).
+    `identity_session_ended`: a reset revoked that session here instead, so
+    none is left to sign the person straight back in."""
 
     finished: bool
     waiting: str | None
     end_session_url: str | None
+    identity_session_ended: bool
 
 
 class AccountDeletionCheck(BaseModel):

@@ -149,7 +149,7 @@ type GivenLogin = ProviderLogin | "browser" | null;
  * here, in this page's memory alone, until then.
  */
 export default function GetStartedPage() {
-  const { user, session, refresh: refreshSession } = useAuth();
+  const { user, session, capabilities, refresh: refreshSession } = useAuth();
   const tenantId = session?.tenant?.id ?? null;
   const navigate = useNavigate();
   const cloud = useCloudDevice();
@@ -196,7 +196,11 @@ export default function GetStartedPage() {
   const openChat = useCallback(
     async (agent: { agentId: string; name: string }, shown: Promise<void>) => {
       const [{ roomId, created }] = await Promise.all([
-        welcomeChat({ agentId: agent.agentId, agentName: agent.name }),
+        welcomeChat({
+          agentId: agent.agentId,
+          agentName: agent.name,
+          administers: capabilities.administersWorkspace,
+        }),
         shown,
       ]);
       // A Welcome chat made just now brings buddy's welcome in a line at a time.
@@ -206,7 +210,7 @@ export default function GetStartedPage() {
       );
       report("onboarding_page", { page: "welcome_chat", path });
     },
-    [navigate, path],
+    [navigate, path, capabilities.administersWorkspace],
   );
   const refused = useCallback((reason: string) => setPage({ kind: "provider", error: reason }), []);
   const person = useMemo(

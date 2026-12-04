@@ -25,30 +25,40 @@ export function isBuddyWelcomeChatName(name: string | null | undefined): boolean
  */
 export function buddyWelcomeMessage({
   firstName,
+  administers,
 }: {
   firstName: string | null;
   agentName: string;
+  administers: boolean;
 }): string {
   return [
     `Hey${firstName ? ` ${firstName}` : ''} 👋`,
     '',
     'I’m your personal assistant for everything Switch Rooms.',
     '',
-    'Let’s get you connected to a messaging app first, so you can start working with your team:',
+    administers
+      ? 'Let’s get you connected to a messaging app first, so you can start working with your team:'
+      : 'Ask me anything right here, or tell me what you work on and I’ll help you get set up.',
   ].join('\n');
 }
 
 /**
  * switch-buddy's first message in its Welcome! chat in the web dashboard,
  * made at the end of getting started there, once buddy has already greeted
- * the person by name: where they are, then the choice of messaging app the
- * setup cards under it offer.
+ * the person by name: where they are, then what comes next. Someone who
+ * administers the workspace is offered the choice of messaging app the setup
+ * cards under it carry. Anyone else cannot connect one, so it promises no
+ * move: the cards, when the workspace has an app, say which it is themselves.
  */
-export const GATEWAY_BUDDY_WELCOME_MESSAGE = [
-  'Welcome to the Gateway!',
-  'This is one of the places where you can interact with your team and agents, me included 🙂',
-  'We can move straight to the messaging app you prefer, or stay here. Your choice:',
-].join('\n\n');
+export function gatewayBuddyWelcomeMessage({ administers }: { administers: boolean }): string {
+  return [
+    'Welcome to the Gateway!',
+    'This is one of the places where you can interact with your team and agents, me included 🙂',
+    administers
+      ? 'We can move straight to the messaging app you prefer, or stay here. Your choice:'
+      : 'Ask me anything right here, or tell me what you work on and I’ll help you get set up.',
+  ].join('\n\n');
+}
 
 /** Stable key for each pre-loaded topic chat under switch-buddy. */
 export type BuddyPresetChatKey =

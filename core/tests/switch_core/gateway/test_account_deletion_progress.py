@@ -69,6 +69,7 @@ async def test_with_progress_a_waiting_deletion_answers_finished_false_and_keeps
         "finished": False,
         "waiting": WAITING,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     assert LEFT_ID not in response.text
     # Still signed in: nothing was deleted, so the cookie stays.
@@ -107,6 +108,7 @@ async def test_a_finished_deletion_says_so_and_signs_out_either_way(
         "finished": True,
         "waiting": None,
         "end_session_url": None,
+        "identity_session_ended": False,
     }
     assert "switch_auth=" in response.headers.get("set-cookie", "")
     assert not await _exists(session_factory, member)

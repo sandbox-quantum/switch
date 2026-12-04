@@ -91,15 +91,15 @@ type EmailOutcome =
   | { email: string; error: string };
 
 /** The roles of an organization whose members come from its account settings
- * (WorkOS), as Switch Trust names them. */
+ * (WorkOS). */
 const DIRECTORY_ROLES: { role: OrganizationRole; description: string }[] = [
   { role: "member", description: "Joins the organization and its workspace." },
   { role: "org_admin", description: "Administers the organization and every workspace." },
 ];
 
-/** The same words as making someone Org Admin on the members page. */
+/** The same words as making someone an admin on the members page. */
 export const ORG_ADMIN_BILLING_WARNING =
-  "This person also becomes Org Admin in Switch Trust, with billing permissions.";
+  "This person also becomes an admin in Switch Trust, with billing permissions.";
 
 type View =
   | { kind: "email" }
@@ -116,7 +116,7 @@ interface Props {
   workspaceName: string;
   emailEnabled: boolean;
   /** Invite to the organization through its account settings (WorkOS)
-   * rather than to a workspace: Viewer or Org Admin, e-mailed by them, and no
+   * rather than to a workspace: Member or Admin, e-mailed by them, and no
    * shareable link, as an invitation there is for one address. `tenantId`
    * and `fromOrganization` are then unused. Where the admin's sign-in to the
    * organization has to be done again, they are sent to do it and the
@@ -148,8 +148,8 @@ export default function CreateInvitationDialog({
   onClose,
 }: Props) {
   const [view, setView] = useState<View>({ kind: "email" });
-  // "member" is a role in both: Member of a workspace, Viewer of an
-  // organization; "admin" only in the one and "org_admin" only in the other.
+  // "member" is a role in both, of a workspace and of an organization;
+  // "admin" only in the one and "org_admin" only in the other.
   const [role, setRole] = useState<TenantRole | OrganizationRole>("member");
   const [emails, setEmails] = useState<string[]>([]);
   const [typing, setTyping] = useState("");

@@ -5,7 +5,7 @@ import {
   BUDDY_WELCOME_CHAT_NAME,
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
-  GATEWAY_BUDDY_WELCOME_MESSAGE,
+  gatewayBuddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { type ProviderLogin, sealProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -262,12 +262,14 @@ export const WELCOME_CHAT = BUDDY_WELCOME_CHAT_NAME;
 /**
  * The buddy's Welcome! chat: the one the person has, else one made now with
  * the buddy's welcome as its first message, along with the four preset topic
- * chats seeded beneath it on first open, as Console makes them. `created`
- * says it was made now.
+ * chats seeded beneath it on first open, as Console makes them. `administers`
+ * is whether the person administers the workspace, and so may connect a
+ * messaging app the welcome offers to move to. `created` says it was made now.
  */
 export async function welcomeChat(input: {
   agentId: string;
   agentName: string;
+  administers: boolean;
 }): Promise<{ roomId: string; created: boolean }> {
   const chats = await webChatsClient.listChats();
   const direct = chats.filter(
@@ -297,7 +299,7 @@ export async function welcomeChat(input: {
     // Fresh id each time so deleting Welcome! and reopening Buddy never hits a
     // 403 on the old request id.
     requestId: crypto.randomUUID(),
-    greeting: GATEWAY_BUDDY_WELCOME_MESSAGE,
+    greeting: gatewayBuddyWelcomeMessage({ administers: input.administers }),
   });
   return { roomId: chat.roomId, created: true };
 }

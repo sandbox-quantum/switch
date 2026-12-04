@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
@@ -68,6 +69,18 @@ _SPREAD_SECONDS = 60
 _CONCURRENT_CHECKS = 4
 
 SIGN_IN_ENDED = "Your sign-in has ended. Sign in again."
+
+
+@dataclass(frozen=True)
+class SignedOutAfterDeletion:
+    """How a browser's sign-in to an account just deleted was ended.
+    `identity_session_ended`: its WorkOS session was revoked here, so nothing
+    is left at WorkOS to sign the person straight back in. `end_session_url`:
+    where the browser goes to end that session itself, when it could not be
+    revoked here; None otherwise."""
+
+    identity_session_ended: bool
+    end_session_url: str | None
 
 
 class SignInEnded(Exception):
@@ -383,21 +396,24 @@ class IdentitySessions:
         rows: list[IdentitySessionRow],
         this_browser: IdentitySessionRow | None,
         return_to: str | None,
-    ) -> str | None:
+    ) -> SignedOutAfterDeletion:
         """End at WorkOS the sessions of an account already gone (its rows
         went with it): `rows`, and `this_browser`, the one the account was
         deleted from, so nothing signs straight back in to a new account even
         if the browser never follows a logout. Revoked as `_revoke_active`
-        does. Answers where the browser goes to end its own session there
-        itself, only when it could not be revoked here; None once it has
-        ended, without one, or with no AuthKit. Any other that could not be
-        revoked is logged as an error: the account cannot be put back to try
-        again."""
+        does. Answers whether this browser's session has ended at WorkOS, and,
+        only when it could not be revoked here, where the browser goes to end
+        it there itself. Without one, or with no AuthKit, neither. Any other
+        that could not be revoked is logged as an error: the account cannot be
+        put back to try again."""
+        not_ended = SignedOutAfterDeletion(
+            identity_session_ended=False, end_session_url=None
+        )
         if self._authkit is None:
-            return None
+            return not_ended
         every = rows if this_browser is None else [*rows, this_browser]
         if not every:
-            return None
+            return not_ended
         _, failed = await self._revoke_active(every)
         browser_failed = False
         for row in failed:
@@ -409,15 +425,24 @@ class IdentitySessions:
                 row.session_id,
                 user_id,
             )
-        if this_browser is None or not browser_failed:
-            return None
+        if this_browser is None:
+            return not_ended
+        if not browser_failed:
+            return SignedOutAfterDeletion(
+                identity_session_ended=True, end_session_url=None
+            )
         logger.warning(
             "Could not revoke WorkOS session %s of deleted user %s; the browser "
             "is sent to end it",
             this_browser.session_id,
             user_id,
         )
-        return self._authkit.logout_url(this_browser.session_id, return_to)
+        return SignedOutAfterDeletion(
+            identity_session_ended=False,
+            end_session_url=self._authkit.logout_url(
+                this_browser.session_id, return_to
+            ),
+        )
 
     async def end_all(self, user_id: str, *, keep: str | None) -> int:
         """End every live identity session of this person but `keep` (the one

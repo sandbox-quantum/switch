@@ -13,9 +13,11 @@ import { BuddyAvatar } from './buddy-avatar';
 export function BuddyWelcome({
   firstName,
   agentName,
+  administers,
 }: {
   firstName: string | null;
   agentName: string;
+  administers: boolean;
 }) {
   const reduced = useReducedMotion() ?? false;
   return (
@@ -27,7 +29,9 @@ export function BuddyWelcome({
             {agentName}
           </span>
           <div className="text-sm leading-relaxed">
-            <ChatMarkdown>{buddyWelcomeMessage({ firstName, agentName })}</ChatMarkdown>
+            <ChatMarkdown>
+              {buddyWelcomeMessage({ firstName, agentName, administers })}
+            </ChatMarkdown>
           </div>
         </div>
       </div>

@@ -647,11 +647,27 @@ async def test_a_connected_workspace_nobody_else_is_in_is_refused(
                 installed_by_user_id=alone.id,
             )
         )
+        session.add(
+            MessagingInstall(
+                tenant_id=TENANT_ZERO_ID,
+                platform="discord",
+                external_workspace_id="G1",
+                scopes="bot",
+                status="active",
+                installed_by_user_id=alone.id,
+            )
+        )
         await session.commit()
         reason = await deletion.refusal(
             session, alone, [Workspace(TENANT_ZERO_ID, "Solo", "admin")]
         )
-    assert reason is not None and "Slack" in reason
+    assert reason is not None
+    assert reason.startswith(
+        "Your account's workspace Solo still has the following messaging "
+        "applications connected:\n"
+    )
+    assert sorted(reason.splitlines()[1:3]) == ["• Discord", "• Slack"]
+    assert reason.endswith("\nDisconnect them first.")
 
 
 async def test_deleting_a_member_hands_over_and_clears_what_others_need(

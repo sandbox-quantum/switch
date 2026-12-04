@@ -66,6 +66,12 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   }>;
   /** How connecting an app and linking an account are shown. */
   steps: BuddySetupSteps<B>;
+  /**
+   * Whether the person may connect a chat app to the workspace (its admins).
+   * When not, only the apps already connected are offered, and with none the
+   * cards are not drawn at all: the person stays in this app's chat.
+   */
+  canConnect: boolean;
   /** Opens where the person manages their linked accounts. */
   manageLinkedAccounts: () => void;
   /** Opens the hand-off channel in its chat app, `label` naming the app. */
@@ -244,6 +250,14 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const connectedBridges = (bridgesQuery.data ?? []).filter(
     (bridge) => bridge.type === platform && bridge.status === 'active'
   );
+  // Someone who cannot connect an app is offered only the ones already connected.
+  const tiles = services.canConnect
+    ? TILES
+    : TILES.filter((tile) =>
+        (bridgesQuery.data ?? []).some(
+          (bridge) => bridge.type === tile.bridgeType && bridge.status === 'active'
+        )
+      );
   const told = (action: BuddySetupAction) => services.report?.(action, step.kind, platform);
   const shown = useRef<string | null>(null);
   useEffect(() => {
@@ -367,6 +381,18 @@ export function BuddySetupCards<B extends RemoteBridge>({
     ) : null;
 
   if (services.stayed) return null;
+  if (!services.canConnect && !failed) {
+    if (bridgesQuery.data === null)
+      return (
+        <div className="mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
+          <StatusRow>
+            <Spinner size="sm" />
+            Checking your messaging apps…
+          </StatusRow>
+        </div>
+      );
+    if (tiles.length === 0) return null;
+  }
 
   const pressed = (app: BuddyPlatform) =>
     platform === app && (picked !== null || (step.kind !== 'loading' && step.kind !== 'unknown'));
@@ -392,17 +418,19 @@ export function BuddySetupCards<B extends RemoteBridge>({
               onOpenInBrowser={() => told('opened_app')}
             />
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              told('connect_another');
-              setConnectAnother(true);
-              setPicked(null);
-            }}
-          >
-            Connect another app
-          </Button>
+          {(services.canConnect || tiles.length > 1) && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                told('connect_another');
+                setConnectAnother(true);
+                setPicked(null);
+              }}
+            >
+              {services.canConnect ? 'Connect another app' : 'Use another app'}
+            </Button>
+          )}
         </StatusRow>
         {doneRoomId && roomQuery.data?.createdAt && services.createdSince(roomQuery.data.createdAt)}
         {walkThrough}
@@ -411,12 +439,16 @@ export function BuddySetupCards<B extends RemoteBridge>({
 
   return (
     <div className="@container mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
-      <div className="flex items-center gap-2 font-semibold">
-        Where does your team chat?
-        {services.info}
-      </div>
+      {services.canConnect ? (
+        <div className="flex items-center gap-2 font-semibold">
+          Where does your team chat?
+          {services.info}
+        </div>
+      ) : (
+        <div className="font-semibold">{memberHeading(tiles.map((tile) => tile.name))}</div>
+      )}
       <div className="grid grid-cols-2 gap-3 @md:grid-cols-3 @2xl:grid-cols-5">
-        {TILES.map((app) => (
+        {tiles.map((app) => (
           <button
             key={app.bridgeType}
             type="button"
@@ -443,7 +475,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
           className={TILE_CLASS}
         >
           {services.stay.icon}
-          <TileText name={services.stay.name} subtitle="Connect an app later" />
+          <TileText
+            name={services.stay.name}
+            subtitle={services.canConnect ? 'Connect an app later' : 'Keep chatting here'}
+          />
         </button>
       </div>
 
@@ -509,7 +544,11 @@ export function BuddySetupCards<B extends RemoteBridge>({
         />
       )}
 
-      {step.kind === 'connect' && (
+      {step.kind === 'connect' && !services.canConnect && (
+        <StatusRow>{notConnectedForMember(label)}</StatusRow>
+      )}
+
+      {step.kind === 'connect' && services.canConnect && (
         <PlatformCard
           icon={services.bridgeIcon(step.platform, 20)}
           title={`Connect ${label}`}
@@ -769,6 +808,18 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   telegram: 'Telegram',
 };
 
+/** Over the tiles for someone who cannot connect an app: the ones the workspace has. */
+function memberHeading(names: string[]): string {
+  const apps =
+    names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  const pick = names.length > 1 ? 'Pick one, link your account' : 'Link your account';
+  return `Your workspace uses ${apps}. ${pick} and I’ll meet you there, or stay here.`;
+}
+
+function notConnectedForMember(label: string): string {
+  return `${label} isn’t connected to this workspace any more. Ask a workspace admin to connect it again.`;
+}
+
 const TILE_CLASS =
   'flex flex-col items-start gap-3 rounded-lg border bg-background p-3 text-left transition-colors hover:bg-background-1 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';
 
@@ -954,6 +1005,17 @@ function WalkThroughStep<B extends RemoteBridge>({
 }) {
   switch (step.kind) {
     case 'connect':
+      if (!services.canConnect)
+        return (
+          <WalkThroughFrame
+            title={`${label} isn’t connected`}
+            description={notConnectedForMember(label)}
+            closeLabel="Close"
+            onClose={onClose}
+          >
+            {null}
+          </WalkThroughFrame>
+        );
       return steps.renderConnect({
         platform: step.platform,
         onConnected,

@@ -57,7 +57,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   agentId: string;
   agentName: string;
 }) {
-  const { user, session } = useAuth();
+  const { user, session, capabilities } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
   const scope = session?.tenant?.id ?? "none";
@@ -179,6 +179,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         );
       },
     },
+    canConnect: capabilities.administersWorkspace,
     manageLinkedAccounts: () => navigate("/settings/messaging-apps"),
     openChannel: (url) => openChannelLink(url),
     channelInBrowser: (url) => webPageChannelLinks(url).browser,

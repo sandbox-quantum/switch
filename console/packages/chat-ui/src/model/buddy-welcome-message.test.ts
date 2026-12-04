@@ -7,12 +7,17 @@ import {
   buddyPresetChatGreeting,
   buddyPresetChatRequestId,
   buddyWelcomeMessage,
+  gatewayBuddyWelcomeMessage,
   isBuddyWelcomeChatName,
 } from './buddy-welcome-message';
 
 describe('buddyWelcomeMessage', () => {
   it('greets the person by first name and leads into connecting a messaging app', () => {
-    const message = buddyWelcomeMessage({ firstName: 'Max', agentName: 'switch-buddy-max' });
+    const message = buddyWelcomeMessage({
+      firstName: 'Max',
+      agentName: 'switch-buddy-max',
+      administers: true,
+    });
     expect(message).toBe(
       [
         'Hey Max 👋',
@@ -24,11 +29,39 @@ describe('buddyWelcomeMessage', () => {
     );
   });
 
+  it('promises no messaging app to someone who cannot connect one', () => {
+    const message = buddyWelcomeMessage({
+      firstName: 'Max',
+      agentName: 'switch-buddy-max',
+      administers: false,
+    });
+    expect(message.split('\n').at(-1)).toBe(
+      'Ask me anything right here, or tell me what you work on and I’ll help you get set up.'
+    );
+  });
+
   it('omits the first name cleanly when none is known', () => {
-    const first = buddyWelcomeMessage({ firstName: null, agentName: 'switch-buddy' }).split(
-      '\n'
-    )[0];
+    const first = buddyWelcomeMessage({
+      firstName: null,
+      agentName: 'switch-buddy',
+      administers: true,
+    }).split('\n')[0];
     expect(first).toBe('Hey 👋');
+  });
+});
+
+describe('gatewayBuddyWelcomeMessage', () => {
+  it('offers a workspace admin the choice of messaging app', () => {
+    const message = gatewayBuddyWelcomeMessage({ administers: true });
+    expect(message).toContain('Welcome to the Gateway!');
+    expect(message).toContain('move straight to the messaging app you prefer');
+  });
+
+  it('promises a member no move to a messaging app they cannot connect', () => {
+    const message = gatewayBuddyWelcomeMessage({ administers: false });
+    expect(message).toContain('Welcome to the Gateway!');
+    expect(message).not.toMatch(/messaging app|Your choice/);
+    expect(message).toContain('Ask me anything right here');
   });
 });
 

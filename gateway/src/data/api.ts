@@ -1668,9 +1668,12 @@ export async function login(email: string, password: string): Promise<UserInfo> 
 
 /** What signing out answers. `endSessionUrl` is set when the session stood on
  * a WorkOS AuthKit session: the browser goes there for WorkOS to end that too,
- * and comes back to sign-in. `notice` says what could not be ended. */
+ * and comes back to sign-in. `identitySessionEnded`: the server ended that
+ * session at WorkOS itself, so none is left to sign the person straight back
+ * in. `notice` says what could not be ended. */
 export interface SignedOut {
   endSessionUrl: string | null;
+  identitySessionEnded: boolean;
   notice: string | null;
 }
 
@@ -1680,7 +1683,7 @@ interface SignOutAnswer {
 }
 
 function signedOut(answer: SignOutAnswer, notice: string | null): SignedOut {
-  return { endSessionUrl: answer.end_session_url ?? null, notice };
+  return { endSessionUrl: answer.end_session_url ?? null, identitySessionEnded: false, notice };
 }
 
 /** Creates an account and signs it in, where the server offers sign-up. */
@@ -1838,17 +1841,20 @@ export async function deleteMyAccount(email: string): Promise<StartOverProgress>
  * to: `finished` once it is done and the browser signed out; otherwise
  * `waiting` says what it waits on, and asking again carries on.
  * `endSessionUrl`, once finished, is where the browser goes for WorkOS to end
- * the AuthKit session it stood on, as signing out does. */
+ * the AuthKit session it stood on, as signing out does;
+ * `identitySessionEnded`, that the server ended it at WorkOS itself instead. */
 export interface StartOverProgress {
   finished: boolean;
   waiting: string | null;
   endSessionUrl: string | null;
+  identitySessionEnded: boolean;
 }
 
 interface StartOverAnswer {
   finished?: boolean;
   waiting?: unknown;
   end_session_url?: string | null;
+  identity_session_ended?: boolean;
 }
 
 function startOverProgress(body: StartOverAnswer): StartOverProgress {
@@ -1857,9 +1863,15 @@ function startOverProgress(body: StartOverAnswer): StartOverProgress {
       finished: false,
       waiting: typeof body.waiting === "string" ? body.waiting : null,
       endSessionUrl: null,
+      identitySessionEnded: false,
     };
   }
-  return { finished: true, waiting: null, endSessionUrl: body.end_session_url ?? null };
+  return {
+    finished: true,
+    waiting: null,
+    endSessionUrl: body.end_session_url ?? null,
+    identitySessionEnded: body.identity_session_ended === true,
+  };
 }
 
 /** Wipes a test account and everything it owns, on a test server that allows it, confirmed by its email.
