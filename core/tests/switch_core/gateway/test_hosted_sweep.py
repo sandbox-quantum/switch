@@ -173,17 +173,18 @@ async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_ow
     provisioner_app,  # noqa: F811
 ) -> None:
     """What the wiring hands in (agent management's sweep of login checks)
-    runs on every pass, after the machines', on a session of its own."""
+    runs on every pass, after the machines', given the session factory."""
     app = provisioner_app
     seen: list[tuple[object, datetime]] = []
 
-    async def also(session: Any, now: datetime) -> None:
-        seen.append((session, now))
+    async def also(factory: Any, now: datetime) -> None:
+        seen.append((factory, now))
 
     assert await hosted_sweep.sweep_once(
         app.factory, app.config, lambda: app.settings, also=also
     )
     assert len(seen) == 1
+    assert seen[0][0] is app.factory
     assert seen[0][1].tzinfo is not None
 
 
