@@ -12,7 +12,8 @@ adapter: oauth
 auth:
   type: oauth
   # Each refresh returns a new refresh token, and Supabase forgets the one
-  # used (measured: reusing it answers 404, no such refresh token).
+  # used (measured: reusing it answers 404, no such refresh token). The
+  # access token it replaces stops working too (measured 2026-12-04: 401).
   refresh: rotating
   oauth:
     # Supabase offers dynamic registration, so Core registers its own client.
@@ -44,9 +45,12 @@ token: { kind: pass_through, max_lifetime: 86400 }
 mcp:
   servers:
     # The read-only server leaves out the tools that change projects,
-    # migrations, functions and branches (31 tools down to 19) and runs SQL in
-    # a read-only transaction (measured: CREATE TABLE is refused, SELECT
-    # runs). With the read scopes alone, the normal server refuses execute_sql
+    # migrations, functions and branches (37 tools down to 23, measured
+    # 2026-12-04; it still lists the notebook tools) and runs SQL in a
+    # read-only transaction (measured: CREATE TABLE is refused, SELECT runs).
+    # Supabase's own confirmation forms (elicitation) never reach the agent's
+    # session: destructive SQL runs without them, and deleting a notebook is
+    # refused (measured 2026-12-04). With the read scopes alone, the normal server refuses execute_sql
     # outright, as it needs database:write, so a read grant could not query
     # at all without it.
     - name: supabase

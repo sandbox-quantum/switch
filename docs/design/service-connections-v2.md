@@ -1508,7 +1508,7 @@ Supabase's hosted MCP server, with dynamically registered clients:
   account is the organization, read as `0.id` from `/v1/organizations`, which
   must list exactly one.
 - Access tokens live 24 hours, and each refresh returns a new refresh token;
-  a spent one is answered 404. Supabase advertises no revocation endpoint, so
+  a spent one is answered 404, and the access token it replaced answers 401. Supabase advertises no revocation endpoint, so
   disconnecting says where to remove Switch: the organization's settings,
   OAuth Apps, Authorized apps.
 - Scopes: read covers organizations, projects, databases, logs and edge
@@ -1516,12 +1516,19 @@ Supabase's hosted MCP server, with dynamically registered clients:
   `projects:write` (creating, pausing and restoring projects, which can add to
   the bill), `secrets:read` (the projects' keys), `environment` (development
   branches, billed by the hour) and `storage` (off by default on the server).
-- The server lists 31 tools, 19 with `?read_only=true`, which also runs SQL in
+- The server lists 37 tools, 23 with `?read_only=true` (measured 4 Dec; 31
+  and 19 on 7 Nov, before the notebook tools), which also runs SQL in
   a read-only transaction. With only the read scopes, the normal server refuses
   `execute_sql` outright for want of `database:write`, so a read grant is
   given the read-only server (`read_url`). Supabase grants every scope asked
   for and Switch Console asks for the write level, so connections today are
   read and write.
+- Supabase asks for confirmation through MCP elicitation forms (destructive
+  SQL, notebooks, a new project's cost). Switch's session hosts do not show
+  them: destructive SQL runs without one, and `delete_notebook` is refused
+  (measured 4 Dec). The skill's own confirmation is the only check, so it
+  asks before any drop or delete, and the person deletes notebooks in the
+  dashboard.
 
 To connect: Connectors in Switch Console, then Supabase. Nothing needs
 configuring on the server. To roll back, add `supabase` to
