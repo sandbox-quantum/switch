@@ -1175,9 +1175,7 @@ async def _hold(
     }
 
 
-async def reopen_refusal(
-    protocol: AgentCore, port: AgentManagementPort | None, request: ChangeRequest
-) -> str | None:
+async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | None:
     """Why the lapsed `request` no longer makes sense to reopen, or None: the
     owner, the agent that asked or the agent it changes is suspended or gone,
     an agent it would create has a taken name, an agent it changes or gives
@@ -1215,6 +1213,9 @@ async def reopen_refusal(
     )
     managed = None
     if changes is not None:
+        port = (
+            protocol.management_port() if protocol.management_port is not None else None
+        )
         if port is None:
             return "agent management is turned off"
         managed = await port.managed_agent(

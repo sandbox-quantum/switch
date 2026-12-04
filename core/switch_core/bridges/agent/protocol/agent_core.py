@@ -209,6 +209,9 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from switch_core.agent_runs import RunService
+    from switch_core.bridges.agent.protocol.agent_management import (
+        AgentManagementPort,
+    )
     from switch_core.bridges.collaboration.install_service import (
         MessagingInstallService,
     )
@@ -483,6 +486,10 @@ class AgentCore:
     # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
     # by the process wiring, shared with the admin client that runs those.
     agent_requests: AgentRequests | None = None
+    # Agent management's implementation for the bound workspace, or None where
+    # it is off (`operations.agent_management.management_port`). Set by the
+    # process wiring when management is installed; None means it never was.
+    management_port: Callable[[], AgentManagementPort | None] | None = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None

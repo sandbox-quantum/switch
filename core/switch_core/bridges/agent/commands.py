@@ -37,7 +37,6 @@ from switch_core.bridges.agent.agent_change_requests import (
     suspension_refusal,
     waiting_text,
 )
-from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentExistsError,
     AgentRenameRefused,
@@ -2807,7 +2806,7 @@ async def _reopen_agent_change(
     if refusal is not None:
         await _reply(host, room, event, f"⚠️ {refusal} Nothing was changed.")
         return
-    stale = await reopen_refusal(host._agent_admin.core, management_port(), lapsed)
+    stale = await reopen_refusal(host._agent_admin.core, lapsed)
     if stale is not None:
         await requests.delete_change_async(meta.room_id, name, lapsed.nonce)
         logger.info(
