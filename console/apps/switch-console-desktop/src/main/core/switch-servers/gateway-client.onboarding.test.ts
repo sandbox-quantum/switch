@@ -15,8 +15,14 @@ vi.mock('./auth', () => ({
 }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
-const { answerTeamSurvey, fetchLicenseStep, fetchOnboardingSteps, fetchTeamSurveyStep } =
-  await import('./gateway-client');
+const {
+  answerTeamSurvey,
+  createOrganization,
+  fetchLicenseStep,
+  fetchOnboardingSteps,
+  fetchTeamSurveyStep,
+  gatewayFetch,
+} = await import('./gateway-client');
 
 const SERVER = {
   id: 'srv-1',
@@ -69,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('which first-run steps a server asks', () => {
@@ -298,5 +305,28 @@ describe('the team survey step', () => {
       use_cases: ['Internal tools', 'Other'],
       heard_from: null,
     });
+  });
+});
+
+describe('creating an organization', () => {
+  const WORKSPACE = { id: 't1', slug: 'acme', name: 'Acme', role: 'admin' };
+
+  it('waits as long as the dashboard does for the directory to make it', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    serve({ '/organizations': () => response(201, { workspace: WORKSPACE }) });
+
+    await expect(createOrganization(SERVER, 'Acme')).resolves.toMatchObject({ id: 't1' });
+
+    expect(timeout).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(120_000);
+  });
+
+  it('leaves every other call on the usual wait', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    serve({ '/license': () => response(200, { version: 'v1', text: 'License' }) });
+
+    await gatewayFetch(SERVER, '/license', { authenticated: false });
+
+    expect(timeout).toHaveBeenCalledWith(30_000);
   });
 });

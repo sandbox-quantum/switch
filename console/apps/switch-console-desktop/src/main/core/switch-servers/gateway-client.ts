@@ -527,14 +527,21 @@ function parseErrorRetryable(body: string): boolean | undefined {
   }
 }
 
+/** How long a gateway call waits for its answer. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a call known to take longer waits, as the dashboard waits for one
+ * (`LONG_REQUEST_TIMEOUT_MS` in `gateway/src/data/gatewayFetch.ts`). */
+const LONG_REQUEST_TIMEOUT_MS = 120_000;
+
 export async function gatewayFetch(
   server: SwitchServer,
   path: string,
-  options: FetchOptions
+  options: FetchOptions & { long?: true }
 ): Promise<Response> {
+  const { long, ...request } = options;
   const response = await gatewayRequest(server, path, {
-    ...options,
-    signal: AbortSignal.timeout(30_000),
+    ...request,
+    signal: AbortSignal.timeout(long ? LONG_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
@@ -1017,6 +1024,11 @@ export async function fetchOrganizationNames(server: SwitchServer): Promise<Map<
  * The gateway derives the slug from the name and refuses a name whose slug is
  * already taken, so the caller shows that refusal rather than retrying under a
  * name the user did not choose.
+ *
+ * Creating it in the account every Switch product shares can take the server
+ * up to 90 seconds, so this waits as long as the dashboard does: giving up
+ * sooner reports a failure for an organization still being made, and trying
+ * again is then refused for the name it already has.
  */
 export async function createOrganization(
   server: SwitchServer,
@@ -1028,6 +1040,7 @@ export async function createOrganization(
       authenticated: true,
       method: 'POST',
       body: { name },
+      long: true,
     });
   } catch (cause) {
     if (!(cause instanceof GatewayError && cause.status === 404)) throw cause;
