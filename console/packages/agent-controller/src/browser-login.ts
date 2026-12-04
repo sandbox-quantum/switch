@@ -196,6 +196,8 @@ export async function signInWithBrowser(
   if (status.auth === 'ok') return { outcome: 'succeeded', output: { provider: status } };
   return failed(
     problem?.code ?? status.reason ?? 'provider_login_missing',
-    problem?.message ?? `${provider} does not sign in with the login the sign-in ended with.`
+    problem?.message ??
+      status.auth_problem ??
+      `${provider} does not sign in with the login the sign-in ended with.`
   );
 }

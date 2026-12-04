@@ -10,6 +10,7 @@ import {
   verifyClaudeSignIn,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
+import { KEPT_LOGIN_FILES } from '@switch-console/plugins/browser-sign-in';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
@@ -536,8 +537,15 @@ export class ProviderStatuses {
           };
         }
       } else if (given) {
-        problem = given.problem;
-        if (problem) status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        // Cursor and Antigravity keep their login on a box, never given: their own check is the whole answer.
+        const keptOnBox =
+          this.deps.box &&
+          given.problem.code === 'provider_login_missing' &&
+          Object.hasOwn(KEPT_LOGIN_FILES, provider);
+        if (!keptOnBox) {
+          problem = given.problem;
+          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+        }
       } else {
         const held = this.entries.get(provider);
         login = held?.login ?? null;
