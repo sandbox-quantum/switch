@@ -4,11 +4,13 @@ fallback, and its buttons pressed and settled."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from slack_sdk.socket_mode.request import SocketModeRequest
 
+from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
@@ -290,6 +292,106 @@ def test_a_card_and_a_text_message_go_out_with_the_same_identity() -> None:
         assert text.get(key) == card.get(key), key
 
 
+NOTICE = parse_ui_spec(notice_card("n-1"))
+
+
+EXPIRES = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+EXPIRY_MARK = f" · expires at <!date^{int(EXPIRES.timestamp())}^{{time}}|08:00 UTC>"
+
+
+def test_a_notice_with_buttons_is_posted_as_the_app_itself() -> None:
+    """Not as an agent: no username or icon of one, as `admin_message`. When
+    it expires follows its text, in each reader's own time, and no command
+    to type is shown."""
+    adapter, client = _adapter()
+
+    ref = _run(
+        adapter.admin_card(
+            "C1",
+            "**helper** wants",
+            NOTICE,
+            None,
+            fallback="typed `!agent-change builder confirm`",
+            expires_at=EXPIRES,
+        )
+    )
+
+    assert ref == "C1:1.0"
+    [posted] = client.posted
+    assert "username" not in posted and "icon_url" not in posted
+    assert (
+        posted["text"] == adapter.translate_outbound("**helper** wants") + EXPIRY_MARK
+    )
+    assert posted["blocks"] == [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": posted["text"]},
+        },
+        *ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn),
+    ]
+    [actions] = [b for b in posted["blocks"] if b["type"] == "actions"]
+    assert [(e["action_id"], e["value"], e["style"]) for e in actions["elements"]] == [
+        ("switch.ui:confirm", "n-1", "primary"),
+        ("switch.ui:drop", "n-1", "danger"),
+    ]
+
+
+def test_a_notice_too_long_for_one_message_goes_as_its_typed_text() -> None:
+    adapter, client = _adapter()
+
+    _run(
+        adapter.admin_card(
+            "C1", "x" * 40_001, NOTICE, None, fallback="typed", expires_at=EXPIRES
+        )
+    )
+
+    [posted] = client.posted
+    assert posted["text"] == "typed"
+    assert "blocks" not in posted
+
+
+def test_updating_a_notice_to_how_it_ended_leaves_no_buttons() -> None:
+    adapter, client = _adapter()
+
+    _run(
+        adapter.update_admin_card(
+            "C1", "C1:9.0", "asks\n\n✅ Approved by ada", None, None
+        )
+    )
+
+    [updated] = client.updated
+    text = adapter.translate_outbound("asks\n\n✅ Approved by ada")
+    assert updated["ts"] == "9.0"
+    assert updated["text"] == text
+    assert updated["blocks"] == [
+        {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+    ]
+
+
+def test_updating_a_notice_draws_the_buttons_and_expiry_of_its_new_state() -> None:
+    adapter, client = _adapter()
+    again = parse_ui_spec(again_card("n-1"))
+
+    _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", again, None))
+    _run(adapter.update_admin_card("C1", "C1:9.0", "Waiting", NOTICE, EXPIRES))
+
+    expired, waiting = client.updated
+    assert [b["type"] for b in expired["blocks"]] == ["section", "actions"]
+    [button] = expired["blocks"][1]["elements"]
+    assert (button["action_id"], button["value"]) == ("switch.ui:again", "n-1")
+    assert waiting["text"] == "Waiting" + EXPIRY_MARK
+    assert waiting["blocks"][1:] == ui_spec_to_blocks(NOTICE, adapter._card_mrkdwn)
+
+
+def test_a_refused_update_leaves_the_notice_as_it_was() -> None:
+    adapter, client = _adapter()
+    client.update_error = "message_not_found"
+
+    _run(adapter.update_admin_card("C1", "C1:9.0", "Expired", None, None))
+
+    assert client.updated == []
+
+
 def _press_payload(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "type": "block_actions",
@@ -322,6 +424,29 @@ def _press(adapter: SlackAdapter, payload: dict[str, Any], settle: bool) -> None
             SocketModeRequest(type="interactive", envelope_id="e1", payload=payload),
         )
     )
+
+
+def test_a_press_carries_slacks_id_for_it() -> None:
+    adapter, _client = _adapter()
+    adapter._resolve_user_name = _named("alice", "Alice")  # type: ignore[method-assign]
+    seen: list[InboundInteraction] = []
+
+    async def on_press(interaction: InboundInteraction) -> None:
+        seen.append(interaction)
+
+    adapter.set_interaction_handler(on_press)
+    _run(
+        adapter._handle_socket_event(
+            _Socket(),  # type: ignore[arg-type]
+            SocketModeRequest(
+                type="interactive",
+                envelope_id="e1",
+                payload={**_press_payload([]), "trigger_id": "T-1"},
+            ),
+        )
+    )
+
+    assert [i.interaction_id for i in seen] == ["T-1"]
 
 
 def test_a_settled_press_takes_off_every_button_but_links_and_says_who_chose() -> None:

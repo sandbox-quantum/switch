@@ -92,6 +92,35 @@ export const chatKickoffSchema = z.object({
 });
 export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
 
+/**
+ * On Switch's notice asking an owner to confirm a change an agent asked for:
+ * its buttons send `!agent-change <agentName> confirm|drop|again <nonce>`.
+ * `text` is the notice as drawn with buttons (the body says what to type
+ * instead), `ownerName` who may answer it, `expiresAt` when it lapses, in
+ * epoch seconds.
+ */
+export const chatAgentChangeSchema = z.object({
+  agentName: z.string(),
+  nonce: z.string(),
+  text: z.string(),
+  ownerName: z.string(),
+  expiresAt: z.number().int(),
+});
+export type ChatAgentChange = z.infer<typeof chatAgentChangeSchema>;
+
+/**
+ * On Switch's answer that moved such a notice on: which one, the state it is in
+ * now (`waiting` again, `expired`, or how it ended), the notice as it now reads,
+ * and, waiting again, when it expires (epoch seconds).
+ */
+export const chatAgentChangeSettledSchema = z.object({
+  noticeId: z.string(),
+  state: z.string(),
+  text: z.string(),
+  expiresAt: z.number().int().nullable(),
+});
+export type ChatAgentChangeSettled = z.infer<typeof chatAgentChangeSettledSchema>;
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -115,6 +144,9 @@ export const chatMessageSchema = z.object({
   threadLastReplySeq: z.number().int().nullable().default(null),
   /** Set on a template kickoff's request; null on everything else and from older servers. */
   kickoff: chatKickoffSchema.nullable().default(null),
+  /** Null on everything but such a notice, and from older servers. */
+  agentChange: chatAgentChangeSchema.nullable().default(null),
+  agentChangeSettled: chatAgentChangeSettledSchema.nullable().default(null),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

@@ -32,6 +32,8 @@ function message(seq: number, extra: Partial<ChatMessage> = {}): ChatMessage {
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
     ...extra,
   };
 }

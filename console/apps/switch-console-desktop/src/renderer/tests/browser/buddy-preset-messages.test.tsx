@@ -76,6 +76,8 @@ function openerMessage(body: string): ChatMessage {
     namedUserIds: [],
     mentions: [],
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
   };
 }
 

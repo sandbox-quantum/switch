@@ -1514,6 +1514,44 @@ class PlatformAdapter(ABC):
         platform that draws card buttons has anything to do."""
         return None
 
+    async def admin_card(
+        self,
+        channel_id: str,
+        content: str,
+        spec: UISpec,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
+    ) -> str | None:
+        """Post an admin/system message with the buttons of `spec` under it,
+        as the bridge's own identity (`admin_message`), such as the Approve
+        and Drop on a notice asking an owner to confirm a change, and when it
+        `expires_at`, beside them. A press comes back through the card press
+        path. A platform that draws no buttons posts `fallback` instead,
+        which is the default: it says what to type."""
+        return await self.admin_message(channel_id, fallback, thread_root_id)
+
+    def draws_admin_cards(self) -> bool:
+        """Whether `admin_card` draws its buttons here, rather than posting
+        the text that says what to type. Only a platform that overrides
+        `admin_card` to draw them says so."""
+        return False
+
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
+    ) -> None:
+        """Rewrite the admin card posted as `message_ref` as `content`, with
+        the buttons of `spec` (none when None) and when it `expires_at`.
+        Never raises: the room has already been answered. Only a platform
+        that drew the buttons has anything to do."""
+        return None
+
     async def admin_message(
         self,
         channel_id: str,

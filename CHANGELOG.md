@@ -53,6 +53,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Invite people from anywhere in the dashboard, in a directory-linked
+  organization too.** A person-plus button above Settings on the rail opens the
+  invitation dialog, next to the workspace menu's "Invite people" and Workspace
+  settings › Users. Where an organization's members come from a directory, all
+  three are back for its org admins and invite to the organization by email
+  through the directory, as Organization settings › Users does; they were
+  hidden there before. Elsewhere a workspace admin invites to the workspace, as
+  before.
+
 - **Ask switch-buddy from the dashboard's New agent and New room dialogs and
   the Create template menu.** A button with switch-buddy's face closes the
   dialog and opens a new chat with your switch-buddy, its first message asking
