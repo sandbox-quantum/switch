@@ -2603,6 +2603,27 @@ class TestConsentMarkers:
             assert (await console.status()).json()["status"] == "failed"
         assert await _connection(session_factory, ada.id) is None
 
+    async def test_a_short_grant_says_what_the_entry_asks_to_tick(
+        self, session_factory, tmp_path
+    ) -> None:
+        entry = OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n"
+            '    short_grant: tick "Items" on its page.\n',
+        )
+        world = _world(session_factory, tmp_path / "catalog", entry=entry)
+        _granting(world.vendor, ["items_list"])
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            console = Console(client, ada)
+            refused = await console.complete(await _loopback_code(world, console))
+            assert refused.status_code == 400
+            assert refused.json()["detail"] == (
+                "Example granted less than Switch needs to read. Connect again "
+                'and tick "Items" on its page.'
+            )
+        assert await _connection(session_factory, ada.id) is None
+
     async def test_a_write_only_entry_connects_as_write(
         self, session_factory, tmp_path
     ) -> None:

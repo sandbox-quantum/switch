@@ -50,6 +50,12 @@ auth:
     # unasked.
     prompt: consent select_account
     authorization_params: { access_type: offline }
+    # Google's consent page lists BigQuery with a box it ticks on some
+    # consents and not on others (measured); unticked, only openid and email
+    # are granted.
+    short_grant: >-
+      on Google's page tick "View and manage your data in Google BigQuery"
+      before you press Continue.
   identity:
     url: https://openidconnect.googleapis.com/v1/userinfo
     account_id: sub

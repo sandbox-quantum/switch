@@ -1046,6 +1046,9 @@ def test_the_shipped_bigquery_entry_signs_in_with_its_own_google_client():
     assert oauth.revocation_ends_tokens is True
     assert oauth.authorization_params == {"access_type": "offline"}
     assert oauth.prompt == "consent select_account"
+    # Google's consent page does not always tick BigQuery's box.
+    assert oauth.short_grant is not None
+    assert "View and manage your data in Google BigQuery" in oauth.short_grant
     assert definition.auth.refresh == "reusable"
     identity = definition.auth.identity
     assert identity is not None

@@ -371,6 +371,11 @@ class ServiceFlows:
                         else access.consent.model_dump(mode="json")
                     ),
                     "choices": choices,
+                    "short_grant": (
+                        None
+                        if definition.auth.oauth is None
+                        else definition.auth.oauth.short_grant
+                    ),
                     **marks,
                 },
                 completion_secret=completion_secret,
@@ -694,9 +699,10 @@ class ServiceFlows:
             if read_scopes is not None and set(read_scopes) <= granted:
                 return "read"
         need = "read" if details["read_scopes"] is not None else "connect"
+        what = details.get("short_grant") or "allow what it asks for."
         raise FlowError(
             f"{details['name']} granted less than Switch needs to {need}. Connect "
-            "again and allow what it asks for."
+            f"again and {what}"
         )
 
     async def connected(self, exchange: Exchange, warning: str | None) -> None:
