@@ -915,6 +915,9 @@ async def list_organization_issues(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[OrganizationIssueDetail]:
     """What in the organization needs an admin's attention now
@@ -925,6 +928,9 @@ async def list_organization_issues(
         session, user_store, organization_store, user, operator_restores=True
     )
     issues, admins = await organization_wide_issues(session, access.organization_id)
+    linked = await in_linked_organization(
+        session, organization_directory, access.organization_id
+    )
     # Let go of the request's connection while each workspace is read on a
     # session of its own.
     await session.commit()
@@ -939,6 +945,7 @@ async def list_organization_issues(
             access.organization_id,
             is_operator=access.platform_access,
         ),
+        linked=linked,
     )
     return [
         OrganizationIssueDetail(
