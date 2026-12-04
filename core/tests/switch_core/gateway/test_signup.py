@@ -82,6 +82,7 @@ async def signup_app(session_factory):
         gateway_signup_refused_header=None,
         gateway_password_login_enabled=True,
         gateway_sso_enabled=False,
+        gateway_workos_sign_in=False,
         gateway_oidc_provider_label=None,
         gateway_oidc_login_options=[],
         hosted_launch_capacity=2,
