@@ -22,7 +22,6 @@ import {
 import type { SettingsArea } from "../data/settingsLanding";
 import AccountPage from "../pages/account/AccountPage";
 import AgentDetailPage from "../pages/agents/AgentDetailPage";
-import ApiKeysPage from "../pages/api-keys/ApiKeysPage";
 import AgentListPage from "../pages/agents/AgentListPage";
 import AIProvidersPage from "../pages/ai-providers/AIProvidersPage";
 import ConnectorAppsPage from "../pages/connector-apps/ConnectorAppsPage";
@@ -53,7 +52,6 @@ import CreateRoomPage from "../pages/rooms/CreateRoomPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
 import RoomDetailPage from "../pages/rooms/RoomDetailPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
-import RoomsGraphPage from "../pages/rooms/RoomsGraphPage";
 import RoomsPage from "../pages/rooms/RoomsPage";
 import TemplatesPage from "../pages/templates/TemplatesPage";
 import PrivateChannelRoomsPage from "../pages/workspace/PrivateChannelRoomsPage";
@@ -209,7 +207,7 @@ export const ROUTES: readonly AppRoute[] = [
     otherwise: <CreateRoomPage />,
   }),
   redirect("/rooms/groups", "/settings/room-groups"),
-  redirect("/rooms/graph", "/settings/room-graph"),
+  redirect("/rooms/graph", "/settings"),
   page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
   redirect("/rooms/:roomId", "/chats/rooms/:roomId", {
     when: gatewayChats,
@@ -240,7 +238,9 @@ export const ROUTES: readonly AppRoute[] = [
   // Where the pages were before the settings areas.
   redirect("/machines", "/settings/devices"),
   redirect("/collaborations", "/settings/messaging-apps"),
-  redirect("/registration-keys", "/settings/api-keys"),
+  redirect("/registration-keys", "/settings"),
+  redirect("/settings/api-keys", "/settings"),
+  redirect("/settings/room-graph", "/settings"),
   redirect("/workspace", "/settings/users"),
   redirect("/workspace/private-channel-rooms", "/settings/general/private-channel-rooms"),
   redirect("/organization", "/settings/org"),
@@ -263,9 +263,6 @@ export const ROUTES: readonly AppRoute[] = [
     page("/settings/general/private-channel-rooms", workspaceAdmins, <PrivateChannelRoomsPage />),
     "workspace",
   ),
-  settingsPage("/settings/users", "workspace", "Users", everyone, <WorkspaceUsersPage />),
-  settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
-  settingsPage("/settings/room-graph", "workspace", "Rooms graph", everyone, <RoomsGraphPage />),
   settingsPage(
     "/settings/messaging-apps",
     "workspace",
@@ -273,6 +270,7 @@ export const ROUTES: readonly AppRoute[] = [
     everyone,
     <MessagingAppsPage />,
   ),
+  settingsPage("/settings/ai-providers", "workspace", "AI providers", agentManagement, <AIProvidersPage />),
   settingsPage(
     "/settings/connectors",
     "workspace",
@@ -280,15 +278,15 @@ export const ROUTES: readonly AppRoute[] = [
     serviceConnections,
     <WorkspaceConnectorsPage />,
   ),
-  settingsPage("/settings/api-keys", "workspace", "API keys", everyone, <ApiKeysPage />),
+  settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
+  // Opened from a device's card in Devices.
+  withinArea(page("/settings/devices/:deviceId", agentManagement, <DevicePage />), "workspace"),
+  settingsPage("/settings/users", "workspace", "Users", everyone, <WorkspaceUsersPage />),
+  settingsPage("/settings/room-groups", "workspace", "Room groups", everyone, <GroupsPage />),
   settingsPage("/settings/guardrails", "workspace", "Guardrails", everyone, <WorkspaceGuardrailsPage />),
   settingsPage("/settings/message-routing", "workspace", "Message routing", messageRoutingManagers, <MessageRoutingPage />),
   // Usage & budget (pages/usage) is off until it is offered.
   redirect("/usage", "/settings"),
-  settingsPage("/settings/ai-providers", "workspace", "AI providers", agentManagement, <AIProvidersPage />),
-  settingsPage("/settings/devices", "workspace", "Devices", agentManagement, <DevicesPage />),
-  // Opened from a device's card in Devices.
-  withinArea(page("/settings/devices/:deviceId", agentManagement, <DevicePage />), "workspace"),
   personalSettingsPage("/settings/account", "Your account", everyone, <AccountPage />),
 
   // Organization settings: the area admits the organization's admins, the

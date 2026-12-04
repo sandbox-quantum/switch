@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
+import { newAgentMessage } from '../model/ask-buddy-messages';
 import { failureText } from '../model/failures';
 import {
   type NewAgentFormDeps,
@@ -109,6 +110,8 @@ export type NewAgentRequest = {
  * pieces of its own UI the dialog draws.
  */
 export type NewAgentHost = {
+  /** The server the agent is made on, as the app's chats name it. */
+  serverId: string;
   /**
    * The agent runs on the person's Switch Cloud device, the one in `devices`,
    * so no Run location is asked; otherwise it is picked among `devices`.
@@ -150,10 +153,6 @@ export type NewAgentHost = {
   openAgent: (agentId: string) => void;
   /** Leaves for the templates, from a link in the footer; the dialog closes first. */
   startFromTemplate: () => void;
-  /** Leaves for adding an agent that runs elsewhere, from a link in the footer; null where the person may not. */
-  addExternalAgent: (() => void) | null;
-  /** Whether that link is shown at all, where the person may use it. */
-  showExternalAgentOption: boolean;
   /** Where a person adds a device. */
   addDevice: () => void;
   /** Keeps the dialog open while a create is under way. */
@@ -455,8 +454,6 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
     }
   };
 
-  const addExternalAgent = host.showExternalAgentOption ? host.addExternalAgent : null;
-
   const entries: RunLocationEntry[] = (devices ?? []).map((candidate) => ({
     value: candidate.id,
     label: candidate.online ? candidate.name : `${candidate.name} (offline)`,
@@ -468,7 +465,14 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   return (
     <>
-      <NewAgentHeader closable={submitState === 'idle'} />
+      <NewAgentHeader
+        closable={submitState === 'idle'}
+        askBuddy={{
+          serverId: host.serverId,
+          message: () => newAgentMessage({ name: form.agentName, description: form.description }),
+          onClose: host.onClose,
+        }}
+      />
       <DialogContentArea
         data-autofocus
         tabIndex={-1}
@@ -622,13 +626,6 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
           host.onClose();
           host.startFromTemplate();
         }}
-        addExternalAgent={
-          addExternalAgent &&
-          (() => {
-            host.onClose();
-            addExternalAgent();
-          })
-        }
         waitingFor={null}
         onBack={null}
         onCancel={host.onClose}

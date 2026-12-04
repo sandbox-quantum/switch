@@ -125,6 +125,8 @@ _AFTER_SEVENTEENTH = (
     "d2f7a3c9e5b1",  # users.email_verified_at
     "d4a8f2c6e1b7",  # channel_connection_notices
     "e7a2c9f4b816",  # hosted_operator_reports.rollout
+    "f4b9c2e8a3d1",  # pending_agent_requests
+    "b1cd35fd8d20",  # channel_connection_notices.predates_notice
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

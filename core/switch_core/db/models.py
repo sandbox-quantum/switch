@@ -2670,9 +2670,12 @@ class MessagingInstallState(TenantScoped, Base):
     is the fact of redemption, kept rather than deleted so an operator asking
     why a link stopped working can see it was used rather than lost.
 
-    `decided_at` is the second single use. Redeeming the state does not claim
-    the workspace: the callback asks whoever approved it to confirm which
-    organisation it joins, and their Connect or Cancel is recorded here, once.
+    `decided_at` is the second single use, for a claim-based install only
+    (Telegram). Redeeming a claim's state does not connect the chat: the chat's
+    admins are asked which organisation it joins, and their Connect or Cancel
+    is recorded here, once. An OAuth install is connected as its callback
+    redeems the state, so its row is never decided and `decided_at` stays
+    null.
     """
 
     __tablename__ = "messaging_install_states"
@@ -3230,6 +3233,9 @@ class ChannelConnectionNotice(TenantScoped, Base):
 
     Keyed on the channel, not the room: a second room bound to the same
     channel later tells nobody anything new.
+
+    `predates_notice` marks a channel bound before the notice existed: it was
+    never told, and is not owed it.
     """
 
     __tablename__ = "channel_connection_notices"
@@ -3248,6 +3254,9 @@ class ChannelConnectionNotice(TenantScoped, Base):
     external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    predates_notice: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
     )
 
 
@@ -4013,6 +4022,48 @@ class PendingDecision(TenantScoped, Base):
     )
     claimed_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class PendingAgentRequest(TenantScoped, Base):
+    """An agent-initiated change or deletion waiting for a person to confirm
+    in a room (`clients/agent_admin.py`, `bridges/agent/agent_change_requests.py`).
+
+    Stored in Postgres rather than process memory so multi-pod deployments can
+    accept the confirmation on any switch-core process and survive restarts.
+    """
+
+    __tablename__ = "pending_agent_requests"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "tenant_id",
+            "room_id",
+            "kind",
+            "target_key",
+            name="pk_pending_agent_requests",
+        ),
+        Index("ix_pending_agent_requests_tenant_id", "tenant_id"),
+        Index("ix_pending_agent_requests_expires_at", "expires_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["rooms.tenant_id", "rooms.id"],
+            name="fk_pending_agent_requests_room",
+            ondelete="CASCADE",
+        ),
+    )
+
+    room_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # "delete", "change" or "person_delete"
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    # agent_id for "delete"; agent_name.lower() for "change"; agent id and
+    # the asking person, a line apart, for "person_delete"
+    target_key: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

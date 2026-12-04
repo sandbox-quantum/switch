@@ -29,10 +29,11 @@ from switch_core.workos_authkit import (
 
 logger = logging.getLogger(__name__)
 
-# What WorkOS adds when it sends the browser to the Initiate login URI for a
-# sign-in to continue (an invitation, an organization's own sign-in, a login
-# hint), forwarded to AuthKit's sign-in as they came.
-_FORWARDED = ("invitation_token", "organization_id", "login_hint")
+# What WorkOS sends to the Initiate login URI for a sign-in to continue (an
+# invitation, an organization's own sign-in, a login hint), plus `screen_hint`
+# (`sign-in` or `sign-up`) from Switch's own sign-in page, forwarded to
+# AuthKit's authorize endpoint as they came.
+_FORWARDED = ("invitation_token", "organization_id", "login_hint", "screen_hint")
 # WorkOS's ids and tokens are plain; a login hint is an address, which may hold
 # any printable character but a space (o'brien@…, a+b=c@…), and only goes back
 # to WorkOS, URL-encoded.
@@ -40,6 +41,7 @@ _FORWARDED_VALUE = {
     "invitation_token": re.compile(r"^[A-Za-z0-9_.@+-]{1,512}$"),
     "organization_id": re.compile(r"^[A-Za-z0-9_.@+-]{1,512}$"),
     "login_hint": re.compile(r"^[!-~]{1,320}$"),
+    "screen_hint": re.compile(r"^(sign-in|sign-up)$"),
 }
 
 

@@ -12,6 +12,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformThrottled,
 )
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.models import InboundChannelRemoved
 from switch_core.transport import (
     DownloadResult,
     InboundMedia,
@@ -170,6 +171,7 @@ def _fake_bridge(
     ns._relay_outbound_group = CollaborationCore._relay_outbound_group.__get__(ns)
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
+    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
@@ -389,6 +391,55 @@ async def test_incomplete_group_is_flushed_with_a_disclosed_notice() -> None:
     assert "1 of 3" in (batch["caption"] or "")
     assert bridge._outbound_groups == {}
     # Posted, so the bridge's progress in the room may move past it.
+    assert bridge.released == ["!room:s"]
+
+
+class _ChannelArchived(Exception):
+    pass
+
+
+class _ArchivedChannelAdapter(_FakeAdapter):
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ChannelArchived)
+
+    async def send_attachments(self, *args: Any, **kwargs: Any) -> str | None:
+        raise _ChannelArchived("is_archived")
+
+
+async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> None:
+    """The timer posts the group from its own task, outside the relay that
+    armed it, so it unlinks the room itself."""
+    import switch_core.bridges.collaboration.collaboration_core as bc
+
+    original = bc.OUTBOUND_GROUP_TIMEOUT_SECONDS
+    bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
+    try:
+        bridge = _fake_bridge()
+        bridge._adapter = _ArchivedChannelAdapter()
+        removed: list[InboundChannelRemoved] = []
+
+        async def _handle_channel_removed(event: InboundChannelRemoved) -> None:
+            removed.append(event)
+
+        bridge._handle_channel_removed = _handle_channel_removed
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="only.md",
+                mimetype="text/markdown",
+                group={"id": "grp-archived", "index": 0, "total": 3},
+            ),
+            bridge.client,
+        )
+
+        await asyncio.sleep(0.1)
+    finally:
+        bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
+
+    assert removed == [InboundChannelRemoved(channel_id="chan-1", deleted=False)]
     assert bridge.released == ["!room:s"]
 
 

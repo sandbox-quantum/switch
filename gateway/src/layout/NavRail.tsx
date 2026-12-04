@@ -262,18 +262,20 @@ const NavRailContent = observer(function NavRailContent() {
           <CircleUser size={16} />
           Your account
         </MenuItem>
-        {session?.can_create_workspace && !session.tenants.some((t) => t.organization_id !== null) && (
-          <MenuItem
-            onClick={() => {
-              setAnchor(null);
-              setCreateOpen(true);
-            }}
-            sx={{ gap: 1 }}
-          >
-            <Plus size={16} />
-            Create organization
-          </MenuItem>
-        )}
+        {/* In the shared account the server decides who may create one. In other modes a person has one organization. */}
+        {session?.can_create_workspace &&
+          (session.organizations_in_directory || !session.tenants.some((t) => t.organization_id !== null)) && (
+            <MenuItem
+              onClick={() => {
+                setAnchor(null);
+                setCreateOpen(true);
+              }}
+              sx={{ gap: 1 }}
+            >
+              <Plus size={16} />
+              Create organization
+            </MenuItem>
+          )}
         <Divider sx={{ my: 0.5 }} />
         <Box
           sx={{

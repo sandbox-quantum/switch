@@ -107,13 +107,14 @@ describe("LinkConfirmation", () => {
     expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy();
   });
 
-  it("says Linked once the account posts the code, then moves on", async () => {
+  it("says Linked once the account posts the code, and tells the caller at once", async () => {
     vi.mocked(api.fetchMyIdentities).mockResolvedValue([linkedIdentity({ id: "acct-1" })]);
     vi.mocked(api.fetchMyPendingIdentities).mockResolvedValue([]);
     const { onConfirmed } = show({ initialCode: code() });
 
     expect(await screen.findByText("Linked to @ada.", SHOWN)).toBeTruthy();
-    await waitFor(() => expect(onConfirmed).toHaveBeenCalledOnce(), { timeout: 3000 });
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalledOnce());
+    expect(onConfirmed).toHaveBeenCalledWith(expect.objectContaining({ id: "acct-1" }));
   });
 
   it("does not take an older link's absence from the pending list as a cancel", async () => {

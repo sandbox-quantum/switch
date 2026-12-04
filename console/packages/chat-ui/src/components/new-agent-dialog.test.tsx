@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatHost } from '../host';
 import { Dialog, DialogContent } from '../primitives/dialog';
+import { withChatHost } from '../testing';
 import {
   type NewAgentDevice,
   NewAgentDialog,
@@ -38,6 +40,7 @@ const providers: NewAgentProvider[] = [
 
 function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
   return {
+    serverId: 's1',
     cloudOnly: false,
     cloudNote: null,
     devices: [cloud],
@@ -70,8 +73,6 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
     finishSetup: vi.fn(async () => {}),
     openAgent: vi.fn(),
     startFromTemplate: () => {},
-    addExternalAgent: null,
-    showExternalAgentOption: true,
     addDevice: vi.fn(),
     setCloseGuard: vi.fn(),
     onClose: vi.fn(),
@@ -80,15 +81,16 @@ function hostWith(overrides: Partial<NewAgentHost>): NewAgentHost {
   };
 }
 
-/** The dialog as an app draws it: inside a dialog's content. */
-function show(host: NewAgentHost) {
-  render(
+/** The dialog as an app draws it: inside a dialog's content, under a chat host when given one. */
+function show(host: NewAgentHost, chatHost: Partial<ChatHost> | null = null) {
+  const dialog = (
     <Dialog open>
       <DialogContent>
         <NewAgentDialog host={host} />
       </DialogContent>
     </Dialog>
   );
+  render(chatHost ? withChatHost(dialog, chatHost) : dialog);
 }
 
 function fill(name: string, description: string) {
@@ -219,19 +221,12 @@ describe('NewAgentDialog', () => {
     );
   });
 
-  it('puts the other ways to add an agent in the footer, the one for an agent elsewhere behind its flag', () => {
-    const addExternalAgent = vi.fn();
+  it('offers to start from a template in the footer', () => {
     const startFromTemplate = vi.fn();
-    show(hostWith({ startFromTemplate, addExternalAgent, showExternalAgentOption: true }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add an agent that runs elsewhere' }));
-    expect(addExternalAgent).toHaveBeenCalled();
+    show(hostWith({ startFromTemplate }));
+    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Start from a template' }));
     expect(startFromTemplate).toHaveBeenCalled();
-    cleanup();
-
-    show(hostWith({ addExternalAgent, showExternalAgentOption: false }));
-    expect(screen.getByRole('button', { name: 'Start from a template' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Add an agent that runs elsewhere' })).toBeNull();
   });
 
   it('asks no Run location where the agent always runs on Switch Cloud', async () => {
@@ -354,5 +349,37 @@ describe('NewAgentDialog', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Open the agent' }));
     expect(host.openAgent).toHaveBeenCalledWith('a1');
+  });
+
+  it('hands what was typed to switch-buddy from beside the close button, closing first', () => {
+    const order: string[] = [];
+    const ask = vi.fn((text: string) => order.push(`ask: ${text}`));
+    const askedOn = vi.fn();
+    const host = hostWith({ onClose: vi.fn(() => order.push('close')) });
+    show(host, {
+      useAskBuddy: (serverId) => {
+        askedOn(serverId);
+        return ask;
+      },
+    });
+    fill('helper', 'Answers questions about the docs');
+    const askButton = screen.getByRole('button', { name: 'Ask switch-buddy' });
+    expect(askButton.nextElementSibling?.getAttribute('data-slot')).toBe('dialog-close');
+    fireEvent.click(askButton);
+
+    expect(askedOn).toHaveBeenCalledWith('s1');
+    expect(order).toEqual([
+      'close',
+      "ask: Help me create a new agent.\nName: helper\nWhat it's for: Answers questions about the docs",
+    ]);
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it('offers switch-buddy only where the app has chats and the person has one', () => {
+    show(hostWith({}));
+    expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
+    cleanup();
+    show(hostWith({}), { useAskBuddy: () => null });
+    expect(screen.queryByRole('button', { name: 'Ask switch-buddy' })).toBeNull();
   });
 });

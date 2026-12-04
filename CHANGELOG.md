@@ -53,6 +53,28 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Ask switch-buddy from the dashboard's New agent and New room dialogs and
+  the Create template menu.** A button with switch-buddy's face closes the
+  dialog and opens a new chat with your switch-buddy, its first message asking
+  for help with what you were doing and carrying what you had typed (the name,
+  description, participants or instructions). It is offered where the
+  dashboard has chats and you have a switch-buddy. The Create template menu
+  drops "Create in Console"; where the dashboard has no chats, its switch-buddy
+  item still opens the chat in Switch Console.
+
+- **The Supabase connection.** A person connects Supabase from Switch Console,
+  choosing one organization at Supabase's consent screen, and a granted agent
+  inspects its projects, runs SQL, applies migrations, reads logs and deploys
+  edge functions there, as that person, through Supabase's hosted MCP server.
+  Nothing needs configuring on the server: Core registers its own client.
+  Creating, pausing or restoring projects, development branches, the
+  projects' keys and storage are not asked for. Supabase grants every scope
+  asked for, so every connection can write. Supabase cannot revoke a sign-in,
+  so disconnecting says where to remove it: the organization's OAuth Apps
+  settings. For this, a catalog entry's MCP server can name a read-only
+  `read_url` that read grants are given, and an identity path can read the
+  one account a vendor answers inside a list.
+
 - **Metrics for the box image update.** The box operator now tells Core, with
   each claim, where its image update is: the target image, the stage it's at,
   how many boxes it has moved per stage and whether they've woken ready, and
@@ -79,6 +101,15 @@ version of their own to them without also giving them a release of their own.
   only for Bitbucket scopes, `read:bitbucket:agent-interface` and, for write,
   `write:bitbucket:agent-interface`. The workspace must be linked to an
   Atlassian organization. Tokens last 8 hours, as Atlassian's do (#818).
+- **The Cloudflare connection.** A person connects Cloudflare from Switch
+  Console, read-only or read-write, and a granted agent inspects zones, DNS
+  records, Workers, their routes and Workers logs, and with write access
+  changes them, as that person, through Cloudflare's API MCP server. Nothing
+  is set up on the server: Core registers its own client, and sign-ins come
+  back to Switch Console. The account comes from the server's read-only
+  `whoami` tool, as Cloudflare's API refuses the server's tokens.
+  Disconnecting revokes the sign-in at Cloudflare, which also ends the
+  access agents were given (#828).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which
@@ -232,6 +263,20 @@ version of their own to them without also giving them a release of their own.
   again".
   `switch-link-workos organization` now refuses a WorkOS organization that
   Switch Trust did not make.
+- **A member of a linked organization can create their own.** Where
+  organizations are created through Switch Trust (`MEMBERS_SERVICE_URL`),
+  `POST /organizations` no longer refuses someone who is already in another
+  organization there, and the account menu offers "Create organization" to
+  them. Sign-in records the organization that a person created in either
+  product. The menu then stops offering "Create organization" to them
+  while they have a workspace. Switch's own creation limits still apply.
+  Someone in no workspace who is in an organization that they didn't
+  create, and that did not link, still sees "Switch Rooms couldn't connect
+  your organization". The onboarding form checks the name with the same
+  rules as the rename. It sends the name trimmed and in NFC. An Org Admin of
+  any linked organization can no longer remove themselves (409, "Ask another Org Admin to remove you."). Switch
+  Trust refused that anyway. The leave route tells them that the directory
+  keeps their place.
 - **A linked organization's name stays the same in Switch and in its
   account settings.** An Org Admin's rename from the Organization General
   page goes to the organization's account service (`MEMBERS_SERVICE_URL`),
@@ -271,6 +316,69 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Linking a chat account on the dashboard says it worked.** Once the account
+  confirms (the number tapped, or the code posted), the link dialog stays open
+  with a check mark, "Linked @handle to your Switch account" and a Done button,
+  rather than closing itself after a moment while the person was still in the
+  messaging app; the accounts list behind it updates straight away. Where the
+  person has a switch-buddy and the app is one it moves to (Slack, Discord),
+  "Chat with buddy on Slack" takes Done's place and opens their channel with
+  it there, made by the same hand-off as the Welcome chat's cards. The link
+  step of the switch-buddy walk-through waits for Continue the same way, and
+  offers no buddy button, its next step being that hand-off. The
+  messages Switch's bot sends about a link (the numbers to tap, what a tap
+  did, and the answers to `link-account` and `unlink-account`) end with "Back
+  to Switch:" and the dashboard's Messaging apps page, where the server knows
+  its dashboard address (FRONTEND_BASE_URL, or GATEWAY_PUBLIC_URL where
+  switch-core serves the dashboard); without one the line is left off and a
+  warning is logged once. They no longer show a link preview: on Slack the
+  requester's email domain was unfurled into a preview of that site, which
+  stayed under the confirmation. Slack posts them with unfurling off and drops
+  any earlier preview when the prompt is answered, and Discord suppresses
+  embeds on the slash-command answer as it already did on the prompt.
+- **A chat's work log shows that something is happening.** "Thinking…" now
+  breathes and counts seconds once a turn has run a moment. A running tool call
+  shows a spinner, "Running" and live seconds; a finished one shows "Ran",
+  how long it took and a check, and the folded "N tool calls" line says how
+  many are still running. The dashboard also gets the label shimmer, which its
+  stylesheet lacked, and a running command's text no longer disappears.
+- **The dashboard's New agent dialog no longer links to adding an agent that
+  runs elsewhere.** "Add an agent that runs elsewhere" is gone from its footer;
+  the Agents page still offers that dialog from Add agent where agent
+  management is off. Under "Runs on your Switch Cloud device." the dialog now
+  also says "To run agents on any device, use the CLI.", and the CLI link
+  opens Add device, with its enrollment code and install commands, in the New
+  agent dialog's place. Once the person has added a device of their own, from
+  Switch Console or the CLI, the dialog offers a Run location to choose between
+  Switch Cloud, listed first, and those devices, instead of placing every agent
+  on Switch Cloud.
+- **The dashboard opens a channel in the messaging app's desktop app.** Open
+  Discord, Open Slack and the rest (switch-buddy's private channel, a room
+  whose conversation is on a messaging app, and a messaging app's Open in the
+  messaging-apps page) now open Slack, Discord, Teams, Telegram or Mattermost
+  in its desktop app. Discord opened in the browser even with the app
+  installed, Teams and Telegram went through their web launch page first, and
+  Slack and Mattermost opened nothing without the app. A web page cannot tell
+  whether the app is installed, so the web address for the same channel is
+  offered beside it ("or open in browser").
+- **Adding Switch's own messaging app no longer stops on a confirmation
+  page.** After approving the app on Slack, Discord or Teams, the workspace is
+  connected straight away. The install runs in a tab of its own, from the
+  dashboard as from Switch Console, and ends on a page saying it is connected;
+  a tab the dashboard opened closes itself there. The
+  `/messaging/{platform}/oauth/confirm` route is gone. The page showed whoever
+  approved on the platform which Switch organisation the workspace would join,
+  and that is no longer shown.
+- **The dashboard's switch-buddy setup walks through one dialog.** Connecting
+  a messaging app, linking your account on it and creating the private channel
+  happen in a single dialog that moves on by itself as soon as the new
+  connection shows up.
+- **Where organizations are kept in WorkOS, the dashboard asks everyone for the
+  license.** Each signed-in person who has not accepted the current license
+  sees the license page once before the dashboard, even with the
+  `gateway_onboarding` flag off. That includes operators and people who joined
+  by an invitation or an organization link. When the license changes, the
+  dashboard asks again. Without the flag, it asks nothing about the team.
 - **On Discord, what answers a channel message stays in the channel.** A turn's
   status, a command's result, the replies Switch posts for an agent and its
   notices no longer open a new thread under the message: they go beside it,
@@ -294,6 +402,14 @@ version of their own to them without also giving them a release of their own.
   (right-click or long-press → Apps → View activity), privately, for any
   message that asked an agent something. An agent's greeting in the channel, `!help`, and the log
   opened from a running line each say where to find it.
+- **A Slack turn that finishes leaves no "Worked for…" message behind.** Once
+  a turn completes, its activity message ("Worked for 12s. 2 tool calls.") is
+  deleted and ✅ takes the place of 👀 on the message that asked, so the thread
+  and Slack's Activity view read question, answer. A turn that failed or was
+  stopped keeps its message, which says what did not happen. A deletion Slack
+  refuses is logged at warning and tried again; the message meanwhile shows
+  the turn as it was last drawn. The finished turn's tool calls are no longer
+  in Slack; the session in Console still has them.
 - **An answered Discord approval or question leaves a one-line record** ("Approved
   by @kim · Allow once · request `A3`", "Expired before it was answered") in
   place of the card, instead of disappearing. Cards whose options are on
@@ -569,6 +685,13 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A messaging app an installed app created is disconnected from its row.**
+  On the dashboard's Messaging apps page, the row menu of a Slack, Discord or
+  Microsoft Teams app created by installing this deployment's own app offered
+  Delete…, which the server refuses for such an app. It now offers
+  Disconnect…, the same confirmation and call as Disconnect under Installed
+  apps. Other apps, and a Telegram app (whose chats Delete disconnects first),
+  keep Delete….
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
   offered a browser sign-in to every machine, but a controller from before
@@ -5965,6 +6088,11 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Ask switch-buddy from the New agent and New room dialogs and the Create
+  template menu.** A button with switch-buddy's face closes the dialog and
+  opens a new chat with your switch-buddy, its first message asking for help
+  with what you were doing and carrying what you had typed. It is offered once
+  you have a switch-buddy on that server.
 - **Choosing a workspace says when the account's e-mail address isn't
   confirmed yet**, which a server now needs before it shows invitations to
   that address or workspaces open to its domain, and sends the link that
@@ -6056,6 +6184,28 @@ version of their own to them without also giving them a release of their own.
   it should ask.
 
 #### Changed
+
+- **Linking a chat account says it worked and stays open.** Once the account
+  confirms, the link dialog and the sign-in walk-through's link step show a
+  check mark and "Linked @handle to your Switch account" until Done (Continue
+  in the walk-through), instead of moving on after a moment. Where switch-buddy
+  can move to that app (Slack, Discord), "Chat with buddy on Slack" takes
+  Done's place and opens the person's channel with it there.
+- **A chat's work log shows that something is happening.** "Thinking…"
+  breathes and counts seconds; a running tool call shows a spinner and live
+  seconds, and a finished one how long it took and a check.
+- **Teams, Telegram and Mattermost channels open in their desktop app too.**
+  Like Slack and Discord already did, a room's channel opens in the Teams,
+  Telegram or Mattermost app when it is installed, and on the web otherwise,
+  instead of always going through the browser.
+- **Installing Switch's own app turns channel creation on.** A Slack, Discord
+  or Teams workspace connected through the official app now lets Switch create
+  a room's channel from the start, so switch-buddy's private channel and new
+  rooms work without an admin first flipping the setting on the messaging-apps
+  page (Teams still needs its default team). It follows what the platform can
+  do: Telegram, whose bot cannot create a group, stays off. An admin can still
+  turn it off afterwards. Connections installed before keep the setting they
+  have.
 
 - **The Switch skill and room prompt describe rooms' routing modes.**
   Agents are told a room has one mode (Auto-route, Follow-ups, Mentions only or

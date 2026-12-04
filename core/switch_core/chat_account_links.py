@@ -8,6 +8,7 @@ handlers in `bridges/agent/commands.py` call the same functions, for a command
 typed somewhere else.
 """
 
+import logging
 from collections.abc import Callable, Mapping
 from typing import Literal
 
@@ -26,6 +27,8 @@ from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import TelemetryService, emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
 
+logger = logging.getLogger(__name__)
+
 # Answered by the bridge that heard them, never relayed into a room.
 ACCOUNT_COMMANDS = frozenset({"link-account", "unlink-account"})
 
@@ -39,6 +42,39 @@ CODE_REFUSED = (
     "linking."
 )
 NOT_LINKED = "This account isn't linked to any Switch user."
+
+# The dashboard page a person links their chat accounts on.
+MESSAGING_APPS_PATH = "/settings/messaging-apps"
+
+_warned_no_dashboard = False
+
+
+def way_back_to_switch(dashboard_base_url: str | None) -> str | None:
+    """The line that points a chat account's holder back to where they link
+    accounts in Switch, for the end of a message about a link.
+
+    Most people start a link in a browser and come here to tap a number, so
+    the message says where to go back to. None on a server with no dashboard
+    address, where there is nowhere true to point: said once in the log
+    rather than guessed at.
+    """
+    global _warned_no_dashboard
+    if dashboard_base_url is None:
+        if not _warned_no_dashboard:
+            _warned_no_dashboard = True
+            logger.warning(
+                "Messages about linking a chat account carry no link back to "
+                "Switch: the server has no dashboard address. Set "
+                "FRONTEND_BASE_URL, or GATEWAY_PUBLIC_URL where switch-core "
+                "serves the dashboard."
+            )
+        return None
+    return f"Back to Switch: {dashboard_base_url.rstrip('/')}{MESSAGING_APPS_PATH}"
+
+
+def with_way_back(text: str, way_back: str | None) -> str:
+    return text if way_back is None else f"{text}\n\n{way_back}"
+
 
 #: How to unlink the Switch user a confirmation names, as the rest of "If
 #: that isn't you, …": given their name and the connection's stored config.

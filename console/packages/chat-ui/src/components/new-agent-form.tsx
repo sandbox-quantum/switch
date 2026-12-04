@@ -28,23 +28,48 @@ import {
 import { Textarea } from '../primitives/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../primitives/tooltip';
 import { PERMISSION_COPY, PermissionToggle, autoModeDescription } from './agent-permissions';
+import { AskBuddyButton } from './ask-buddy-button';
 
-/** The New agent dialog's title. */
-export function NewAgentHeader({ closable }: { closable: boolean }) {
+/**
+ * The New agent dialog's title, with Ask switch-buddy beside the close button.
+ * While the agent is being added there is no close button and asking is off.
+ */
+export function NewAgentHeader({
+  closable,
+  askBuddy,
+}: {
+  closable: boolean;
+  /**
+   * Closes the dialog and asks switch-buddy to make the agent instead, in a
+   * new chat opened with `message`; null where it is not offered.
+   */
+  askBuddy: { serverId: string; message: () => string; onClose: () => void } | null;
+}) {
   return (
-    <DialogHeader showCloseButton={closable}>
+    <DialogHeader
+      showCloseButton={closable}
+      actions={
+        askBuddy && (
+          <AskBuddyButton
+            serverId={askBuddy.serverId}
+            message={askBuddy.message}
+            onAsk={askBuddy.onClose}
+            disabled={!closable}
+          />
+        )
+      }
+    >
       <DialogTitle>New agent</DialogTitle>
     </DialogHeader>
   );
 }
 
 /**
- * The other ways to add an agent on the left, then Cancel, and Add agent with
- * why it cannot be pressed yet on hover.
+ * The other way to add an agent on the left (a template), then Cancel, and
+ * Add agent with why it cannot be pressed yet on hover.
  */
 export function NewAgentFooter({
   startFromTemplate,
-  addExternalAgent,
   waitingFor,
   onBack,
   onCancel,
@@ -57,8 +82,6 @@ export function NewAgentFooter({
 }: {
   /** Leaves for the templates; null where there are none to offer. */
   startFromTemplate: (() => void) | null;
-  /** Leaves for adding an agent that runs elsewhere; null where it is not offered. */
-  addExternalAgent: (() => void) | null;
   /** A machine the form is waiting to hear from, said beside the buttons. */
   waitingFor: string | null;
   onBack: (() => void) | null;
@@ -77,9 +100,6 @@ export function NewAgentFooter({
 }) {
   const otherWays = [
     ...(startFromTemplate ? [{ label: 'Start from a template', onClick: startFromTemplate }] : []),
-    ...(addExternalAgent
-      ? [{ label: 'Add an agent that runs elsewhere', onClick: addExternalAgent }]
-      : []),
   ];
   return (
     <DialogFooter>

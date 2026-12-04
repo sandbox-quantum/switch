@@ -275,10 +275,14 @@ class _AgentGroup:
 
 
 # Reactions on the message an SDK turn is handling: one for work under way,
-# one for a prompt the agent is holding behind something else.
+# one for a prompt the agent is holding behind something else, and the one
+# left for good once a finished turn's status has come down
+# (`removes_finished_status`).
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
     "queued": "hourglass_flowing_sand",
+    "done": "white_check_mark",
+    "stopped": "black_square_for_stop",
 }
 
 
@@ -806,6 +810,15 @@ class SlackAdapter(PlatformAdapter):
             seen = seen.__cause__
         return "transient"
 
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, SlackApiError):
+                return bool(_slack_response_field(seen, "error") == "is_archived")
+            seen = seen.__cause__
+        return False
+
     draws_session_activity: ClassVar[bool] = True
     separate_attention_slot: ClassVar[bool] = True
     #: `reply_broadcast`: the same message in the thread and in the channel,
@@ -830,6 +843,14 @@ class SlackAdapter(PlatformAdapter):
     #: message sent as a real member; `chat:write.customize` is not that, and
     #: the typing indicator has always been posted and deleted this way.
     removes_answered_cards: ClassVar[bool] = True
+
+    #: A turn's activity is a message of its own in the thread, and Slack's
+    #: Activity and Threads views list every one of them. Once the reply is
+    #: there, "Worked for 12s. 2 tool calls." is only in the way, so it is
+    #: deleted and the asking message keeps a checkmark instead. A turn that
+    #: failed or was stopped keeps its message: it says what did not happen.
+    removes_finished_status: ClassVar[bool] = True
+    keeps_stopped_status: ClassVar[bool] = True
 
     #: Every publication carries its token in `block_id` and in the message's
     #: metadata, so a status is as findable as a card despite printing no
@@ -1137,7 +1158,10 @@ class SlackAdapter(PlatformAdapter):
                     pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
                     continue
                 if first_ref is None:
-                    logger.error(
+                    # An archived channel is a stale link, not a failure: the
+                    # bridge unlinks the room and says so.
+                    logger.log(
+                        logging.WARNING if refusal == "is_archived" else logging.ERROR,
                         "Slack refused a message for channel %s (%s), so none of "
                         "it was posted",
                         channel_id,
@@ -2165,8 +2189,10 @@ class SlackAdapter(PlatformAdapter):
     ) -> None:
         """Stop the stream, and settle it only once Slack says it is stopped.
 
-        The turn is over and the plan is the record of what it did, so unlike
-        the old progress card there is nothing here to delete.
+        The turn is over and the plan is the record of what it did, so there is
+        nothing here to delete. The publisher does not draw a turn that ended
+        well a last time: it deletes the message (`removes_finished_status`),
+        and `remove_publication` closes the stream on the way.
 
         A refused stop is the publication failing rather than a detail to log.
         The publisher records a turn as ended on a draw that reported success
@@ -2452,6 +2478,8 @@ class SlackAdapter(PlatformAdapter):
                     json={
                         "response_type": "ephemeral",
                         "text": self._render_outbound(text),
+                        "unfurl_links": False,
+                        "unfurl_media": False,
                     },
                 )
             response.raise_for_status()
@@ -2503,6 +2531,8 @@ class SlackAdapter(PlatformAdapter):
                         ],
                     },
                 ],
+                unfurl_links=False,
+                unfurl_media=False,
             )
         except SlackApiError as e:
             raise DirectMessageUnavailable(
@@ -2536,11 +2566,15 @@ class SlackAdapter(PlatformAdapter):
         channel, _, ts = message_ref.partition(":")
         body = self._render_outbound(text)
         try:
+            # Empty attachments take off any preview Slack unfurled under the
+            # prompt, which an update otherwise keeps.
             await self._web_client.chat_update(
                 channel=channel,
                 ts=ts,
                 text=body,
                 blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
+                attachments=[],
+                unfurled_attachments=[],
             )
         except Exception as e:
             logger.warning(
@@ -2728,6 +2762,8 @@ class SlackAdapter(PlatformAdapter):
             # it is in the channel: it is uploaded again later, whole.
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
                 filename,
@@ -2806,6 +2842,8 @@ class SlackAdapter(PlatformAdapter):
         except SlackStillRateLimited:
             raise
         except SlackApiError as e:
+            if self.refused_as_archived(e):
+                raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
                 len(files),
@@ -2882,6 +2920,7 @@ class SlackAdapter(PlatformAdapter):
         if not ts:
             raise RemovalFailed(f"Not a Slack message reference: {message_ref}.")
 
+        await self._stop_stream_being_removed(self._web_client, message_ref)
         try:
             await self._web_client.chat_delete(channel=channel_id, ts=ts)
         except SlackApiError as error:
@@ -2906,6 +2945,34 @@ class SlackAdapter(PlatformAdapter):
             # also look like.
             logger.warning(
                 "Slack card %s was already gone when it was taken back.", message_ref
+            )
+        self._unredrawable.pop(message_ref, None)
+
+    async def _stop_stream_being_removed(
+        self, client: AsyncWebClient, message_ref: str
+    ) -> None:
+        """Close the activity stream in a message about to be deleted, if any.
+
+        A turn that ends well has its message deleted rather than drawn a last
+        time (`removes_finished_status`), so nothing else closes its stream.
+        Closing it first means a deletion Slack refuses leaves a message that
+        has stopped, rather than one spinning over a turn that is over.
+
+        The stream is forgotten either way: the message is going, and a stop
+        Slack refuses is said out loud rather than allowed to hold the deletion
+        up, which is what the reader is owed.
+        """
+        stream = self._streams.pop(message_ref, None)
+        if stream is None:
+            return
+        try:
+            await client.chat_stopStream(channel=stream.channel_id, ts=stream.ts)
+        except SlackApiError as error:
+            logger.warning(
+                "Slack would not close the activity stream %s before it is "
+                "deleted (%s); deleting it anyway.",
+                message_ref,
+                error.response.get("error"),
             )
 
     # ── Typing ───────────────────────────────────────────────────────────────

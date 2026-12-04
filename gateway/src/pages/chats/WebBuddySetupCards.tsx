@@ -12,14 +12,16 @@ import {
   buddyHandoffRequestId,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { useQuery } from "@tanstack/react-query";
 import { observer } from "mobx-react-lite";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
-import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
-import LinkAccountDialog from "../messaging-apps/LinkAccountDialog";
+import { openChannelLink } from "../../data/channelLinks";
+import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
+import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
 import { ChatRequestError, webChatsClient } from "./webChatClient";
@@ -39,9 +41,10 @@ function failureText(cause: unknown, fallback: string): string {
 
 /**
  * Console's chat-app tiles under switch-buddy's Welcome chat, on the web:
- * connecting an app and linking an account open the dashboard's own dialogs
- * in place, and the private channel is made with the same chat call Console
- * makes.
+ * one dialog walks the person from connecting an app, through linking their
+ * account, to the private channel, made with the same chat call Console
+ * makes. An install opens the platform's page in a tab of its own, and the
+ * dialog moves on once the new connection shows up.
  */
 export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   serverId,
@@ -57,8 +60,6 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const { user, session } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
-  const [connecting, setConnecting] = useState<{ type: string; onClosed: () => void } | null>(null);
-  const [linking, setLinking] = useState<BridgeDetail | null>(null);
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
@@ -151,11 +152,36 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         createdAt: room?.created_at ?? null,
       };
     },
-    connect: (platform, onClosed) => setConnecting({ type: platform, onClosed }),
-    linkAccount: (bridge) =>
-      setLinking(bridgesQuery.data?.find((each) => each.bridge_id === bridge.id) ?? null),
+    steps: {
+      kind: "dialog",
+      renderConnect: ({ platform, onConnected, onClose, setGuarded }) => (
+        <ConnectMessagingAppContent
+          platform={platform}
+          onConnected={(app) => onConnected(app.bridgeId)}
+          onClose={onClose}
+          setGuarded={setGuarded}
+        />
+      ),
+      renderLinkAccount: ({ bridge, onLinked, setGuarded }) => {
+        const app = bridgesQuery.data?.find((each) => each.bridge_id === bridge.id);
+        if (!app) return null;
+        return (
+          <LinkAccountStep
+            key={bridge.id}
+            app={app}
+            currentUserId={user?.id ?? null}
+            setGuarded={setGuarded}
+            onLinked={() => {
+              void identitiesQuery.refetch();
+              onLinked();
+            }}
+          />
+        );
+      },
+    },
     manageLinkedAccounts: () => navigate("/settings/messaging-apps"),
-    openChannel: (url) => window.open(url, "_blank", "noopener,noreferrer"),
+    openChannel: (url) => openChannelLink(url),
+    channelInBrowser: (url) => webPageChannelLinks(url).browser,
     stay: {
       icon: (
         <>
@@ -203,29 +229,42 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       }),
   };
 
-  return (
-    <>
-      <BuddySetupCards services={services} agentId={agentId} agentName={agentName} />
-      <RegisterMessagingAppDialog
-        open={connecting !== null}
-        initialType={connecting?.type ?? ""}
-        onClose={() => {
-          connecting?.onClosed();
-          setConnecting(null);
-        }}
-        onSuccess={() => {
-          connecting?.onClosed();
-          setConnecting(null);
-        }}
-      />
-      <LinkAccountDialog
-        open={linking ? { app: linking, confirm: null } : null}
-        currentUserId={user?.id ?? null}
-        onClose={() => {
-          setLinking(null);
-          void identitiesQuery.refetch();
-        }}
-      />
-    </>
-  );
+  return <BuddySetupCards services={services} agentId={agentId} agentName={agentName} />;
 });
+
+/**
+ * The link step inside the walk-through dialog. Requests in flight are
+ * counted, as the link dialog counts them, so one from a screen already left
+ * behind does not release the dialog while another is still running.
+ */
+function LinkAccountStep({
+  app,
+  currentUserId,
+  setGuarded,
+  onLinked,
+}: {
+  app: BridgeDetail;
+  currentUserId: string | null;
+  setGuarded: (guarded: boolean) => void;
+  onLinked: () => void;
+}) {
+  const [inFlight, setInFlight] = useState(0);
+  const onBusy = useCallback((busy: boolean) => setInFlight((n) => n + (busy ? 1 : -1)), []);
+  useEffect(() => {
+    setGuarded(inFlight > 0);
+  }, [inFlight, setGuarded]);
+  return (
+    <LinkAccountPanel
+      open={{ app, confirm: null }}
+      currentUserId={currentUserId}
+      doneLabel="Continue"
+      offerBuddy={false}
+      onBusy={onBusy}
+      onConfirming={() => {}}
+      onLinked={() => {}}
+      onDone={(outcome) => {
+        if (outcome !== null) onLinked();
+      }}
+    />
+  );
+}

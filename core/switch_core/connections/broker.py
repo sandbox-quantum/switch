@@ -507,13 +507,16 @@ def _issued_to_agents(entry: Connection) -> bool:
     return token is not None and token.issued_to_agents
 
 
-def _server_url(entry: Connection, server: McpServer, choices: dict[str, str]) -> str:
-    """Where the session calls `server`: an OAuth entry's URL rendered with
-    the connection's choices. An api_key entry's stays a template, which the
-    session host fills from the fields its token carries."""
+def _server_url(
+    entry: Connection, server: McpServer, access: str, choices: dict[str, str]
+) -> str:
+    """Where a grant at `access` calls `server`: an OAuth entry's URL rendered
+    with the connection's choices. An api_key entry's stays a template, which
+    the session host fills from the fields its token carries."""
+    url = server.url_for(access)
     if entry.definition.adapter != "oauth":
-        return server.url
-    return render(server.url, choices)
+        return url
+    return render(url, choices)
 
 
 def _never_expires(name: str) -> str:
@@ -1802,7 +1805,9 @@ class ServiceBroker:
                         else [
                             {
                                 "name": server.name,
-                                "url": _server_url(entry, server, choices),
+                                "url": _server_url(
+                                    entry, server, grant.access, choices
+                                ),
                                 "headers": dict(paste.headers)
                                 if paste is not None
                                 else server.headers

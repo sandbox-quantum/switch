@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../data/api";
-import type { BridgeDetail } from "../../data/api";
+import type { BridgeDetail, InstalledApp } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { ALL_OFF } from "../../data/featureFlags";
 import * as hooks from "../../data/hooks";
@@ -36,6 +36,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/api")>()),
   updateBridge: vi.fn(),
   deleteBridge: vi.fn(),
+  disconnectApp: vi.fn(),
   beginAppInstall: vi.fn(),
   fetchUnconfirmedLinks: vi.fn(),
   requireLinkConfirmation: vi.fn(),
@@ -77,11 +78,28 @@ function queryResult<T>(data: T | null, error: string | null = null): UseQueryRe
   return { data, loading: false, error, refetch: vi.fn() };
 }
 
+function install(overrides: Partial<InstalledApp> = {}): InstalledApp {
+  return {
+    id: "i1",
+    platform: "discord",
+    external_workspace_id: "1234567890",
+    name: "Final bug bash",
+    status: "active",
+    scopes: "bot",
+    bridge_id: "b1",
+    installed_at: "2026-12-03",
+    ended_at: null,
+    can_disconnect: true,
+    ...overrides,
+  };
+}
+
 function setup({
   isAdmin = true,
   standsHere = true,
   bridges = [bridgeDetail()],
-}: { isAdmin?: boolean; standsHere?: boolean; bridges?: BridgeDetail[] } = {}) {
+  installs = [],
+}: { isAdmin?: boolean; standsHere?: boolean; bridges?: BridgeDetail[]; installs?: InstalledApp[] } = {}) {
   signIn(isAdmin, standsHere);
   vi.mocked(hooks.useBridges).mockReturnValue(
     queryResult(isAdmin ? bridges : bridges.map((b) => ({ ...b, can_manage: false, can_delete: false }))),
@@ -90,7 +108,7 @@ function setup({
   vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
     queryResult(Object.assign([] as string[], { claimable: [] })),
   );
-  vi.mocked(hooks.useInstalledApps).mockReturnValue(queryResult([]));
+  vi.mocked(hooks.useInstalledApps).mockReturnValue(queryResult(installs));
 }
 
 const openMenu = (name: string) => fireEvent.click(screen.getByRole("button", { name: `Actions for ${name}` }));
@@ -280,10 +298,72 @@ describe("MessagingAppsPage", () => {
     expect(api.deleteBridge).toHaveBeenLastCalledWith("b1");
   });
 
-  it("starts approving again from the needs-attention banner", async () => {
+  it("offers Disconnect in place of Delete for an app an installed app created, and disconnects its install", async () => {
+    vi.mocked(api.disconnectApp).mockResolvedValue(install({ status: "disconnected", ended_at: "2026-12-04" }));
+    setup({
+      bridges: [bridgeDetail({ display_name: "Final bug bash", bridge_type: "discord" })],
+      installs: [install()],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Final bug bash");
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByText("Delete…")).toBeNull();
+    fireEvent.click(within(menu).getByText("Disconnect…"));
+
+    const dialog = screen.getByRole("dialog", { name: "Disconnect the app" });
+    expect(within(dialog).getByText(/The bot stays in the Discord server until you remove it there/)).toBeTruthy();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect" })));
+
+    expect(api.disconnectApp).toHaveBeenCalledWith("i1");
+    expect(api.deleteBridge).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Disconnect the app" })).toBeNull());
+  });
+
+  it("names each install when more than one created the app", () => {
+    setup({
+      bridges: [bridgeDetail({ display_name: "Acme Slack", bridge_type: "slack" })],
+      installs: [
+        install({ id: "i1", platform: "slack", name: "Acme" }),
+        install({ id: "i2", platform: "slack", name: null, external_workspace_id: "T999" }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Acme Slack");
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText("Disconnect Acme…")).toBeTruthy();
+    expect(within(menu).getByText("Disconnect T999…")).toBeTruthy();
+    expect(within(menu).queryByText("Delete…")).toBeNull();
+  });
+
+  it("keeps Delete where no live install created the app, and for a Telegram app whose chats it disconnects", () => {
+    setup({
+      bridges: [
+        bridgeDetail({ bridge_id: "b1", display_name: "Old Discord", bridge_type: "discord" }),
+        bridgeDetail({ bridge_id: "b2", display_name: "Our Telegram", bridge_type: "telegram" }),
+      ],
+      installs: [
+        install({ id: "i1", bridge_id: "b1", status: "disconnected", ended_at: "2026-12-01" }),
+        install({ id: "i2", bridge_id: "b2", platform: "telegram", name: "Ops chat" }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
+    openMenu("Old Discord");
+    expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
+    expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    openMenu("Our Telegram");
+    expect(within(screen.getByRole("menu")).getByText("Delete…")).toBeTruthy();
+    expect(within(screen.getByRole("menu")).queryByText("Disconnect…")).toBeNull();
+  });
+
+  it("starts approving again from the needs-attention banner, in a tab of its own", async () => {
     vi.mocked(api.beginAppInstall).mockResolvedValue("https://login.example.com/consent");
-    const original = window.location;
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: { ...original, href: "" } });
+    const tab = { location: { href: "" }, close: vi.fn() };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
     setup({
       bridges: [
         bridgeDetail({ display_name: "Acme Teams", team_placement_supported: true, attention: "Approval was withdrawn." }),
@@ -297,8 +377,9 @@ describe("MessagingAppsPage", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Approve again" })));
 
     expect(api.beginAppInstall).toHaveBeenCalledWith("teams");
-    expect(window.location.href).toBe("https://login.example.com/consent");
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: original });
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.location.href).toBe("https://login.example.com/consent");
+    open.mockRestore();
   });
 
   it("says why channel creation is off where the platform has none, where a keyboard reaches it", () => {

@@ -19,11 +19,13 @@ import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
   byLatestDirectChat,
   isConsoleDirectChatSummary,
+  isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
 import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
 import {
@@ -59,6 +61,7 @@ import {
 } from "../../data/api";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
+import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
@@ -376,7 +379,10 @@ const RoomList = observer(function RoomList({
 /** A room opened from the Rooms list: its conversation when it is one of the person's chats. */
 const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   const { chats } = useChatHost();
-  if (chats.chat(roomId)) return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  const chat = chats.chat(roomId);
+  if (chat && isConsoleGroupChatSummary(chat))
+    return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  if (chat) return <NotYourChat roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
       <Typography color="text.secondary" sx={{ m: "auto" }}>
@@ -440,6 +446,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
   // A room on a messaging app is talked in there, as Console opens it there.
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
+  const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
   const join = async () => {
     setJoining(true);
     setError(null);
@@ -474,9 +481,14 @@ function NotYourChat({ roomId }: { roomId: string }) {
             Join the conversation
           </Button>
         )}
-        {app && channelUrl && (
-          <Button variant="contained" href={channelUrl} target="_blank" rel="noopener noreferrer">
+        {app && channelLinks && (
+          <Button variant="contained" {...linkTargetFor(channelLinks.primary)}>
             Open in {app}
+          </Button>
+        )}
+        {app && channelLinks?.browser && (
+          <Button href={channelLinks.browser} target="_blank" rel="noopener noreferrer">
+            Open in browser
           </Button>
         )}
         <Button component={RouterLink} to={`/rooms/${encodeURIComponent(roomId)}/manage`}>
@@ -574,6 +586,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
       ? chosen
       : (direct[0]?.roomId ?? null);
   const listed = chats.userId !== null;
+  const shownChat = shownRoom ? chats.chat(shownRoom) : undefined;
   const open = (id: string) => setParams({ chat: id });
   const newChat = () => open(web.directChats.start(serverId, agentId));
 
@@ -750,9 +763,9 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
         ) : shownRoom ? (
-          chats.chat(shownRoom) ? (
+          shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
-          ) : listed ? (
+          ) : shownChat || listed ? (
             <NotYourChat roomId={shownRoom} />
           ) : null
         ) : roomId ? (

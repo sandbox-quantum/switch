@@ -116,6 +116,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "models": "deleted",
     "package_documents": "deleted",
     "package_references": "deleted",
+    "pending_agent_requests": "deleted",
     "pending_attachment_groups": "deleted",
     "pending_decisions": "deleted",
     "role_leases": "deleted",

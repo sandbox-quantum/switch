@@ -1,11 +1,13 @@
 import { Clock, ExternalLink, Link } from "lucide-react";
 import { Alert, Box, Button, Chip, CircularProgress, Divider, Stack, Typography } from "@mui/material";
+import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { Fragment, useEffect, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import BrandTile from "../../components/connectors/BrandTile";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { ApiError, type BridgeDetail, cancelLinkRequest, releaseBridgeIdentity } from "../../data/api";
+import { linkTargetFor } from "../../data/channelLinks";
 import { formatDate, platformLabel, sentenceCase } from "../../theme/format";
 import {
   type AccountLine,
@@ -195,7 +197,7 @@ export default function YourAccountsSection({
       )}
       {body}
 
-      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onClose={closeDialog} />
+      <LinkAccountDialog open={dialog} currentUserId={currentUserId} onLinked={refresh} onClose={closeDialog} />
 
       <ConfirmDialog
         open={toUnlink !== null}
@@ -254,6 +256,7 @@ function AppAccounts({
   onUnlink: (line: AccountLine) => void;
 }) {
   const platform = platformLabel(app.bridge_type);
+  const homeLinks = app.home_url ? webPageChannelLinks(app.home_url) : null;
   const unavailable = unavailableReason(app);
   const findable = findableNote(app);
   const counting = lines.some((line) => line.kind !== "pending");
@@ -290,17 +293,27 @@ function AppAccounts({
           {app.status !== "active" && (
             <Chip size="small" label={sentenceCase(app.status)} color={statusColor(app.status)} />
           )}
-          {app.home_url && (
+          {homeLinks && (
             <Button
               size="small"
               color="inherit"
               startIcon={<ExternalLink size={18} />}
-              href={app.home_url}
-              target="_blank"
-              rel="noreferrer noopener"
+              {...linkTargetFor(homeLinks.primary)}
               aria-label={`Open ${app.display_name}`}
             >
               Open
+            </Button>
+          )}
+          {homeLinks?.browser && (
+            <Button
+              size="small"
+              color="inherit"
+              href={homeLinks.browser}
+              target="_blank"
+              rel="noreferrer noopener"
+              aria-label={`Open ${app.display_name} in your browser`}
+            >
+              In browser
             </Button>
           )}
           <Button

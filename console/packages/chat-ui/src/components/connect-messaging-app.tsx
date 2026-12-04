@@ -414,7 +414,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                       <div className="mb-1">
                         <h3 className="text-sm font-medium">Connect with official Switch app</h3>
                         <p className="text-sm text-foreground-muted">
-                          Confirm in browser, no tokens to copy.
+                          Approve it on the platform’s own page, no tokens to copy.
                         </p>
                       </div>
                     )}
