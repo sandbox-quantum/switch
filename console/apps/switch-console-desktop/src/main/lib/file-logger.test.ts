@@ -205,9 +205,30 @@ describe('redactDiagnosticLog', () => {
     ],
     ['a Set-Cookie header', 'Set-Cookie: switch_auth=FAKEopaque; HttpOnly; Path=/', 'FAKEopaque'],
     ['a cookie under a JSON key', logLine({ cookie: 'switch_auth=FAKEopaque' }), 'FAKEopaque'],
+    [
+      "Claude Code's custom headers, unquoted",
+      'ANTHROPIC_CUSTOM_HEADERS=x-gateway-key: FAKEgatewayValue',
+      'FAKEgatewayValue',
+    ],
+    [
+      "Claude Code's custom headers under a JSON key, every line of them",
+      logLine({ ANTHROPIC_CUSTOM_HEADERS: 'x-team: a\ncf-aig-authorization: Bearer FAKEgateway' }),
+      'FAKEgateway',
+    ],
+    [
+      "Claude Code's custom headers in an escaped JSON string",
+      JSON.stringify(logLine({ ANTHROPIC_CUSTOM_HEADERS: 'x-a: b\nx-gateway-key: FAKEnested' })),
+      'FAKEnested',
+    ],
   ])('redacts %s, on disk and in the export', (_label, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
     expect(redactDiagnosticLog(input)).not.toContain(secret);
+  });
+
+  it('keeps what follows custom headers in a JSON line', () => {
+    expect(
+      redactSecrets('{"ANTHROPIC_CUSTOM_HEADERS":"x-gateway-key: FAKEv","provider":"claude"}')
+    ).toBe('{"ANTHROPIC_CUSTOM_HEADERS":"[REDACTED]","provider":"claude"}');
   });
 
   it('redacts every pair of a cookie header, not only the first', () => {
