@@ -128,6 +128,7 @@ export function controller(row: WorkspaceDevice, extra: Partial<Controller> = {}
     can_remove: row.can_remove,
     public_key: { alg: "x25519", key: "a2V5", key_id: "k1" },
     workspaces_dir: "/Users/ada/switch-workspaces",
+    browser_sign_in: true,
     ...extra,
   };
 }

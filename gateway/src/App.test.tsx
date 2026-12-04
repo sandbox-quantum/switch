@@ -128,6 +128,7 @@ function signedInAs(
       }),
     ],
     "/feature-flags": [200, { flags: flags.map((key) => ({ key, enabled: true })) }],
+    "/auth/me/license": [200, { version: "v1", accepted_version: "v1", accepted_at: null }],
     "/organizations": [
       200,
       [
@@ -424,8 +425,7 @@ describe("signing up", () => {
   };
 
   /** Signs up, accepts the license where the dashboard onboards people, and
-   * names the organization; then loads the page creating it lands on, as the
-   * browser does. */
+   * names the organization, which goes on to the page creating it lands on. */
   async function signUpWithOrganization({ license }: { license: boolean }) {
     fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
     fireEvent.change(screen.getByLabelText("First name"), { target: { value: "Ada" } });
@@ -441,24 +441,12 @@ describe("signing up", () => {
       expect(screen.queryByLabelText("Organization name")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
     }
-    const assign = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...originalLocation, assign },
-    });
-    try {
-      fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
-      if (license)
-        expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
-      fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
-      await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
-    }
-    cleanup();
-    renderAt("/");
+    fireEvent.change(await screen.findByLabelText("Organization name"), { target: { value: "Ada's Lab" } });
+    if (license)
+      expect(screen.getByText("Organization").closest("li")?.getAttribute("aria-current")).toBe("step");
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    // Made in place: the session is read again and the page goes on, with no reload.
+    await waitFor(() => expect(screen.queryByLabelText("Organization name")).toBeNull());
   }
 
   it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
@@ -1183,6 +1171,16 @@ describe("the layout", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
       expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
     });
+
+    it("offers to create an organization to a member of one in the shared account, when the server allows it", async () => {
+      const routes = signedInAs("member");
+      const [, answered] = routes["/auth/session"];
+      routes["/auth/session"] = [200, { ...(answered as Session), organizations_in_directory: true }];
+      mockFetch(routes);
+      renderAt("/agents");
+      fireEvent.click(await screen.findByRole("button", { name: "Account menu" }));
+      expect(await screen.findByRole("menuitem", { name: "Create organization" })).toBeTruthy();
+    });
   });
 
   describe("in organization settings", () => {
@@ -1876,6 +1874,17 @@ describe("signing in", () => {
     // Said once: dropped from the address, so a reload hands off as usual.
     await landsOn("/login?next=%2Frooms");
     expect(await screen.findByRole("button", { name: "Continue with Example SSO" })).toBeTruthy();
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
+  it("tells an unconfirmed password account how to link its single sign-on", async () => {
+    mockFetch(signedOut);
+    renderAt("/login?sign_in_error=email_unconfirmed_link");
+    expect(
+      await screen.findByText(
+        "Sign in with your password and confirm your email address first, or ask your administrator to confirm it.",
+      ),
+    ).toBeTruthy();
     expect(leaveFor).not.toHaveBeenCalled();
   });
 

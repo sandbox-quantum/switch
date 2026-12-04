@@ -37,6 +37,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import MACHINES_DISABLED
 from switch_core.gateway.hosted_machines import router as machine_router
+from switch_core.gateway.invite_mail import EmailConfirmationEmail
 from switch_core.keys import Keyring
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.telemetry.pseudonyms import Pseudonyms
@@ -96,8 +97,12 @@ async def signup_app(session_factory):
         gateway_cookie_secure=False,
         **LOGIN_LIMIT_DEFAULTS,
         gateway_allow_test_account_reset=False,
+        dashboard_base_url="https://switch.example.com",
+        gateway_email_confirmations_per_day=500,
     )
     identity: dict[str, User] = {}
+    # None: no mail relay. A test sets a `_Mailer` to have links sent.
+    mail: dict[str, _Mailer | None] = {"mailer": None}
 
     async def sessions():
         async with session_factory() as session:
@@ -114,6 +119,9 @@ async def signup_app(session_factory):
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
+    app.dependency_overrides[gw_deps.get_email_confirmation_mailer] = lambda: mail[
+        "mailer"
+    ]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://switch.example.com"
     ) as client:
@@ -123,7 +131,16 @@ async def signup_app(session_factory):
             config=config,
             identity=identity,
             factory=session_factory,
+            mail=mail,
         )
+
+
+class _Mailer:
+    def __init__(self) -> None:
+        self.sent: list[EmailConfirmationEmail] = []
+
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None:
+        self.sent.append(email)
 
 
 async def _signup(app, email: str = "new.person@example.com", **extra):
@@ -394,6 +411,48 @@ async def test_signup_signs_in_a_tenant_zero_member_with_a_warming_machine(
         "/auth/login", json={"email": "new.person@example.com", "password": PASSWORD}
     )
     assert login.status_code == 200, login.text
+
+
+async def test_signup_leaves_the_address_unconfirmed_and_mails_a_link(signup_app):
+    mailer = _Mailer()
+    signup_app.mail["mailer"] = mailer
+    response = await _signup(signup_app, email="new.person@example.com")
+    assert response.status_code == 201, response.text
+    assert response.json()["email_verified"] is False
+
+    user = await _user(signup_app, "new.person@example.com")
+    assert user.email_verified_at is None
+    assert user.email_confirmation_sent_at is not None
+    (sent,) = mailer.sent
+    assert sent.to == "new.person@example.com"
+    assert sent.link.startswith("https://switch.example.com/confirm-email#token=")
+
+
+async def test_signup_succeeds_when_the_server_has_sent_its_links_for_the_day(
+    signup_app, caplog
+):
+    signup_app.config.gateway_email_confirmations_per_day = 1
+    mailer = _Mailer()
+    signup_app.mail["mailer"] = mailer
+    assert (await _signup(signup_app, email="first@example.com")).status_code == 201
+
+    response = await _signup(signup_app, email="second@example.com")
+
+    assert response.status_code == 201, response.text
+    assert [sent.to for sent in mailer.sent] == ["first@example.com"]
+    user = await _user(signup_app, "second@example.com")
+    assert user.email_confirmation_sent_at is None
+    assert "GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY" in caplog.text
+
+
+async def test_signup_without_a_relay_leaves_the_address_unconfirmed(
+    signup_app, caplog
+):
+    response = await _signup(signup_app, email="new.person@example.com")
+    assert response.status_code == 201, response.text
+    user = await _user(signup_app, "new.person@example.com")
+    assert (user.email_verified_at, user.email_confirmation_sent_at) == (None, None)
+    assert "no mail relay is configured" in caplog.text
 
 
 async def test_signup_keeps_a_display_name(signup_app):

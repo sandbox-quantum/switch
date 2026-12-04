@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -58,6 +59,8 @@ from switch_core.gateway.auth import (
     AuthenticatedCaller,
     AuthenticatedSession,
     DirectoryOrganizations,
+    PasswordChecksBusy,
+    PasswordCheckSlot,
     connector_apps_in_dashboard,
     deployment_manager,
     describe_session_state,
@@ -72,6 +75,7 @@ from switch_core.gateway.auth import (
     list_held_memberships,
     list_tenant_memberships,
     operator_entered_workspace,
+    password_check_slot,
     password_matches_off_loop,
     session_claims,
     session_identity,
@@ -93,6 +97,7 @@ from switch_core.gateway.dependencies import (
     get_client_lifecycle,
     get_collab_lifecycle,
     get_config,
+    get_email_confirmation_mailer,
     get_external_user_store,
     get_identity_sessions,
     get_organization_admin_notices,
@@ -109,13 +114,20 @@ from switch_core.gateway.dependencies import (
     telemetry_user_id,
 )
 from switch_core.gateway.email_domains import email_kind
+from switch_core.gateway.email_verification import (
+    ConfirmationNotSent,
+    ConfirmationRefused,
+    send_confirmation,
+)
 from switch_core.gateway.hosted_machines import (
     MachineUnavailable,
     ensure_machine,
     hosted_settings,
 )
 from switch_core.gateway.identity_sessions import IdentitySessions
+from switch_core.gateway.invite_mail import EmailConfirmationMailer
 from switch_core.gateway.login_limits import (
+    LoginAttempt,
     admit_login,
     count_signup,
     counted_address,
@@ -182,6 +194,27 @@ def signup_referral(request: Request) -> str:
 
 router = APIRouter()
 
+
+async def _withdraw_unchecked(
+    attempt: LoginAttempt, session: AsyncSession, slot: PasswordCheckSlot | None
+) -> None:
+    """Take an attempt back off its counts when its request was cancelled
+    before any password check began: still waiting for a slot, or holding one
+    with nothing started on it. Otherwise closing connections that are queued
+    for a slot would count against an email or an address with no password
+    ever checked. One whose check is already running stays counted. Shielded,
+    since the request it runs for is going away."""
+    if slot is not None and slot.running is not None:
+        return
+    try:
+        await asyncio.shield(attempt.withdrawn(session))
+    except Exception:
+        logger.warning(
+            "Could not take back a sign-in attempt cancelled before its check",
+            exc_info=True,
+        )
+
+
 MACHINE_OWNER_STOPPED = "Your cloud machine is stopped. Start it in Switch Console."
 MACHINE_AFTER_WORKSPACE = "Your cloud machine starts once you have created a workspace."
 
@@ -205,6 +238,7 @@ def _session_response(user: User) -> SessionUserResponse:
         role=user.role,
         created_at=str(user.created_at),
         has_password=user.password_hash is not None,
+        email_verified=user.email_verified_at is not None,
         server=_gateway_declaration(),
         telemetry_user_id=telemetry_user_id(user.id),
     )
@@ -256,7 +290,18 @@ async def login(
     user = await user_store.get_by_email(session, req.email)
     # One connection at a time, and none held across bcrypt.
     await session.commit()
-    if not await password_matches_off_loop(user, req.password):
+    taken: PasswordCheckSlot | None = None
+    try:
+        async with password_check_slot(config) as slot:
+            taken = slot
+            matched = await password_matches_off_loop(user, req.password, slot)
+    except PasswordChecksBusy:
+        await attempt.withdrawn(session)
+        raise
+    except asyncio.CancelledError:
+        await _withdraw_unchecked(attempt, session, taken)
+        raise
+    if not matched:
         # Counted for the alert on password guessing; nothing about who. The
         # security event names the account when there is one, for alerting
         # on one account being guessed at.
@@ -365,6 +410,9 @@ async def signup(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
+    mailer: Annotated[
+        EmailConfirmationMailer | None, Depends(get_email_confirmation_mailer)
+    ],
 ) -> SignupResponse:
     """Open self sign-up: a new account, signed in.
 
@@ -375,6 +423,10 @@ async def signup(
     fails the sign-up, the response says why instead. Under "open" it joins
     nothing and creates its workspace next (`POST /organizations`), whose
     machine is warmed then.
+
+    Nothing about the sign-up proves the address is the person's, so the
+    account starts unconfirmed (`gateway/email_verification.py`) and is mailed
+    a link to confirm it, where the server has a mail relay.
     """
     if not config.gateway_signup_open:
         emit_safely(current_telemetry(), "signup_refused", {"reason": "disabled"})
@@ -471,6 +523,18 @@ async def signup(
             machine = await _prewarm(
                 session, session_factory, user.id, config, settings
             )
+    if mailer is None:
+        logger.warning(
+            "Signed-up user %s can't be sent a link to confirm their address: "
+            "no mail relay is configured (GATEWAY_SMTP_HOST)",
+            signed_in.id,
+        )
+    else:
+        try:
+            await send_confirmation(session_factory, mailer, config, signed_in.id)
+        except (ConfirmationNotSent, ConfirmationRefused):
+            # Logged where raised; the person can send another.
+            pass
     return SignupResponse(**signed_in.model_dump(), machine=machine)
 
 
@@ -1426,15 +1490,35 @@ async def change_password(
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> dict[str, bool]:
     """Change the signed-in person's password, signing them out everywhere
-    else.
+    else. The current password is checked as a sign-in is: counted against
+    the per-email and per-address limits first, then in a password check
+    slot.
 
     The database ends every session on a password change
     (`db/session_version_ddl.py`), this one included, so the cookie is
     minted again from the row as it now stands: whoever changed the password
     stays signed in here, and every other copy of the old cookie is refused.
     """
-    if not await verify_password_off_loop(req.current_password, user.password_hash):
+    # Counted as a sign-in is, against the account's email and the client's
+    # address. `admit_login` commits, so no connection is held across bcrypt.
+    attempt = await admit_login(session, config, user.email, request)
+    taken: PasswordCheckSlot | None = None
+    try:
+        async with password_check_slot(config) as slot:
+            taken = slot
+            matched = await verify_password_off_loop(
+                req.current_password, user.password_hash, slot
+            )
+    except PasswordChecksBusy:
+        await attempt.withdrawn(session)
+        raise
+    except asyncio.CancelledError:
+        await _withdraw_unchecked(attempt, session, taken)
+        raise
+    if not matched:
+        attempt.failed()
         raise HTTPException(status_code=403, detail="Current password is incorrect")
+    await attempt.succeeded(session)
 
     user.password_hash = await hash_password_off_loop(req.new_password)
     await session.commit()

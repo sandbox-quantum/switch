@@ -1,0 +1,564 @@
+"""Postgres-backed multi-pod tests for AgentRequests and apply_change_request.
+
+Two separate `AgentRequests(session_factory=...)` instances share only the
+database, mirroring two switch-core pods handling the hold and confirm turns.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.agent.agent_change_requests import (
+    _serialize_managed_changes,
+    _serialize_new_agent,
+    apply_change_request,
+)
+from switch_core.bridges.agent.operations import agent_management as agent_mgmt_ops
+from switch_core.bridges.agent.protocol.agent_management import (
+    ManagedAgentChanges,
+    NewManagedAgent,
+)
+from switch_core.clients.agent_admin import (
+    AgentRequests,
+    ChangeAlreadyWaiting,
+    ChangeRequest,
+)
+from switch_core.connections.broker import CONNECTOR_REVOKED, ServiceError
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    Agent,
+    ApiKey,
+    Client,
+    PendingAgentRequest,
+    Room,
+    User,
+)
+from switch_core.db.stores.agent_store import AgentStore
+
+
+async def _seed_room(
+    session_factory: async_sessionmaker[AsyncSession], room_id: str = "room-1"
+) -> str:
+    async with session_factory() as session:
+        session.add(
+            Room(
+                id=room_id,
+                transport_room_id=f"!{room_id}:local",
+                name="Test room",
+                description="Test room",
+            )
+        )
+        await session.commit()
+    return room_id
+
+
+async def _seed_owner_and_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    owner_id: str = "user-alex",
+    agent_id: str = "agent-target-1",
+    agent_name: str = "stay-on-track",
+    known_agent_type: str | None = "claude-code",
+) -> tuple[User, Agent]:
+    async with session_factory() as session:
+        owner = await session.get(User, owner_id)
+        if owner is None:
+            owner = User(
+                id=owner_id,
+                name="Alex Rivera",
+                email=f"{owner_id}@example.test",
+                role="user",
+            )
+            session.add(owner)
+            await session.flush()
+        client = Client(
+            id=f"client-{agent_id}",
+            type="agent",
+            transport_user_id=f"@{agent_id}:local",
+            display_name=agent_name,
+        )
+        session.add(client)
+        api_key = ApiKey(
+            id=f"key-{agent_id}",
+            user_id=owner.id,
+            key_hash=f"hash-{agent_id}",
+            encrypted_key=f"enc-{agent_id}",
+            label=f"key-{agent_id}",
+            type="agent",
+        )
+        session.add(api_key)
+        await session.flush()
+        metadata: dict[str, Any] = {}
+        if known_agent_type is not None:
+            metadata["known_agent_type"] = known_agent_type
+        agent = Agent(
+            id=agent_id,
+            name=agent_name,
+            description="Daily tracker",
+            agent_type="assistant",
+            connector_type="mcp",
+            integration_profile={},
+            client_id=client.id,
+            api_key_id=api_key.id,
+            owner_id=owner.id,
+            metadata_=metadata,
+        )
+        session.add(agent)
+        await session.commit()
+    return owner, agent
+
+
+def _sample_change(
+    *,
+    agent_name: str = "stay-on-track",
+    service: str = "github",
+    requested_by: str = "switch-buddy",
+    owner_id: str = "user-alex",
+    agent_id: str = "agent-target-1",
+) -> ChangeRequest:
+    return ChangeRequest(
+        requested_by_id="agent-buddy-1",
+        requested_by=requested_by,
+        owner_id=owner_id,
+        agent_name=agent_name,
+        agent_id=agent_id,
+        fields=("service",),
+        summary=(
+            f"use Alex Rivera's `{service}` connection, access `read`",
+            "reaching `repositories: acme/app, acme/docs`",
+        ),
+        action={
+            "kind": "service_grant",
+            "tenant_id": TENANT_ZERO_ID,
+            "agent_id": agent_id,
+            "service": service,
+            "access": "read",
+            "resources": {"repositories": ["acme/app", "acme/docs"]},
+        },
+    )
+
+
+async def test_hold_read_and_atomic_take_across_two_instances(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = _sample_change()
+
+    await pod_a.hold_change_async(room_id, req)
+
+    # Second pod sees the held request (case-insensitive on agent name).
+    waiting = await pod_b.waiting_change_async(room_id, req.agent_name.upper())
+    assert waiting is not None
+    assert waiting.to_payload() == req.to_payload()
+
+    # Second pod claims it atomically; first pod can no longer claim it.
+    taken = await pod_b.take_change_async(room_id, req.agent_name)
+    assert taken is not None
+    assert taken.to_payload() == req.to_payload()
+    assert await pod_a.take_change_async(room_id, req.agent_name) is None
+    assert await pod_b.waiting_change_async(room_id, req.agent_name) is None
+
+
+async def test_duplicate_hold_across_instances_raises(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    first = _sample_change(service="github")
+    second = _sample_change(service="google")
+
+    await pod_a.hold_change_async(room_id, first)
+    with pytest.raises(ChangeAlreadyWaiting) as exc_info:
+        await pod_b.hold_change_async(room_id, second)
+
+    assert exc_info.value.waiting.to_payload() == first.to_payload()
+
+
+async def test_expired_change_is_hidden_and_replaceable(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    first = _sample_change(service="github")
+    second = _sample_change(service="google")
+
+    await pod_a.hold_change_async(room_id, first)
+    async with session_factory() as session:
+        await session.execute(
+            update(PendingAgentRequest)
+            .where(PendingAgentRequest.room_id == room_id)
+            .values(expires_at=func.now() - timedelta(seconds=5))
+        )
+        await session.commit()
+
+    assert await pod_b.waiting_change_async(room_id, first.agent_name) is None
+    assert await pod_b.take_change_async(room_id, first.agent_name) is None
+
+    # A fresh hold replaces the lapsed row cleanly.
+    await pod_b.hold_change_async(room_id, second)
+    waiting = await pod_a.waiting_change_async(room_id, second.agent_name)
+    assert waiting is not None
+    assert waiting.to_payload() == second.to_payload()
+
+
+async def test_deletion_request_shared_across_instances_and_claimed_once(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+
+    await pod_a.add_async(room_id, "agent-target-1", "switch-buddy")
+
+    taken = await pod_b.take_async(room_id, "agent-target-1")
+    assert taken is not None
+    assert taken.requested_by == "switch-buddy"
+    assert await pod_a.take_async(room_id, "agent-target-1") is None
+
+
+async def test_a_persons_delete_request_is_confirmed_on_another_instance(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+
+    await pod_a.request_person_delete_async(room_id, "@ada:local", "agent-1")
+
+    # Someone else's confirm, or one for another agent, takes nothing.
+    assert not await pod_b.take_person_delete_async(room_id, "@bob:local", "agent-1")
+    assert not await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-2")
+    # Nor does an agent's own deletion request see it.
+    assert await pod_b.take_async(room_id, "agent-1") is None
+    assert await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-1")
+    assert not await pod_a.take_person_delete_async(room_id, "@ada:local", "agent-1")
+
+
+async def test_a_lapsed_persons_delete_request_is_not_confirmed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+
+    await pod_a.request_person_delete_async(room_id, "@ada:local", "agent-1")
+    async with session_factory() as session:
+        await session.execute(
+            update(PendingAgentRequest).values(
+                expires_at=func.now() - timedelta(seconds=1)
+            )
+        )
+        await session.commit()
+
+    assert not await pod_b.take_person_delete_async(room_id, "@ada:local", "agent-1")
+    # Asking again starts a fresh window.
+    await pod_b.request_person_delete_async(room_id, "@ada:local", "agent-1")
+    assert await pod_a.take_person_delete_async(room_id, "@ada:local", "agent-1")
+
+
+async def test_concurrent_holds_only_one_succeeds(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    first = _sample_change(service="github")
+    second = _sample_change(service="google")
+
+    results = await asyncio.gather(
+        pod_a.hold_change_async(room_id, first),
+        pod_b.hold_change_async(room_id, second),
+        return_exceptions=True,
+    )
+    successes = [r for r in results if r is None]
+    conflicts = [r for r in results if isinstance(r, ChangeAlreadyWaiting)]
+    assert len(successes) == 1
+    assert len(conflicts) == 1
+
+
+# ── Cross-pod apply_change_request tests (DB payload -> real dispatch) ────────
+
+
+class _FakeServiceBroker:
+    def __init__(self, *, error: ServiceError | None = None) -> None:
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def set_grant(
+        self,
+        session: AsyncSession,
+        *,
+        agent: Agent,
+        actor_id: str,
+        service: str,
+        access: str | None,
+        tool_mode: str | None,
+        tools: list[str] | None,
+        resources: dict[str, Any],
+    ) -> tuple[object, str | None]:
+        self.calls.append(
+            {
+                "agent_id": agent.id,
+                "actor_id": actor_id,
+                "service": service,
+                "access": access,
+                "resources": resources,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return object(), None
+
+
+class _FakeManagementPort:
+    def __init__(self) -> None:
+        self.updates: list[tuple[str, str, str, ManagedAgentChanges]] = []
+        self.creates: list[tuple[str, str, NewManagedAgent]] = []
+
+    async def update_managed_agent(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        agent_id: str,
+        changes: ManagedAgentChanges,
+        protocol: Any,
+    ) -> None:
+        self.updates.append((tenant_id, owner_id, agent_id, changes))
+
+    async def create_agent(
+        self,
+        tenant_id: str,
+        owner_id: str,
+        spec: NewManagedAgent,
+        protocol: Any,
+    ) -> None:
+        self.creates.append((tenant_id, owner_id, spec))
+
+
+async def test_apply_service_grant_rebuilt_from_postgres(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    await _seed_owner_and_agent(session_factory)
+
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    await pod_a.hold_change_async(room_id, _sample_change())
+
+    taken = await pod_b.take_change_async(room_id, "stay-on-track")
+    assert taken is not None
+    assert taken.apply is None  # rebuilt from Postgres, no in-memory closure
+
+    broker = _FakeServiceBroker()
+    protocol = SimpleNamespace(
+        session_factory=session_factory,
+        service_broker=broker,
+        agent_store=AgentStore(),
+    )
+    await apply_change_request(protocol, taken)  # type: ignore[arg-type]
+
+    assert broker.calls == [
+        {
+            "agent_id": "agent-target-1",
+            "actor_id": "user-alex",
+            "service": "github",
+            "access": "read",
+            "resources": {"repositories": ["acme/app", "acme/docs"]},
+        }
+    ]
+
+
+async def test_apply_service_grant_rechecks_agent_and_broker_errors(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    # 1. Agent without known_agent_type is refused at confirm time.
+    await _seed_owner_and_agent(
+        session_factory,
+        agent_id="agent-unmanaged",
+        agent_name="custom-bot",
+        known_agent_type=None,
+    )
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    await pod_a.hold_change_async(
+        room_id,
+        _sample_change(agent_id="agent-unmanaged", agent_name="custom-bot"),
+    )
+    taken = await pod_b.take_change_async(room_id, "custom-bot")
+    assert taken is not None
+    broker = _FakeServiceBroker()
+    protocol = SimpleNamespace(
+        session_factory=session_factory,
+        service_broker=broker,
+        agent_store=AgentStore(),
+    )
+    with pytest.raises(ValueError, match="cannot be given services"):
+        await apply_change_request(protocol, taken)  # type: ignore[arg-type]
+    assert broker.calls == []
+
+    # 2. ServiceError from broker (e.g. revoked connection) becomes ValueError.
+    await _seed_owner_and_agent(
+        session_factory, agent_id="agent-managed-2", agent_name="daily-bot"
+    )
+    await pod_a.hold_change_async(
+        room_id,
+        _sample_change(agent_id="agent-managed-2", agent_name="daily-bot"),
+    )
+    taken_2 = await pod_b.take_change_async(room_id, "daily-bot")
+    assert taken_2 is not None
+    revoked_protocol = SimpleNamespace(
+        session_factory=session_factory,
+        service_broker=_FakeServiceBroker(
+            error=ServiceError(
+                400,
+                CONNECTOR_REVOKED,
+                "GitHub connection was revoked.",
+                retryable=False,
+            )
+        ),
+        agent_store=AgentStore(),
+    )
+    with pytest.raises(ValueError, match="GitHub connection was revoked"):
+        await apply_change_request(revoked_protocol, taken_2)  # type: ignore[arg-type]
+
+
+async def test_apply_agent_change_rebuilt_from_postgres(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room_id = await _seed_room(session_factory)
+    await _seed_owner_and_agent(session_factory)
+    port = _FakeManagementPort()
+    monkeypatch.setattr(agent_mgmt_ops, "management_port", lambda: port)
+
+    changes = ManagedAgentChanges(
+        provider=None,
+        model="claude-sonnet-4-5",
+        advanced_config=None,
+        instructions=None,
+        auto_approve=True,
+        auto_mode=None,
+        directory=None,
+        isolation=None,
+        machine=None,
+        desired_state=None,
+    )
+    req = ChangeRequest(
+        requested_by_id="agent-buddy-1",
+        requested_by="switch-buddy",
+        owner_id="user-alex",
+        agent_name="stay-on-track",
+        agent_id="agent-target-1",
+        fields=("auto_approve", "model", "addressing"),
+        summary=("bypass mode on", "model `claude-sonnet-4-5`"),
+        action={
+            "kind": "agent_change",
+            "tenant_id": TENANT_ZERO_ID,
+            "agent_id": "agent-target-1",
+            "changes": _serialize_managed_changes(changes),
+            "addressing": "owner_only",
+        },
+    )
+
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    await pod_a.hold_change_async(room_id, req)
+    taken = await pod_b.take_change_async(room_id, "stay-on-track")
+    assert taken is not None
+    assert taken.apply is None
+
+    store = AgentStore()
+    protocol = SimpleNamespace(
+        session_factory=session_factory,
+        service_broker=None,
+        agent_store=store,
+    )
+    await apply_change_request(protocol, taken)  # type: ignore[arg-type]
+
+    assert len(port.updates) == 1
+    assert port.updates[0][1] == "user-alex"
+    assert port.updates[0][2] == "agent-target-1"
+    assert port.updates[0][3] == changes
+
+    async with session_factory() as session:
+        updated = await store.get(session, "agent-target-1")
+        assert updated is not None
+        assert updated.addressing_policy is not None
+
+
+async def test_apply_new_agent_rebuilt_from_postgres_and_rechecks_collision(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room_id = await _seed_room(session_factory)
+    port = _FakeManagementPort()
+    monkeypatch.setattr(agent_mgmt_ops, "management_port", lambda: port)
+
+    spec = NewManagedAgent(
+        name="fresh-helper",
+        description="Helps with triage",
+        display_name=None,
+        icon_url=None,
+        machine="machine-1",
+        provider="claude-code",
+        model=None,
+        advanced_config={},
+        instructions="",
+        directory=None,
+        auto_mode=None,
+        auto_approve=True,
+        isolation="shared",
+        start=True,
+    )
+    req = ChangeRequest(
+        requested_by_id="agent-buddy-1",
+        requested_by="switch-buddy",
+        owner_id="user-alex",
+        agent_name=spec.name,
+        agent_id=None,
+        fields=("new_agent", "auto_approve"),
+        summary=("on machine `laptop`, run by `claude-code`",),
+        action={
+            "kind": "new_agent",
+            "tenant_id": TENANT_ZERO_ID,
+            "spec": _serialize_new_agent(spec),
+        },
+    )
+
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    await pod_a.hold_change_async(room_id, req)
+    taken = await pod_b.take_change_async(room_id, spec.name)
+    assert taken is not None
+    assert taken.apply is None
+
+    protocol = SimpleNamespace(
+        session_factory=session_factory,
+        service_broker=None,
+        agent_store=AgentStore(),
+    )
+    await apply_change_request(protocol, taken)  # type: ignore[arg-type]
+    assert port.creates == [(TENANT_ZERO_ID, "user-alex", spec)]
+
+    # If an agent with the same name now exists, confirm refuses cleanly.
+    await _seed_owner_and_agent(
+        session_factory, agent_id="agent-dup", agent_name=spec.name
+    )
+    await pod_a.hold_change_async(room_id, req)
+    taken_2 = await pod_b.take_change_async(room_id, spec.name)
+    assert taken_2 is not None
+    with pytest.raises(ValueError, match="already exists"):
+        await apply_change_request(protocol, taken_2)  # type: ignore[arg-type]
+    assert len(port.creates) == 1

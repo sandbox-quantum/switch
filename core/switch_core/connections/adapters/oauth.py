@@ -176,7 +176,8 @@ class AuthorizationEndpoints:
     introspection: str | None
     # The resource the MCP server's metadata names (its URL where it names
     # none), sent as the `resource` of every authorization and token request
-    # (RFC 8707). None where the catalog names the endpoints.
+    # (RFC 8707). None where the catalog names the endpoints, or where it
+    # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
 
@@ -686,7 +687,7 @@ class OAuthAdapter:
                 if introspection is None
                 else _https(introspection, "introspection endpoint")
             ),
-            resource=advertised,
+            resource=None if self._oauth.omit_resource else advertised,
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
@@ -1347,10 +1348,12 @@ class OAuthAdapter:
                 f"{pronoun} working."
             )
         if self._oauth.revocation_url is None and not self._oauth.revocation_discovered:
-            raise ConnectionNotRevocable(
-                f"Switch has stopped using the {self._name} sign-in but cannot "
-                f"revoke it, so it still works. {self._oauth.remove_access}"
-            )
+            if self._oauth.remove_access is None:
+                raise ServiceAdapterError(
+                    f"The {self._name} entry says neither how to revoke a "
+                    "sign-in nor where people remove it."
+                )
+            raise ConnectionNotRevocable(self._oauth.remove_access)
         choices = self._choices_of(secret)
         endpoints = await self.endpoints(choices)
         url = (

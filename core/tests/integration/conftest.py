@@ -115,7 +115,7 @@ from switch_core.transport.invites import InviteBus
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.client import NullTrustClient
 from tests.ownership import process_lease_on
-from tests.routing import unlimited_sends
+from tests.routing import default_fan_out, unlimited_media, unlimited_sends
 
 # ── Mirrors deploy/local/docker-compose.yml — keep in sync ──────────────────────
 POSTGRES_IMAGE = "postgres:16-alpine"
@@ -663,6 +663,8 @@ async def harness(
             decision_gate=DecisionGate.from_config(config),
             decision_max_age_seconds=120,
             send_limits=unlimited_sends(),
+            media_limits=unlimited_media(),
+            fan_out=default_fan_out(),
         )
 
         provisioning: Provisioning = PostgresProvisioning(

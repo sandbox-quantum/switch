@@ -106,8 +106,11 @@ const Cards = observer(function Cards({
         createdAt: room.createdAt ?? null,
       };
     },
-    connect: (platform, onClosed) => showConnect({ serverId, platform, onClosed }),
-    linkAccount: (bridge) => showClaimIdentity({ workspaceId, bridgeId: bridge.id }),
+    steps: {
+      kind: 'modals',
+      connect: (platform, onClosed) => showConnect({ serverId, platform, onClosed }),
+      linkAccount: (bridge) => showClaimIdentity({ workspaceId, bridgeId: bridge.id }),
+    },
     manageLinkedAccounts: () => appState.navigation.navigate('settings', { tab: 'messaging-apps' }),
     openChannel: (url, label) =>
       void reportOpenAttempt(
@@ -115,6 +118,7 @@ const Cards = observer(function Cards({
         `Could not open ${label}`,
         url
       ),
+    channelInBrowser: () => null,
     stay: {
       icon: <SwitchConsoleMark size={28} />,
       name: 'Switch Console',

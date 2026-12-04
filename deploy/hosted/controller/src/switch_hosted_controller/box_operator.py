@@ -38,6 +38,7 @@ from .box_image_rollout import (
     RolloutKube,
     RolloutSettings,
     rollout_pass,
+    rollout_summary,
 )
 from .box_names import (
     BOX_NAMESPACE_RE,
@@ -497,10 +498,11 @@ POOL_BIND_READY = True
 T2_REFUSED_RETRY_S = 3600.0
 NAMES_RECHECK_S = 3600.0
 # Each claim also tells Core what the box map holds: how many boxes (`boxes_live`), the operator's ceiling, and the box
-# namespaces themselves (`boxes`), so Core can alert before the ceiling and find boxes it no longer knows. A Core from
-# before refuses the fields (422): the claim goes again without them, and they aren't sent again for this long.
+# namespaces themselves (`boxes`), so Core can alert before the ceiling and find boxes it no longer knows, and the
+# update pass's summary (`rollout`, `box_image_rollout.rollout_summary`) for its metrics. A Core from before refuses
+# the fields (422): the claim goes again without them, and they aren't sent again for this long.
 INVENTORY_RETRY_S = 3600.0
-INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes")
+INVENTORY_KEYS = ("boxes_live", "ceiling", "boxes", "rollout")
 PROBE_NAMESPACE = box_namespace("k1-0000000000000000")
 PROBE_MACHINE = "00000000-0000-4000-8000-000000000000"
 # Bumped with any change to what a box is made of; with the image digest, Core's `template_revision`. Core retires
@@ -1625,6 +1627,8 @@ class BoxOperator:
         self._rollout_kube = rollout_kube
         self._rollout = Rollout()
         self._rollout_checked: float | None = None
+        # The last pass's summary for the claim report; None before a pass, or while the progress is held.
+        self._rollout_summary: dict[str, Any] | None = None
         self._wall = wall
         # The saved progress: read back once (`_rollout_loaded`), then written whenever a pass changes it, at the
         # version last read or written.
@@ -1686,6 +1690,8 @@ class BoxOperator:
         }
         if self._clock() >= self._inventory_refused_until:
             report.update(self._inventory())
+            if self._rollout_summary is not None:
+                report["rollout"] = self._rollout_summary
         return report
 
     def _inventory(self) -> dict[str, Any]:
@@ -2089,6 +2095,7 @@ class BoxOperator:
             if not self._rollout_loaded or self._rollout_held:
                 self._load_rollout(now)
             if self._rollout_held:
+                self._rollout_summary = None
                 return  # unreadable progress: nothing moves until someone clears it
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
@@ -2100,6 +2107,7 @@ class BoxOperator:
                 ready_within_s=rollout.ready_within_s,
             )
             self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
+            self._rollout_summary = rollout_summary(self._rollout, rollout.paused)
         except Exception as error:
             logger.warning("Box image update pass not run (%s).", type(error).__name__)
         self._save_rollout(now)

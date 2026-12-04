@@ -18,7 +18,7 @@ from typing import (
     runtime_checkable,
 )
 
-from switch_core.agent_display_name import defuse_label_markup
+from switch_core.agent_display_name import defuse_label_markup, with_ai_agent_label
 from switch_core.agent_icon import (
     generated_icon_url,
     initials_icon_url,
@@ -27,6 +27,7 @@ from switch_core.agent_icon import (
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
 from switch_core.bridges.collaboration.models import (
+    Attachment,
     BridgeErrorKind,
     BridgeInstallLink,
     ChannelCreationUnsupported,
@@ -51,6 +52,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserLeave,
     KnownUserLabel,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     WebhookDeliveryUnsupported,
@@ -164,6 +166,10 @@ class AgentRendering:
     body_label: str
     # None when the platform should draw its own default icon for the sender.
     icon_url: str | None
+    # Whether the sender is known to be an agent, and so both labels carry
+    # `AI_AGENT_LABEL`. False for a person relayed from another platform, and
+    # for every sender when the adapter has no presentation resolver.
+    is_agent: bool
 
 
 @dataclass(frozen=True)
@@ -695,6 +701,13 @@ class PlatformAdapter(ABC):
     #: implements `remove_publication` and the two marks.
     removes_finished_status: ClassVar[bool] = False
 
+    #: Where `removes_finished_status`, whether a turn that was stopped keeps
+    #: its status, as a failed one does, rather than coming down with a
+    #: "stopped" mark. True where the status saying the turn was interrupted,
+    #: and what it left unfinished, is more use to a reader than a reaction;
+    #: such a turn gets no mark of how it ended, its status saying so.
+    keeps_stopped_status: ClassVar[bool] = False
+
     #: Whether an attention post is taken down once nobody has to act.
     #:
     #: False redraws it into the turn's plain state, which keeps the place it
@@ -773,6 +786,11 @@ class PlatformAdapter(ABC):
     #: standard channel's members are the whole team's, so adding someone
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
+
+    #: Whether `is_channel_member` can tell if a person is in a channel. Where
+    #: it cannot, only a workspace admin may bind a room to an existing
+    #: private channel by id, since nobody else can be shown to be in it.
+    checks_channel_membership: ClassVar[bool] = False
 
     #: Whether this platform renders a link whose scheme is not http(s).
     #:
@@ -885,6 +903,11 @@ class PlatformAdapter(ABC):
     #: the channel instead and logs a warning saying so.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
 
+    #: The longest sender name the platform's name field takes, which
+    #: `AgentRendering.field_label` is fitted into; None where it takes any
+    #: name a display name can produce.
+    sender_field_limit: ClassVar[int | None] = None
+
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
         # `keeps_quiet_unless_listening`. Set by the lifecycle before `start`.
@@ -977,6 +1000,17 @@ class PlatformAdapter(ABC):
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Download one of the files an inbound message named in its
+        `pending_files`, reading no more than `_max_attachment_bytes` of it.
+
+        Raises `FileTooLarge` for a file over that, and anything else for a
+        download that failed; the bridge tells the room either way. Only an
+        adapter that hands messages over with `pending_files` is asked."""
+        raise NotImplementedError(
+            f"{type(self).__name__} names no pending files to download"
+        )
 
     def set_listening(self, listening: bool) -> None:
         """Whether this process holds the bridge and listens to the platform
@@ -1089,6 +1123,14 @@ class PlatformAdapter(ABC):
         apart answers "transient", which keeps every failure retried.
         """
         return "transient"
+
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        """Whether the platform refused a send because the channel is
+        archived. The bridge then unlinks the room, as when the platform
+        reports the archiving itself, instead of failing every message after.
+        False unless the adapter can tell."""
+        return False
 
     @classmethod
     async def prepare_config(
@@ -2195,6 +2237,19 @@ class PlatformAdapter(ABC):
         """
         return None
 
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """Whether the platform account `external_user_id` is in the channel
+        right now. Asked before a room is bound to an existing private channel
+        for someone who is not a workspace admin: binding it gives the room
+        every message posted there.
+
+        Only where `checks_channel_membership`. A failed lookup raises, so the
+        bind is refused rather than allowed on a guess.
+        """
+        raise NotImplementedError(
+            f"{self.platform_name} cannot tell who is in a channel"
+        )
+
     def can_own_channel(self, external_user_id: str) -> bool:
         """Whether this platform account can be named a private channel's
         owner. Asked only where `private_channel_needs_owner`; a platform
@@ -3035,7 +3090,7 @@ class PlatformAdapter(ABC):
         """Neutralise a label's markup before it goes into message text.
 
         A display name is presentation text an agent's owner chooses, and an
-        adapter inlines it into a body. Two constructs are near universal
+        adapter inlines it into a body. Three constructs are near universal
         across chat platforms and are the ones a name can use to claim
         something it is not:
 
@@ -3048,6 +3103,9 @@ class PlatformAdapter(ABC):
           `]`, breaking the `](` adjacency every Markdown dialect requires —
           after the `[` it lands inside the visible text and the link still
           matches.
+        - `<…>` begins platform markup (such as Slack's `<!channel>` or
+          `<url|text>` and Teams' `<at>`). A zero-width space after every `<`
+          breaks the tag.
 
         Defused rather than escaped, because the escape has to survive as far
         as whatever renders it: on most platforms nothing of ours resolves
@@ -3058,12 +3116,12 @@ class PlatformAdapter(ABC):
         Safe by default and specialised by override: the failure mode of the
         other order is silent, since a platform whose adapter forgets this
         renders a forged name correctly and says nothing. An override adds its
-        platform's own rule on top and calls up to this one — Teams its `<at>`
-        tags, Slack and Discord their markup escaping. None of them replaces
-        it, and the `@` rule is why: a platform's escaper defends against the
-        label carrying that platform's syntax, but Switch's own outbound
-        mention pass runs over the finished body and turns a plain `@handle`
-        into a real mention, needing no syntax from the label at all.
+        platform's own rule on top and calls up to this one — Slack and Discord
+        their markup escaping. None of them replaces it, and the `@` rule is
+        why: a platform's escaper defends against the label carrying that
+        platform's syntax, but Switch's own outbound mention pass runs over the
+        finished body and turns a plain `@handle` into a real mention, needing
+        no syntax from the label at all.
 
         Not covered anywhere: emphasis, where a label's `*` or `_` can
         unbalance the run around it. That is cosmetic, and the line held here
@@ -3087,28 +3145,37 @@ class PlatformAdapter(ABC):
         # failed to recognise.
         #
         # Without a resolver nothing can say who is who. The senders an adapter
-        # draws are overwhelmingly agents, so it draws them as agents rather
-        # than turning every agent into a person. The bridge core installs one
-        # before the adapter starts, so a running bridge without it is a wiring
-        # fault, and said so once.
+        # draws are overwhelmingly agents, so it gives them an agent's face,
+        # but labels nobody: a label is a claim about the sender, and a person
+        # relayed from another platform must never carry it. The bridge core
+        # installs a resolver before the adapter starts, so a running bridge
+        # without it is a wiring fault, logged once as an error.
         #
         # The face and the badge are both drawn by outside services that see
         # the name. With third-party avatars off neither is built, and a stored
         # icon on one of those services is withheld too, so the sender goes out
         # with no icon and the platform draws its own default.
+        #
+        # Whoever the resolver says is an agent is also labelled as one, with a
+        # label its display name cannot carry (`validate_display_name`), so a
+        # reader can always tell an agent from a person. A person relayed from
+        # another platform is not labelled.
         if self._resolve_agent_presentation is None:
             if not self._reported_missing_resolver:
                 self._reported_missing_resolver = True
-                logger.warning(
+                logger.error(
                     "%s has no agent presentation resolver: every sender is "
-                    "drawn as an agent under its identifier, people included",
+                    "drawn under its identifier with an agent's face, people "
+                    "included, and none is labelled as an AI agent",
                     type(self).__name__,
                 )
             label = agent_name
+            is_agent = False
             icon_url = self._generated_icon(agent_name)
         else:
             found = await self._resolve_agent_presentation(agent_name)
             label = (found.display_name if found else None) or agent_name
+            is_agent = found is not None
             if found is None:
                 icon_url = (
                     initials_icon_url(agent_name) if self._third_party_avatars else None
@@ -3121,10 +3188,17 @@ class PlatformAdapter(ABC):
                 icon_url = None
             else:
                 icon_url = found.icon_url
+        field_label = (
+            with_ai_agent_label(label, self.sender_field_limit) if is_agent else label
+        )
+        # Escaped before the label goes on, so the platform's escape and the
+        # defusal act on the name alone and cannot break or hide the label.
+        escaped = self.escape_label_for_body(label)
         return AgentRendering(
-            field_label=label,
-            body_label=self.escape_label_for_body(label),
+            field_label=field_label,
+            body_label=with_ai_agent_label(escaped, None) if is_agent else escaped,
             icon_url=None if icon_url is None else self.adapt_icon_url(icon_url),
+            is_agent=is_agent,
         )
 
     def _generated_icon(self, agent_name: str) -> str | None:

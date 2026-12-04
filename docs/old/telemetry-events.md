@@ -1386,7 +1386,7 @@ its time or its room.
 | Event | Properties |
 |---|---|
 | `room_schedule_created` | `schedule_kind` (`once` \| `recurring`); `set_by` (`user` \| `agent`); `by_buddy` (boolean); `agent_count` (number): the agents it is addressed to |
-| `room_schedule_fired` | `outcome` (`posted` \| `paused` \| `skipped`); `reason` (`none` \| `author_lost_room` \| `setter_left` \| `no_agents` \| `room_read_only`); `schedule_kind`; `by_buddy`; `late` (boolean): sent after it was due, once, after Switch was down. One per run falling due: `posted` went to the room, `paused` stopped the schedule instead and told the room why, `skipped` held a run for a frozen or archived room |
+| `room_schedule_fired` | `outcome` (`posted` \| `paused` \| `skipped`); `reason` (`none` \| `author_lost_room` \| `setter_left` \| `no_agents` \| `room_read_only` \| `room_allowance`); `schedule_kind`; `by_buddy`; `late` (boolean): sent after it was due, once, after Switch was down. One per run falling due: `posted` went to the room, `paused` stopped the schedule instead and told the room why, `skipped` held a run for a frozen or archived room, or one whose room's allowance for scheduled posts was spent |
 | `room_schedule_removed` | `change` (`deleted` \| `paused`); `removed_by` (`user` \| `agent`); `schedule_kind`; `by_buddy`; `age_days` (number). A person or agent deleting or pausing one; a pause the scheduler makes itself is a `room_schedule_fired` |
 
 ### Closed value sets

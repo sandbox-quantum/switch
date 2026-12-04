@@ -74,6 +74,13 @@ class OidcIdentityConflictError(Exception):
     """
 
 
+class UnconfirmedAccountLinkError(OidcIdentityConflictError):
+    """A verified sign-in's address belongs to a password account that has
+    never confirmed it, so the sign-in is not linked to it: whoever made that
+    account need not own the address. The person confirms it by signing in
+    with the password, or an operator does (`switch-accounts verify-email`)."""
+
+
 class OidcIdentityRaceError(Exception):
     """Two logins raced to provision or link the same identity or email twice
     in a row.
@@ -383,6 +390,16 @@ class UserStore:
         incoming claim — exactly as it did before this identity had its own
         table.
 
+        Nor may a verified email link into an existing account that has a
+        password and whose own address was never confirmed
+        (`users.email_verified_at`): whoever made that password may not own
+        the address, and linking would let them into the account its owner
+        then signs in to. The account confirms its address first.
+
+        An identity whose email is verified, and is the account's own
+        address, confirms the account's address
+        (``record_email_verified``).
+
         ``match_legacy`` is ``get_by_oidc_identity``'s.
 
         ``create_allowed`` false refuses to provision a new account, with
@@ -400,6 +417,8 @@ class UserStore:
                 session, iss=iss, sub=sub, match_legacy=match_legacy
             )
             if user is not None:
+                if email_verified:
+                    await self.record_email_verified(session, user, email)
                 return OidcUser(user, created=False)
 
             existing = await self.get_by_email(session, email)
@@ -415,6 +434,17 @@ class UserStore:
                         f"An account with email {email!r} already exists and "
                         "this identity's email is not verified."
                     )
+                if (
+                    existing.password_hash is not None
+                    and existing.email_verified_at is None
+                ):
+                    raise UnconfirmedAccountLinkError(
+                        f"An account with email {email!r} already exists, has a "
+                        "password, and has never confirmed that address, so "
+                        "this sign-in is not linked to it. Sign in with its "
+                        "password and confirm the address first, or ask your "
+                        "administrator."
+                    )
                 try:
                     async with session.begin_nested():
                         await self._link_identity(
@@ -427,13 +457,20 @@ class UserStore:
                 except IntegrityError:
                     self._raise_if_exhausted(attempt)
                     continue
+                await self.record_email_verified(session, existing, email)
                 return OidcUser(existing, created=False)
 
             if not create_allowed:
                 raise SignupRefusedError(
                     "A new account may not be created for this sign-in"
                 )
-            user = User(name=name, email=email.lower(), role="user", password_hash=None)
+            user = User(
+                name=name,
+                email=email.lower(),
+                role="user",
+                password_hash=None,
+                email_verified_at=datetime.now(UTC) if email_verified else None,
+            )
             try:
                 async with session.begin_nested():
                     if join_tenant:
@@ -454,6 +491,25 @@ class UserStore:
             return OidcUser(user, created=True)
 
         raise AssertionError("unreachable: the loop above always returns or raises")
+
+    async def record_email_verified(
+        self, session: AsyncSession, user: User, proven: str
+    ) -> None:
+        """Record that `user` proved they receive mail at `proven`, if that
+        is the account's own address (in any case); an address that is not
+        the account's proves nothing about it, and changes nothing. Ends any
+        confirmation link still out. Lands when the caller commits."""
+        if proven.lower() != user.email.lower():
+            return
+        if (
+            user.email_verified_at is not None
+            and user.email_confirmation_sent_at is None
+        ):
+            return
+        user.email_verified_at = user.email_verified_at or datetime.now(UTC)
+        user.email_confirmation_sent_at = None
+        await session.flush()
+        logger.info("Email address of user %s is confirmed", user.id)
 
     def _raise_if_exhausted(self, attempt: int) -> None:
         # The savepoint above already rolled back just the failed write, not

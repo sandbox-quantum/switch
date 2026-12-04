@@ -27,7 +27,7 @@ export type MachineProviderRow = {
 
 /**
  * What the table asks of the app: to recheck a provider and say how that went,
- * the Give login form for a provider, and how to word a failure. The app keeps
+ * the Sign in form for a provider, and how to word a failure. The app keeps
  * its machines under `queryKey`, read again when a recheck finishes.
  */
 export type MachineProvidersHost = {
@@ -164,7 +164,7 @@ function ProviderRow({
                 onClick={() => setGiving((open) => !open)}
               >
                 <KeyRound className="size-3.5" />
-                Give login
+                Sign in
               </Button>
             )}
             {row.canRecheck && (

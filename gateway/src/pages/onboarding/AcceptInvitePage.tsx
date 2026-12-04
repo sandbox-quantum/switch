@@ -2,11 +2,17 @@ import { useEffect, useState } from "react";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { type InvitationPreview, acceptInvitation, previewInvitation } from "../../data/api";
+import {
+  type InvitationPreview,
+  acceptInvitation,
+  emailUnverified,
+  previewInvitation,
+} from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { clearPendingInvite } from "../../data/sessionState";
 import { workspaceRoleLabel } from "../workspace/roles";
 import CenteredCard from "./CenteredCard";
+import ConfirmEmailNotice from "./ConfirmEmailNotice";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
 
@@ -26,6 +32,8 @@ export default function AcceptInvitePage({ token }: { token: string }) {
   const { refresh } = useAuth();
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The invitation is to the account's address, which it hasn't confirmed.
+  const [unconfirmed, setUnconfirmed] = useState(false);
   // Accepting an invitation to a workspace they're already in at its role or
   // above changes nothing; the session is in that workspace either way.
   const [alreadyIn, setAlreadyIn] = useState<string | null>(null);
@@ -44,6 +52,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
       (err: unknown) => {
         if (!current) return;
         reportFailed("invite_opened", failureReason(err, { forbidden: "invite_invalid" }));
+        setUnconfirmed(emailUnverified(err));
         setError(err instanceof Error ? err.message : "Could not read the invitation");
       },
     );
@@ -74,6 +83,7 @@ export default function AcceptInvitePage({ token }: { token: string }) {
     } catch (err) {
       reportFailed("invitation_accepted", failureReason(err, { forbidden: "invite_invalid" }));
       clearPendingInvite();
+      setUnconfirmed(emailUnverified(err));
       setError(err instanceof Error ? err.message : "Could not accept the invitation");
       setSubmitting(false);
     }
@@ -97,7 +107,11 @@ export default function AcceptInvitePage({ token }: { token: string }) {
         </div>
       ) : error ? (
         <div className="flex flex-col gap-3">
-          <Alert variant="destructive">{error}</Alert>
+          {unconfirmed ? (
+            <ConfirmEmailNotice message={error} />
+          ) : (
+            <Alert variant="destructive">{error}</Alert>
+          )}
           <Button variant="outline" onClick={decline}>
             Continue
           </Button>

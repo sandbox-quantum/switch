@@ -153,6 +153,7 @@ from switch_core.gateway.directory_errors import (
     directory_failed,
 )
 from switch_core.gateway.email_domains import email_domain, join_domain_refusal
+from switch_core.gateway.email_verification import require_verified_email
 from switch_core.gateway.invite_mail import (
     InviteEmail,
     InviteEmailFailed,
@@ -357,13 +358,19 @@ async def _refuse_organization_admin(
         )
 
 
-def _require_invitation_usable(invitation: Invitation, caller_email: str) -> None:
-    """Raise 403 unless `invitation` may still be accepted by `caller_email`.
+def _require_invitation_usable(
+    invitation: Invitation, caller: AuthenticatedCaller
+) -> None:
+    """Raise 403 unless `invitation` may still be accepted by `caller`.
 
     Checked in this order, but every branch is independent: revocation,
     expiry, remaining uses and an addressed email are four separate ways an
     invitation stops working, none of them optional
-    (`docs/old/multi-tenancy-phase2-tenants.md`, §5).
+    (`docs/old/multi-tenancy-phase2-tenants.md`, §5). An invitation addressed
+    to the caller's email is theirs only once their account has proved it
+    owns that address (`require_verified_email`): anyone can sign up with
+    an address that is not theirs. A shareable link names no address, so the
+    token alone is what grants it.
 
     This is for the message, not for the decision. Three of the four gates are
     re-checked inside `InvitationStore.consume`'s own `UPDATE`, which is what
@@ -380,14 +387,14 @@ def _require_invitation_usable(invitation: Invitation, caller_email: str) -> Non
         raise HTTPException(
             status_code=403, detail="This invitation has already been used"
         )
-    if (
-        invitation.email is not None
-        and invitation.email.lower() != caller_email.lower()
-    ):
+    if invitation.email is None:
+        return
+    if invitation.email.lower() != caller.email.lower():
         raise HTTPException(
             status_code=403,
             detail="This invitation is addressed to a different email",
         )
+    require_verified_email(caller.email_verified_at)
 
 
 @router.get("/tenants")
@@ -1948,7 +1955,7 @@ async def accept_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(invitation, caller)
 
         membership, user = await _join_through(
             session,
@@ -2000,7 +2007,7 @@ async def preview_invitation(
         invitation = await invitation_store.get_by_token_hash(session, token_hash)
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(invitation, caller)
         await _refuse_in_bound_linked_organization(
             session, organization_directory, tenant_id
         )
@@ -2294,11 +2301,11 @@ async def list_my_invitations(
     hold is bound to them. `tenants_with_invitations_for` names the tenants;
     each is then read on its own bound session, one after another.
 
-    The address is the caller's, as their account holds it. An account's
-    address is either asserted verified by the identity provider or set by
-    the operator who created it (`gateway_oidc_require_email_verified`), so
-    an invitation addressed to it is theirs to see.
+    The address is the caller's, as their account holds it, and refused
+    until the account has proved it owns it (`require_verified_email`): an
+    invitation addressed to it is theirs to see only then.
     """
+    require_verified_email(caller.email_verified_at)
     found: list[AddressedInvitation] = []
     for tenant_id in await tenants_with_invitations_for(session_factory, caller.email):
         async with tenant_session(session_factory, tenant_id) as session:
@@ -2373,7 +2380,7 @@ async def accept_my_invitation(
             or invitation.email.lower() != caller.email.lower()
         ):
             raise HTTPException(status_code=404, detail="Invitation not found")
-        _require_invitation_usable(invitation, caller.email)
+        _require_invitation_usable(invitation, caller)
         membership, user = await _join_through(
             session,
             invitation,
@@ -2397,6 +2404,12 @@ async def accept_my_invitation(
 # ── Joining by e-mail domain ──────────────────────────────────────────────────
 
 
+UNCONFIRMED_DOMAIN_REFUSAL = (
+    "you haven't confirmed your email address yet, so it doesn't show the "
+    "domain is yours"
+)
+
+
 def _join_domain_detail(row: TenantJoinDomain) -> JoinDomainDetail:
     return JoinDomainDetail(
         domain=row.domain, created_by=row.created_by, created_at=str(row.created_at)
@@ -2418,7 +2431,11 @@ async def list_join_domains(
     return JoinDomainsResponse(
         domains=[_join_domain_detail(row) for row in rows],
         own_domain=own_domain,
-        own_domain_refusal=join_domain_refusal(own_domain),
+        own_domain_refusal=(
+            UNCONFIRMED_DOMAIN_REFUSAL
+            if user.email_verified_at is None
+            else join_domain_refusal(own_domain)
+        ),
     )
 
 
@@ -2436,16 +2453,17 @@ async def add_join_domain(
     """Let anyone signed in with an address at a domain join the bound tenant
     as a member, without an invitation. Admins only.
 
-    Only the domain of the admin's own address. That is the proof the domain
-    is theirs to open: their account's address is either asserted verified by
-    the identity provider or set by the operator who created the account. A
-    public e-mail provider's domain is refused even then, since nobody's
-    address there says anything about who else has one.
+    Only the domain of the admin's own address, once their account has
+    proved it owns it (`require_verified_email`). That is the proof the
+    domain is theirs to open. A public e-mail provider's domain is refused
+    even then, since nobody's address there says anything about who else has
+    one.
     """
     _require_bound_tenant(tenant_id)
     await _refuse_in_bound_linked_organization(
         session, organization_directory, tenant_id
     )
+    require_verified_email(user.email_verified_at)
     domain = req.domain.strip().lower()
     own_domain = email_domain(user.email)
     if domain != own_domain:
@@ -2523,8 +2541,10 @@ async def list_joinable_tenants(
     Authenticated without a tenant, like `list_my_invitations` and for the
     same reason: none of these is a workspace any session of theirs is bound
     to. `tenants_open_to` names the tenants; each is read on its own bound
-    session.
+    session. Refused until the caller's account has proved it owns its
+    address (`require_verified_email`).
     """
+    require_verified_email(caller.email_verified_at)
     domain = email_domain(caller.email)
     found: list[JoinableTenant] = []
     for tenant_id in await tenants_open_to(session_factory, domain):
@@ -2574,7 +2594,10 @@ async def join_tenant_by_domain(
     already in returns your existing role and changes nothing. Someone an
     admin removed comes back only through an invitation, or an organization
     admin adding them: their e-mail domain is refused, 403, until then.
+    Refused, 403, until the caller's account has proved it owns its address
+    (`require_verified_email`).
     """
+    require_verified_email(caller.email_verified_at)
     domain = email_domain(caller.email)
     async with tenant_session(session_factory, tenant_id) as session:
         if not await join_domain_store.is_open_to(session, tenant_id, domain):

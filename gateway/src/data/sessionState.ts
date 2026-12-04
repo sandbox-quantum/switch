@@ -34,6 +34,22 @@ export function clearPendingInvite(): void {
   window.sessionStorage.removeItem(INVITE_KEY);
 }
 
+const EMAIL_CONFIRMATION_KEY = "switch.pendingEmailConfirmation";
+
+/** A link confirming the account's address, kept through sign-in as an
+ * invite token is, in session storage for the same reason. */
+export function readPendingEmailConfirmation(): string | null {
+  return window.sessionStorage.getItem(EMAIL_CONFIRMATION_KEY);
+}
+
+export function storePendingEmailConfirmation(token: string): void {
+  window.sessionStorage.setItem(EMAIL_CONFIRMATION_KEY, token);
+}
+
+export function clearPendingEmailConfirmation(): void {
+  window.sessionStorage.removeItem(EMAIL_CONFIRMATION_KEY);
+}
+
 const SIGNED_OUT_KEY = "switch.signedOut";
 
 /** Local storage, so every tab sees it: someone who signed out on purpose is

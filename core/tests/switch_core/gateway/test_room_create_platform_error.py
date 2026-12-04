@@ -21,6 +21,7 @@ from switch_core.bridges.collaboration.models import (
     ChannelCreationUnsupported,
     ChannelInUse,
     ChannelNotUsable,
+    PrivateChannelBindRefused,
     PrivateChannelOwnerMissing,
 )
 from switch_core.gateway.rooms import create_room
@@ -110,6 +111,17 @@ async def test_a_channel_another_room_uses_is_a_409() -> None:
 
     assert exc.status_code == 409
     assert "C0123ABCD is already used by a room" in exc.detail
+
+
+async def test_a_private_channel_the_caller_may_not_bind_is_a_403() -> None:
+    error = PrivateChannelBindRefused(
+        "Only a workspace admin can connect a private Teams channel to a room."
+    )
+
+    exc = await _call(error)
+
+    assert exc.status_code == 403
+    assert exc.detail == str(error)
 
 
 @pytest.mark.parametrize(

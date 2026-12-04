@@ -733,6 +733,7 @@ async def _user(session_factory: async_sessionmaker[AsyncSession], role: str) ->
                 name=user_id,
                 email=f"{user_id}@example.invalid",
                 role=role,
+                email_verified_at=datetime.now(UTC),
             )
         )
         await session.commit()

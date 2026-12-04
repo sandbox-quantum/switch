@@ -11,11 +11,18 @@ client could do it on purpose.
 
 This middleware lets at most `limit` gateway requests run at once in this
 process, which leaves the rest of the pool to the process's own work, and at
-most `per_caller` of them for any one caller, so one caller cannot take the
-share everyone's requests run in. A request past either waits its turn, in
-order, for up to `WAIT_S`. Past that it is answered at once: 429 when its
-caller has too many running, 503 when the process does. Long-lived streams
-are not counted: they hold no connection while they wait for news.
+most `per_caller` of them for any one caller, so a few callers cannot take the
+share everyone's requests run in. Requests without a valid session or a cloud
+controller's bearer run in a smaller budget of their own (`anonymous`), so
+however many addresses send them, signed-in people still find turns. A
+request past any of these waits its turn, in order, for up to `WAIT_S`. Past
+that it is answered at once: 429 when its caller has too many running, 503
+when the anonymous budget or the process is full. Long-lived streams are not
+counted: they hold no connection while they wait for news.
+
+A request holds its turns while its body arrives, so its body has to arrive
+within `body_timeout_s` of the turn being taken. One that does not is answered
+408 and gives its turns back: a client trickling bodies in cannot sit on them.
 
 A read (GET or HEAD) also runs under a statement timeout
 (`db/statement_timeout.py`), which every session it opens gets. A read that
@@ -28,9 +35,11 @@ request a statement timeout stopped is answered 503.
 
 The caller is the person a session cookie names, once its signature checks
 out, or the cloud controller when its bearer token is the one configured, or
-else the address the request came from. No other gateway route takes a
-bearer token, so any other one is counted against its address: a client that
-sends a new random token with every request still waits in one line.
+else the address the request came from, with an IPv6 address counted as its
+/64 as the sign-in limits do (`login_limits.py`): one client is commonly given
+a whole /64. No other gateway route takes a bearer token, so any other one is
+counted against its address: a client that sends a new random token with
+every request still waits in one line.
 Behind a proxy every request without a valid session comes from the proxy's
 address and they share one line. That only slows sign-ins on this process:
 the requests of signed-in people run in lines of their own. The state is this
@@ -41,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
 import secrets
@@ -50,6 +60,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from fastapi import HTTPException
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -79,6 +90,23 @@ _LOG_EVERY_S = 60.0
 # (`gateway/stream_caps.py`).
 STREAMS = {"/chats/events": "chat_events", "/chats/activity/events": "chat_activity"}
 _READS = frozenset({"GET", "HEAD"})
+# The prefix of a caller known only by the address its request came from.
+ADDRESS = "address:"
+
+
+class _BodyTooSlow(HTTPException):
+    """Raised from `receive` when a request's body is still arriving at its
+    deadline. An HTTPException, so FastAPI answers it as it is rather than
+    as a body it could not parse."""
+
+    def __init__(self, timeout_s: float) -> None:
+        super().__init__(
+            status_code=408,
+            detail=(
+                f"The request did not finish arriving within {timeout_s:g} "
+                "seconds, so Switch stopped waiting for it. Send it again."
+            ),
+        )
 
 
 @dataclass(eq=False)
@@ -158,7 +186,21 @@ def caller_key(
             if found is not None:
                 return found
     client = scope.get("client")
-    return f"address:{client[0] if client else 'unknown'}"
+    return ADDRESS + (_counted_address(client[0]) if client else "unknown")
+
+
+def _counted_address(host: str) -> str:
+    """The address a caller is counted as: an IPv6 address as its /64, and
+    an IPv4 address mapped into IPv6 as the IPv4 address."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.IPv6Network((int(address), 64), strict=False))
+    return str(address)
 
 
 def controller_bearers(settings: Any) -> dict[str, str]:
@@ -196,6 +238,8 @@ class GatewayAdmission:
         *,
         limit: int,
         per_caller: int,
+        anonymous: int,
+        body_timeout_s: float,
         read_timeout: str,
         keyring: Keyring,
         controller_token: str | None = None,
@@ -204,6 +248,8 @@ class GatewayAdmission:
         self.app = app
         self.limit = limit
         self.per_caller = per_caller
+        self.anonymous = anonymous
+        self.body_timeout_s = body_timeout_s
         self.read_timeout = read_timeout
         self._keyring = keyring
         tokens = dict(controller_tokens or {})
@@ -213,6 +259,7 @@ class GatewayAdmission:
             caller: f"Bearer {value}".encode() for caller, value in tokens.items()
         }
         self._process = _Line(limit)
+        self._anonymous = _Line(anonymous)
         self._callers: dict[str, _Line] = {}
         self._named: dict[str, float] = {}
 
@@ -229,27 +276,31 @@ class GatewayAdmission:
         line = self._callers.get(caller)
         if line is None:
             line = self._callers[caller] = _Line(self.per_caller)
+        lines = [(line, "caller")]
+        if caller.startswith(ADDRESS):
+            lines.append((self._anonymous, "anonymous"))
+        lines.append((self._process, "process"))
+        taken: list[_Line] = []
         try:
-            if not await line.take(WAIT_S):
-                await self._turn_away(scope, send, caller, "caller")
-                return
-            try:
+            for each, reason in lines:
                 left = WAIT_S - (time.monotonic() - started)
-                if not await self._process.take(left):
-                    await self._turn_away(scope, send, caller, "process")
+                if not await each.take(left if taken else WAIT_S):
+                    await self._turn_away(scope, send, caller, reason)
                     return
-                try:
-                    await self._serve(scope, receive, send)
-                finally:
-                    self._process.give_back()
-            finally:
-                line.give_back()
+                taken.append(each)
+            await self._serve(scope, receive, send, caller)
         finally:
+            for each in reversed(taken):
+                each.give_back()
             if line.idle and self._callers.get(caller) is line:
                 del self._callers[caller]
 
-    async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _serve(
+        self, scope: Scope, receive: Receive, send: Send, caller: str
+    ) -> None:
         started = False
+        arrived = False
+        deadline = asyncio.get_running_loop().time() + self.body_timeout_s
 
         async def noting_start(message: Message) -> None:
             nonlocal started
@@ -257,10 +308,28 @@ class GatewayAdmission:
                 started = True
             await send(message)
 
+        async def arriving_in_time() -> Message:
+            nonlocal arrived
+            if arrived or started:
+                return await receive()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    message = await receive()
+            except TimeoutError:
+                self._note(scope, caller, "slow_body")
+                raise _BodyTooSlow(self.body_timeout_s) from None
+            if message["type"] != "http.request" or not message.get("more_body"):
+                arrived = True
+            return message
+
         limit = self.read_timeout if scope.get("method") in _READS else None
         try:
             with statement_timeout(limit):
-                await self.app(scope, receive, noting_start)
+                await self.app(scope, arriving_in_time, noting_start)
+        except _BodyTooSlow as exc:
+            if started:
+                raise
+            await _answer(send, exc.status_code, exc.detail)
         except Exception as exc:
             # Whatever bound the limit, the read timeout or Postgres's own: a
             # stopped statement is a busy server to the client, never a 500.
@@ -278,30 +347,46 @@ class GatewayAdmission:
                 "Try again in a moment.",
             )
 
+    def _note(self, scope: Scope, caller: str, reason: str) -> None:
+        metrics().increment(GATEWAY_TURNED_AWAY, {"reason": reason})
+        now = time.monotonic()
+        if now - self._named.get(caller, -_LOG_EVERY_S) < _LOG_EVERY_S:
+            return
+        self._named[caller] = now
+        # Bounded by the callers turned away in the last minute.
+        self._named = {c: t for c, t in self._named.items() if now - t < _LOG_EVERY_S}
+        why = {
+            "caller": f"it already had {self.per_caller} running",
+            "anonymous": (
+                f"this process already had {self.anonymous} gateway requests "
+                "without a session running"
+            ),
+            "process": f"this process already had {self.limit} gateway requests running",
+            "slow_body": (
+                f"its body had not arrived {self.body_timeout_s:g} s after it "
+                "got its turn"
+            ),
+        }[reason]
+        logger.warning(
+            "Turned away a request to %s from %s: %s", route_path(scope), caller, why
+        )
+
     async def _turn_away(
         self, scope: Scope, send: Send, caller: str, reason: str
     ) -> None:
-        metrics().increment(GATEWAY_TURNED_AWAY, {"reason": reason})
-        now = time.monotonic()
-        if now - self._named.get(caller, -_LOG_EVERY_S) >= _LOG_EVERY_S:
-            self._named[caller] = now
-            # Bounded by the callers turned away in the last minute.
-            self._named = {
-                c: t for c, t in self._named.items() if now - t < _LOG_EVERY_S
-            }
-            logger.warning(
-                "Turned away a request to %s from %s: %s",
-                route_path(scope),
-                caller,
-                f"it already had {self.per_caller} running"
-                if reason == "caller"
-                else f"this process already had {self.limit} gateway requests running",
-            )
+        self._note(scope, caller, reason)
         if reason == "caller":
             await _answer(
                 send,
                 429,
                 "You have too many requests running at once. Try again in a moment.",
+            )
+        elif reason == "anonymous":
+            await _answer(
+                send,
+                503,
+                "Switch is busy with requests from people who are not signed in. "
+                "Try again in a moment.",
             )
         else:
             await _answer(send, 503, "Switch is busy right now. Try again in a moment.")

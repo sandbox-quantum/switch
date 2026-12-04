@@ -104,6 +104,9 @@ class TestAnotherWorkspacesAgent:
     async def test_cannot_report_events_through_its_client(
         self, core: AgentCore
     ) -> None:
+        core.config = SimpleNamespace(  # type: ignore[assignment]
+            agent_report_max_events=50, agent_report_max_event_bytes=64 * 1024
+        )
         with pytest.raises(ValueError, match="Agent client not running"):
             await core.report_events(_AGENT, "room-1", [])
 

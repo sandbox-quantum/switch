@@ -96,7 +96,7 @@ export function MachineProviders({
   );
 }
 
-/** A provider's row: Give login and Recheck only for a provider Console knows, on a machine online. */
+/** A provider’s row: Sign in and Recheck only for a provider Console knows, on a machine online. */
 function providerRow(
   provider: MachineProviderDetail,
   machine: MachineDetail,

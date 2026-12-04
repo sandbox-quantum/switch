@@ -867,6 +867,48 @@ To connect: Connectors in Switch Console, then Atlassian. Nothing
 needs configuring on the server. To roll back, add `atlassian` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
+## Bitbucket
+
+Bitbucket Cloud is carried by Atlassian's MCP server (`https://mcp.atlassian.com/v2/mcp`);
+there is no separate Bitbucket server. It is its own catalog entry, not part of
+`atlassian`, so a person can grant an agent Jira and Confluence without
+repositories, or the reverse. The entry repeats Atlassian's sign-in (dynamic
+registration, PKCE, loopback ports 39231-39235 or Core's callback, `prompt:
+consent`, rotating refresh, identity from `api.atlassian.com/me`, 8-hour pass-through
+tokens) and names its MCP server `bitbucket`, because a session cannot hold two
+servers with one name.
+
+- **Scopes.** Read asks for the identity scopes and
+  `read:bitbucket:agent-interface`; write adds `write:bitbucket:agent-interface`.
+  No Jira, Confluence, Rovo search or Teamwork Graph scope. Atlassian's
+  supported-tools page lists the read group as reads only (repositories, files,
+  commits, pull requests, pipelines and their logs, deployments, environments),
+  so the read level is read-only at the vendor.
+- **Write** can create, update, merge, approve, decline and comment on pull
+  requests, create branches and commits, and run a pipeline, which deploys where the
+  repository's pipeline does. Tools pass through unclassified, so the skill
+  tells the agent to confirm first, and to ask before every merge, decline or
+  pipeline run however the request is put. Without that, a live agent merged
+  a pull request when asked to "get it into main".
+- **Needs** a Bitbucket workspace linked to an Atlassian organization. An
+  unlinked workspace cannot be chosen at consent.
+- **Measured on a live sign-in** (December 2026). Dynamic registration answers
+  `token_endpoint_auth_method: none` but still returns a client secret, which
+  Core does not use; Bitbucket and Atlassian each register their own client.
+  The consent screen has a Bitbucket workspace picker, a site picker for Jira
+  and Confluence that says permissions are blocked for those sites, and Read
+  and Write boxes, both ticked. Unticking Write gives a read-only token: only
+  read operations in `discover`, and `executeWrite` refused for insufficient
+  scope. No Jira or Confluence operation answers either token. Tokens last
+  28800 s; a refresh rotates the refresh token, but the old one keeps working
+  for a while. Revoking on disconnect ends the access token too.
+- **Reconnecting at a lower level** does not reach a token already passed to a
+  session: it keeps writing until the agent next gets a token. Turning the
+  grant off and on ends it at once.
+
+To connect: Connectors in Switch Console, then Bitbucket. To roll back, add
+`bitbucket` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 ## Datadog
 
 Built from Datadog's public MCP and OAuth metadata at each of its sites, and
@@ -1004,6 +1046,42 @@ the grant turned off, and a disconnect.
 To connect: Connectors in Switch Console, then Amplitude. Nothing needs
 configuring on the server. To roll back, add `amplitude` to
 `DISABLED_SERVICES`.
+
+## Trello
+
+Trello's official remote MCP server (`https://mcp.trello.com/v1`), with no new
+adapter code. Built from sign-in runs against personal Trello accounts with one
+workspace, and tested through Switch Console: connect, an agent reading and
+writing through Switch, the grant turned off, and a disconnect.
+
+- Trello signs in through a path-specific Atlassian issuer that offers
+  dynamic registration, so Core registers its client. A client registered with
+  the portless loopback redirect signed in on a port it never named, so the
+  entry fixes no ports.
+- Trello grants reading and writing each as a whole group. Leaving out a read
+  scope stops consent at "Permissions are blocked for these workspaces", with
+  Accept disabled. The message says to ask an admin, but no admin setting caused
+  it, and none needed changing: asking for exactly the board, organization,
+  member, Inbox and Planner reads signed in with the organization's default
+  Atlassian MCP server settings, and gave 9 read tools.
+- Writes are dropped without an error. With every read present, asking for
+  `write:board:trello` alone, or for every write except
+  `write:organization:trello`, gave a token whose `scope` listed only the reads,
+  and 9 read tools. All 12 advertised scopes gave every write and 15 tools. So
+  the write level includes organization write, and Core reads the level from
+  the token's `scope`, which listed what was granted in every run.
+- Access tokens are JWTs that live 8 hours. Refresh tokens rotate, though the
+  previous one still worked straight after a refresh, and the refresh answer
+  gives no lifetime for them. Revoking a sign-in ends its refresh token at once
+  (403); its access token still answered MCP `initialize` straight after in two
+  of three runs, so the entry does not set `revocation_ends_tokens`.
+- `api.atlassian.com/me` accepts the token and returns the account id and email.
+- The consent page has a Read and a Write box. Switch asks for all 12 scopes,
+  and a person who unticks Write gets a read connection (8 scopes, 9 read
+  tools).
+
+To connect: Connectors in Switch Console, then Trello. Nothing needs
+configuring on the server. To roll back, add `trello` to `DISABLED_SERVICES`.
 
 ## Airtable
 
@@ -1378,6 +1456,52 @@ Built from sign-ins against sentry.io with a test organization:
 To connect: Settings, Connections in Switch Console, then Sentry. Nothing
 needs configuring on the server. To roll back, add `sentry` to
 `DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
+## Pendo
+
+Built from Pendo's public OAuth metadata at its five regions, and tested live
+with a US trial subscription from Switch Console:
+
+- Each region is a Pendo of its own: its own subscriptions, MCP server and
+  authorization server. The person picks theirs before signing in
+  (`app.pendo.io`, `us1.app.pendo.io`, `app.eu.pendo.io`, `app.jpn.pendo.io`,
+  `app.au.pendo.io`). The MCP server is `https://{site}/mcp/v0/shttp`, and one
+  sign-in reaches every subscription the person has in that region. A token
+  from one region gets 401 at the others; at a region where the person has no
+  account, Pendo's sign-in page refuses them.
+- Pendo offers dynamic registration of a public client and PKCE S256, so Core
+  registers its client at each region and nothing is set up on the server.
+- Identity: the MCP server has no tool that names the caller, and Pendo
+  offers no introspection and no id_token. Userinfo,
+  `https://{site}/oauth/v1/userinfo`, needs the `read:me` scope and answers
+  `userId`, `email`, `firstName` and `lastName`. Asked with the RFC 8707
+  `resource` of the MCP server, Pendo grants only that resource's scopes and
+  drops `read:me` before its consent screen. So the entry sets
+  `omit_resource`: Core names no resource, and one token carries
+  `mcp:tools`, `mcp:resources` and `read:me` and works at both. That token
+  is bound to no one resource, which a reviewer must accept for this entry.
+- The scopes cannot make a sign-in read-only, so every connection is granted
+  the write level. A subscription admin turns the MCP server on (Settings,
+  Subscription settings, AI access), read-only tools first and write tools
+  as a separate switch.
+- Pendo takes a loopback redirect without approval. Any other redirect's
+  scheme and host must be approved by a Pendo organization admin (Settings,
+  Organization settings, OAuth approvals), so Core's callback works only
+  once the server's public host is approved.
+- Access tokens live 3600 seconds, first and refreshed. Refresh tokens
+  rotate, and a refresh also ends the previous access token at once, so an
+  agent holding it gets a 401 and asks again.
+- Pendo advertises no revocation endpoint. A sign-in ends when the OAuth
+  maximum session length a subscription admin set runs out (7 days on a
+  trial), and a refresh does not extend it, so a disconnect says so.
+- Tools pass through unchanged. The skill has the agent read before writing,
+  search before creating, confirm before changing segments, feedback or
+  ideas, and touch a guide only when the user named it, since guides reach
+  real users.
+
+To connect: a Pendo admin turns the MCP server on, then Connectors in Switch
+Console, then Pendo. Nothing needs configuring on the server. To roll back,
+add `pendo` to `DISABLED_SERVICES`, or set the entry's `enabled: false`.
 
 ## Salesforce
 

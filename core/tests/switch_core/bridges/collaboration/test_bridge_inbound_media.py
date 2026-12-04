@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -7,15 +9,19 @@ from unittest.mock import AsyncMock
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
+from switch_core.bridges.collaboration.inbound_limits import InboundLimits
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
     InboundMessage,
+    PendingFile,
 )
 from switch_core.clients.admin_messages import (
     SENDER_IS_APP_MARKER,
     AdminMessageType,
 )
+from switch_core.delivery.media_limits import WorkspaceMediaFull
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.trust.client import NullTrustClient
 
@@ -35,10 +41,18 @@ class _FakeHumanActor:
         self.messages: list[dict[str, Any]] = []
 
     refusal: MessageRefused | None = None
+    admitted = 0
 
-    def admit_message(self, authored: str | None) -> None:
+    media_refusal: MessageRefused | None = None
+
+    async def admit_media(self, sizes: list[int]) -> None:
+        if self.media_refusal is not None:
+            raise self.media_refusal
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         if self.refusal is not None:
             raise self.refusal
+        self.admitted += 1
 
     async def upload_media(self, data: bytes, mimetype: str, filename: str) -> str:
         self.uploads.append({"data": data, "mimetype": mimetype, "filename": filename})
@@ -157,6 +171,7 @@ def _fake_bridge(session_factory: async_sessionmaker[AsyncSession]) -> SimpleNam
     ns._tell_attachments_not_relayed = lambda msg: (
         CollaborationCore._tell_attachments_not_relayed(ns, msg)
     )
+    ns._within_media_limits = partial(CollaborationCore._within_media_limits, ns)
     return ns
 
 
@@ -399,6 +414,39 @@ async def test_a_message_whose_files_all_arrived_tells_its_sender_nothing(
     assert bridge.notices == []
 
 
+async def test_files_past_the_file_limits_are_told_and_the_words_still_go(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _fake_bridge(session_factory)
+    bridge.human_actor.media_refusal = WorkspaceMediaFull(
+        "This workspace already stores 10,240.0 MiB of files"
+    )
+
+    await CollaborationCore._handle_inbound_message(
+        bridge,
+        _msg(
+            content="two files",
+            attachments=[
+                _attachment("cat.png", "image/png"),
+                _attachment("notes.md", "text/markdown"),
+            ],
+        ),
+    )
+
+    assert bridge.human_actor.uploads == []
+    assert bridge.human_actor.media == []
+    [message] = bridge.human_actor.messages
+    assert message["content"].startswith("two files")
+    assert (
+        "cat.png did not come through: This workspace already stores"
+        in message["content"]
+    )
+    assert (
+        "notes.md did not come through: This workspace already stores"
+        in message["content"]
+    )
+
+
 async def test_a_post_from_an_app_is_marked_as_one(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -460,3 +508,226 @@ async def test_files_a_person_posts_carry_no_app_marker(
     )
 
     assert [m["extra_content"] for m in bridge.human_actor.media] == [None]
+
+
+# ── Files downloaded after the post is admitted ──────────────────────────────
+
+
+class _FileHost:
+    """The adapter's side of a download: serves each file by its source, and
+    records what was fetched and how many fetches ran at once."""
+
+    def __init__(self) -> None:
+        self.fetched: list[str] = []
+        self.running = 0
+        self.most_at_once = 0
+        self.release = asyncio.Event()
+        self.release.set()
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        self.fetched.append(file.source)
+        self.running += 1
+        self.most_at_once = max(self.most_at_once, self.running)
+        try:
+            await self.release.wait()
+            if file.source.startswith("broken"):
+                raise RuntimeError("connection reset")
+            if file.source.startswith("huge"):
+                raise FileTooLarge("more than 10 bytes, over the 10 byte limit")
+            return Attachment(
+                filename=file.filename, mimetype=file.mimetype, data=b"bytes"
+            )
+        finally:
+            self.running -= 1
+
+
+class _DownloadingAdapter(_FakeAdapter, _FileHost):
+    pass
+
+
+def _downloading_bridge(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    files_per_message: int = 10,
+    downloads_at_once: int = 4,
+) -> SimpleNamespace:
+    bridge = _fake_bridge(session_factory)
+    bridge._adapter = _DownloadingAdapter()
+    bridge._max_attachment_bytes = 10
+    bridge._inbound_limits = InboundLimits(
+        files_per_message=files_per_message,
+        downloads_at_once=downloads_at_once,
+        people_max=None,
+        auto_rooms_max=None,
+    )
+    bridge._downloads = asyncio.Semaphore(downloads_at_once)
+    bridge._with_downloads = partial(CollaborationCore._with_downloads, bridge)
+    bridge._download = partial(CollaborationCore._download, bridge)
+    return bridge
+
+
+def _pending(name: str, *, size: int | None = None) -> PendingFile:
+    return PendingFile(filename=name, mimetype="image/png", size=size, source=name)
+
+
+def _post(content: str, *files: PendingFile) -> InboundMessage:
+    return InboundMessage(
+        channel_id="chan-1",
+        channel_type="channel_public",
+        sender_id="U1",
+        sender_name="alice",
+        content=content,
+        message_ref="post-1",
+        pending_files=list(files),
+    )
+
+
+async def test_one_file_is_downloaded_after_the_post_is_admitted_as_before(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _downloading_bridge(session_factory)
+
+    await CollaborationCore._handle_inbound_message(
+        bridge, _post("here you go", _pending("cat.png"))
+    )
+
+    assert bridge._adapter.fetched == ["cat.png"]
+    assert bridge.human_actor.admitted == 1
+    [media] = bridge.human_actor.media
+    assert media["filename"] == "cat.png"
+    assert media["caption"] == "here you go"
+    assert media["group"] is None
+    assert bridge.human_actor.uploads[0]["data"] == b"bytes"
+
+
+async def test_a_refused_post_downloads_none_of_its_files(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _downloading_bridge(session_factory)
+    refused = SendRateLimited(retry_after=1.0, burst=30, per_second=2.0, first=True)
+    bridge.human_actor.refusal = refused
+    bridge._tell_message_refused = AsyncMock()
+
+    await CollaborationCore._handle_inbound_message(
+        bridge, _post("x", _pending("cat.png"), _pending("dog.png"))
+    )
+
+    assert bridge._adapter.fetched == []
+    assert bridge.human_actor.uploads == []
+    bridge._tell_message_refused.assert_awaited_once()
+
+
+async def test_files_past_the_cap_are_not_downloaded_and_the_room_is_told(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _downloading_bridge(session_factory, files_per_message=2)
+
+    await CollaborationCore._handle_inbound_message(
+        bridge, _post("three", _pending("a.png"), _pending("b.png"), _pending("c.png"))
+    )
+
+    assert bridge._adapter.fetched == ["a.png", "b.png"]
+    assert [m["filename"] for m in bridge.human_actor.media] == ["a.png", "b.png"]
+    caption = bridge.human_actor.media[0]["caption"]
+    assert "c.png" in caption
+    assert "at most 2 files" in caption
+
+
+async def test_a_file_not_downloaded_is_told_with_why(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _downloading_bridge(session_factory)
+
+    await CollaborationCore._handle_inbound_message(
+        bridge,
+        _post(
+            "four",
+            _pending("ok.png"),
+            _pending("reported.png", size=11),
+            _pending("huge.png"),
+            _pending("broken.png"),
+        ),
+    )
+
+    # Reported over the limit: never fetched.
+    assert bridge._adapter.fetched == ["ok.png", "huge.png", "broken.png"]
+    assert [m["filename"] for m in bridge.human_actor.media] == ["ok.png"]
+    caption = bridge.human_actor.media[0]["caption"]
+    assert (
+        "reported.png did not come through: it is larger than 10 bytes, "
+        "the size limit for files" in caption
+    )
+    assert (
+        "huge.png did not come through: it is larger than 10 bytes, "
+        "the size limit for files" in caption
+    )
+    # What went wrong is for the log; the person is told it plainly.
+    assert (
+        "broken.png did not come through: Switch couldn't download it from" in caption
+    )
+    assert "connection reset" not in caption
+
+
+async def test_a_bridge_runs_at_most_its_downloads_at_once(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    bridge = _downloading_bridge(session_factory, downloads_at_once=1)
+    bridge._adapter.release.clear()
+
+    posts = asyncio.gather(
+        CollaborationCore._handle_inbound_message(
+            bridge, _post("a", _pending("a.png"))
+        ),
+        CollaborationCore._handle_inbound_message(
+            bridge, _post("b", _pending("b.png"))
+        ),
+    )
+    await asyncio.sleep(0.05)
+    assert bridge._adapter.running == 1
+    bridge._adapter.release.set()
+    await posts
+
+    assert bridge._adapter.most_at_once == 1
+    assert sorted(bridge._adapter.fetched) == ["a.png", "b.png"]
+
+
+def _channel_post(channel_id: str, ref: str) -> InboundMessage:
+    return InboundMessage(
+        channel_id=channel_id,
+        channel_type="channel_public",
+        sender_id="U1",
+        sender_name="alice",
+        content=ref,
+        message_ref=ref,
+    )
+
+
+async def test_a_post_sent_after_one_still_downloading_reaches_the_room_after_it() -> (
+    None
+):
+    downloading = asyncio.Event()
+    written: list[str] = []
+
+    async def handle(msg: InboundMessage) -> None:
+        if msg.message_ref == "file-post":
+            await downloading.wait()
+        written.append(msg.message_ref)
+
+    bridge = SimpleNamespace(_channel_order={}, _handle_post_in_order=handle)
+    file_post = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _channel_post("chan-1", "file-post"))
+    )
+    text_post = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _channel_post("chan-1", "text-post"))
+    )
+    elsewhere = asyncio.create_task(
+        CollaborationCore._handle_post(bridge, _channel_post("chan-2", "elsewhere"))
+    )
+    await elsewhere
+    await asyncio.sleep(0.01)
+
+    # Another channel is not held up; this one waits for the download.
+    assert written == ["elsewhere"]
+    downloading.set()
+    await asyncio.gather(file_post, text_post)
+    assert written == ["elsewhere", "file-post", "text-post"]

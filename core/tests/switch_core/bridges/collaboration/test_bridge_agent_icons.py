@@ -124,13 +124,13 @@ class TestAdapterIconSelection:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         adapter = _with_third_party_avatars()
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.ERROR):
             await adapter.agent_icon_url("worker")
             await adapter.agent_icon_url("manager")
         reports = [
             r for r in caplog.records if "no agent presentation resolver" in r.message
         ]
-        assert len(reports) == 1
+        assert [r.levelno for r in reports] == [logging.ERROR]
 
     async def test_prefers_the_agents_own_icon(self) -> None:
         adapter = _with_third_party_avatars()

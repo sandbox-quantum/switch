@@ -4,8 +4,10 @@ import asyncio
 import datetime
 import functools
 import logging
+import math
 import secrets
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
@@ -165,10 +167,81 @@ async def hash_password_off_loop(password: str) -> str:
     return await asyncio.to_thread(hash_password, password)
 
 
-async def verify_password_off_loop(password: str, password_hash: str | None) -> bool:
+# Each event loop's own semaphore: one per process in production, and one
+# per test, whose loops come and go.
+_password_checks: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+class PasswordChecksBusy(HTTPException):
+    """Every password check slot stayed taken for the whole wait."""
+
+    def __init__(self, waited_seconds: float) -> None:
+        wait = max(1, math.ceil(waited_seconds))
+        super().__init__(
+            status_code=429,
+            detail="Switch is busy checking other passwords. Try again in "
+            f"{wait} second{'s' if wait != 1 else ''}.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+class PasswordCheckSlot:
+    """One of the process's password check slots (`password_check_slot`)."""
+
+    def __init__(self) -> None:
+        self.running: asyncio.Future[Any] | None = None
+
+    async def run[T](self, check: Callable[..., T], *args: Any) -> T:
+        """`check` on a worker thread. The slot stays taken until the thread
+        is done, even if the request is cancelled before it is."""
+        running = asyncio.ensure_future(asyncio.to_thread(check, *args))
+        self.running = running
+        return await asyncio.shield(running)
+
+
+@asynccontextmanager
+async def password_check_slot(config: SwitchConfig) -> AsyncIterator[PasswordCheckSlot]:
+    """Hold one of the process's password check slots
+    (`gateway_password_checks_at_once`), or raise `PasswordChecksBusy` if
+    none frees within `gateway_password_check_wait_seconds`. Taken only once
+    an attempt has passed the per-email and per-address limits, so a locked
+    out caller never holds one; the caller takes a refused attempt back off
+    those counts."""
+    loop = asyncio.get_running_loop()
+    slots = _password_checks.get(loop)
+    if slots is None:
+        slots = _password_checks[loop] = asyncio.Semaphore(
+            config.gateway_password_checks_at_once
+        )
+    try:
+        await asyncio.wait_for(
+            slots.acquire(), timeout=config.gateway_password_check_wait_seconds
+        )
+    except TimeoutError:
+        logger.warning(
+            "Refused a password check: %d already running and none finished within %gs",
+            config.gateway_password_checks_at_once,
+            config.gateway_password_check_wait_seconds,
+        )
+        raise PasswordChecksBusy(config.gateway_password_check_wait_seconds) from None
+    slot = PasswordCheckSlot()
+    try:
+        yield slot
+    finally:
+        if slot.running is not None and not slot.running.done():
+            slot.running.add_done_callback(lambda _: slots.release())
+        else:
+            slots.release()
+
+
+async def verify_password_off_loop(
+    password: str, password_hash: str | None, slot: PasswordCheckSlot
+) -> bool:
     """`verify_password` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(verify_password, password, password_hash)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(verify_password, password, password_hash)
 
 
 @functools.cache
@@ -191,10 +264,12 @@ def password_matches(user: User | None, password: str) -> bool:
     return verify_password(password, user.password_hash)
 
 
-async def password_matches_off_loop(user: User | None, password: str) -> bool:
+async def password_matches_off_loop(
+    user: User | None, password: str, slot: PasswordCheckSlot
+) -> bool:
     """`password_matches` on a worker thread, for the same reason as
-    `hash_password_off_loop`."""
-    return await asyncio.to_thread(password_matches, user, password)
+    `hash_password_off_loop`, in a password check slot the caller holds."""
+    return await slot.run(password_matches, user, password)
 
 
 def create_jwt(
@@ -830,6 +905,9 @@ class AuthenticatedCaller:
 
     id: str
     email: str
+    # `users.email_verified_at`: when the account proved it owns `email`, or
+    # None while it has not (`gateway/email_verification.py`).
+    email_verified_at: datetime.datetime | None
     is_operator: bool
 
 
@@ -862,7 +940,10 @@ async def get_authenticated_caller(
         refuse_suspended_account(user)
     bind_person(user.id)
     return AuthenticatedCaller(
-        id=user.id, email=user.email, is_operator=user.role == "admin"
+        id=user.id,
+        email=user.email,
+        email_verified_at=user.email_verified_at,
+        is_operator=user.role == "admin",
     )
 
 
@@ -1591,9 +1672,10 @@ def session_tenant(
 
 
 #: What the session found of the caller in the shared account's
-#: organizations, which decides whether it offers creating one there: in one
-#: already (`member`), in none, couldn't be read (`unreadable`), or not asked,
-#: because organizations aren't created there or the caller has a workspace.
+#: organizations. It asks only where organizations are created there, and
+#: only for someone in no workspace who is not the operator. `member` means
+#: they are in one they didn't create. `none` means they are in none.
+#: `unreadable` means the read failed. `not_asked` means it did not ask.
 DirectoryOrganizations = Literal["member", "none", "unreadable", "not_asked"]
 
 
@@ -1617,9 +1699,12 @@ def describe_session_state(
     `/invitations/accept` gets it unstuck. `linked_organization` says whether
     `tenant`'s organization takes its members from a directory. If so,
     `can_add_workspace` is false. Where organizations are created in the
-    shared account, `directory_organizations` says what was found of the
-    caller there (`DirectoryOrganizations`): only someone in none may create
-    one, and the platform operator never may (`OPERATOR_CANNOT_CREATE`)."""
+    shared account, creating one is not offered to the platform operator
+    (`OPERATOR_CANNOT_CREATE`) or to someone in a workspace who created one
+    there. A creator in no workspace is offered it, because creating connects
+    their organization. It is not offered to someone in no workspace who is in
+    one of its organizations that they didn't create. It is also not offered
+    when their organizations can't be read (`DirectoryOrganizations`)."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -1649,7 +1734,11 @@ def describe_session_state(
         is None
         and not (
             config.organizations_created_in_directory
-            and (is_operator or directory_organizations != "none")
+            and (
+                is_operator
+                or directory_organizations in ("member", "unreadable")
+                or (user.created_directory_organization_id is not None and tenants)
+            )
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",

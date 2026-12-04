@@ -529,10 +529,12 @@ class TestOnlyTheOperator:
         assert not {
             "amplitude",
             "atlassian",
+            "bitbucket",
             "cloudflare",
             "linear",
             "notion",
             "sentry",
+            "trello",
         } & set(apps)
         assert set(body) == {"public_url", "apps"}
 

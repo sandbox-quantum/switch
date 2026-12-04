@@ -1,4 +1,5 @@
-"""Sending an invitation to the address it is for, telling an
+"""Sending an invitation to the address it is for, the link that confirms an
+account's address (`gateway/email_verification.py`), telling an
 organization's admins when one of them stops being one
 (`organization_admin_notices.py`), and passing what someone wrote in the
 dashboard's Contact support dialog on to support (`gateway/support.py`).
@@ -77,6 +78,20 @@ class SupportRequestEmail:
     server: str | None
 
 
+@dataclass(frozen=True)
+class EmailConfirmationEmail:
+    """The link that confirms an account's address, mailed to that address
+    (`gateway/email_verification.py`)."""
+
+    to: str
+    link: str
+    expires_at: datetime
+
+
+class EmailConfirmationMailer(Protocol):
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None: ...
+
+
 class SupportMailer(Protocol):
     async def send_support_request(self, email: SupportRequestEmail) -> None: ...
 
@@ -132,6 +147,44 @@ def build_invite_message(invite: InviteEmail, sender: str) -> EmailMessage:
         "and cannot be accepted from another account. "
         f"It expires {e(expires)}.</p>"
         "<p>If you weren't expecting this, you can ignore it.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    return message
+
+
+def build_email_confirmation_message(
+    email: EmailConfirmationEmail, sender: str
+) -> EmailMessage:
+    expires = email.expires_at.strftime("%Y-%m-%d %H:%M UTC")
+    message = EmailMessage()
+    message["Subject"] = "Confirm your email address for Switch"
+    message["From"] = sender
+    message["To"] = email.to
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    message.set_content(
+        f"Someone signed up for Switch with {email.to}. If it was you, confirm "
+        "the address:\n"
+        f"{email.link}\n"
+        "\n"
+        "Open it while signed in to that account. Until the address is "
+        "confirmed, the account can't accept invitations sent to it or join "
+        "workspaces open to its domain.\n"
+        f"The link expires {expires}.\n"
+        "\n"
+        "If it wasn't you, ignore this e-mail and nothing is confirmed.\n"
+    )
+    e = html.escape
+    message.add_alternative(
+        "<!doctype html><html><body>"
+        f"<p>Someone signed up for Switch with {e(email.to)}. If it was you, "
+        "confirm the address:</p>"
+        f'<p><a href="{e(email.link)}">Confirm your email address</a></p>'
+        "<p>Open it while signed in to that account. Until the address is "
+        "confirmed, the account can't accept invitations sent to it or join "
+        "workspaces open to its domain. "
+        f"The link expires {e(expires)}.</p>"
+        "<p>If it wasn't you, ignore this e-mail and nothing is confirmed.</p>"
         "</body></html>",
         subtype="html",
     )
@@ -294,6 +347,9 @@ class SmtpInviteMailer:
 
     async def send_support_request(self, email: SupportRequestEmail) -> None:
         await self._deliver(build_support_request_message(email, self._sender))
+
+    async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None:
+        await self._deliver(build_email_confirmation_message(email, self._sender))
 
     async def _deliver(self, message: EmailMessage) -> None:
         try:

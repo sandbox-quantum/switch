@@ -33,9 +33,9 @@ which chat-platform post carried each message.
   it. Deletion runs in batches of 1000 messages, each in its own transaction,
   and each workspace gets two minutes per pass. A larger backlog, such as the
   first pass after a short window is set on an old workspace, is finished by
-  the passes after it, and running out of time logs a warning. Messages, files
-  and leftover records are separate steps: one failing is logged and does not
-  skip the others.
+  the passes after it, and running out of time logs a warning. Messages, unsent
+  chat uploads, files and leftover records are separate steps: one failing is
+  logged and does not skip the others.
 
 ### Message numbering survives deletion
 
@@ -77,7 +77,26 @@ deleted, which nothing cleaned up before.
 
 A blob is only a candidate once it is a day old. A file is uploaded before the
 message that carries it, in a separate transaction. A blob named by a chat
-upload that is staged but not yet sent is never a candidate.
+upload that is staged but not yet sent is not a candidate while the upload
+waits.
+
+### Unsent chat uploads expire
+
+Switch Console uploads a file before the message that carries it, and the
+upload is kept as a staged upload (a `chat_operations` row of kind `upload`)
+naming its blob. One that no message uses within
+`CHAT_STAGED_UPLOAD_TTL_SECONDS` (a day by default, the age at which any other
+unreferenced file goes) is deleted by the hourly pass, in the step before the
+file sweep, so its blob goes in the same pass once it is a day old. An upload
+a message carries is kept for as long as that message has its attachment;
+once retention or a deletion removes the message, the upload is unused and
+expires like any other.
+
+Until then, one person may have at most `CHAT_STAGED_UPLOAD_MAX_FILES` files
+(50), of `CHAT_STAGED_UPLOAD_MAX_BYTES` in all (200 MB), staged and not sent in
+a workspace. A further upload is refused with why, and what to do: send them,
+or wait for them to expire. An upload id or request id is at most 128
+characters.
 
 ### Deletions and edits on chat platforms are followed
 
@@ -158,6 +177,13 @@ After a 30-day grace period, every pass also deletes:
 - invitations that expired or were revoked
 - messaging install links that expired. Once expired, a replayed link is
   refused whether or not the row exists.
+- agent-controller operations that finished (succeeded, failed, cancelled or
+  expired), and any still open that are older than the grace period: an open
+  operation expires an hour after it is created.
+
+With no grace period, it also deletes the controller enrollment codes a person
+issued that expired unused, with the credential each code was. A code given to
+a Switch Cloud machine is replaced by that machine's own flow and is left.
 
 Once a pass has been through every workspace, it also deletes the records of
 people's sessions at WorkOS AuthKit (`identity_sessions`) that ended, or were
@@ -588,4 +614,4 @@ personal-data processing.
   removes the rows for the messages it deletes, but not these.
 - Expired controller enrolment codes. Each is tied to an `api_keys` row that
   needs to go with it.
-- `tasks` and agent-controller operation history.
+- `tasks`.

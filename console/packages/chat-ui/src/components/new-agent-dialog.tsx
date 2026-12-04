@@ -148,8 +148,8 @@ export type NewAgentHost = {
     settings: { addressingPolicy: AddressingPolicy | null; canManageAgents: boolean }
   ) => Promise<void>;
   openAgent: (agentId: string) => void;
-  /** The other ways to add an agent, as links under the title; each closes the dialog first. */
-  otherWays: { label: string; onClick: () => void }[];
+  /** Leaves for the templates, from a link in the footer; the dialog closes first. */
+  startFromTemplate: () => void;
   /** Where a person adds a device. */
   addDevice: () => void;
   /** Keeps the dialog open while a create is under way. */
@@ -462,16 +462,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   return (
     <>
-      <NewAgentHeader
-        closable={submitState === 'idle'}
-        otherWays={host.otherWays.map((way) => ({
-          label: way.label,
-          onClick: () => {
-            host.onClose();
-            way.onClick();
-          },
-        }))}
-      />
+      <NewAgentHeader closable={submitState === 'idle'} />
       <DialogContentArea
         data-autofocus
         tabIndex={-1}
@@ -558,6 +549,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         {device && (
           <MachineProviderPicker
             machineName={device.name}
+            cloud={device.cloud}
             reportedTo={host.reportedTo}
             reported={device.providers.length > 0}
             options={options}
@@ -620,6 +612,10 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         )}
       </DialogContentArea>
       <NewAgentFooter
+        startFromTemplate={() => {
+          host.onClose();
+          host.startFromTemplate();
+        }}
         waitingFor={null}
         onBack={null}
         onCancel={host.onClose}

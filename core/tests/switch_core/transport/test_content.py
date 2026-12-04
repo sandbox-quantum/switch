@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from switch_core.transport.content import (
     _rendered,
     edited_content,
@@ -99,6 +101,67 @@ def test_rendered_with_empty_or_none_mentions() -> None:
     assert _rendered("hello", []) == "<p>hello</p>"
     assert _rendered("hello @", ["@"]) == "<p>hello @</p>"
     assert _rendered("hello", [""]) == "<p>hello</p>"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[Verify account](javascript:fetch("/api/token"))',
+        '[x](javascript:alert(1) "a title")',
+        '[x][r]\n\n[r]: javascript:alert(1) "title"',
+        "[x](JaVaScRiPt:alert(1))",
+        "[x](  javascript:alert(1))",
+        "[x](data:text/html;base64,PHNjcmlwdD4=)",
+        "[x](vbscript:msgbox)",
+        "[x](file:///etc/passwd)",
+        "[x](relative/path)",
+    ],
+)
+def test_rendered_sanitizes_unsafe_link_schemes(text: str) -> None:
+    html = _rendered(text, None)
+    assert "href" not in html
+    assert "<script" not in html
+
+
+def test_rendered_allows_safe_link_schemes() -> None:
+    text = "[web](https://example.com) [mail](mailto:user@example.com) [matrix](matrix:r/room:server)"
+    html = _rendered(text, None)
+    assert '<a href="https://example.com">web</a>' in html
+    assert '<a href="mailto:user@example.com">mail</a>' in html
+    assert '<a href="matrix:r/room:server">matrix</a>' in html
+
+
+def test_rendered_sanitizes_images() -> None:
+    assert (
+        _rendered("![remote](https://tracker.example/pixel.png)", None)
+        == "<p><span>remote</span></p>"
+    )
+    assert _rendered("![evil](javascript:alert(1))", None) == "<p><span>evil</span></p>"
+
+
+def test_rendered_mentions_in_url_do_not_inject_html() -> None:
+    mentions = ["@alice:example.org", '@attacker" onfocus="alert(1):evil.com']
+    body = "[link](https://example.com?user=@alice)"
+    html = _rendered(body, mentions)
+    assert '<a href="https://example.com?user=@alice">link</a>' in html
+    assert '<a href="https://matrix.to/#/@alice' not in html
+
+    body_breakout = '[link](https://evil.com?user=@attacker" onfocus="alert(1))'
+    html_breakout = _rendered(body_breakout, mentions)
+    assert "onfocus=" not in html_breakout or "&quot; onfocus=&quot;" in html_breakout
+
+
+def test_rendered_mentions_inside_code_are_not_linked() -> None:
+    mentions = ["@alice:example.org"]
+    html = _rendered("`@alice`", mentions)
+    assert "href" not in html
+    assert "<code>@alice</code>" in html
+
+
+def test_rendered_mentions_inside_link_text_do_not_nest_anchors() -> None:
+    mentions = ["@alice:example.org"]
+    html = _rendered("[@alice](https://example.com)", mentions)
+    assert html == '<p><a href="https://example.com">@alice</a></p>'
 
 
 def test_edited_content_re_renders_markdown_safely() -> None:

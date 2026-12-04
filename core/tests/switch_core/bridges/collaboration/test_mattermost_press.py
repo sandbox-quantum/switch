@@ -33,6 +33,7 @@ from switch_core.bridges.collaboration.mattermost.callback import action_context
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.keys import Keyring
 
+from .agent_senders import every_sender_an_agent
 from .test_collaboration_ingress import _free_port
 from .test_mattermost_sdk_only import _FakeDriver, _FakePosts, _FakeUsers, _posts
 
@@ -65,6 +66,7 @@ def _adapter(
             callback_base_url=callback_base_url,
         )
     )
+    every_sender_an_agent(adapter)
     posts = _FakePosts()
     directory = _FakeUsers(**({USER: HANDLE} | users))
     adapter._agent_bots["worker"] = {"user_id": "bot-worker"}

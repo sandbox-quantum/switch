@@ -1,4 +1,6 @@
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Agent, ApiKey, require_tenant_id
@@ -53,6 +55,30 @@ class ApiKeyStore:
             select(ApiKey)
             .where(ApiKey.tenant_id == require_tenant_id())
             .order_by(ApiKey.created_at, ApiKey.id)
+        )
+        return list(result.scalars().all())
+
+    async def page(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: str | None,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[ApiKey]:
+        """The bound tenant's keys, `user_id`'s alone unless it is None, oldest
+        first, past `after` (a key's creation and id): `limit` keys and one
+        more, so the caller knows whether a page follows."""
+        stmt = select(ApiKey).where(ApiKey.tenant_id == require_tenant_id())
+        if user_id is not None:
+            stmt = stmt.where(ApiKey.user_id == user_id)
+        if after is not None:
+            stmt = stmt.where(
+                tuple_(ApiKey.created_at, ApiKey.id)
+                > tuple_(literal(after[0]), literal(after[1]))
+            )
+        result = await session.execute(
+            stmt.order_by(ApiKey.created_at, ApiKey.id).limit(limit + 1)
         )
         return list(result.scalars().all())
 

@@ -305,10 +305,10 @@ class GoogleChatAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
-        # Outbound Agent Presentation: prefix agent's name cleanly
         body_text = content
         if sender_name:
-            body_text = f"*{sender_name}*: {content}"
+            label = (await self.agent_rendering(sender_name)).body_label
+            body_text = f"*{label}*: {content}"
 
         formatted = self._render_outbound(body_text)
         chunks = split_message_chunks(formatted)
@@ -404,9 +404,13 @@ class GoogleChatAdapter(PlatformAdapter):
     ) -> str:
         card: dict[str, Any]
         if isinstance(content, TurnActivity):
-            card = render_turn_activity_card(content, agent_name)
+            card = render_turn_activity_card(
+                content, (await self.agent_rendering(agent_name)).field_label
+            )
         elif isinstance(content, RequestCard):
-            card = render_request_card(content, agent_name)
+            card = render_request_card(
+                content, (await self.agent_rendering(agent_name)).field_label
+            )
         else:
             raise ValueError(f"Unknown RichContent type: {type(content)}")
 
@@ -439,9 +443,13 @@ class GoogleChatAdapter(PlatformAdapter):
     ) -> None:
         card: dict[str, Any]
         if isinstance(content, TurnActivity):
-            card = render_turn_activity_card(content, agent_name)
+            card = render_turn_activity_card(
+                content, (await self.agent_rendering(agent_name)).field_label
+            )
         elif isinstance(content, RequestCard):
-            card = render_request_card(content, agent_name)
+            card = render_request_card(
+                content, (await self.agent_rendering(agent_name)).field_label
+            )
         else:
             raise ValueError(f"Unknown RichContent type: {type(content)}")
 

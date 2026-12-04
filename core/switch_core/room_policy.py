@@ -59,6 +59,14 @@ FIXED_MEMBERSHIP = ("direct", "group")
 PRIVATE_CHANNELS = ("channel_private", "group", "direct")
 
 
+def channel_is_public(channel_type: str) -> bool:
+    """Whether anyone in the platform workspace may read a channel. Asked of
+    an existing channel someone binds a room to, where anything else, a
+    direct message with the app included, is treated as private: binding it
+    must not show its messages to more people than can read it now."""
+    return channel_type == "channel_public"
+
+
 def visibility_for_channel(channel_type: str) -> Literal["public", "private"]:
     """The read visibility a new room takes from its channel: private when
     only the channel's members can see it, public otherwise.

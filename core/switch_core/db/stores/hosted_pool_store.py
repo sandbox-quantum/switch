@@ -199,10 +199,11 @@ async def record_operator(
     now: datetime,
     boxes_live: int | None = None,
     box_ceiling: int | None = None,
+    rollout: dict | None = None,
 ) -> None:
-    """Keep the operator's last report: its revision, its capabilities, and
-    its live boxes and ceiling (None from an operator that doesn't send
-    them)."""
+    """Keep the operator's last report: its revision, its capabilities, its
+    live boxes and ceiling, and its update rollout summary (None from an
+    operator that doesn't send them)."""
     row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
     words = sorted(known_capabilities(list(capabilities)))
     if row is None:
@@ -214,6 +215,7 @@ async def record_operator(
                 seen_at=now,
                 boxes_live=boxes_live,
                 box_ceiling=box_ceiling,
+                rollout=rollout,
             )
         )
     else:
@@ -222,6 +224,7 @@ async def record_operator(
         row.seen_at = now
         row.boxes_live = boxes_live
         row.box_ceiling = box_ceiling
+        row.rollout = rollout
     await session.flush()
 
 

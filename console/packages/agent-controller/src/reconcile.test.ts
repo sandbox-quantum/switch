@@ -14,7 +14,7 @@ import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from 
 import { emptyObservation } from './runtime';
 import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import { LAUNCH_GRACE_MS } from './status';
+import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
 import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
 
@@ -341,6 +341,30 @@ describe('reconcile', () => {
     expect(runtime.calls).toEqual([]);
   });
 
+  it('records a relative directory as invalid, and never starts it', async () => {
+    const directories = [
+      'relative',
+      'relative/dir',
+      '.',
+      '..',
+      '../../../.local/state/switch/agent-controller',
+    ];
+    await reconcile(
+      assignment(
+        ...directories.map((directory, index) =>
+          agent({ agent_id: `agent-${index}` }, { name: `scout-${index}`, directory })
+        )
+      ),
+      deps()
+    );
+    for (const [index, directory] of directories.entries())
+      expect(store.agent(`agent-${index}`)?.failure).toMatchObject({
+        reason: 'definition_invalid',
+        detail: `The working directory '${directory}' is not an absolute path.`,
+      });
+    expect(runtime.calls).toEqual([]);
+  });
+
   it('starts an agent the server gave a directory in the data directory’s old workspaces folder', async () => {
     const directory = join(dir, 'data', 'workspaces', 'scout');
     await reconcile(assignment(agent({}, { directory })), deps());
@@ -541,6 +565,103 @@ describe('the providers offered', () => {
       "This controller does not run the provider 'pi'."
     );
     expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
+  });
+
+  it('refuses an agent with a non-absolute working directory', () => {
+    const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
+    expect(definitionProblem(agent({}, { directory: 'relative' }), base)).toBe(
+      "The working directory 'relative' is not an absolute path."
+    );
+    expect(definitionProblem(agent({}, { directory: '.' }), base)).toBe(
+      "The working directory '.' is not an absolute path."
+    );
+    expect(
+      definitionProblem(
+        agent({}, { directory: '../../../.local/state/switch/agent-controller' }),
+        base
+      )
+    ).toBe(
+      "The working directory '../../../.local/state/switch/agent-controller' is not an absolute path."
+    );
+  });
+});
+
+describe('the agent hosts this machine has room for', () => {
+  const three = () =>
+    assignment(
+      agent({ agent_id: 'agent-1' }, { name: 'one' }),
+      agent({ agent_id: 'agent-2' }, { name: 'two' }),
+      agent({ agent_id: 'agent-3' }, { name: 'three' })
+    );
+  const plan = (maxAgentHosts: number | undefined, alive: string[] = []) =>
+    planReconcile({
+      assignment: three(),
+      context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
+      rows: alive.map((agentId) => ({
+        agentId,
+        appliedRevision: 1,
+        changedAt: '2026-01-01T00:00:00Z',
+        failure: null,
+      })),
+      observations: new Map(
+        ['agent-1', 'agent-2', 'agent-3'].map((agentId) => [
+          agentId,
+          { ...emptyObservation(), alive: alive.includes(agentId) },
+        ])
+      ),
+      credentialsChanged: new Set(),
+      nowMs: 0,
+      ...(maxAgentHosts === undefined ? {} : { maxAgentHosts }),
+    });
+
+  it('plans exactly as before while the assignment fits', () => {
+    expect(plan(3)).toEqual(plan(undefined));
+    expect(plan(3).map((action) => action.kind)).toEqual(['start', 'start', 'start']);
+  });
+
+  it('holds back the starts past the cap, the running hosts counted first, and says why', () => {
+    const actions = plan(2, ['agent-2']);
+    expect(actions).toEqual([
+      expect.objectContaining({ kind: 'start', agentId: 'agent-1' }),
+      {
+        kind: 'over_capacity',
+        agentId: 'agent-3',
+        revision: 1,
+        detail:
+          'This machine runs at most 2 agent hosts (SWITCH_MAX_AGENT_HOSTS sets it), and 3 are assigned to run here. This one starts once another stops.',
+      },
+    ]);
+  });
+
+  it('reports a held-back agent as over capacity, and starts it once there is room', async () => {
+    await reconcile(three(), { ...deps(), maxAgentHosts: 2 });
+    expect(runtime.launches().map((launch) => launch.agentId)).toEqual(['agent-1', 'agent-2']);
+    const held = store.agent('agent-3');
+    expect(held?.failure).toMatchObject({ revision: 1, reason: 'capacity_exceeded' });
+    expect(
+      mapAgentProcess({
+        assignment: three().agents[2]!,
+        row: held,
+        observation: emptyObservation(),
+        relayAttached: false,
+        nowMs: clock,
+      })
+    ).toMatchObject({ process: 'failed', reason: 'capacity_exceeded' });
+
+    // Said once: a second pass leaves the record as it was.
+    clock += 60_000;
+    await reconcile(three(), { ...deps(), maxAgentHosts: 2 });
+    expect(store.agent('agent-3')?.changedAt).toBe(held!.changedAt);
+    expect(runtime.launches()).toHaveLength(2);
+
+    // Room again (one stopped, here by raising the cap): it starts, and the record clears.
+    await reconcile(three(), { ...deps(), maxAgentHosts: 3 });
+    expect(runtime.launches().map((launch) => launch.agentId)).toEqual([
+      'agent-1',
+      'agent-2',
+      'agent-3',
+    ]);
+    expect(store.agent('agent-3')).toMatchObject({ appliedRevision: 1, failure: null });
   });
 });
 

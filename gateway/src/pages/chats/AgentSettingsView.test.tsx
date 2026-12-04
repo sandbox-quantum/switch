@@ -14,6 +14,9 @@ const api = vi.hoisted(() => ({
   updateAgentDescription: vi.fn(),
   updateAgentCanManageAgents: vi.fn(),
   updateAgentMidTurnDelivery: vi.fn(),
+  updateAgentIcon: vi.fn(),
+  fetchAvatarSettings: vi.fn(),
+  fetchAgentIconChoices: vi.fn(),
   deleteAgent: vi.fn(),
 }));
 vi.mock("../../data/api", () => api);
@@ -219,6 +222,26 @@ describe("AgentSettingsView", () => {
     expect(api.updateAgentDisplayName).not.toHaveBeenCalled();
     expect(onManagedChanged).toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+  });
+
+  it("changes the agent's icon from its picture, saved from the bar", async () => {
+    const user = userEvent.setup();
+    api.fetchAvatarSettings.mockResolvedValue({ third_party_avatars_enabled: true });
+    api.fetchAgentIconChoices.mockResolvedValue(["https://icons.example/a.png", "https://icons.example/b.png"]);
+    renderSettings(detail(), managed());
+    await user.click(await screen.findByRole("button", { name: "Change the agent's icon" }));
+    const choices = await screen.findAllByRole("button", { name: "Use this icon" });
+    expect(api.fetchAgentIconChoices).toHaveBeenCalledWith("pm-agent", 0);
+    await user.click(choices[1]!);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateAgentIcon).toHaveBeenCalledWith("agent-1", "https://icons.example/b.png"));
+    expect(api.updateAgentDescription).not.toHaveBeenCalled();
+  });
+
+  it("shows the picture of an agent the viewer may not change, with nothing to change it with", async () => {
+    renderSettings(detail({ can_manage: false }), null);
+    expect(await screen.findByText("Avatar: pm-agent")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change the agent's icon" })).toBeNull();
   });
 
   it("shows Switch's refusal and saves nothing else", async () => {

@@ -46,6 +46,8 @@ from switch_core.management.errors import (
     invalid_request_log,
 )
 from switch_core.management.schemas import (
+    MAX_OPERATION_MESSAGE_CHARS,
+    MAX_OPERATION_OUTPUT_BYTES,
     ControllerDescription,
     CreateManagedAgentRequest,
 )
@@ -767,6 +769,41 @@ class TestStatus:
         assert after_changed[0] == 4
         assert after_changed[2] != settled[2]
 
+    async def test_a_report_with_features_the_row_lacks_is_stored(
+        self, harness: Harness
+    ) -> None:
+        """A report sent before the row kept features (the same status, the
+        column still null) is stored again rather than skipped as unchanged."""
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await report_status(client, controller, 1)
+            harness.clock.advance(seconds=61)
+            await report_status(client, controller, 2)
+            async with tenant_session(
+                harness.session_factory, TENANT_ZERO_ID
+            ) as session:
+                await session.execute(
+                    update(AgentController)
+                    .where(AgentController.id == controller.controller_id)
+                    .values(features=None)
+                )
+                await session.commit()
+            settled = await _report_row(harness, controller)
+            before = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+            harness.clock.advance(seconds=60)
+            await report_status(client, controller, 3)
+            stored = await _report_row(harness, controller)
+            after = await client.get(
+                "/gateway/management/controllers", cookies=cookies_for(owner)
+            )
+        assert before.json()[0]["browser_sign_in"] is False
+        assert stored[0] == 3
+        assert stored[2] != settled[2]
+        assert after.json()[0]["browser_sign_in"] is True
+
     async def test_an_unchanged_report_is_stored_once_the_stored_one_is_old(
         self, harness: Harness
     ) -> None:
@@ -1067,7 +1104,7 @@ class TestOperations:
             claim_after = await client.post(claim_path, headers=controller.headers)
             history = await client.get(
                 "/gateway/management/operations",
-                params={"controller_id": controller.controller_id},
+                params={"controller_id": controller.controller_id, "full": "true"},
                 cookies=cookies_for(owner),
             )
 
@@ -1087,6 +1124,93 @@ class TestOperations:
         [op] = history.json()
         assert op["state"] == "succeeded"
         assert op["result"] == fixture("operation_result_succeeded.json")
+
+    async def test_a_list_leaves_out_outputs_unless_asked(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await _placed_agent(harness, client, controller)
+            created = await _operation(
+                client, controller, kind="agent.restart", agent_id=agent_id
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/claim",
+                headers=controller.headers,
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/result",
+                json=fixture("operation_result_succeeded.json"),
+                headers=controller.headers,
+            )
+            listed = await client.get(
+                "/gateway/management/operations", cookies=cookies_for(owner)
+            )
+            full = await client.get(
+                "/gateway/management/operations",
+                params={"full": "true"},
+                cookies=cookies_for(owner),
+            )
+
+        assert listed.json()[0]["result"] == {"outcome": "succeeded"}
+        assert full.json()[0]["result"] == fixture("operation_result_succeeded.json")
+
+    @pytest.mark.parametrize(
+        ("result", "names"),
+        [
+            (
+                {
+                    "outcome": "succeeded",
+                    "output": {"log": "x" * MAX_OPERATION_OUTPUT_BYTES},
+                },
+                "The operation's output",
+            ),
+            (
+                {
+                    "outcome": "failed",
+                    "error": {
+                        "code": "internal",
+                        "message": "x" * (MAX_OPERATION_MESSAGE_CHARS + 1),
+                    },
+                },
+                "The operation's error message",
+            ),
+        ],
+    )
+    async def test_an_oversize_result_is_refused_and_the_operation_fails(
+        self, harness: Harness, result: dict, names: str
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            agent_id = await _placed_agent(harness, client, controller)
+            created = await _operation(
+                client, controller, kind="agent.restart", agent_id=agent_id
+            )
+            await client.post(
+                f"/v1/management/operations/{created['id']}/claim",
+                headers=controller.headers,
+            )
+            refused = await client.post(
+                f"/v1/management/operations/{created['id']}/result",
+                json=result,
+                headers=controller.headers,
+            )
+            history = await client.get(
+                "/gateway/management/operations",
+                params={"full": "true"},
+                cookies=cookies_for(owner),
+            )
+
+        assert refused.status_code == 413
+        assert refused.json()["error"]["code"] == "validation_error"
+        assert names in refused.json()["error"]["message"]
+        [op] = history.json()
+        assert op["state"] == "failed"
+        assert op["result"]["error"]["code"] == "validation_error"
+        assert names in op["result"]["error"]["message"]
+        assert "output" not in op["result"]
 
     async def test_an_expired_lease_is_offered_again(self, harness: Harness) -> None:
         owner = await add_member(harness.session_factory, "ada")

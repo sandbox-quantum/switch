@@ -1654,9 +1654,11 @@ class AgentSessionActivityPublisher:
 
         Added once and never taken off. Not recorded: adding a mark the message
         already carries changes nothing, so asking again after a restart is
-        harmless, and a turn that failed gets none, its status saying so.
+        harmless. A turn whose status stays gets none, its status saying how it
+        ended: one that failed, and one that was stopped where the platform
+        `keeps_stopped_status`.
         """
-        if not self._adapter.removes_finished_status:
+        if not self._finished_well(view):
             return
         mark: Literal["done", "stopped"] | None = (
             "done"
@@ -1693,10 +1695,11 @@ class AgentSessionActivityPublisher:
 
     def _finished_well(self, view: TurnView) -> bool:
         """Whether the turn's status comes down now (`removes_finished_status`)."""
-        return self._adapter.removes_finished_status and view.turn.status in (
-            "completed",
-            "interrupted",
-        )
+        if not self._adapter.removes_finished_status:
+            return False
+        if view.turn.status == "interrupted":
+            return not self._adapter.keeps_stopped_status
+        return view.turn.status == "completed"
 
     async def _remove_status(
         self, key: _Key, post: TurnStatusPost, view: TurnView

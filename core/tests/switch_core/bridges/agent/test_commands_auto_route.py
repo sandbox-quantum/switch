@@ -48,7 +48,7 @@ from switch_core.transport import RoomRef
 async def _older_releases_none(
     store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
 ) -> DecisionSettings:
-    """A workspace an older release turned auto-route off in (`none`), as
+    """A workspace an older release turned auto-route off in (AI agent) (`none`), as
     the store reads it before the migration rewrites it: the CHECK keeps the
     value out of this schema."""
     return DecisionSettings(tenant_id=tenant_id, backend="none")
@@ -122,7 +122,7 @@ def _host(
         _agent_store=AgentStore(),
         # Not `_addressing`: the Switch app's command consumer has no
         # resolver of its own, so the command builds one from its stores
-        # (`_command_resolver`, stubbed below to resolve to `sender`).
+        # (AI agent) (`_command_resolver`, stubbed below to resolve to `sender`).
         _fake_resolve_sender=_resolve_sender,
         _decision_availability=DecisionAvailability(
             enabled=flag,
@@ -470,7 +470,7 @@ class TestTheTriageAgent:
             assert room.metadata_[AUTO_ROUTE_FALLBACK_KEY] == agents["triage"].id
 
         await _run(host, "fallback")
-        assert "go to **triage**" in posted[-1]
+        assert "go to **triage (AI agent)**" in posted[-1]
         await _run(host, "on")
         assert "the room's triage agent" in posted[-1]
 
@@ -519,7 +519,7 @@ class TestTheTriageAgent:
         assert await _fallback(session_factory, room_id) == agents["triage"].id
 
         await _run(host, "fallback")
-        assert "go to **triage**" in posted[-1]
+        assert "go to **triage (AI agent)**" in posted[-1]
 
     async def test_a_workspace_admin_may_name_it(
         self, session_factory: async_sessionmaker[AsyncSession]

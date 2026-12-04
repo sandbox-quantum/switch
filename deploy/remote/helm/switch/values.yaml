@@ -480,13 +480,21 @@ switchCore:
   # local dev.
   cookieSecure: true
   # Who may tell switch-core a request's real client address, through
-  # X-Forwarded-For: comma-separated IPs or CIDRs, which must be the source
-  # address range of the ingress or load balancer in front of switch-core
-  # (e.g. the VPC or pod CIDR an ALB or ingress controller connects from).
-  # A request from anywhere else keeps its own connection address. The
-  # access log, sign-in events and the refusal breaker report the address
-  # this resolves; left at 127.0.0.1 behind an ingress, they all report the
-  # ingress. "*" is refused: it would let any caller forge its address.
+  # X-Forwarded-For: comma-separated IPs or CIDRs, which must be exactly the
+  # source address ranges of the gateway's pods and of the ingress or load
+  # balancer in front of switch-core (the pod CIDR an ingress controller
+  # connects from, or the subnets an ALB does). The gateway appends the
+  # address that connected to it to the header it received; switch-core
+  # reads the header from the right and takes the first address not in this
+  # list, so name only proxies that write the header themselves. A hop that
+  # rewrites the source address without writing it (a node forwarding for
+  # kube-proxy, a layer-4 load balancer) must stay out, or what a client
+  # wrote to its left is believed. The access log, sign-in events, the
+  # refusal breaker and the per-address sign-in and sign-up limits use the
+  # address this resolves. Left at 127.0.0.1 behind an ingress, every
+  # request arrives with a private address: the per-address limits then do
+  # not apply (the per-email ones still do), and switch-core says so once at
+  # start-up. "*" is refused: it would let any caller forge its address.
   forwardedAllowIps: "127.0.0.1"
   # Allow email+password self sign-up on the gateway login page. Takes effect
   # only while signup.mode is default_tenant, where a new account joins the
@@ -749,6 +757,11 @@ switchCore:
     # open anyone can create a workspace, so this keeps the relay from being used
     # to mail arbitrary addresses. Operators are exempt.
     emailsPerDayPerWorkspace: 50
+    # Email-confirmation links the whole server may send per 24 hours, across
+    # every account. Each account is limited on its own as well (5 a day, and
+    # none after 10 go unanswered); this bounds what many accounts signed up
+    # with other people's addresses could send.
+    emailConfirmationsPerDay: 500
   # Public origin every distributed messaging app (Slack, Discord, Teams,
   # Telegram) is reached on — scheme + host, https, no path. Required when any
   # of them is enabled, and add /messaging to ingress.agentApiPaths as well. Earlier

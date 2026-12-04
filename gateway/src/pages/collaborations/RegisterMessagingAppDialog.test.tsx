@@ -103,8 +103,8 @@ afterEach(() => {
 describe("RegisterMessagingAppDialog", () => {
   it("offers Switch's own app in one click first, and your own app behind a link", async () => {
     renderDialog("slack");
-    expect(await screen.findByRole("button", { name: "Add to Slack" })).toBeTruthy();
-    expect(screen.getByText(/Adds Switch’s own Slack app to your Slack workspace/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByText("Connect with official Switch app")).toBeTruthy();
     expect(screen.queryByText("Slack app setup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Use your own app instead" }));
     expect(await screen.findByText("Slack app setup")).toBeTruthy();
@@ -121,7 +121,7 @@ describe("RegisterMessagingAppDialog", () => {
       ]);
     api.beginAppInstall.mockResolvedValue("https://slack.example/authorize");
     const { onSuccess } = renderDialog("slack");
-    fireEvent.click(await screen.findByRole("button", { name: "Add to Slack" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Slack" }));
     expect(await screen.findByText("Waiting for Slack…")).toBeTruthy();
     expect(window.open).toHaveBeenCalledWith("", "_blank");
     expect(tab.location.href).toBe("https://slack.example/authorize");

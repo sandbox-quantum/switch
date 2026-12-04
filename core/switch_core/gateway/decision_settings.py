@@ -263,6 +263,9 @@ async def test_decision_settings(
     saved, and no room's data is sent."""
     if req.backend not in ("default", "server_default"):
         _refuse_unoffered(req.backend, client.availability)
+    if req.backend == "endpoint":
+        assert req.endpoint is not None
+        await _refuse_unreachable(req.endpoint, client.outbound_policy)
     existing = await _STORE.get(session, require_tenant_id())
     # Not held across the call to the decision service.
     await session.commit()
