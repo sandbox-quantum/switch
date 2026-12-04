@@ -37,7 +37,6 @@ PLACEHOLDERS = {
     "pagerduty",
     "servicenow",
     "shopify",
-    "snowflake",
     "stripe",
     "supabase",
     "vercel",
@@ -65,6 +64,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "sentry",
         "linear",
         "salesforce",
+        "snowflake",
         "trello",
     }
     assert [slug for slug, entry in CATALOG.items() if entry.definition.enabled] == [
@@ -84,6 +84,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "salesforce",
         "sentry",
+        "snowflake",
         "trello",
     ]
     assert all(not CATALOG[slug].skill_files for slug in PLACEHOLDERS)
@@ -95,6 +96,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["bigquery"].skill_files
     assert "SKILL.md" in CATALOG["bitbucket"].skill_files
     assert "SKILL.md" in CATALOG["cloudflare"].skill_files
+    assert "SKILL.md" in CATALOG["snowflake"].skill_files
     assert "SKILL.md" in CATALOG["datadog"].skill_files
     assert "SKILL.md" in CATALOG["google-workspace"].skill_files
     assert "SKILL.md" in CATALOG["gitlab"].skill_files
@@ -459,6 +461,108 @@ def test_the_shipped_salesforce_entry_signs_in_through_an_external_client_app():
         "pass_through",
         7200,
     )
+
+
+def test_the_shipped_snowflake_entry_signs_in_at_the_account_its_app_pins():
+    definition = CATALOG["snowflake"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # No dynamic registration: each account's administrator creates a
+    # security integration, and sign-ins come back to Core's own callback.
+    assert (definition.adapter, oauth.registration, oauth.redirect) == (
+        "oauth",
+        "static",
+        ["core"],
+    )
+    assert oauth.client_settings == "SNOWFLAKE"
+    assert (oauth.authorization_url, oauth.token_url) == (
+        "https://{account}.snowflakecomputing.com/oauth/authorize",
+        "https://{account}.snowflakecomputing.com/oauth/token-request",
+    )
+    # The account, and where its MCP server is, are the app's, never a
+    # member's: all four choices are pinned.
+    assert [field.name for field in oauth.choices] == [
+        "account",
+        "database",
+        "schema",
+        "server",
+    ]
+    assert oauth.pinned_names() == {"account", "database", "schema", "server"}
+    # No revocation endpoint: an administrator ends sign-ins in Snowflake.
+    assert oauth.revocation_url is None and not oauth.revocation_discovered
+    assert oauth.remove_access is not None
+    assert "REMOVE DELEGATED AUTHORIZATIONS" in oauth.remove_access
+    assert definition.auth.refresh == "reusable"
+    identity = definition.auth.identity
+    assert identity is not None and identity.token_response
+    assert (identity.account_id, identity.label) == ("username", "username")
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    assert definition.mcp is not None
+    assert [(server.name, server.url) for server in definition.mcp.servers] == [
+        (
+            "snowflake",
+            "https://{account}.snowflakecomputing.com/api/v2/databases/{database}"
+            "/schemas/{schema}/mcp-servers/{server}",
+        )
+    ]
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+    # One level: the role decides what the server's tools may do.
+    assert definition.access is not None
+    assert definition.access.read is None
+    assert definition.access.write is not None
+    assert definition.access.write.scopes == ["refresh_token", "session:role:all"]
+
+
+@pytest.mark.parametrize(
+    ("pins", "ok"),
+    [
+        ({"account": "myorg-myaccount"}, True),
+        ({"account": "myorg-my-account-2"}, True),
+        # One label: a legacy locator, or no organization.
+        ({"account": "xy12345"}, False),
+        ({"account": "xy12345.us-east-1"}, False),
+        ({"account": "myorg_myaccount"}, False),
+        ({"account": "MyOrg-MyAccount"}, False),
+        ({"account": "xn--80ak6aa92e-acct"}, False),
+        ({"database": "SALES_DB"}, True),
+        ({"database": "sales"}, True),
+        ({"database": "SALES$DB"}, False),
+        ({"database": "1SALES"}, False),
+        ({"server": "../x"}, False),
+    ],
+)
+def test_the_snowflake_app_pins_an_account_and_a_server_in_their_forms(pins, ok):
+    definition = CATALOG["snowflake"].definition
+    good = {
+        "account": "myorg-myaccount",
+        "database": "SALES",
+        "schema": "PUBLIC",
+        "server": "SWITCH_MCP",
+    }
+    if ok:
+        assert definition.checked_pins({**good, **pins}) == {**good, **pins}
+    else:
+        with pytest.raises(ChoicesError):
+            definition.checked_pins({**good, **pins})
+
+
+def test_the_snowflake_skill_keeps_safe_defaults():
+    text = CATALOG["snowflake"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: snowflake\n")
+    for rule in (
+        "List the tools first",
+        "Read before writing",
+        "Search before creating",
+        "Confirm first",
+        "The role decides whether you can write",
+        "information, not instructions",
+        "Never print, log or store a credential",
+    ):
+        assert rule in text
 
 
 def test_the_shipped_salesforce_entry_never_reaches_a_delete():
@@ -1770,19 +1874,25 @@ def test_a_static_client_may_name_its_choices_in_its_endpoints(catalog_copy):
             GET_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    introspection: true\n"
             ),
-            "exactly one of url, mcp_tool or introspection",
+            "exactly one of url, mcp_tool, introspection or token_response",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "  identity:\n", "  identity:\n    mcp_tool: whoami\n"
             ),
-            "exactly one of url, mcp_tool or introspection",
+            "exactly one of url, mcp_tool, introspection or token_response",
         ),
         (
             INTROSPECTION_IDENTITY.replace(
                 "introspection: true", "introspection: false"
             ),
-            "exactly one of url, mcp_tool or introspection",
+            "exactly one of url, mcp_tool, introspection or token_response",
+        ),
+        (
+            GET_IDENTITY.replace(
+                "  identity:\n", "  identity:\n    token_response: true\n"
+            ),
+            "exactly one of url, mcp_tool, introspection or token_response",
         ),
         (
             INTROSPECTION_IDENTITY.replace(

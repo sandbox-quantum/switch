@@ -59,6 +59,7 @@ const BIGQUERY = "bigquery";
 const GITLAB = "gitlab";
 const SALESFORCE = "salesforce";
 const ASANA = "asana";
+const SNOWFLAKE = "snowflake";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -337,6 +338,22 @@ function salesforceLink(base: string | null, label: string, page: string): Instr
   return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
 }
 
+const SNOWFLAKE_MCP_DOCS =
+  "https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp";
+
+/** The security integration Snowflake's administrator creates for Switch. */
+export function snowflakeIntegration(redirect: string | null): string {
+  return [
+    "CREATE SECURITY INTEGRATION SWITCH",
+    "  TYPE = OAUTH ENABLED = TRUE",
+    "  OAUTH_CLIENT = CUSTOM OAUTH_CLIENT_TYPE = 'CONFIDENTIAL'",
+    `  OAUTH_REDIRECT_URI = '${redirect ?? "<Switch's callback URL>"}'`,
+    "  OAUTH_ISSUE_REFRESH_TOKENS = TRUE",
+    "  OAUTH_USE_SECONDARY_ROLES = NONE",
+    "  ALLOWED_ROLES_LIST = ('<role>');",
+  ].join('\n');
+}
+
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
 export function setupInstructions(
   app: ConnectorApp,
@@ -495,6 +512,33 @@ export function setupInstructions(
       },
       {
         text: "Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
+  if (app.slug === SNOWFLAKE)
+    return [
+      {
+        text: "In Snowflake, as an account administrator, create the MCP server (CREATE MCP SERVER) and a role with USAGE on it, on a warehouse and on only the objects its tools need. Make it the default role of the people who will connect.",
+        copy: [],
+        link: { label: "Open Snowflake's guide", href: SNOWFLAKE_MCP_DOCS },
+        items: [],
+      },
+      {
+        text: "Create a security integration for Switch, putting that role in ALLOWED_ROLES_LIST:",
+        copy: [snowflakeIntegration(app.redirect_uri)],
+        link: null,
+        items: [],
+      },
+      {
+        text: "Copy its client ID and client secret (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET) from:",
+        copy: ["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"],
+        link: null,
+        items: [],
+      },
+      {
+        text: "Next, enter them with the account identifier from your account URL, and the database, schema and name of the MCP server.",
         copy: [],
         link: null,
         items: [],

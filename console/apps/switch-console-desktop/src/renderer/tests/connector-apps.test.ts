@@ -801,3 +801,22 @@ describe('an app that pins the account it was made in', () => {
     expect([parsed.choice_fields, parsed.choices]).toEqual([[], {}]);
   });
 });
+
+describe("Snowflake's app", () => {
+  it("is a security integration with Switch's callback, and then its client's values", () => {
+    const steps = setupInstructions(
+      app({
+        slug: 'snowflake',
+        name: 'Snowflake',
+        redirect_uri: 'https://switch.example.test/snowflake/callback',
+      }),
+      'internal',
+      PUBLIC_URL
+    );
+    expect(steps).toHaveLength(4);
+    expect(steps[1]!.copy[0]).toContain(
+      "OAUTH_REDIRECT_URI = 'https://switch.example.test/snowflake/callback'"
+    );
+    expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
+  });
+});

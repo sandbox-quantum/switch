@@ -636,9 +636,7 @@ class ServiceFlows:
             await self.failed(checking, flow.interrupted)
             raise
         try:
-            account = await adapter.identify(
-                signed_in.secret.access_token or "", flow.choices
-            )
+            account = await adapter.identify_sign_in(signed_in, flow.choices)
         except ServiceAdapterError as error:
             try:
                 note = await discard(signed_in)

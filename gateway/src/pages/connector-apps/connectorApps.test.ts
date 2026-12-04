@@ -607,3 +607,21 @@ describe("Asana", () => {
     );
   });
 });
+
+describe("Snowflake's app", () => {
+  const SNOWFLAKE = app({
+    slug: "snowflake",
+    name: "Snowflake",
+    redirect_uri: "https://switch.example.test/gateway/service-connections/snowflake/flows/callback",
+  });
+
+  it("is a security integration with Switch's callback, and then its client's values", () => {
+    const steps = setupInstructions(SNOWFLAKE, "internal", "https://switch.example.test");
+    expect(steps).toHaveLength(4);
+    expect(steps[1]!.copy[0]).toContain(
+      "OAUTH_REDIRECT_URI = 'https://switch.example.test/gateway/service-connections/snowflake/flows/callback'",
+    );
+    expect(steps[1]!.copy[0]).toContain("OAUTH_USE_SECONDARY_ROLES = NONE");
+    expect(steps[2]!.copy).toEqual(["SELECT SYSTEM$SHOW_OAUTH_CLIENT_SECRETS('SWITCH');"]);
+  });
+});

@@ -238,6 +238,9 @@ class SignIn:
     secret: ConnectionSecret
     granted_scopes: list[str]
     client_id: str
+    # Only what names the user in the token response, for an entry that reads
+    # it there (`identity.token_response`); empty for any other.
+    answer: dict[str, Any] = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -905,11 +908,47 @@ class OAuthAdapter:
             ConnectionSecret(values),
             granted.split() if isinstance(granted, str) else list(scopes),
             answer.client_id,
+            self._naming_fields(answer.body) if self._identity.token_response else {},
+        )
+
+    def _naming_fields(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Only the values in `body` that the entry's identity reads, at the
+        same paths: nothing else a token response holds is kept."""
+        ids = self._identity.account_id
+        kept: dict[str, Any] = {}
+        for path in [*(ids if isinstance(ids, list) else [ids]), self._identity.label]:
+            value = _path_value(body, path)
+            if type(value) not in (str, int):
+                continue
+            *parents, leaf = path.split(".")
+            place: Any = kept
+            for part in parents:
+                place = place.setdefault(part, {})
+                if not isinstance(place, dict):
+                    break
+            else:
+                place[leaf] = value
+        return kept
+
+    async def identify_sign_in(
+        self, signed_in: SignIn, choices: Mapping[str, str]
+    ) -> Identity:
+        """The account a sign-in just made acts as: named in its token
+        response, for an entry that reads it there, or asked of the vendor."""
+        if not self._identity.token_response:
+            return await self.identify(signed_in.secret.access_token or "", choices)
+        return self._in_tenant(
+            self._identity_of(signed_in.answer), self._checked(choices)
         )
 
     async def identify(self, access_token: str, choices: Mapping[str, str]) -> Identity:
         """The account the token acts as, as the catalog says to read it."""
         checked = self._checked(choices)
+        if self._identity.token_response:
+            raise ServiceAdapterError(
+                f"{self._name} names its user only when a sign-in is made, so "
+                "Switch cannot ask whose this token is."
+            )
         if self._identity.mcp_tool is not None:
             assert self._mcp_url is not None
             body = await self._mcp_identity(

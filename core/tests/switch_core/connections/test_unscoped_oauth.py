@@ -113,7 +113,7 @@ def test_consent_does_not_mistake_empty_scopes_for_read_only(
     }
     exchange = Exchange(
         stored,
-        SignIn(ConnectionSecret({}), granted, "example-client"),
+        SignIn(ConnectionSecret({}), granted, "example-client", {}),
         Identity("example-account", "Example"),
         {},
     )

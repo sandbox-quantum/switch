@@ -152,6 +152,7 @@ class TestSpecs:
             "gitlab": "oauth_client",
             "salesforce": "oauth_client",
             "asana": "oauth_client",
+            "snowflake": "oauth_client",
         }
         assert specs["google-workspace"].variables == (GOOGLE_VARIABLE,)
         assert specs["airtable"].variables == ("AIRTABLE_CLIENT_CONFIG_PATH",)

@@ -46,7 +46,7 @@ async def test_a_gitlab_flow_cannot_fall_back_to_read_consent(session_factory):
         return flows.consent(
             Exchange(
                 flow.stored,
-                SignIn(ConnectionSecret({}), scopes, "synthetic-client"),
+                SignIn(ConnectionSecret({}), scopes, "synthetic-client", {}),
                 Identity("123", "ada"),
                 {},
             )
