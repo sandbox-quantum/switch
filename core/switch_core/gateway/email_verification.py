@@ -410,7 +410,12 @@ async def request_email_confirmation(
     except ConfirmationNotSent:
         raise HTTPException(
             status_code=502,
-            detail="The confirmation link couldn't be sent. Try again in a moment.",
+            # Retrying may not help: a relay that refuses the address (a mail
+            # service in its sandbox, say) refuses it every time.
+            detail=(
+                "We couldn't send the email. Try again later, or contact "
+                "support if it keeps happening."
+            ),
         ) from None
     return EmailConfirmationRequested(
         status=outcome.status,

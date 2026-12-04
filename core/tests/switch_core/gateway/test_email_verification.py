@@ -642,6 +642,9 @@ class TestTheConfirmationLink:
         ) as client:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
+        # Retrying may never help (a relay refusing the address), so it says
+        # where to turn.
+        assert "contact support if it keeps happening" in response.json()["detail"]
         user = await _user(session_factory, user_id)
         assert user.email_confirmation_sent_at is None
         assert user.email_confirmations_sent == []

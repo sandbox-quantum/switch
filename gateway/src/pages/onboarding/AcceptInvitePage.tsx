@@ -30,7 +30,7 @@ export function joinSentence(preview: InvitationPreview): string {
  * token and says what it is to before they accept, and refuses one that
  * would not work, so they never accept blind. */
 export default function AcceptInvitePage({ token }: { token: string }) {
-  const { refresh } = useAuth();
+  const { refresh, session } = useAuth();
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The invitation is to the account's address, which it hasn't confirmed.
@@ -109,12 +109,22 @@ export default function AcceptInvitePage({ token }: { token: string }) {
       ) : error ? (
         <div className="flex flex-col gap-3">
           {unconfirmed ? (
-            <ConfirmEmailNotice message={error} />
+            // Refused only for an invitation addressed to this account's own
+            // address, so naming it says nothing new.
+            <ConfirmEmailNotice
+              message={
+                session?.user
+                  ? `To accept this invitation, confirm that ${session.user.email} is yours.`
+                  : error
+              }
+              inviteToken={token}
+            />
           ) : (
             <Alert variant="destructive">{error}</Alert>
           )}
+          {/* The invitation stays good: following its link again comes back here. */}
           <Button variant="outline" onClick={decline}>
-            Continue
+            {unconfirmed ? "Not now" : "Continue"}
           </Button>
         </div>
       ) : preview === null ? (
