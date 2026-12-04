@@ -256,7 +256,7 @@ describe("signOutEverywhere", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    expect(await signOutEverywhere()).toEqual({ endSessionUrl: null, notice: null });
+    expect(await signOutEverywhere()).toEqual({ endSessionUrl: null, identitySessionEnded: false, notice: null });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/auth/sessions/revoke");
@@ -267,6 +267,7 @@ describe("signOutEverywhere", () => {
     respond(200, { ok: true, end_session_url: "https://auth.example.test/logout" });
     expect(await signOutEverywhere()).toEqual({
       endSessionUrl: "https://auth.example.test/logout",
+      identitySessionEnded: false,
       notice: null,
     });
   });
@@ -278,6 +279,7 @@ describe("signOutEverywhere", () => {
     });
     expect(await signOutEverywhere()).toEqual({
       endSessionUrl: "https://auth.example.test/logout",
+      identitySessionEnded: false,
       notice: "2 sign-ins could not be ended.",
     });
   });
@@ -295,7 +297,7 @@ describe("logout", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    expect(await logout()).toEqual({ endSessionUrl: null, notice: null });
+    expect(await logout()).toEqual({ endSessionUrl: null, identitySessionEnded: false, notice: null });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/auth/logout");

@@ -55,8 +55,8 @@ type Run =
   // Asked for too long without finishing: nothing more was deleted.
   | { state: "stopped" }
   // Gone; `endSessionUrl` is where the browser goes for WorkOS to end the
-  // AuthKit session it stood on.
-  | { state: "done"; endSessionUrl: string | null };
+  // AuthKit session it stood on, unless the server ended it there already.
+  | { state: "done"; endSessionUrl: string | null; identitySessionEnded: boolean };
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -151,7 +151,11 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
           ? await resetTestAccount(confirmed)
           : await deleteMyAccount(confirmed);
         if (progress.finished) {
-          setRun({ state: "done", endSessionUrl: progress.endSessionUrl });
+          setRun({
+            state: "done",
+            endSessionUrl: progress.endSessionUrl,
+            identitySessionEnded: progress.identitySessionEnded,
+          });
           return;
         }
         const waited = Date.now() - started;
@@ -189,7 +193,11 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
     if (run.state === "done") {
       // The account and its cookie are already gone: only what the browser
       // holds is left to clear, and the AuthKit session to end at WorkOS.
-      finishSignOut({ endSessionUrl: run.endSessionUrl, notice: null });
+      finishSignOut({
+        endSessionUrl: run.endSessionUrl,
+        identitySessionEnded: run.identitySessionEnded,
+        notice: null,
+      });
       return;
     }
     onClose();
@@ -279,7 +287,11 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
             </Typography>
           </Box>
         ) : check.state === "refused" ? (
-          <Alert id={descriptionId} severity="warning" sx={{ mt: 1, overflowWrap: "anywhere" }}>
+          <Alert
+            id={descriptionId}
+            severity="warning"
+            sx={{ mt: 1, overflowWrap: "anywhere", whiteSpace: "pre-line" }}
+          >
             <AlertTitle>You can't delete your account yet</AlertTitle>
             {check.reason}
           </Alert>
@@ -293,7 +305,8 @@ export default function DeleteAccountDialog({ open, email, mode, onClose }: Prop
               ) : (
                 <>
                   <DialogContentText sx={{ fontSize: "0.875rem", lineHeight: "20px" }}>
-                    This permanently deletes your Switch account.
+                    This permanently deletes your Switch account, and any workspace and
+                    organization only you are in, with their rooms.
                   </DialogContentText>
                   {machine ? (
                     <>

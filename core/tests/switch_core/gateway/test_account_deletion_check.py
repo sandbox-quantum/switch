@@ -462,8 +462,31 @@ async def test_a_deletion_ends_this_browsers_own_sign_in_at_workos_too(
     # The others before the deletion, this browser's after it.
     assert workos.revoked == ["s-gone-laptop", "s-gone-here"]
     assert deleted.json()["end_session_url"] is None
+    assert deleted.json()["identity_session_ended"] is True
     async with session_factory() as session:
         assert await session.get(User, member) is None
+
+
+async def test_a_deletion_from_a_browser_on_no_workos_sign_in_does_not_say_one_ended(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The person may still hold a WorkOS session Switch knows nothing of,
+    which would sign them straight back in."""
+    _, member = await _people(session_factory)
+    await _authkit_sign_in(session_factory, member, "s-other-laptop")
+    workos = _AuthKitSignOut({"s-other-laptop"})
+    app = _app(session_factory)
+    app.state.identity_sessions = IdentitySessions(
+        session_factory, workos, TEST_KEYRING
+    )  # type: ignore[arg-type]
+    async with _client(app, member, "leaving@example.invalid") as client:
+        deleted = await client.request(
+            "DELETE", "/auth/me", json={"email": "leaving@example.invalid"}
+        )
+    assert deleted.status_code == 200, deleted.text
+    assert workos.revoked == ["s-other-laptop"]
+    assert deleted.json()["end_session_url"] is None
+    assert deleted.json()["identity_session_ended"] is False
 
 
 async def test_a_sign_in_workos_wont_revoke_after_a_deletion_is_left_to_the_browser(
@@ -484,6 +507,7 @@ async def test_a_sign_in_workos_wont_revoke_after_a_deletion_is_left_to_the_brow
 
     assert deleted.status_code == 200, deleted.text
     assert "session_id=s-stuck-here" in deleted.json()["end_session_url"]
+    assert deleted.json()["identity_session_ended"] is False
     async with session_factory() as session:
         assert await session.get(User, member) is None
 

@@ -1818,6 +1818,71 @@ describe("signing in", () => {
     expect(leaveFor).not.toHaveBeenCalled();
   });
 
+  async function deleteAccountAnswered(deleted: Record<string, unknown>) {
+    const routes: Routes = {
+      ...signedInAs("member"),
+      "/auth/me": [
+        200,
+        {
+          id: "u1",
+          name: "Ada",
+          email: "ada@example.com",
+          role: "user",
+          created_at: "2026-11-01",
+          has_password: false,
+        },
+      ],
+      "/auth/me/deletion": [200, { refusal: null }],
+      "/auth/config": [200, { ...authConfig, password_login_enabled: false }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input).replace(/^\/gateway/, "").split("?")[0];
+        if (path === "/auth/me" && init?.method === "DELETE") {
+          return new Response(JSON.stringify(deleted), { status: 200 });
+        }
+        const [status, body] = routes[path] ?? [404, { detail: `unmocked ${path}` }];
+        return new Response(JSON.stringify(body), { status });
+      }),
+    );
+    renderAt("/settings/account");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete account" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.com to confirm"), {
+      target: { value: "ada@example.com" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
+  }
+
+  it("hands straight back to the identity provider once a deletion ended its sign-in there", async () => {
+    await deleteAccountAnswered({
+      ok: true,
+      finished: true,
+      waiting: null,
+      end_session_url: null,
+      identity_session_ended: true,
+    });
+    await waitFor(() => expect(leaveFor).toHaveBeenCalled());
+    expect(String(vi.mocked(leaveFor).mock.calls[0][0])).toMatch(/^\/gateway\/auth\/oidc\/login/);
+    expect(signedOutOnPurpose()).toBe(false);
+    expect(screen.queryByText("You're signed out.")).toBeNull();
+  });
+
+  it("remembers a deletion's sign-out when its sign-in at the identity provider may still stand", async () => {
+    await deleteAccountAnswered({
+      ok: true,
+      finished: true,
+      waiting: null,
+      end_session_url: null,
+      identity_session_ended: false,
+    });
+    expect(await screen.findByText("You're signed out.")).toBeTruthy();
+    expect(signedOutOnPurpose()).toBe(true);
+    expect(leaveFor).not.toHaveBeenCalled();
+  });
+
   it("forgets the sign-out once someone is signed in again", async () => {
     markSignedOut();
     mockFetch(signedInAs("member"));

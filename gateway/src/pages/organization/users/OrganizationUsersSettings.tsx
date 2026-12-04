@@ -65,9 +65,9 @@ function roleFilter(labels: RoleLabels) {
  * membership, said where the change is sent there. */
 function trustNote(kind: "promote" | "demote" | "remove", self: boolean): string {
   const they = self ? "You" : "They";
-  if (kind === "promote") return ` ${they} also become Org Admin in Switch Trust, with billing permissions.`;
+  if (kind === "promote") return ` ${they} also become an admin in Switch Trust, with billing permissions.`;
   if (kind === "demote")
-    return ` ${they} become Viewer in Switch Trust. ${self ? "Your" : "Their"} earlier Switch Trust role is not kept.`;
+    return ` ${they} become a member in Switch Trust. ${self ? "Your" : "Their"} earlier Switch Trust role is not kept.`;
   return ` ${they} are also removed from the organization in Switch Trust, and ${self ? "your" : "their"} Switch Trust API keys are revoked.`;
 }
 

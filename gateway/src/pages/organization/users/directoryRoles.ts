@@ -1,9 +1,8 @@
 import type { OrganizationRole } from "../../../data/api";
 
-// Switch stores `member` either way. Where the members come from the
-// organization's WorkOS account, the roles are shown as Switch Trust names
-// them, so the two products use one word for each.
+// The organization roles as named where the members come from the
+// organization's WorkOS account.
 export const DIRECTORY_ROLE_LABELS = {
-  org_admin: "Org Admin",
-  member: "Viewer",
+  org_admin: "Admin",
+  member: "Member",
 } as const satisfies Record<OrganizationRole, string>;

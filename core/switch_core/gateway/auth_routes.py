@@ -1025,8 +1025,14 @@ async def check_my_account_deletion(
             machines=notice.boxes,
             moved_recently=moved_recently,
         )
+    wipe = AccountReset(
+        session_factory=session_factory,
+        purge=request.app.state.organization_purge,
+        deletion=deletion,
+    )
     return AccountDeletionCheck(
-        refusal=await deletion.refusal(session, user, workspaces),
+        refusal=await deletion.refusal(session, user, workspaces)
+        or await wipe.refusal(user, workspaces, keep_login=False),
         machine=machine,
         machines=notice.boxes,
         moved_recently=moved_recently,
@@ -1101,7 +1107,14 @@ async def delete_my_account(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
-    reason = await deletion.refusal(session, user, workspaces)
+    wipe = AccountReset(
+        session_factory=session_factory,
+        purge=request.app.state.organization_purge,
+        deletion=deletion,
+    )
+    reason = await deletion.refusal(session, user, workspaces) or await wipe.refusal(
+        user, workspaces, keep_login=False
+    )
     if reason is not None:
         raise HTTPException(status_code=409, detail=reason)
     # The checks only read. Their transaction ends here, so the connection is
@@ -1127,13 +1140,23 @@ async def delete_my_account(
     )
     await _end_identity_sessions_before_deleting(identity_sessions, user.id, here)
     try:
-        changes = await deletion.delete(session, user, workspaces, actor_id=user.id)
+        changes = await wipe.reset(
+            session,
+            user,
+            workspaces,
+            keep_login=False,
+            request=f"Account deletion by user {user.id}",
+        )
     except AccountDeletionWaiting as waiting:
         # Still removing the cloud machine: nothing of the account has gone.
         if not progress:
             raise HTTPException(status_code=409, detail=str(waiting)) from None
         return DeleteAccountProgress(
-            ok=False, finished=False, waiting=str(waiting), end_session_url=None
+            ok=False,
+            finished=False,
+            waiting=str(waiting),
+            end_session_url=None,
+            identity_session_ended=False,
         )
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
@@ -1149,11 +1172,15 @@ async def delete_my_account(
     response.delete_cookie("switch_auth", path="/")
     # Its row went with the account; its AuthKit session is ended here, and
     # left to the browser only when WorkOS could not be asked.
-    end_session_url = await identity_sessions.end_after_deletion(
+    signed_out = await identity_sessions.end_after_deletion(
         user.id, [], this_browser, _sign_out_return(config)
     )
     return DeleteAccountProgress(
-        ok=True, finished=True, waiting=None, end_session_url=end_session_url
+        ok=True,
+        finished=True,
+        waiting=None,
+        end_session_url=signed_out.end_session_url,
+        identity_session_ended=signed_out.identity_session_ended,
     )
 
 
@@ -1223,10 +1250,19 @@ async def reset_test_account(
     here = session_identity(request)
     live = await identity_sessions.live_sessions(user_id)
     try:
-        changes = await reset.reset(session, user, workspaces, keep_login=False)
+        changes = await reset.reset(
+            session,
+            user,
+            workspaces,
+            keep_login=False,
+            request=f"Test-account reset by user {user.id}",
+        )
     except AccountDeletionWaiting as waiting:
         return StartOverResponse(
-            finished=False, waiting=str(waiting), end_session_url=None
+            finished=False,
+            waiting=str(waiting),
+            end_session_url=None,
+            identity_session_ended=False,
         )
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
@@ -1235,7 +1271,7 @@ async def reset_test_account(
         raise
     background.add_task(notices.send_all, changes)
     this_browser = next((row for row in live if row.id == here), None)
-    end_session_url = await identity_sessions.end_after_deletion(
+    signed_out = await identity_sessions.end_after_deletion(
         user_id,
         [row for row in live if row is not this_browser],
         this_browser,
@@ -1243,7 +1279,10 @@ async def reset_test_account(
     )
     response.delete_cookie("switch_auth", path="/")
     return StartOverResponse(
-        finished=True, waiting=None, end_session_url=end_session_url
+        finished=True,
+        waiting=None,
+        end_session_url=signed_out.end_session_url,
+        identity_session_ended=signed_out.identity_session_ended,
     )
 
 
@@ -1301,10 +1340,19 @@ async def start_over(
         config,
     )
     try:
-        await reset.reset(session, user, workspaces, keep_login=True)
+        await reset.reset(
+            session,
+            user,
+            workspaces,
+            keep_login=True,
+            request=f"Test-account reset by user {user.id}",
+        )
     except AccountDeletionWaiting as waiting:
         return StartOverResponse(
-            finished=False, waiting=str(waiting), end_session_url=None
+            finished=False,
+            waiting=str(waiting),
+            end_session_url=None,
+            identity_session_ended=False,
         )
     except AccountDeletionRefused as refused:
         raise HTTPException(status_code=409, detail=str(refused)) from None
@@ -1313,7 +1361,10 @@ async def start_over(
     )
     response.delete_cookie("switch_auth", path="/")
     return StartOverResponse(
-        finished=True, waiting=None, end_session_url=end_session_url
+        finished=True,
+        waiting=None,
+        end_session_url=end_session_url,
+        identity_session_ended=False,
     )
 
 

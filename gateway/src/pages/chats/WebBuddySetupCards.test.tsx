@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatRequestError } from "./webChatClient";
 import { WEB_BUDDY_STAY_MESSAGE, WebBuddySetupCards } from "./WebBuddySetupCards";
 
+const auth = vi.hoisted(() => ({ administers: true }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "me", name: "Ada Lovelace" },
     session: { tenant: { id: "t1" } },
+    capabilities: { administersWorkspace: auth.administers },
   }),
 }));
 
@@ -49,15 +51,26 @@ function slack(status = "active") {
   };
 }
 
+function discord() {
+  return {
+    bridge_id: "b2",
+    bridge_type: "discord",
+    display_name: "Acme Discord",
+    status: "active",
+    directory_search_supported: true,
+  };
+}
+
 function renderCards() {
   const chats = {
     userId: "me",
     timelines: { get: () => timeline },
     add: vi.fn(),
   } as unknown as ChatsStore;
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     withChatHost(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queries}>
         <MemoryRouter>
           <WebBuddySetupCards
             serverId="web"
@@ -73,6 +86,7 @@ function renderCards() {
 }
 
 beforeEach(() => {
+  auth.administers = true;
   api.fetchBridges.mockResolvedValue([]);
   api.fetchMyIdentities.mockResolvedValue([]);
   client.createChat.mockRejectedValue(
@@ -130,5 +144,59 @@ describe("WebBuddySetupCards", () => {
     expect(timeline.send).toHaveBeenCalledWith(
       expect.objectContaining({ body: WEB_BUDDY_STAY_MESSAGE }),
     );
+  });
+
+  describe("for a member, who cannot connect a messaging app", () => {
+    beforeEach(() => {
+      auth.administers = false;
+    });
+
+    it("offers only the workspace's connected apps, and goes on to linking an account there", async () => {
+      api.fetchBridges.mockResolvedValue([slack(), discord()]);
+      renderCards();
+      expect(
+        await screen.findByText(
+          "Your workspace uses Slack and Discord. Pick one, link your account and I’ll meet you there, or stay here.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText("Where does your team chat?")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Microsoft Teams/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Telegram/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Connect/ })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Discord/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Link account" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("Link your Discord account");
+      expect(dialog.textContent).toContain("Link on Acme Discord");
+    });
+
+    it("names the one app the workspace uses and still offers staying here", async () => {
+      api.fetchBridges.mockResolvedValue([slack(), { ...discord(), status: "error" }]);
+      renderCards();
+      expect(
+        await screen.findByText(
+          "Your workspace uses Slack. Link your account and I’ll meet you there, or stay here.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Discord/ })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Keep chatting here/ }));
+      expect(timeline.send).toHaveBeenCalledWith(
+        expect.objectContaining({ body: WEB_BUDDY_STAY_MESSAGE }),
+      );
+    });
+
+    it("draws no picker when the workspace has no messaging app", async () => {
+      api.fetchBridges.mockResolvedValue([slack("error")]);
+      renderCards();
+      await waitFor(() => expect(api.fetchBridges).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByTestId("buddy-setup-cards")).toBeNull());
+      expect(screen.queryByText("Where does your team chat?")).toBeNull();
+    });
+
+    it("still says when the workspace's messaging apps could not be read", async () => {
+      api.fetchBridges.mockRejectedValue(new Error("down"));
+      renderCards();
+      expect(await screen.findByText("Couldn’t check your messaging apps")).toBeTruthy();
+    });
   });
 });

@@ -233,6 +233,34 @@ describe("Deleting your account", () => {
     fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
     expect(auth.finishSignOut).toHaveBeenCalledWith({
       endSessionUrl: "https://auth.example.test/logout",
+      identitySessionEnded: false,
+      notice: null,
+    });
+  });
+
+  it("passes on that the deletion already ended the WorkOS sign-in", async () => {
+    signedIn();
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": { refusal: null },
+      "DELETE /auth/me": {
+        ok: true,
+        finished: true,
+        waiting: null,
+        end_session_url: null,
+        identity_session_ended: true,
+      },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    fireEvent.change(await dialog.findByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: null,
+      identitySessionEnded: true,
       notice: null,
     });
   });
@@ -259,6 +287,7 @@ describe("Deleting your account", () => {
     fireEvent.click(await dialog.findByRole("button", { name: "Done" }));
     expect(auth.finishSignOut).toHaveBeenCalledWith({
       endSessionUrl: "https://auth.example.test/logout",
+      identitySessionEnded: false,
       notice: null,
     });
   });
@@ -312,7 +341,7 @@ it("says up front what stands in the way, in place of the form", async () => {
     render(<AccountPage />);
     const dialog = within(await openDelete());
     const field = await dialog.findByLabelText("Type ada@example.test to confirm");
-    expect(dialog.getByText("This permanently deletes your Switch account.")).toBeTruthy();
+    expect(dialog.getByText(/This permanently deletes your Switch account, and any workspace/)).toBeTruthy();
     // No cloud machine: no machine lines.
     expect(dialog.queryByText(/all its files will be removed/)).toBeNull();
     expect(dialog.getByText("This can't be undone.")).toBeTruthy();
@@ -330,7 +359,11 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("");
     expect(auth.finishSignOut).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole("button", { name: "Done" }));
-    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: null,
+      identitySessionEnded: false,
+      notice: null,
+    });
   });
 
   it("resets a test account on a test server, then signs out on closing", async () => {
@@ -356,7 +389,11 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("mode=reset");
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
     fireEvent.click(dialog.getByRole("button", { name: "Done" }));
-    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: null,
+      identitySessionEnded: false,
+      notice: null,
+    });
   });
 
   it("finishes a test-account reset by itself while it waits, keeping the session meanwhile", async () => {
@@ -557,7 +594,11 @@ describe("Deleting your account removes your cloud machine first", () => {
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(3);
     expect(auth.finishSignOut).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole("button", { name: "Done" }));
-    expect(auth.finishSignOut).toHaveBeenCalledWith({ endSessionUrl: null, notice: null });
+    expect(auth.finishSignOut).toHaveBeenCalledWith({
+      endSessionUrl: null,
+      identitySessionEnded: false,
+      notice: null,
+    });
   });
 
   it("says it's taking longer after 3 minutes, and stops after 10 with the account kept and Try again", async () => {

@@ -86,6 +86,7 @@ from switch_core.db.models import (
     AgentDefinition,
     Client,
     CloudMachine,
+    CollaborationBridge,
     Document,
     HostedMigration,
     Invitation,
@@ -118,6 +119,7 @@ from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
+from switch_core.messaging_platforms import display_name as platform_name
 from switch_core.organization_admin_notices import (
     AdminChange,
     AdminChangeKind,
@@ -457,6 +459,13 @@ MACHINES_WAITING = (
 )
 
 
+def _connected_app(platform: str, bridge_name: str | None) -> str:
+    """A messaging app as a refusal lists it: the platform, and the name the
+    app was connected under when it has one."""
+    name = platform_name(platform)
+    return f"{name} ({bridge_name})" if bridge_name and bridge_name != name else name
+
+
 class AccountDeletionWaiting(AccountDeletionRefused):
     """The deletion (or reset) waits on something outside Switch, its cloud
     machines being torn down most often; nothing more was deleted, and asking
@@ -787,16 +796,31 @@ class AccountDeletion:
                     "users. Make one of them an admin first."
                 )
             if alone:
-                platform = await session.scalar(
-                    select(MessagingInstall.platform).where(
-                        MessagingInstall.installed_by_user_id == user.id,
-                        MessagingInstall.status == "active",
+                connected = (
+                    await session.execute(
+                        select(
+                            MessagingInstall.platform, CollaborationBridge.display_name
+                        )
+                        .outerjoin(
+                            CollaborationBridge,
+                            CollaborationBridge.id == MessagingInstall.bridge_id,
+                        )
+                        .where(
+                            MessagingInstall.installed_by_user_id == user.id,
+                            MessagingInstall.status == "active",
+                        )
+                        .order_by(MessagingInstall.installed_at)
                     )
-                )
-                if platform is not None:
+                ).all()
+                if connected:
+                    apps = "\n".join(
+                        f"• {_connected_app(platform, name)}"
+                        for platform, name in connected
+                    )
                     return (
-                        f"{workspace.name} is connected to {platform.title()} and "
-                        "nobody else is in it. Disconnect it first."
+                        f"Your account's workspace {workspace.name} still has the "
+                        f"following messaging applications connected:\n{apps}\n"
+                        "Disconnect them first."
                     )
         return None
 

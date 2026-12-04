@@ -455,7 +455,9 @@ async def test_the_reset_shares_the_teardown_and_lifts_the_hold_after(
     async with session_factory() as session:
         fresh = await session.get(User, user.id)
         assert fresh is not None
-        await reset.reset(session, fresh, [ZERO], keep_login=True)
+        await reset.reset(
+            session, fresh, [ZERO], keep_login=True, request="Test-account reset"
+        )
     assert called == [True]
     assert not await _deleting(session_factory, user.id)
 
@@ -568,6 +570,7 @@ async def test_a_reset_refused_after_the_teardown_lifts_the_hold(
                 user,
                 [Workspace(id=solo, name="Solo", role="admin")],
                 keep_login=True,
+                request="Test-account reset",
             )
     assert not await _deleting(session_factory, user_id)
 
@@ -709,7 +712,13 @@ async def test_a_reset_tears_down_every_box(
         fresh = await session.get(User, user_id)
         assert fresh is not None
         with pytest.raises(AccountDeletionWaiting):
-            await reset.reset(session, fresh, workspaces, keep_login=True)
+            await reset.reset(
+                session,
+                fresh,
+                workspaces,
+                keep_login=True,
+                request="Test-account reset",
+            )
     for box in boxes:
         async with session_factory() as session:
             machine = await session.get(CloudMachine, box)

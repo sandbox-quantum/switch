@@ -1,7 +1,12 @@
-"""Wiping a test account, on a server that allows it.
+"""Wiping an account: deleting it with everything only it used, and wiping a
+test account on a server that allows it.
 
-For test and canary servers, where the same person signs up again and again.
-It reuses the operator's organization purge (`organization_purge.py`):
+Deleting an account goes through here so that an organization or workspace
+the person leaves with nobody in it goes too, instead of waiting for them to
+sign in again and be put back into it (their membership in a directory kept
+outside Switch outlives the account). Test and canary servers also reset a
+test account, where the same person signs up again and again. Both reuse the
+operator's organization purge (`organization_purge.py`):
 
 - An organization nobody else is in is purged whole, as
   `switch-purge-organization` does, and the purge deletes the account with it
@@ -97,10 +102,12 @@ class AccountReset:
         workspaces: list[Workspace],
         *,
         keep_login: bool,
+        request: str,
     ) -> list[AdminChange]:
         """Wipe the account, or with `keep_login` everything it owns but the
         account itself. `session` is the caller's, as `AccountDeletion`
-        takes it. Returns what `AccountDeletion.delete` returns for the
+        takes it. `request` is what the server's audit log records the
+        purges as answering. Returns what `AccountDeletion.delete` returns for the
         caller to send, nothing when the purge deleted the account or the
         login is kept. Raises `AccountDeletionRefused`, before anything
         changes, for what can't be wiped now, and `AccountDeletionWaiting`
@@ -116,7 +123,6 @@ class AccountReset:
         # the account's machine rows must outlive their boxes' removal.
         await self.deletion.tear_down_machines(user, workspaces, user.id, reset=True)
 
-        request = f"Test-account reset by user {user.id}"
         # shortcut: a sole organization purged before workspaces in a shared one
         # leaves a half-reset account if the second step waits; a retry finishes.
         for plan in plans:

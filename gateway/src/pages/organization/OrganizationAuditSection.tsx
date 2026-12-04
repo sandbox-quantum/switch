@@ -8,6 +8,7 @@ import {
   fetchOrganizationAuditEvents,
 } from "../../data/api";
 import { formatDate } from "../../theme/format";
+import { DIRECTORY_ROLE_LABELS } from "./users/directoryRoles";
 
 const ACTION_LABELS: Record<string, string> = {
   "organization.created": "Organization created",
@@ -30,8 +31,8 @@ const ACTION_LABELS: Record<string, string> = {
   "organization.service_set": "Service switched",
   "organization.service_cleared": "Service left to workspaces",
   "organization.member_added_from_directory": "User added from WorkOS",
-  "organization.member_promoted_from_directory": "Promoted to Org Admin from WorkOS",
-  "organization.member_demoted_from_directory": "Demoted to Viewer from WorkOS",
+  "organization.member_promoted_from_directory": "Promoted to Admin from WorkOS",
+  "organization.member_demoted_from_directory": "Demoted to Member from WorkOS",
   "organization.member_removed_from_directory": "User removed from WorkOS",
   "organization.directory_conflict": "WorkOS change broke a Switch rule",
   "organization.linked_to_directory": "Linked to WorkOS",
@@ -46,13 +47,6 @@ const ROLE_LABELS: Record<string, string> = {
   org_admin: "Org admin",
 };
 
-// An organization role where the members come from the organization's WorkOS
-// account, named as Switch Trust names it.
-const DIRECTORY_ROLE_LABELS: Record<string, string> = {
-  member: "Viewer",
-  org_admin: "Org Admin",
-};
-
 function roleLabel(role: unknown, labels: Record<string, string>): string {
   return typeof role === "string" ? (labels[role] ?? ROLE_LABELS[role] ?? role) : "";
 }
@@ -60,7 +54,7 @@ function roleLabel(role: unknown, labels: Record<string, string>): string {
 /** The workspace a change was in, and the role it gave or changed, from the
  * event's details: "Core · Member → Workspace admin". Empty for an event
  * that names neither. A change to the organization role, in an organization
- * whose members come from WorkOS, names the roles as Switch Trust does. */
+ * whose members come from WorkOS, names the roles as its users page does. */
 export function auditDetail(event: OrganizationAuditEvent, membersFromDirectory: boolean): string {
   const details = event.details ?? {};
   const parts: string[] = [];

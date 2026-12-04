@@ -241,7 +241,7 @@ describe("welcomeChat", () => {
       },
     ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", administers: true }),
     ).toEqual({ roomId: "r1", created: false });
     expect(client.createChat).not.toHaveBeenCalled();
   });
@@ -257,7 +257,7 @@ describe("welcomeChat", () => {
       },
     ]);
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", administers: true }),
     ).toEqual({ roomId: "r-tips", created: false });
     expect(client.createChat).not.toHaveBeenCalled();
   });
@@ -268,7 +268,7 @@ describe("welcomeChat", () => {
       Promise.resolve({ roomId: `r-${params.name}` }),
     );
     expect(
-      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada" }),
+      await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", administers: true }),
     ).toEqual({ roomId: "r-Welcome!", created: true });
     const calls = client.createChat.mock.calls.map(
       ([arg]) => arg as { agentIds: string[]; name: string; greeting: string },
@@ -283,5 +283,18 @@ describe("welcomeChat", () => {
     const welcome = calls.at(-1)!;
     expect(welcome.agentIds).toEqual(["a1"]);
     expect(welcome.greeting).toContain("Welcome to the Gateway!");
+    expect(welcome.greeting).toContain("move straight to the messaging app you prefer");
+  });
+
+  it("promises a member who cannot connect a messaging app no move to one", async () => {
+    client.listChats.mockResolvedValue([]);
+    client.createChat.mockImplementation((params: { name: string }) =>
+      Promise.resolve({ roomId: `r-${params.name}` }),
+    );
+    await welcomeChat({ agentId: "a1", agentName: "switch-buddy-ada", administers: false });
+    const welcome = client.createChat.mock.lastCall![0] as { name: string; greeting: string };
+    expect(welcome.name).toBe("Welcome!");
+    expect(welcome.greeting).toContain("Welcome to the Gateway!");
+    expect(welcome.greeting).not.toMatch(/messaging app|Your choice/);
   });
 });
