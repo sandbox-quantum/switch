@@ -481,6 +481,15 @@ class RestartCounter:
 IMAGE_DIGEST_RE = re.compile(r"@(sha256:[0-9a-f]{64})$")
 
 
+def _box_container_digest(pod_spec: Mapping[str, Any]) -> str | None:
+    for container in pod_spec.get("containers") or []:
+        if container.get("name") != "box":
+            continue
+        match = IMAGE_DIGEST_RE.search(str(container.get("image") or ""))
+        return match.group(1) if match else None
+    return None
+
+
 def box_image(pods: list[Mapping[str, Any]]) -> str | None:
     """The digest (`sha256:…`) of the `box` container's image in the box's
     live pod, or None (no live pod, or an image not pinned by digest). Never
@@ -490,12 +499,16 @@ def box_image(pods: list[Mapping[str, Any]]) -> str | None:
             continue
         if (pod.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
             continue
-        for container in (pod.get("spec") or {}).get("containers") or []:
-            if container.get("name") != "box":
-                continue
-            match = IMAGE_DIGEST_RE.search(str(container.get("image") or ""))
-            return match.group(1) if match else None
+        return _box_container_digest(pod.get("spec") or {})
     return None
+
+
+def template_image(sts: Mapping[str, Any]) -> str | None:
+    """The digest of the `box` container's image in the box StatefulSet's pod
+    template: what the box runs once it wakes, which the update pass moves
+    while it sleeps. None for an image not pinned by digest."""
+    template = ((sts.get("spec") or {}).get("template") or {}).get("spec") or {}
+    return _box_container_digest(template)
 
 
 def box_node(pods: list[Mapping[str, Any]]) -> str | None:

@@ -1064,8 +1064,9 @@ class Observation(_UpstreamObservation):
     # and the node it runs on (for the restart alert and the operator's Boxes tab).
     restarts: int | None = Field(default=None, ge=0, le=1_000_000)
     node: str | None = Field(default=None, pattern=NODE_NAME, max_length=253)
-    # The digest of the box container's image in the live pod, for the
-    # version gauge and the operator's Boxes tab. Never a registry or name.
+    # The digest of the box container's image in the live pod, or in the box's
+    # pod template while it sleeps, for the version gauge and the operator's
+    # Boxes tab. Never a registry or name.
     image: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     # The box scaler: a box still `provisioning` is waiting for room in the
     # cluster (its pod Pending and unschedulable), under its own longer

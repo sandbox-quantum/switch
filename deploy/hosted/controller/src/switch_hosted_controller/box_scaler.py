@@ -33,7 +33,7 @@ from urllib.request import Request
 from uuid import UUID
 
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
-from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node
+from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node, template_image
 from .evictions import EvictionWatch, status_document
 from .registration_codes import REGISTERED_KEY, REGISTERED_VALUE, RegistrationCodes
 from .start_steps import StartStepWatch
@@ -635,6 +635,9 @@ def reconcile_once(
                     box_facts.see(machine_id, pods)
                     facts = {"restarts": box_facts.unreported(machine_id), "node": box_node(pods)}
                     image = box_image(pods)
+                    if image is None and hasattr(kube, "last_template_image"):
+                        # Asleep: what it wakes on, so a box the update pass moved counts as moved.
+                        image = kube.last_template_image(namespace)
                     if image is not None:
                         facts["image"] = image
                     usage = box_usage(kube, namespace, pods)
@@ -846,6 +849,7 @@ class KubeApi:
         self._server = server.rstrip("/")
         self._token = token
         self._ctx = ssl.create_default_context(cafile=ca_file)
+        self._template_images: dict[str, str | None] = {}
 
     def _call(
         self, method: str, path: str, body: dict | None = None, timeout: float = KUBE_CALL_TIMEOUT_S
@@ -870,7 +874,13 @@ class KubeApi:
         spec = int(s.get("spec", {}).get("replicas") or 0)
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
         ready = int(sts.get("status", {}).get("readyReplicas") or 0)
+        self._template_images[namespace] = template_image(sts)
         return spec, ready
+
+    def last_template_image(self, namespace: str) -> str | None:
+        """The box image in the pod template `scale` last read for this box,
+        without another call."""
+        return self._template_images.get(namespace)
 
     def set_replicas(self, namespace: str, replicas: int) -> None:
         self._call(

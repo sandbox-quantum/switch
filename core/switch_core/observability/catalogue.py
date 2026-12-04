@@ -1434,9 +1434,10 @@ HOSTED_BOXES_BY_IMAGE = _spec(
     "switch.hosted.boxes_by_image",
     "gauge",
     "{box}",
-    "Hosted agents v2 boxes by the image their box container last ran, as "
-    "the digest's first 12 hex characters in `image` (`unknown` when not "
-    "reported), for following an update across boxes. Never which box.",
+    "Hosted agents v2 boxes by the image their box container runs (asleep: "
+    "the one it wakes on), as the digest's first 12 hex characters in "
+    "`image` (`unknown` when not reported), for following an update across "
+    "boxes. Never which box.",
     "image",
 )
 HOSTED_AGENTS_PER_BOX_MAX = _spec(
