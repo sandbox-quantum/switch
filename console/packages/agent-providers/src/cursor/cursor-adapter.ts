@@ -35,6 +35,24 @@ export function parseCursorAbout(output: string): ProviderReadiness {
     : readiness('authenticated', 'Signed in.');
 }
 
+const ABOUT_TIMEOUT_MS = 15000;
+
+/**
+ * Why `agent about` gave no answer to read. It waits on Cursor's servers with
+ * no time limit of its own, so one that can't get through is ended here.
+ */
+export function aboutFailure(error: unknown): string {
+  const failed = error as { killed?: unknown; code?: unknown; stderr?: unknown; message?: unknown };
+  if (failed.killed)
+    return `Cursor's agent about did not answer within ${ABOUT_TIMEOUT_MS / 1000} seconds, so its sign-in could not be checked. Check that this machine reaches Cursor's servers, then check again.`;
+  const said =
+    (typeof failed.stderr === 'string' && failed.stderr.trim().split('\n').at(-1)?.trim()) ||
+    (typeof failed.message === 'string' && failed.message.split('\n')[0]?.trim()) ||
+    '';
+  const exit = typeof failed.code === 'number' ? ` (exit ${failed.code})` : '';
+  return `Cursor's agent about failed${exit}, so its sign-in could not be checked${said ? `: ${said.slice(0, 200)}` : '.'}`;
+}
+
 export const CURSOR_NEEDS_GIT_BASH =
   'Cursor runs commands through Git Bash, which isn’t installed on this computer. Install Git for Windows (https://git-scm.com/download/win), then check again.';
 
@@ -151,19 +169,22 @@ export const cursorAcp: AcpProviderHooks = {
     if (env.CURSOR_API_KEY?.trim())
       return readiness('authenticated', 'Signs in with the Cursor API key it was given.');
     let output: string;
+    let failure: string | null = null;
     try {
       output = (
         await execProvider(binaryPath, ['about'], {
           cwd,
           env,
-          timeout: 15000,
+          timeout: ABOUT_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
         })
       ).stdout;
     } catch (error) {
       output = commandOutput(error);
+      failure = aboutFailure(error);
     }
-    const result = parseCursorAbout(output);
+    const parsed = parseCursorAbout(output);
+    const result = parsed.status === 'unknown' && failure ? readiness('unknown', failure) : parsed;
     // Its installer says so and finishes anyway: signed in, Cursor would still
     // fail every command it runs.
     if (
