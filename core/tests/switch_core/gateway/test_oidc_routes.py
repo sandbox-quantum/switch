@@ -1278,6 +1278,24 @@ class TestAuthConfigEndpoint:
         result = await auth_config(config=_config(gateway_signup_mode="invite_only"))
         assert result.signup_mode == "invite_only"
 
+    async def test_reports_oidc_sign_up_screen_only_for_workos_authkit(self) -> None:
+        generic = await auth_config(config=_config())
+        assert generic.oidc_sign_up_screen is False
+
+        authkit = await auth_config(
+            config=_config(
+                gateway_sign_in_provider="workos",
+                workos_client_id="client_123",
+                workos_api_key="sk_test_123",
+                gateway_oidc_redirect_url="https://switch.example/gateway/auth/oidc/callback",
+                gateway_oidc_issuer_url=None,
+                gateway_oidc_client_id=None,
+                gateway_oidc_client_secret=None,
+                gateway_oidc_scopes=None,
+            )
+        )
+        assert authkit.oidc_sign_up_screen is True
+
 
 class _FakeAuthorize:
     """Stands in for the authlib OIDC client at the login."""

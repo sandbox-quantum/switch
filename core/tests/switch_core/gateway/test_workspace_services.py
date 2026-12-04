@@ -253,6 +253,7 @@ class TestResults:
             "atlassian",
             "bigquery",
             "bitbucket",
+            "cloudflare",
             "datadog",
             "github",
             "gitlab",
@@ -262,6 +263,7 @@ class TestResults:
             "pendo",
             "sentry",
             "salesforce",
+            "supabase",
             "trello",
         }
         assert services["datadog"] == {

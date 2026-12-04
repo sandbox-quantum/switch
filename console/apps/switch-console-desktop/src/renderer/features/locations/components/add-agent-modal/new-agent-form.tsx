@@ -8,6 +8,7 @@ import {
   RunLocationLine,
 } from '@switch-console/chat-ui/components/new-agent-form';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { newAgentMessage } from '@switch-console/chat-ui/model/ask-buddy-messages';
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
@@ -784,7 +785,21 @@ export const NewAgentForm = observer(function NewAgentForm({
 
   return (
     <ModalLayout
-      header={<NewAgentHeader closable={submitState === 'idle'} />}
+      header={
+        <NewAgentHeader
+          closable={submitState === 'idle'}
+          askBuddy={
+            targetServerId
+              ? {
+                  serverId: targetServerId,
+                  message: () =>
+                    newAgentMessage({ name: form.agentName, description: form.description }),
+                  onClose,
+                }
+              : null
+          }
+        />
+      }
       footer={
         <NewAgentFooter
           startFromTemplate={

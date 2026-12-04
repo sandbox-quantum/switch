@@ -8,6 +8,7 @@ tap leaves behind, since a claim row is what every owner check trusts.
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 import pytest
@@ -15,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import chat_account_links
 from switch_core.account_links import PROMPT_LIMIT, PROMPT_WINDOW, is_prompt_token
 from switch_core.bridges.collaboration import link_prompts
 from switch_core.bridges.collaboration.link_prompts import NOT_ME_LABEL, answer_prompt
@@ -61,6 +63,7 @@ class _Adapter:
         self.sent: list[tuple[str, DirectPrompt]] = []
         self.settled: list[tuple[str, str]] = []
         self.told: list[str] = []
+        self.dashboard_base_url: str | None = None
 
     async def account_unlinkable_reason(self, _external_user_id: str) -> None:
         return None
@@ -620,3 +623,79 @@ class TestTappingAPrompt:
             await session.commit()
 
         assert await _verified(world)
+
+
+BACK = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
+
+
+class TestTheMessagesPointBackToSwitch:
+    """Most people start a link in the browser and confirm it in the chat app,
+    so what the bot sends them says where to go back to."""
+
+    async def test_the_prompt_ends_with_the_dashboard_page(self, world: _World) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+
+        await _claim(world, adapter)
+
+        [(_to, prompt)] = adapter.sent
+        assert prompt.text.endswith(BACK)
+
+    async def test_the_answer_to_a_person_who_started_it_ends_with_it(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _tap(world, adapter, prompt, label=str(code.prompt.number))
+
+        [(_ref, text)] = adapter.settled
+        assert text.startswith("✅ Linked this Acme Slack account")
+        assert text.endswith(f"anywhere in Acme Slack.{BACK}")
+
+    async def test_a_wrong_number_points_back_to_start_again(
+        self, world: _World
+    ) -> None:
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        code = await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+        wrong = next(
+            label for label in prompt.labels[:-1] if label != str(code.prompt.number)
+        )
+
+        await _tap(world, adapter, prompt, label=wrong)
+
+        assert adapter.settled[0][1] == link_prompts.WRONG_NUMBER + BACK
+
+    async def test_not_me_is_not_sent_to_switch(self, world: _World) -> None:
+        # Whoever taps it did not start the link, and has no reason to go there.
+        adapter = _Adapter()
+        adapter.dashboard_base_url = "https://switch.example"
+        await _claim(world, adapter)
+        [(_to, prompt)] = adapter.sent
+
+        await _tap(world, adapter, prompt, label=NOT_ME_LABEL)
+
+        assert adapter.settled[0][1] == link_prompts.DECLINED
+
+    async def test_a_server_with_no_dashboard_says_so_once_and_points_nowhere(
+        self,
+        world: _World,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(chat_account_links, "_warned_no_dashboard", False)
+        adapter = _Adapter()
+
+        with caplog.at_level(logging.WARNING, logger=chat_account_links.__name__):
+            code = await _claim(world, adapter)
+            [(_to, prompt)] = adapter.sent
+            await _tap(world, adapter, prompt, label=str(code.prompt.number))
+
+        assert "Back to Switch" not in prompt.text
+        assert "Back to Switch" not in adapter.settled[0][1]
+        [warning] = [r for r in caplog.records if r.name == chat_account_links.__name__]
+        assert "no dashboard address" in warning.getMessage()

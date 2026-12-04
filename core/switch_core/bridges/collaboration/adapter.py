@@ -527,7 +527,8 @@ class SupportsSharedConnection(Protocol):
     A distributed bridge (currently only Discord) starts inert and is handed the
     one shared connection once it is up — at boot for installs that already
     exist, and lazily on first event for one added at runtime. Attaching also
-    re-runs whatever start-time work needed the connection (agent identities).
+    re-runs whatever start-time work needed the connection (agent identities,
+    connection notices, member sync).
 
     Structural on purpose: the lifecycle, the gateway and boot narrow to this
     with `isinstance` and stay ignorant of the concrete adapter, and an adapter
@@ -997,6 +998,8 @@ class PlatformAdapter(ABC):
         self._relay_to_holder: Callable[[dict[str, str]], None] | None = None
         # Set by the lifecycle (`set_gateway_public_url`).
         self._gateway_public_url: str | None = None
+        # Set by the lifecycle (`set_dashboard_base_url`).
+        self._dashboard_base_url: str | None = None
 
     def set_max_attachment_bytes(self, max_bytes: int) -> None:
         self._max_attachment_bytes = max_bytes
@@ -1048,12 +1051,29 @@ class PlatformAdapter(ABC):
         avatar service (`agent_icon.is_third_party_avatar`)."""
         self._third_party_avatars = enabled
 
+    @property
+    def gateway_public_url(self) -> str | None:
+        """The dashboard's public origin links are built from, or None where
+        the deployment has none."""
+        return getattr(self, "_gateway_public_url", None)
+
     def set_gateway_public_url(self, gateway_public_url: str | None) -> None:
         """The server's public address (`GATEWAY_PUBLIC_URL`), which a link to
         a Switch Console page is rewritten to on a platform that cannot open
         `switchdash://`. None where the server has none, and those links are
         then named in words (`rewrite_console_links`)."""
         self._gateway_public_url = gateway_public_url
+
+    def set_dashboard_base_url(self, dashboard_base_url: str | None) -> None:
+        """Where the server's dashboard is (`SwitchConfig.dashboard_base_url`),
+        which messages about linking an account point back to. None where the
+        server has none, and those messages go without the pointer
+        (`chat_account_links.way_back_to_switch`)."""
+        self._dashboard_base_url = dashboard_base_url
+
+    @property
+    def dashboard_base_url(self) -> str | None:
+        return self._dashboard_base_url
 
     @classmethod
     def describe(cls, key: str) -> MessagingPlatform:
@@ -1123,6 +1143,14 @@ class PlatformAdapter(ABC):
         apart answers "transient", which keeps every failure retried.
         """
         return "transient"
+
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        """Whether the platform refused a send because the channel is
+        archived. The bridge then unlinks the room, as when the platform
+        reports the archiving itself, instead of failing every message after.
+        False unless the adapter can tell."""
+        return False
 
     @classmethod
     async def prepare_config(

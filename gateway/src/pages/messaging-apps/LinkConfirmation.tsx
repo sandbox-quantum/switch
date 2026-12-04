@@ -8,6 +8,7 @@ import {
   fetchMyIdentities,
   issueLinkCode,
   type LinkCode,
+  type LinkedIdentity,
 } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import {
@@ -18,10 +19,6 @@ import {
   looksCancelled,
 } from "./chatAccounts";
 import { CONFIRMATION_POLL_MS, useMyAccounts } from "./useMyAccounts";
-
-/** How long "Linked" stays up before the dialog moves on, so the confirmation
- * is seen rather than inferred from the dialog vanishing. */
-export const CONFIRMED_HOLD_MS = 1200;
 
 /** A code, with when it arrived and when it stops working, on this machine's
  * clock. */
@@ -83,7 +80,10 @@ export default function LinkConfirmation({
    *  one there from the start is read out, one inserted with its text often
    *  is not, and this screen appears in place of the search. */
   onAnnounce: (text: string) => void;
-  onConfirmed: () => void;
+  /** Once the account has confirmed. The caller says so and leaves it on
+   *  screen: the person is often still in the messaging app, and a screen
+   *  that moved on by itself tells them nothing when they come back. */
+  onConfirmed: (identity: LinkedIdentity) => void;
   /** After the confirmation is withdrawn: a pending link is gone, an older
    *  one stays as it was. */
   onCancelled: () => void;
@@ -218,17 +218,15 @@ export default function LinkConfirmation({
       });
   }, [absent, pendingReadAt, target.identityId, refresh]);
 
-  // Read through a ref so a caller's inline callback does not restart the
-  // hold on every render.
+  // Read through a ref so a caller's inline callback is not heard again on
+  // every render.
   const onConfirmedRef = useRef(onConfirmed);
   useEffect(() => {
     onConfirmedRef.current = onConfirmed;
   });
   useEffect(() => {
-    if (!confirmed) return;
-    const timer = setTimeout(() => onConfirmedRef.current(), CONFIRMED_HOLD_MS);
-    return () => clearTimeout(timer);
-  }, [confirmed]);
+    if (confirmed && mine !== null) onConfirmedRef.current(mine);
+  }, [confirmed, mine]);
 
   const cancel = async () => {
     setCancelling(true);

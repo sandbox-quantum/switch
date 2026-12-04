@@ -25,6 +25,7 @@ import {
   agentConversations,
   byLatestDirectChat,
   isConsoleDirectChatSummary,
+  isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
 import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
 import {
@@ -378,7 +379,10 @@ const RoomList = observer(function RoomList({
 /** A room opened from the Rooms list: its conversation when it is one of the person's chats. */
 const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   const { chats } = useChatHost();
-  if (chats.chat(roomId)) return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  const chat = chats.chat(roomId);
+  if (chat && isConsoleGroupChatSummary(chat))
+    return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
+  if (chat) return <NotYourChat roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
       <Typography color="text.secondary" sx={{ m: "auto" }}>
@@ -582,6 +586,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
       ? chosen
       : (direct[0]?.roomId ?? null);
   const listed = chats.userId !== null;
+  const shownChat = shownRoom ? chats.chat(shownRoom) : undefined;
   const open = (id: string) => setParams({ chat: id });
   const newChat = () => open(web.directChats.start(serverId, agentId));
 
@@ -758,9 +763,9 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
         ) : shownRoom ? (
-          chats.chat(shownRoom) ? (
+          shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
-          ) : listed ? (
+          ) : shownChat || listed ? (
             <NotYourChat roomId={shownRoom} />
           ) : null
         ) : roomId ? (

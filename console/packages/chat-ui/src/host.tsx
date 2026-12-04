@@ -58,6 +58,13 @@ export type ChatHost = {
    * as switch-buddy's is shown by its unique name.
    */
   isOwnBuddy: (serverId: string, agentId: string) => boolean;
+  /**
+   * How to ask the person's own switch-buddy on this server something: the
+   * returned function starts a new chat with it, `text` its first message, and
+   * opens that chat, saying itself (with a toast) when the chat cannot be
+   * made. Null while they have no switch-buddy there, so nothing offers it.
+   */
+  useAskBuddy: (serverId: string) => ((text: string) => void) | null;
   /** Whether a dialog is open over the chat, so typing should not go to its composer. */
   isModalOpen: () => boolean;
   toast: (toast: ChatToast) => void;

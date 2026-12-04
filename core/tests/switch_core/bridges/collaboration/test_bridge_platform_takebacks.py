@@ -8,6 +8,7 @@ import asyncio
 import uuid
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,6 +31,8 @@ from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.delivery.send_limits import SendLimits
 from switch_core.retention.platform_deletes import PlatformDeletions
+from switch_core.transport import InboundMessage as TransportMessage
+from switch_core.transport import RoomRef
 from switch_core.transport.content import EDITED_AT_KEY
 from switch_core.trust.client import NullTrustClient, TrustCheckResult
 
@@ -57,6 +60,56 @@ class _Adapter:
         self, channel_id: str, body: str, thread_root_id: str | None, **_: Any
     ) -> None:
         self.notices.append((channel_id, body))
+
+
+class _ArchivedRefusal(Exception):
+    """What the adapter below reads as a post refused for an archived channel."""
+
+
+class _ArchivingAdapter(_Adapter):
+    @classmethod
+    def refused_as_archived(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ArchivedRefusal)
+
+
+class _RefusingRelay:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    async def __call__(self, channel_id: str, event: TransportMessage) -> None:
+        self.calls += 1
+        raise self.error
+
+
+def _refusing_relay(core: CollaborationCore, error: Exception) -> _RefusingRelay:
+    """`core` relaying an agent's message to CHANNEL, the platform refusing
+    it with `error`."""
+    relay = _RefusingRelay(error)
+    core._adapter = _ArchivingAdapter()  # type: ignore[assignment]
+    core._bridge_type = "slack"
+    core._workspace_consumer_transport_user_id = "@bridge:test"
+    core._relay_outbound_message = relay  # type: ignore[method-assign]
+
+    async def _not_human(sender: str) -> bool:
+        return False
+
+    async def _channel(room_id: str) -> str:
+        return CHANNEL
+
+    core._is_human_sender = _not_human  # type: ignore[method-assign]
+    core._channel_for_room = _channel  # type: ignore[method-assign]
+    return relay
+
+
+def _agent_message(room: Room) -> TransportMessage:
+    return TransportMessage(
+        room_id=room.transport_room_id,
+        sender="@agent:test",
+        event_id="$new",
+        timestamp=0,
+        body="hello",
+    )
 
 
 class _Person:
@@ -435,6 +488,37 @@ class TestChannelRemoved:
         service: Any = core._room_service
         assert len(await _bodies(session_factory)) == 3
         assert service.unlinked == [room.id]
+
+    async def test_a_post_refused_as_archived_unlinks_the_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """The archive event was missed: the first refused post does what it
+        would have done, and does not fail the message."""
+        core, room, _ = await _setup(session_factory)
+        relay = _refusing_relay(core, _ArchivedRefusal())
+
+        await core.handle_outbound_message(
+            RoomRef(room_id=room.transport_room_id), _agent_message(room)
+        )
+
+        service: Any = core._room_service
+        assert relay.calls == 1
+        assert service.unlinked == [room.id]
+        assert len(await _bodies(session_factory)) == 3
+
+    async def test_any_other_refusal_still_fails_the_message(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        core, room, _ = await _setup(session_factory)
+        _refusing_relay(core, RuntimeError("Slack is down"))
+
+        with pytest.raises(RuntimeError):
+            await core.handle_outbound_message(
+                RoomRef(room_id=room.transport_room_id), _agent_message(room)
+            )
+
+        service: Any = core._room_service
+        assert service.unlinked == []
 
     async def test_a_channel_deleted_while_its_room_is_being_made_loses_the_room(
         self, session_factory: async_sessionmaker[AsyncSession]

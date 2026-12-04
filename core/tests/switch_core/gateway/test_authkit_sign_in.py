@@ -258,6 +258,20 @@ class TestStartingASignIn:
             )
         assert response.status_code == 400
 
+    async def test_screen_hint_is_forwarded_to_authkit(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            sign_up = await _start(client, "?screen_hint=sign-up")
+            sign_in = await _start(client, "?screen_hint=sign-in")
+            bad = await client.get(
+                "/gateway/auth/oidc/login", params={"screen_hint": "reset"}
+            )
+        assert sign_up["screen_hint"] == "sign-up"
+        assert sign_in["screen_hint"] == "sign-in"
+        assert bad.status_code == 400
+
     async def test_there_are_no_login_options(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

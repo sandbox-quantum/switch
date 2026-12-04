@@ -642,6 +642,12 @@ class TestTheConfirmationLink:
         ) as client:
             response = await client.post("/auth/email/confirmation")
         assert response.status_code == 502, response.text
+        # Retrying may never help (a relay refusing the address), so it says
+        # where to turn.
+        assert response.json()["detail"] == (
+            "We couldn't send the email. Try again later, or ask your "
+            "administrator if it keeps happening."
+        )
         user = await _user(session_factory, user_id)
         assert user.email_confirmation_sent_at is None
         assert user.email_confirmations_sent == []
@@ -872,3 +878,21 @@ class TestLimitsOnSendingLinks:
 
         assert sent.status_code == 200, sent.text
         assert len(mailer.sent) == 1
+
+
+def test_a_failed_send_names_switch_clouds_support_address_and_no_one_elses() -> None:
+    from types import SimpleNamespace
+
+    from switch_core.gateway.email_verification import _not_sent_message
+
+    cloud = SimpleNamespace(
+        deployment_kind="switch_cloud", gateway_support_email="help@example.com"
+    )
+    self_hosted = SimpleNamespace(
+        deployment_kind="self_hosted", gateway_support_email="help@example.com"
+    )
+    assert _not_sent_message(cloud) == (  # type: ignore[arg-type]
+        "We couldn't send the email. Try again later, or contact "
+        "help@example.com if it keeps happening."
+    )
+    assert "help@example.com" not in _not_sent_message(self_hosted)  # type: ignore[arg-type]

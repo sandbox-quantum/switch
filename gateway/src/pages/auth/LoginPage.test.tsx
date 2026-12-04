@@ -202,6 +202,192 @@ describe("LoginPage", () => {
     expect(okta.querySelector("svg.lucide-key-round")).not.toBeNull();
   });
 
+  describe("arriving to accept an invitation", () => {
+    afterEach(() => clearPendingInvite());
+
+    it("offers the server's own sign-in first, and the password form on request", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+      );
+      const location = captureNavigation();
+      renderPage();
+
+      const workos = await screen.findByRole("button", { name: "Continue with WorkOS" });
+      expect(screen.getByText("Sign in to accept your invitation.")).toBeTruthy();
+      // The password form waits behind a link: an invited person rarely has one.
+      expect(screen.queryByLabelText("Email")).toBeNull();
+      expect(screen.queryByText("or")).toBeNull();
+      fireEvent.click(workos);
+      expect(location.href).toBe("/gateway/auth/oidc/login");
+
+      fireEvent.click(screen.getByRole("button", { name: "Use a password instead" }));
+      expect(screen.getByLabelText("Email")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Continue with email" })).toBeTruthy();
+      expect(screen.getByText("or")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+    });
+
+    it("keeps the password form where the server signs people in only that way", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(config(false));
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with email" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+    });
+
+    it("offers a sign-up link with screen_hint=sign-up when open sign-up uses AuthKit", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
+          signup_mode: "open",
+        }),
+      );
+      const location = captureNavigation();
+      renderPage();
+
+      expect(await screen.findByText("Sign in or create an account to accept your invitation.")).toBeTruthy();
+      const createAccount = screen.getByRole("button", { name: "Create an account" });
+      fireEvent.click(createAccount);
+      expect(location.href).toBe("/gateway/auth/oidc/login?screen_hint=sign-up");
+    });
+
+    it("hides the create-account link on generic OIDC where screen_hint is not supported", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: false,
+          signup_mode: "open",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByText("Sign in or create an account to accept your invitation.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
+    it("keeps the sign-in subheading and hides the create-account link when sign-up is closed", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
+          signup_mode: "default_tenant",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByText("Sign in to accept your invitation.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
+    it("hides the identity-provider create-account link when multiple login options are listed", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_sign_up_screen: true,
+          signup_mode: "open",
+          oidc_login_options: [
+            { id: "github", label: "GitHub" },
+            { id: "google", label: "Google" },
+          ],
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
+    it("hides password sign-up behind 'Use a password instead' when an identity provider is offered first", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(true, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
+          signup_mode: "open",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with WorkOS" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Use a password instead" }));
+      expect(screen.getByRole("button", { name: "Sign up" })).toBeTruthy();
+    });
+  });
+
+  it("shows the sign-in page as always to someone not invited", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    renderPage();
+
+    expect(await screen.findByRole("button", { name: "Continue with WorkOS" })).toBeTruthy();
+    expect(screen.getByLabelText("Email")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+  });
+
+  it("points a failed password sign-in at the server's own sign-in, where there is one", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    auth.login.mockRejectedValue(
+      new ApiError(401, "Incorrect username or password", "Incorrect username or password"),
+    );
+    const location = captureNavigation();
+    renderPage();
+    await screen.findByLabelText("Email");
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Incorrect username or password")).toBeTruthy();
+    expect(screen.getByText("No password? You may sign in with WorkOS instead.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with WorkOS" }));
+    expect(location.href).toBe("/gateway/auth/oidc/login");
+  });
+
+  it("says nothing of another sign-in when the sign-in failed for another reason", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    auth.login.mockRejectedValue(new ApiError(429, "Too many attempts", "Too many attempts. Try again later."));
+    renderPage();
+    await screen.findByLabelText("Email");
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Too many attempts. Try again later.")).toBeTruthy();
+    expect(screen.queryByText(/No password\?/)).toBeNull();
+  });
+
+  it("says nothing of another sign-in after a failed password where there is none", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockRejectedValue(new Error("Incorrect username or password"));
+    renderPage();
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Incorrect username or password")).toBeTruthy();
+    expect(screen.queryByText(/No password\?/)).toBeNull();
+  });
+
   it("offers only the sign-in providers where password sign-in is off", async () => {
     api.fetchAuthConfig.mockResolvedValue(
       config(false, {

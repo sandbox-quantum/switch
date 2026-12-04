@@ -15,7 +15,7 @@ import {
   noteHandOff,
   readSignOutNotice,
   signedOutOnPurpose,
-  storePendingInvite,
+  keepInviteForConfirmation, storePendingInvite,
 } from "./data/sessionState";
 import { leaveFor } from "./pages/auth/handOff";
 
@@ -265,6 +265,7 @@ describe("AppRoutes", () => {
 
   it("drops a pending invite on sign-out, so the next person does not inherit it", async () => {
     storePendingInvite("abc");
+    keepInviteForConfirmation("abc", "u1");
     mockFetch({
       ...signedInAs("org_admin"),
       "/auth/logout": [200, { ok: true }],
@@ -274,6 +275,8 @@ describe("AppRoutes", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
+    // Nor the one kept for a confirmation link's tab.
+    expect(window.localStorage.getItem("switch.inviteAwaitingConfirmation")).toBeNull();
   });
 
   it("stays signed in, saying so, when signing out fails", async () => {
@@ -525,7 +528,6 @@ describe("the layout", () => {
   it.each([
     ["/rooms", "/chats?tab=rooms"],
     ["/rooms/groups", "/settings/room-groups"],
-    ["/rooms/graph", "/settings/room-graph"],
   ])("sends %s, no page of its own where there are Chats, to %s", async (from, to) => {
     mockFetch(signedInAs("member", { flags: ["gateway_chats"] }));
     renderAt(from);
@@ -561,8 +563,11 @@ describe("the layout", () => {
 
   it("moves today's pages, keeping the query and fragment", async () => {
     const moves: [string, string][] = [
+      ["/registration-keys", "/settings/general"],
+      ["/settings/api-keys", "/settings/general"],
+      ["/settings/room-graph", "/settings/general"],
+      ["/rooms/graph", "/settings/general"],
       ["/collaborations?bridge=b1#teams", "/settings/messaging-apps?bridge=b1#teams"],
-      ["/registration-keys", "/settings/api-keys"],
       ["/workspace", "/settings/users"],
       ["/workspace/private-channel-rooms", "/settings/general/private-channel-rooms"],
       ["/resources/templates/tpl-1", "/templates/tpl-1"],
@@ -642,11 +647,9 @@ describe("the layout", () => {
       renderAt("/settings/general");
       expect(await menuLabels("Settings")).toEqual([
         "General",
+        "Messaging apps",
         "Users",
         "Room groups",
-        "Rooms graph",
-        "Messaging apps",
-        "API keys",
         "Guardrails",
         "Your account",
       ]);
@@ -661,16 +664,14 @@ describe("the layout", () => {
       renderAt("/settings/general");
       expect(await menuLabels("Settings")).toEqual([
         "General",
+        "Messaging apps",
+        "AI providers",
+        "Connectors",
+        "Devices",
         "Users",
         "Room groups",
-        "Rooms graph",
-        "Messaging apps",
-        "Connectors",
-        "API keys",
         "Guardrails",
         "Message routing",
-        "AI providers",
-        "Devices",
         "Your account",
       ]);
     });
@@ -718,10 +719,10 @@ describe("the layout", () => {
     });
 
     it("opens on the page last used there", async () => {
-      window.localStorage.setItem("switch.settings.lastPage.workspace", "/settings/api-keys");
+      window.localStorage.setItem("switch.settings.lastPage.workspace", "/settings/guardrails");
       mockFetch(signedInAs("member"));
       renderAt("/settings");
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/guardrails");
     });
 
     it("opens on General when the page last used there may no longer be opened", async () => {
@@ -743,10 +744,10 @@ describe("the layout", () => {
     });
 
     it("carries a settings page across a workspace switch", async () => {
-      window.sessionStorage.setItem("switch.settings.afterSwitch", "/settings/api-keys");
+      window.sessionStorage.setItem("switch.settings.afterSwitch", "/settings/guardrails");
       mockFetch(signedInAs("member"));
       renderAt("/settings");
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/guardrails");
       expect(window.sessionStorage.getItem("switch.settings.afterSwitch")).toBeNull();
     });
 
@@ -1195,11 +1196,11 @@ describe("the layout", () => {
 
     it("comes back out on the workspace settings page it was entered from", async () => {
       mockFetch(signedInAs("org_admin"));
-      renderAt("/settings/api-keys");
+      renderAt("/settings/guardrails");
       fireEvent.click(await screen.findByRole("link", { name: "Organization settings" }));
       await landsOn("/settings/org/general");
       fireEvent.click(await screen.findByRole("link", { name: "Back to workspace" }));
-      await landsOn("/settings/api-keys");
+      await landsOn("/settings/guardrails");
     });
 
     it("shows someone it refuses, or a page that is not there, in the workspace's own chrome", async () => {

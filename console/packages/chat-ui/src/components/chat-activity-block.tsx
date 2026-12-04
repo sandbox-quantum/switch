@@ -7,6 +7,7 @@ import { AgentAvatar } from '../host';
 import {
   isThinking,
   subagentStatus,
+  thinkingSince,
   toolState,
   type TurnActivity,
   turnSubagents,
@@ -16,7 +17,16 @@ import { cn } from '../model/cn';
 import { Button } from '../primitives/button';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { Reasoning } from '../ui/reasoning';
-import { FailedIcon, ThinkingIcon, ToolKindIcon, WorkLogDetails, WorkLogRow } from '../ui/work-log';
+import {
+  DoneMark,
+  FailedIcon,
+  LiveElapsed,
+  RunningIcon,
+  ThinkingIcon,
+  ToolKindIcon,
+  WorkLogDetails,
+  WorkLogRow,
+} from '../ui/work-log';
 import { ChatApprovalCard, type RequestAsker } from './chat-approval-card';
 import { ToolRow } from './tool-row';
 
@@ -45,7 +55,10 @@ function ToolRows({
 
 /**
  * The turn's earlier tool calls as one line ("12 tool calls"), opening to the
- * calls themselves. A failed call shows only once the group is opened.
+ * calls themselves. It never spins: the latest call, on its own line below,
+ * is the one that does. While any of its own calls still runs (calls run side
+ * by side) it says how many, quietly; once all are done it carries a check. A
+ * failed call shows only once the group is opened, and keeps the check off.
  */
 function ToolGroup({
   items,
@@ -57,10 +70,19 @@ function ToolGroup({
   activity: AgentActivity;
 }) {
   const [open, setOpen] = useState(false);
+  const states = items.map((item) => toolState(item, turn.status));
+  const running = states.filter((state) => state === 'running').length;
   return (
     <WorkLogRow
       icon={<ToolKindIcon kind="other" />}
       label={`${items.length} ${items.length === 1 ? 'tool call' : 'tool calls'}`}
+      trailing={
+        running > 0 ? (
+          <span className="shrink-0 text-xs text-foreground-passive">{running} running</span>
+        ) : states.every((state) => state === 'done') ? (
+          <DoneMark duration={null} />
+        ) : null
+      }
       open={open}
       onToggle={() => setOpen(!open)}
     >
@@ -238,6 +260,7 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
         <Reasoning
           label={label.label}
           shimmer={running && !reasoning?.completedAt}
+          since={turn.status === 'running' ? thinkingSince(turn) : null}
           text={reasoning?.text ?? ''}
         />
       )}
@@ -247,7 +270,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
       {children.slice(0, 5).map((child) => (
         <WorkLogRow
           key={child.itemId}
-          icon={<ToolKindIcon kind="agent" />}
+          icon={
+            subagentStatus(child) === 'running' ? <RunningIcon /> : <ToolKindIcon kind="agent" />
+          }
           label={`Subagent: ${child.title}`}
           trailing={<span className="shrink-0 text-xs">{subagentStatus(child)}</span>}
           active={subagentStatus(child) === 'running'}
@@ -279,8 +304,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
       ))}
       {thinking && (
         <WorkLogRow
-          icon={<ThinkingIcon />}
+          icon={<ThinkingIcon active={turn.status === 'running'} />}
           label={turn.status === 'queued' ? queuedLabel(turn) : 'Thinking…'}
+          trailing={turn.status === 'running' ? <LiveElapsed since={thinkingSince(turn)} /> : null}
           active
         />
       )}

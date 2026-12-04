@@ -1,5 +1,9 @@
 import "@switch-console/chat-ui/theme.css";
+import { AskBuddyMenuItem } from "@switch-console/chat-ui/components/ask-buddy-button";
+import { BuddyMark } from "@switch-console/chat-ui/components/buddy-mark";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
+import { useOptionalChatHost } from "@switch-console/chat-ui/host";
+import { NEW_TEMPLATE_MESSAGE } from "@switch-console/chat-ui/model/ask-buddy-messages";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { TemplateCard } from "@switch-console/chat-ui/components/template-card";
 import {
@@ -19,7 +23,7 @@ import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/pr
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@switch-console/chat-ui/primitives/dropdown-menu";
 import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
-import { Code, Copy, Pencil, Play, SlidersHorizontal, Sparkles, Trash2, X } from "lucide-react";
+import { Code, Copy, Pencil, Play, Trash2, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -27,6 +31,7 @@ import { useAuth } from "../../data/AuthContext";
 import { type TemplateSummary, deleteTemplate } from "../../data/api";
 import { AGENT_MANAGEMENT, SWITCH_BUDDY } from "../../data/featureFlags";
 import { useTemplates } from "../../data/hooks";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import CreateTemplateDialog, { type TemplateDraft } from "../resources/CreateTemplateDialog";
 import { duplicateDraft } from "./duplicate";
 import OpenInConsoleDialog from "./OpenInConsoleDialog";
@@ -34,24 +39,32 @@ import TemplateRunDialog from "./TemplateRunDialog";
 import {
   type TemplateAction,
   consoleBuddyLink,
-  consoleTemplatesLink,
   ownerLabel,
   templateMenu,
 } from "./templateRows";
 
-type CreateWay = "agent" | "console" | "yaml";
-
-/** The ways to create a template: the first two hand over to Switch Console;
- * writing the YAML here is for someone on the web without it. */
-const WAYS: Record<CreateWay, { label: string; detail: string; icon: ReactNode }> = {
-  agent: {
-    label: "Create with your personal agent",
-    detail: "Opens a chat with your agent",
-    icon: <Sparkles className="size-4" />,
-  },
-  console: { label: "Create in Console", detail: "Fill in the template form", icon: <SlidersHorizontal className="size-4" /> },
-  yaml: { label: "Write the YAML here", detail: "Paste it in or load a file", icon: <Code className="size-4" /> },
-};
+/** A way to create a template, as the Create template menu offers it. */
+function CreateWayItem({
+  icon,
+  label,
+  detail,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  detail: string;
+  onClick: () => void;
+}) {
+  return (
+    <DropdownMenuItem onClick={onClick}>
+      {icon}
+      <span className="flex flex-col">
+        {label}
+        <span className="text-xs text-foreground-muted">{detail}</span>
+      </span>
+    </DropdownMenuItem>
+  );
+}
 
 const ACTION_LABELS: Record<TemplateAction, { label: string; icon: ReactNode }> = {
   edit: { label: "Edit template", icon: <Pencil className="size-4" /> },
@@ -59,24 +72,10 @@ const ACTION_LABELS: Record<TemplateAction, { label: string; icon: ReactNode }> 
   delete: { label: "Delete template…", icon: <Trash2 className="size-4" /> },
 };
 
-/** What the two hand-offs to Switch Console say before they open it. */
-const CONSOLE_WAYS: Record<"agent" | "console", { title: string; description: string }> = {
-  agent: {
-    title: "Create with your personal agent",
-    description:
-      "Your personal agent, switch-buddy, is in Switch Console. Tell it what the template should create, and it writes the template and saves it to this workspace.",
-  },
-  console: {
-    title: "Create in Console",
-    description:
-      "On Switch Console’s Templates page, choose Create template to import a file, paste or write the YAML, or make a template from a room you already have.",
-  },
-};
-
 /** The page's open dialog, one at a time. */
 type Dialog =
   | { kind: "create"; draft: TemplateDraft | null }
-  | { kind: "console"; way: "agent" | "console" }
+  | { kind: "buddyInConsole" }
   | { kind: "use"; template: TemplateSummary }
   | { kind: "delete"; template: TemplateSummary };
 
@@ -145,13 +144,10 @@ export default function TemplatesPage() {
   const shown = templates.filter((t) => matchesFilter(catalogued(t), { scope, kinds, query, meId }));
   const filtering = query.trim().length > 0 || kinds.length > 0;
 
-  // switch-buddy is served only with both flags on; without it there is no
-  // personal agent to ask.
-  const ways: CreateWay[] = [
-    ...(capabilities.features[AGENT_MANAGEMENT] && capabilities.features[SWITCH_BUDDY] ? ["agent" as const] : []),
-    "console",
-    "yaml",
-  ];
+  // Where the dashboard has chats, switch-buddy is asked here; without them,
+  // its chat is in Switch Console. It is served only with both flags on.
+  const chatHost = useOptionalChatHost();
+  const buddyServed = capabilities.features[AGENT_MANAGEMENT] && capabilities.features[SWITCH_BUDDY];
 
   const open = (template: TemplateSummary) => navigate(`/templates/${encodeURIComponent(template.id)}`);
 
@@ -200,18 +196,28 @@ export default function TemplatesPage() {
       description="Templates create agents and rooms on this workspace. Pick one, fill in what it asks, and everything it describes is created in one go, or nothing is."
       action={
         <CreateTemplateMenu>
-          {ways.map((way) => (
-            <DropdownMenuItem
-              key={way}
-              onClick={() => setDialog(way === "yaml" ? { kind: "create", draft: null } : { kind: "console", way })}
-            >
-              {WAYS[way].icon}
-              <span className="flex flex-col">
-                {WAYS[way].label}
-                <span className="text-xs text-foreground-muted">{WAYS[way].detail}</span>
-              </span>
-            </DropdownMenuItem>
-          ))}
+          {chatHost ? (
+            <AskBuddyMenuItem
+              serverId={WEB_SERVER_ID}
+              message={() => NEW_TEMPLATE_MESSAGE}
+              detail="Opens a chat to write it"
+            />
+          ) : (
+            buddyServed && (
+              <CreateWayItem
+                icon={<BuddyMark size={18} />}
+                label="Ask switch-buddy"
+                detail="Opens your chat with it in Switch Console"
+                onClick={() => setDialog({ kind: "buddyInConsole" })}
+              />
+            )
+          )}
+          <CreateWayItem
+            icon={<Code className="size-4" />}
+            label="Write the YAML here"
+            detail="Paste it in or load a file"
+            onClick={() => setDialog({ kind: "create", draft: null })}
+          />
         </CreateTemplateMenu>
       }
     >
@@ -292,15 +298,11 @@ export default function TemplatesPage() {
           }}
         />
       )}
-      {dialog?.kind === "console" && workspace && (
+      {dialog?.kind === "buddyInConsole" && workspace && (
         <OpenInConsoleDialog
-          title={CONSOLE_WAYS[dialog.way].title}
-          description={CONSOLE_WAYS[dialog.way].description}
-          link={
-            dialog.way === "agent"
-              ? consoleBuddyLink(workspace.id, window.location.origin)
-              : consoleTemplatesLink(workspace.id, window.location.origin)
-          }
+          title="Ask switch-buddy"
+          description="Your personal agent, switch-buddy, is in Switch Console. Tell it what the template should create, and it writes the template and saves it to this workspace."
+          link={consoleBuddyLink(workspace.id, window.location.origin)}
           onClose={() => setDialog(null)}
         />
       )}

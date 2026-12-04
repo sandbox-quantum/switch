@@ -64,6 +64,42 @@ async def find_buddy(
     return None if row is None else Buddy(owner=row.owner_id)
 
 
+@dataclass(frozen=True)
+class PersonsBuddy:
+    agent_id: str
+    name: str
+
+
+async def buddy_of(
+    session: AsyncSession, tenant_id: str, owner_id: str
+) -> PersonsBuddy | None:
+    """`owner_id`'s switch-buddy in `tenant_id`, the first one made when they
+    have several, or None when they have none."""
+    row = (
+        await session.execute(
+            select(Agent.id, Agent.name)
+            .join(
+                TemplateInstallResource,
+                (TemplateInstallResource.agent_id == Agent.id)
+                & (TemplateInstallResource.tenant_id == Agent.tenant_id),
+            )
+            .join(
+                TemplateInstall,
+                (TemplateInstall.id == TemplateInstallResource.install_id)
+                & (TemplateInstall.tenant_id == TemplateInstallResource.tenant_id),
+            )
+            .where(
+                Agent.tenant_id == tenant_id,
+                Agent.owner_id == owner_id,
+                TemplateInstall.template_id == BUDDY_TEMPLATE_ID,
+            )
+            .order_by(Agent.created_at, Agent.id)
+            .limit(1)
+        )
+    ).first()
+    return None if row is None else PersonsBuddy(agent_id=row.id, name=row.name)
+
+
 async def buddies_by_client(session: AsyncSession, tenant_id: str) -> dict[str, Buddy]:
     """Every switch-buddy of the tenant, by its client id."""
     rows = (await session.execute(_buddies_query(tenant_id))).all()

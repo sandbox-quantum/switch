@@ -760,6 +760,7 @@ async def auth_config(
             for option in config.gateway_oidc_login_options
         ],
         oidc_browser_handoff=config.gateway_sso_enabled,
+        oidc_sign_up_screen=config.gateway_workos_sign_in,
         signup_mode=config.gateway_signup_mode,
         telemetry_enabled=_telemetry_enabled(),
         deployment_kind=config.deployment_kind,
