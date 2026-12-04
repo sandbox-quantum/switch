@@ -569,7 +569,16 @@ export class SystemdRuntime implements AgentRuntime {
   private async writeConfig(watcher: string, template: SharedHostConfig): Promise<void> {
     const path = join(watcher, 'config.json');
     const text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
-    let config: SharedHostConfig = template;
+    let config: SharedHostConfig = {
+      ...template,
+      start: {
+        ...template.start,
+        input: {
+          ...template.start.input,
+          env: { ...this.agentEnvironment(), ...template.start.input.env },
+        },
+      },
+    };
     if (text !== null) {
       const saved = parseUntrustedJson(text, sharedConfigSchema, path);
       if (
@@ -580,7 +589,7 @@ export class SystemdRuntime implements AgentRuntime {
         throw new Error(
           'The saved agent host identity or working directory differs from the one asked for.'
         );
-      config = { ...template, session: saved.session, resumeOperationId: saved.resumeOperationId };
+      config = { ...config, session: saved.session, resumeOperationId: saved.resumeOperationId };
     }
     await this.writeShared(path, JSON.stringify(config));
   }

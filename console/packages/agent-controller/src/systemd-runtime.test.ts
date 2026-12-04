@@ -154,6 +154,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(readFileSync(join(root, '.switch-agent-id'), 'utf8').trim()).toBe('agent-1');
     const saved = JSON.parse(readFileSync(join(root, 'watcher', 'config.json'), 'utf8'));
     expect(saved.session.agentId).toBe('agent-1');
+    expect(saved.start.input.env).toEqual({ ANTHROPIC_API_KEY: 'sk-placeholder' });
     expect(JSON.parse(readFileSync(join(root, 'watcher', 'watch.json'), 'utf8'))).toEqual({
       enabled: true,
       spawn: true,

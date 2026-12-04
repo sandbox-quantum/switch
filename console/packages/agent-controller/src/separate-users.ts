@@ -247,7 +247,6 @@ export function agentUnitTemplate(
     'Environment=SWITCH_HOST_SHARED_GROUP=1',
     `Environment=HOME=${root}/home`,
     `Environment=PATH=${tools.path}`,
-    `EnvironmentFile=-${config.dataDir}/units/%i/environment`,
     `LoadCredential=relay:${config.dataDir}/units/%i/relay.json`,
     `WorkingDirectory=${root}`,
     // Some systemd versions run a `+` command inside the unit's mount
