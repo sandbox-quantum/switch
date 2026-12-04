@@ -547,3 +547,19 @@ def test_the_kube_api_keeps_the_template_image_scale_read():
     assert api.last_template_image(NS) is None
     assert api.scale(NS) == (0, 0)
     assert api.last_template_image(NS) == digest
+
+
+def test_the_split_box_reports_its_agents_containers_image():
+    digest = "sha256:" + "f" * 64
+    split = {
+        "metadata": {"name": "box-0"},
+        "spec": {
+            "containers": [
+                {"name": "controller", "image": "registry.example.com/box@sha256:" + "0" * 64},
+                {"name": "agents", "image": f"registry.example.com/box@{digest}"},
+            ]
+        },
+        "status": {"phase": "Running"},
+    }
+    assert box_image([split]) == digest
+    assert template_image({"spec": {"template": {"spec": split["spec"]}}}) == digest

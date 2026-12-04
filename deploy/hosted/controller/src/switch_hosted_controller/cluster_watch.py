@@ -481,18 +481,25 @@ class RestartCounter:
 IMAGE_DIGEST_RE = re.compile(r"@(sha256:[0-9a-f]{64})$")
 
 
+# The container whose image is the box's: `agents` in the split template
+# (`controller` beside it runs the same image), `box` in the older single one.
+BOX_IMAGE_CONTAINERS = ("agents", "box")
+
+
 def _box_container_digest(pod_spec: Mapping[str, Any]) -> str | None:
-    for container in pod_spec.get("containers") or []:
-        if container.get("name") != "box":
-            continue
-        match = IMAGE_DIGEST_RE.search(str(container.get("image") or ""))
-        return match.group(1) if match else None
+    containers = {
+        c.get("name"): c for c in pod_spec.get("containers") or [] if isinstance(c, Mapping)
+    }
+    for name in BOX_IMAGE_CONTAINERS:
+        if name in containers:
+            match = IMAGE_DIGEST_RE.search(str(containers[name].get("image") or ""))
+            return match.group(1) if match else None
     return None
 
 
 def box_image(pods: list[Mapping[str, Any]]) -> str | None:
-    """The digest (`sha256:…`) of the `box` container's image in the box's
-    live pod, or None (no live pod, or an image not pinned by digest). Never
+    """The digest (`sha256:…`) of the box's image (`BOX_IMAGE_CONTAINERS`) in
+    its live pod, or None (no live pod, or an image not pinned by digest). Never
     the registry or repository."""
     for pod in pods:
         if (pod.get("metadata") or {}).get("deletionTimestamp"):
@@ -504,8 +511,8 @@ def box_image(pods: list[Mapping[str, Any]]) -> str | None:
 
 
 def template_image(sts: Mapping[str, Any]) -> str | None:
-    """The digest of the `box` container's image in the box StatefulSet's pod
-    template: what the box runs once it wakes, which the update pass moves
+    """The digest of the box's image (`BOX_IMAGE_CONTAINERS`) in its
+    StatefulSet's pod template: what the box runs once it wakes, which the update pass moves
     while it sleeps. None for an image not pinned by digest."""
     template = ((sts.get("spec") or {}).get("template") or {}).get("spec") or {}
     return _box_container_digest(template)
