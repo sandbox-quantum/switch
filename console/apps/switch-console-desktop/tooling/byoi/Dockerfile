@@ -34,7 +34,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 
 # ── Node.js 22 LTS ────────────────────────────────────────────────────────────
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y nodejs \
+    && apt-get install -y nodejs=22.23.5-1nodesource1 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm config set fund false && npm config set audit false
