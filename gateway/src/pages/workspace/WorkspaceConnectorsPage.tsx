@@ -19,23 +19,8 @@ import {
   setWorkspaceService,
 } from "../../data/api";
 import ConnectorIcon from "../connectors/ConnectorIcon";
+import { UNAVAILABLE } from "../connectors/connectorProfile";
 import { useLoad } from "./useLoad";
-
-/** What stops anyone here using a connector, in a few words for the card's
- * one line, for every reason the server gives. The server's own sentence is
- * longer; a reason it adds later shows that sentence, or failing that a word
- * that still says it can't be used. */
-export const UNAVAILABLE: Record<UnavailableCode, string> = {
-  coming_soon: "Coming soon",
-  switched_off: "Turned off in Switch's configuration",
-  needs_https: "Can't be set up here",
-  needs_public_url: "Can't be set up here",
-  app_not_set_up: "Switch's app isn't set up",
-  not_set_up: "Not offered here",
-  organization_app_unusable: "Your organization's app isn't working",
-  not_fully_set_up: "Its app isn't fully set up",
-  key_never_expires: "Never handed to agents",
-};
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;

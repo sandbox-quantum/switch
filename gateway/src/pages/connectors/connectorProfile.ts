@@ -11,8 +11,10 @@ import type {
   ServiceGrant,
   ServicePasteMethod,
   SignInOutcome,
+  UnavailableCode,
 } from "../../data/api";
 import { githubThroughApp } from "../../data/api";
+import type { Capabilities } from "../../data/capabilities";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -290,11 +292,76 @@ export function openAgentNote(ownerName: string | null): string {
   return `Others can address it; it would act as ${ownerName ?? "you"}.`;
 }
 
+/** What stops anyone here using a connector, in a few words for the card's
+ * one line, for every reason the server gives. The server's own sentence is
+ * longer; a reason it adds later shows that sentence, or failing that a word
+ * that still says it can't be used. */
+export const UNAVAILABLE: Record<UnavailableCode, string> = {
+  coming_soon: "Coming soon",
+  switched_off: "Turned off in Switch's configuration",
+  needs_https: "Can't be set up here",
+  needs_public_url: "Can't be set up here",
+  app_not_set_up: "Switch's app isn't set up",
+  not_set_up: "Not offered here",
+  organization_app_unusable: "Your organization's app isn't working",
+  not_fully_set_up: "Its app isn't fully set up",
+  key_never_expires: "Never handed to agents",
+};
+
 /** Who is looking, as far as a connector's card cares: whether they turn
- * services on for the workspace, and whether they set up connector apps. */
+ * services on for the workspace, whether they set up the deployment's
+ * connector apps, and, where the workspace belongs to an organization, which
+ * brings its own apps, whether they set up their organization's. */
 export interface CardViewer {
   administers: boolean;
   setsUpApps: boolean;
+  organizationApps: boolean;
+  setsUpOrganizationApps: boolean;
+}
+
+/** The person looking, from what their session may do. */
+export function cardViewer(capabilities: Capabilities): CardViewer {
+  return {
+    administers: capabilities.administersWorkspace,
+    setsUpApps: capabilities.canManageConnectorApps,
+    organizationApps: capabilities.inOrganization,
+    setsUpOrganizationApps: capabilities.administersOrganization,
+  };
+}
+
+/** Where a connector's app is set up by the person looking: the deployment's
+ * apps for whoever may set them up, else their organization's, with that
+ * connector's setup open. */
+export function setUpPath(slug: string, viewer: Pick<CardViewer, "setsUpApps">): string {
+  return viewer.setsUpApps
+    ? `/settings/org/connector-apps?set_up=${slug}`
+    : `/settings/org/connectors?${new URLSearchParams({ tab: "apps", app: slug, setup: slug })}`;
+}
+
+/** A connector waiting on its app, as the person looking can act on it. */
+function waitingOnApp(
+  name: string,
+  viewer: CardViewer,
+): { detail: string; quick: ConnectorCardView["quick"] } {
+  if (viewer.setsUpApps)
+    return { detail: `Set up its app once, and everyone here can connect ${name}.`, quick: "set_up" };
+  if (viewer.organizationApps && viewer.setsUpOrganizationApps)
+    return {
+      detail: `Set up ${name}'s app for your organization once, and everyone in it can connect ${name}.`,
+      quick: "set_up",
+    };
+  if (viewer.organizationApps)
+    return {
+      detail: `Waiting on an organization admin to set up ${name}'s app. Ask one to set it up under Organization settings › Connectors.`,
+      quick: null,
+    };
+  return { detail: `Waiting on whoever runs Switch to set up ${name}'s app.`, quick: null };
+}
+
+/** What stops it being used here, in the card's few words; "Unavailable"
+ * for a reason this dashboard does not know. */
+function unavailableLabel(code: string | null): string {
+  return code !== null && code in UNAVAILABLE ? UNAVAILABLE[code as UnavailableCode] : "Unavailable";
 }
 
 /**
@@ -328,10 +395,13 @@ export function connectorCardView(
   });
   if (!connection.enabled) return muted("Coming soon", null, null);
   const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
-  if (connection.unavailable_reason !== null && !setUpLater)
-    return connection.unavailable_code === "app_not_set_up" && viewer.setsUpApps
-      ? muted("Needs setup", `Set up its app once, and everyone here can connect ${connection.name}.`, "set_up")
-      : muted("Unavailable", connection.unavailable_reason, null);
+  if (connection.unavailable_reason !== null && !setUpLater) {
+    if (connection.unavailable_code === "app_not_set_up") {
+      const waiting = waitingOnApp(connection.name, viewer);
+      return muted("Needs setup", waiting.detail, waiting.quick);
+    }
+    return muted(unavailableLabel(connection.unavailable_code), connection.unavailable_reason, null);
+  }
   if (!connection.workspace_enabled)
     return connection.organization_locked
       ? muted("Off in this workspace", "Set by your organization.", null)

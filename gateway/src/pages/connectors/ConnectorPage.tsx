@@ -46,6 +46,7 @@ import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
+  cardViewer,
   connectWay,
   connectedAsLine,
   connectorCardView,
@@ -55,6 +56,7 @@ import {
   offNotice,
   personLine,
   revokeConfirmation,
+  setUpPath,
   signInLabel,
   signInOutcomeMessage,
 } from "./connectorProfile";
@@ -392,9 +394,10 @@ export default function ConnectorPage() {
   // One not built yet is not off anywhere: there is nothing to turn on.
   const off = connection.enabled ? offNotice(connection, workspaceName) : null;
   const connected = isConnected(connection);
+  const viewer = cardViewer(capabilities);
   const state = connectorCardView(
     connection,
-    { administers: admin, setsUpApps: capabilities.canManageConnectorApps },
+    viewer,
     connection.category,
     false,
   );
@@ -403,7 +406,7 @@ export default function ConnectorPage() {
   const blocked =
     !connection.enabled || connected || way !== null
       ? null
-      : (off?.text ?? connection.unavailable_reason ?? "It can't be connected here.");
+      : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
   const broken = brokenLine(connection);
   // Not connected, with a sign-in and a token in its place: both are offered
@@ -422,7 +425,7 @@ export default function ConnectorPage() {
     : connection.reconnect_code === "sign_in_unavailable"
       ? (connection.paste[0] ?? null)
       : null;
-  const setUpAt = `/settings/org/connector-apps?set_up=${connection.slug}`;
+  const setUpAt = setUpPath(connection.slug, viewer);
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
       <AlertDescription>{text}</AlertDescription>

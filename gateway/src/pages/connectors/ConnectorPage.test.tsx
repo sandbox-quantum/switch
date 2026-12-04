@@ -13,7 +13,7 @@ import ConnectorPage from "./ConnectorPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false, orgAdmin = false, operator = false, connectorApps = false } = {}) {
+function signedIn({ admin = false, orgAdmin = false, operator = false, connectorApps = false, inOrganization = false } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
@@ -24,6 +24,7 @@ function signedIn({ admin = false, orgAdmin = false, operator = false, connector
       administersOrganization: orgAdmin,
       isOperator: operator,
       canManageConnectorApps: connectorApps,
+      inOrganization,
       features: {},
     },
     isOperator: operator,
@@ -314,10 +315,20 @@ describe("a connector's page", () => {
     expect(setUp).toHaveProperty("search", "?set_up=example");
     cleanup();
 
+    signedIn({ orgAdmin: true, inOrganization: true });
+    server(unset);
+    renderPage();
+    const own = await screen.findByRole("link", { name: "Set up" });
+    expect(own).toHaveProperty("pathname", "/settings/org/connectors");
+    expect(own).toHaveProperty("search", "?tab=apps&app=example&setup=example");
+    expect(screen.getByText("Set up Example's app for your organization once, and everyone in it can connect Example.")).toBeTruthy();
+    cleanup();
+
     signedIn();
     server(unset);
     renderPage();
-    expect(await screen.findByText(/Whoever runs Switch can set it up/)).toBeTruthy();
+    expect(await screen.findByText("Waiting on whoever runs Switch to set up Example's app.")).toBeTruthy();
+    expect(screen.getByText("Needs setup")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Set up" })).toBeNull();
   });
 

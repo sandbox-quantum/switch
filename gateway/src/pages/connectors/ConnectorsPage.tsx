@@ -21,7 +21,7 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import ConnectorIcon from "./ConnectorIcon";
-import { catalogueMeta, connectWay, connectorCardView, isConnected } from "./connectorProfile";
+import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
 import { useLeaveToSignIn } from "./signIn";
@@ -61,7 +61,7 @@ export default function ConnectorsPage() {
   const navigate = useNavigate();
   const workspaceName = session?.tenant?.name ?? "this workspace";
   const admin = capabilities.administersWorkspace;
-  const viewer = { administers: admin, setsUpApps: capabilities.canManageConnectorApps };
+  const viewer = cardViewer(capabilities);
 
   const [connections, setConnections] = useState<ServiceConnection[] | null>(null);
   const [people, setPeople] = useState<Map<string, number> | null>(null);
@@ -139,7 +139,7 @@ export default function ConnectorsPage() {
     Icon: ConnectorIcon,
     Search: SearchInput,
     open: (slug) => navigate(`/connectors/${slug}`),
-    setUp: (slug) => navigate(`/settings/org/connector-apps?set_up=${slug}`),
+    setUp: (slug) => navigate(setUpPath(slug, viewer)),
     turnOn: (slug) => {
       const found = find(slug);
       if (found) void turnOn(found);
