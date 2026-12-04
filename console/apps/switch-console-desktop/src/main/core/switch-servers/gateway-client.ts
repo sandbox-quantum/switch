@@ -5016,6 +5016,8 @@ export async function getConnectionCatalog(
     name: entry.name,
     category: entry.category,
     description: entry.description,
+    publisher: entry.publisher,
+    links: entry.links,
     enabled: entry.enabled,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
@@ -5054,6 +5056,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
       // GitHub was the one service such a server could connect.
       .connections.map((entry) => ({
         ...entry,
+        publisher: null,
+        links: null,
         connectable: entry.enabled && entry.slug === 'github',
         unavailable_reason: null,
         unavailable_code: null,
