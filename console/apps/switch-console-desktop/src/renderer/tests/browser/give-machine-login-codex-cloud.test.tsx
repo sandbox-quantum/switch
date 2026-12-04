@@ -11,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const giveMachineLogin = vi.hoisted(() => vi.fn());
 const machineLoginOutcome = vi.hoisted(() => vi.fn());
 const machineSealingKey = vi.hoisted(() => vi.fn());
+const startBrowserSignIn = vi.hoisted(() => vi.fn());
+const readBrowserSignIn = vi.hoisted(() => vi.fn());
+const sendSignInCode = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -21,7 +24,16 @@ vi.hoisted(() => {
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
-  rpc: { managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey } },
+  rpc: {
+    managedAgents: {
+      giveMachineLogin,
+      machineLoginOutcome,
+      machineSealingKey,
+      startBrowserSignIn,
+      readBrowserSignIn,
+      sendSignInCode,
+    },
+  },
   events: { on: () => () => {}, emit: () => {} },
 }));
 
@@ -64,6 +76,9 @@ beforeEach(() => {
   machineSealingKey
     .mockReset()
     .mockResolvedValue({ state: 'verified', fingerprint: FINGERPRINT, source: 'pinned' });
+  startBrowserSignIn.mockReset().mockResolvedValue({ operationId: 'browser-op-1' });
+  readBrowserSignIn.mockReset().mockResolvedValue({ state: 'starting' });
+  sendSignInCode.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(async () => {
@@ -105,5 +120,53 @@ describe('giving Codex a login on Switch Cloud', () => {
   it("keeps Codex's own sign-in for a machine of the person's own", async () => {
     const el = await render(OWN);
     expect(el.textContent).toContain("This computer's sign-in");
+  });
+
+  it('offers browser sign-in for Codex on a cloud box', async () => {
+    const el = await render(BOX);
+    expect(el.textContent).toContain('Sign in with a browser');
+  });
+
+  it('calls startBrowserSignIn when browser sign-in is started', async () => {
+    readBrowserSignIn.mockResolvedValue({
+      state: 'open',
+      url: 'https://example.com/auth',
+      userCode: 'ABCD-1234',
+      needsCode: false,
+    });
+    const el = await render(BOX);
+    const browserTab = el.querySelector('button[role="tab"]');
+    expect(browserTab?.textContent).toContain('Sign in with a browser');
+    if (browserTab) await act(async () => browserTab.dispatchEvent(new MouseEvent('click')));
+    for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
+    const continueButton = [...el.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Continue')
+    );
+    if (continueButton) await act(async () => continueButton.click());
+    for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
+    expect(startBrowserSignIn).toHaveBeenCalledWith({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      provider: 'codex',
+    });
+  });
+
+  it('renders browser sign-in state when operation is open', async () => {
+    readBrowserSignIn.mockResolvedValue({
+      state: 'open',
+      url: 'https://example.com/auth',
+      userCode: 'ABCD-1234',
+      needsCode: false,
+    });
+    const el = await render(BOX);
+    const browserTab = el.querySelector('button[role="tab"]');
+    if (browserTab) await act(async () => browserTab.dispatchEvent(new MouseEvent('click')));
+    for (let i = 0; i < 5; i++) await act(async () => await Promise.resolve());
+    const continueButton = [...el.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Continue')
+    );
+    if (continueButton) await act(async () => continueButton.click());
+    for (let i = 0; i < 20; i++) await act(async () => await Promise.resolve());
+    expect(el.textContent).toContain('ABCD-1234');
   });
 });
