@@ -36,8 +36,22 @@ export type BrowserLoginDeps = {
   box?: {
     env: Record<string, string>;
     keepLogin: (provider: BrowserSignInProvider, files: Record<string, string>) => Promise<void>;
+    /**
+     * The egress proxy the CLI goes out through: `answer` is its status for a
+     * tunnel to the provider's sign-in host with the CLI's login (null with no
+     * proxy to ask). A new box's proxy refuses that login (407) for a while
+     * after start, so the sign-in waits for it rather than fail in the CLI.
+     */
+    proxy: {
+      answer: (provider: BrowserSignInProvider) => Promise<number | null>;
+      retryEveryMs: number;
+      waitAtMostMs: number;
+    };
   };
 };
+
+/** The progress a box's sign-in reports while its proxy still refuses the login. */
+export const PROXY_WAIT_MESSAGE = 'Switch Cloud is still getting its network ready';
 
 function failed(code: string, message: string): OperationResult {
   return { outcome: 'failed', error: { code, message } };
@@ -66,6 +80,63 @@ function lost(error: unknown): boolean {
 }
 
 /**
+ * Waits, on a box, for its egress proxy to let the sign-in's login out:
+ * null once it does, else why the sign-in can't start. Only a refused login
+ * (407) is waited out, reported as the operation's progress; any other
+ * answer fails at once. Proxy credentials never reach a message here.
+ */
+async function proxyProblem(
+  operationId: string,
+  provider: BrowserSignInProvider,
+  proxy: NonNullable<BrowserLoginDeps['box']>['proxy'],
+  deps: BrowserLoginDeps
+): Promise<OperationResult | null> {
+  const giveUpAt = Date.now() + proxy.waitAtMostMs;
+  for (;;) {
+    let status: number | null;
+    try {
+      status = await proxy.answer(provider);
+    } catch (error) {
+      return failed(
+        'internal',
+        `Switch Cloud could not reach its network proxy to sign ${provider} in: ${errorMessage(error)}`
+      );
+    }
+    if (status === null || status === 200) return null;
+    if (status !== 407)
+      return failed(
+        'internal',
+        `Switch Cloud's network proxy refused the way to ${provider}'s sign-in (${status}).`
+      );
+    if (Date.now() >= giveUpAt) {
+      deps.log.warn('The box’s proxy still refuses its login; giving up the browser sign-in', {
+        operationId,
+        provider,
+      });
+      return failed(
+        'machine_starting',
+        `The box's network didn't accept its login after ${Math.round(proxy.waitAtMostMs / 60_000)} minutes. Try again shortly.`
+      );
+    }
+    deps.log.info('The box’s proxy refuses its login for now; waiting to sign in', {
+      operationId,
+      provider,
+    });
+    try {
+      await deps.client.operationProgress(operationId, { message: PROXY_WAIT_MESSAGE });
+    } catch (error) {
+      if (isRevoked(error) || lost(error)) throw error;
+      deps.log.warn('Could not report a browser sign-in’s progress', {
+        operationId,
+        error: errorMessage(error),
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, proxy.retryEveryMs));
+    if (deps.signal.aborted) return failed('internal', 'The controller is stopping.');
+  }
+}
+
+/**
  * A `provider.login` operation with `method: "browser"`: runs the provider's
  * own sign-in here, reporting its page as the operation's progress for the
  * person signing in from a browser elsewhere, and typing in the code they
@@ -90,6 +161,10 @@ export async function signInWithBrowser(
   const binaryPath = await deps.binaryPath(provider);
   if (!binaryPath)
     return failed('provider_not_installed', `${provider} is not installed on this machine.`);
+  if (deps.box) {
+    const problem = await proxyProblem(operationId, provider, deps.box.proxy, deps);
+    if (problem) return problem;
+  }
 
   const signIn = startBrowserSignIn({
     provider,

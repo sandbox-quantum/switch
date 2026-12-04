@@ -27,7 +27,7 @@ const LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
   claude: ['setup-token', 'api-key', 'vertex'],
   codex: ['api-key', 'sign-in-file'],
   cursor: ['api-key'],
-  opencode: ['sign-in-file'],
+  opencode: ['api-key', 'sign-in-file'],
   antigravity: ['sign-in-file', 'vertex'],
 };
 
@@ -37,9 +37,11 @@ const LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
  * the browser sign-in. Codex's ChatGPT sign-in is given through the browser,
  * and Cursor and Antigravity take only theirs, which the box keeps where its
  * agents read it: their API key, sign-in file and Vertex AI login are not fronted.
+ * OpenCode takes only an OpenCode Go API key there.
  */
 const CLOUD_LOGIN_WAYS: Record<string, readonly LoginWay[]> = {
   codex: ['api-key'],
+  opencode: ['api-key'],
   cursor: [],
   antigravity: [],
 };
@@ -68,7 +70,11 @@ export function providerLoginKinds(
   const ways = (cloud ? CLOUD_LOGIN_WAYS[provider] : undefined) ?? LOGIN_WAYS[provider] ?? [];
   return ways.map((way) => {
     if (way === 'setup-token') return { value: 'setup-token', label: 'Setup token' };
-    if (way === 'api-key') return { value: 'api-key', label: 'API key' };
+    if (way === 'api-key')
+      return {
+        value: 'api-key',
+        label: provider === 'opencode' ? 'OpenCode Go API key' : 'API key',
+      };
     if (way === 'vertex') return { value: 'vertex', label: 'Vertex AI' };
     return thisComputer
       ? { value: 'this-computer', label: "This computer's sign-in" }
@@ -79,13 +85,13 @@ export function providerLoginKinds(
 /** The providers a machine's controller signs in through a browser. */
 const BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
 /**
- * Those a Switch Cloud device signs in through a browser: all five it carries.
- * The provider gateway holds Claude Code's setup token and Codex's and
- * OpenCode's ChatGPT sign-in, so its agents' CLIs never do. Cursor and
- * Antigravity read a login only from their own files, so theirs is kept on
- * the device, where its agents read it.
+ * Those a Switch Cloud device signs in through a browser. The provider
+ * gateway holds Claude Code's setup token and Codex's ChatGPT sign-in, so its
+ * agents' CLIs never do. Cursor and Antigravity read a login only from their
+ * own files, so theirs is kept on the device, where its agents read it.
+ * OpenCode is given an OpenCode Go API key there instead.
  */
-const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity', 'opencode']);
+const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity']);
 
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
 const BROWSER_HINTS: Record<string, string> = {
@@ -181,6 +187,8 @@ export function loginHint(
   if (kind === 'this-computer')
     return `The ${name} sign-in on this computer is sent, sealed for the machine.`;
   if (provider === 'codex') return 'Paste an OpenAI API key.';
+  if (provider === 'opencode')
+    return 'Paste an OpenCode Go API key, made in your OpenCode account at opencode.ai. OpenCode then uses your OpenCode Go subscription.';
   return `Paste a ${name} API key.`;
 }
 

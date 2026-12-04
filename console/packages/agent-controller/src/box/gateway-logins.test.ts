@@ -97,8 +97,9 @@ describe('the CLI never gets the login', () => {
 });
 
 describe('a browser sign-in on a box', () => {
-  it('is offered for every provider the box carries; the gateway fronts the logins three of them end with', () => {
-    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex', 'opencode', 'cursor', 'antigravity']);
+  it('is offered for every provider the box carries but OpenCode; the gateway fronts the logins two of them end with', () => {
+    // OpenCode is given an OpenCode Go key on a box instead.
+    expect(BOX_BROWSER_SIGN_IN).toEqual(['claude', 'codex', 'cursor', 'antigravity']);
     // What `claude setup-token` and `codex login --device-auth` end with.
     expect(
       gatewayPlanFor(login({ kind: 'setup-token', credential: 'sk-ant-oat01-x' }), quietCache())
@@ -109,7 +110,7 @@ describe('a browser sign-in on a box', () => {
         quietCache()
       )
     ).not.toBeNull();
-    // What `opencode auth login` with ChatGPT's device code ends with.
+    // What `opencode auth login` with ChatGPT's device code ends with, given before: still fronted.
     expect(
       gatewayPlanFor(
         login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
@@ -235,6 +236,45 @@ describe('each login', () => {
     const isToken = (value: string) => value.startsWith('swpg_');
     expect(isOpenCodeGatewayAuth(env.OPENCODE_AUTH_CONTENT!, isToken)).toBe(true);
     expect(isOpenCodeGatewayAuth(OPENCODE_SIGN_IN, isToken)).toBe(false);
+  });
+
+  it('an OpenCode Go key: opencode.ai, with OpenCode given the gateway as its opencode-go base URL and the agent’s token as its key', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'opencode', kind: 'api-key', credential: 'oc_sk_REAL' }),
+      quietCache()
+    )!;
+    expect(plan.route.provider).toBe('opencode-go');
+    expect(plan.route.upstream).toBe('https://opencode.ai');
+    expect(plan.route.rejected).toBeUndefined();
+    expect((await plan.route.credential()).value).toBe('oc_sk_REAL');
+    expect(plan.codexConfig).toBeUndefined();
+    const env = plan.env(ENDPOINT, TOKEN);
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({
+      provider: { 'opencode-go': { options: { baseURL: ENDPOINT } } },
+      disabled_providers: ['opencode'],
+    });
+    expect(JSON.parse(env.OPENCODE_AUTH_CONTENT!)).toEqual({
+      'opencode-go': { type: 'api', key: TOKEN },
+    });
+    expect(JSON.stringify(env)).not.toContain('oc_sk_REAL');
+    const isToken = (value: string) => value.startsWith('swpg_');
+    expect(isOpenCodeGatewayAuth(env.OPENCODE_AUTH_CONTENT!, isToken)).toBe(true);
+    // The real key, or anything around the token beyond what the gateway gives, never crosses.
+    expect(
+      isOpenCodeGatewayAuth(
+        JSON.stringify({ 'opencode-go': { type: 'api', key: 'oc_sk_REAL' } }),
+        isToken
+      )
+    ).toBe(false);
+    expect(
+      isOpenCodeGatewayAuth(
+        JSON.stringify({
+          'opencode-go': { type: 'api', key: TOKEN },
+          openai: { type: 'api', key: 'sk-x' },
+        }),
+        isToken
+      )
+    ).toBe(false);
   });
 
   it('a login the gateway can’t front is not gateway-backed', () => {

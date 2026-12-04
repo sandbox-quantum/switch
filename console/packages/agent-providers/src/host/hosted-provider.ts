@@ -58,6 +58,8 @@ export function applyHostedProvider(
   if (credential.kind === 'auth-json') return;
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
+  // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
+  if (credential.provider === 'opencode' && credential.kind === 'api-key') return;
   const variable =
     credential.provider === 'claude'
       ? credential.kind === 'api-key'
@@ -164,7 +166,13 @@ export async function materializeHostedProvider(
     if (env.CODEX_HOME !== sourceHome) await refreshCodexAuthentication(env.CODEX_HOME, sourceHome);
   } else if (credential.provider === 'opencode') {
     env.XDG_DATA_HOME = join(root, OPENCODE_DATA_HOME);
-    if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
+    if (credential.kind === 'api-key') {
+      await writeAuthentication(
+        env.XDG_DATA_HOME,
+        OPENCODE_LOGIN,
+        JSON.stringify({ 'opencode-go': { type: 'api', key: credential.credential } })
+      );
+    } else if (JSON.parse(credential.credential).format === 'switch-opencode-console-v1') {
       await importOpenCodeConsole(env.XDG_DATA_HOME, env, binaryPath, credential.credential);
     } else {
       await writeAuthentication(env.XDG_DATA_HOME, OPENCODE_LOGIN, credential.credential);

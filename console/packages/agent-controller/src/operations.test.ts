@@ -158,7 +158,7 @@ describe('executeOperation', () => {
       operation({ kind: 'provider.check_login', agent_id: null, params });
     const sealed = { alg: 'X25519-HKDF-SHA256-A256GCM', ciphertext: 'c' };
     const asked: unknown[] = [];
-    const withVerdict = (verdict: 'ok' | 'rejected' | 'unreachable') =>
+    const withVerdict = (verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable') =>
       deps({
         checkLogin: async (provider, given) => {
           asked.push([provider, given]);
@@ -178,6 +178,16 @@ describe('executeOperation', () => {
     expect(
       await executeOperation(check({ provider: 'codex', sealed }), withVerdict('unreachable'))
     ).toMatchObject({ outcome: 'failed', error: { code: 'login_not_checked' } });
+    // An OpenCode Go key whose account has no subscription: refused, saying so.
+    expect(
+      await executeOperation(check({ provider: 'opencode', sealed }), withVerdict('unsubscribed'))
+    ).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: expect.stringContaining('no OpenCode Go subscription'),
+      },
+    });
     const refused = deps({
       checkLogin: async () => ({ problem: { code: 'provider_login_missing', message: 'No.' } }),
     }).deps;
