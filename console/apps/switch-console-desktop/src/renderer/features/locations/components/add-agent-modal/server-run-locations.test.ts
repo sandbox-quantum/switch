@@ -21,6 +21,7 @@ function machine(patch: Partial<OwnedMachine> & { id: string }): OwnedMachine {
     lastSeenAt: null,
     acceptsLogins: false,
     cloud: false,
+    browserSignIn: false,
     ...patch,
   };
 }

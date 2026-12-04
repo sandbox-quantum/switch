@@ -85,6 +85,7 @@ const LAPTOP: OwnedMachine = {
   providers: [{ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true }],
   acceptsLogins: false,
   cloud: false,
+  browserSignIn: false,
   workspacesDir: null,
   os: null,
   lastSeenAt: null,

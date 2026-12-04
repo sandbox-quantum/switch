@@ -3,10 +3,10 @@ import {
   type MachineProviderRow,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
+import { machineLoginShown } from '@renderer/features/machines/machine-login-offer';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { reportedHeadline } from '@renderer/lib/components/reported-provider';
@@ -132,7 +132,7 @@ function providerRow(
       !provider.ready &&
       online &&
       machine.acceptsLogins &&
-      providerLoginKinds(known, true, machine.cloud).length > 0,
+      machineLoginShown(machine, known),
     canRecheck: known !== null && installed && online,
   };
 }

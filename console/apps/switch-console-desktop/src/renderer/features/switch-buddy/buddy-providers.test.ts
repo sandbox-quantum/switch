@@ -19,6 +19,7 @@ function machine(providers: OwnedMachine['providers']): OwnedMachine {
     providers,
     acceptsLogins: false,
     cloud: false,
+    browserSignIn: false,
     workspacesDir: null,
     os: 'linux',
     lastSeenAt: null,

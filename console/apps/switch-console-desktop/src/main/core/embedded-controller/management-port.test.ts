@@ -72,6 +72,7 @@ describe('placedOn', () => {
             workspacesDir: null,
             os: null,
             sealingKey: null,
+            browserSignIn: false,
             platform: null,
             version: null,
             connection: null,

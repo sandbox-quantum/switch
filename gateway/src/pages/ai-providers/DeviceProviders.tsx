@@ -17,6 +17,7 @@ import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { vertexLoginCredential } from "@switch-console/chat-ui/model/vertex-login";
 import { QueryClient, useQuery } from "@tanstack/react-query";
+import { CircleAlert } from "lucide-react";
 import {
   type Controller,
   type ProviderStatus,
@@ -105,7 +106,7 @@ export function providerRows(device: Controller, label: (provider: string) => st
       report.installed &&
       online &&
       Boolean(device.public_key) &&
-      (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
+      (browserSignInOffer(report.provider, device.kind === "ec2", signsInWithBrowser(device)).kind !== null ||
         providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
     canRecheck: report.installed && online,
   }));
@@ -132,6 +133,17 @@ export function providerReport(report: ProviderStatus) {
             ? "sign-in could not be checked"
             : "sign-in not checked yet";
   return { provider: report.provider, ready: problem === null, problem };
+}
+
+/**
+ * Whether the device's controller signs a provider in through a browser, as
+ * it says in its status. A cloud device that has not reported yet runs
+ * Switch's own current image, so it is taken to: the server says so if it is
+ * still starting.
+ */
+export function signsInWithBrowser(device: Controller): boolean {
+  if (device.status === null) return device.kind === "ec2";
+  return device.browser_sign_in;
 }
 
 /** Runs a browser sign-in for `provider` on the device: started there, followed and finished here. */
@@ -169,12 +181,18 @@ export function DeviceLoginForm({
   const { kind: browser, note: browserNote } = browserSignInOffer(
     provider,
     device.kind === "ec2",
-    device.browser_sign_in,
+    signsInWithBrowser(device),
   );
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
   const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
-  if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
+  if (!browser && pasted.length === 0)
+    return (
+      <p className="flex items-start gap-2 text-xs" role="note">
+        <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+        {browserNote ?? `${providerName} can't be given a login on ${name} from here. Sign in to it on ${name} itself.`}
+      </p>
+    );
   return (
     <GiveMachineLogin
       machineName={name}

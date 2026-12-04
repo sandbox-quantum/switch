@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   fetchManagementControllers: vi.fn(),
   giveMachineLogin: vi.fn(),
   fetchMachineOperation: vi.fn(),
+  startMachineBrowserSignIn: vi.fn(),
+  fetchMachineSignIn: vi.fn(),
+  sendMachineSignInCode: vi.fn(),
   readLocalProviderSignIn: vi.fn(),
   pins: new Map<string, string>(),
   thisComputer: null as string | null,
@@ -70,6 +73,9 @@ vi.mock('@main/core/switch-servers/gateway-client', () => ({
   fetchManagementControllers: mocks.fetchManagementControllers,
   giveMachineLogin: mocks.giveMachineLogin,
   fetchMachineOperation: mocks.fetchMachineOperation,
+  startMachineBrowserSignIn: mocks.startMachineBrowserSignIn,
+  fetchMachineSignIn: mocks.fetchMachineSignIn,
+  sendMachineSignInCode: mocks.sendMachineSignInCode,
 }));
 
 const { managedAgentsController } = await import('./controller');
@@ -380,6 +386,75 @@ describe('giving a machine a provider login', () => {
       mocks.hostKey.mockResolvedValue({ kind: 'none' });
       expect(await shown()).toMatchObject({ state: 'refused' });
     });
+  });
+
+  it('points Switch Cloud at its browser sign-in for Cursor and Antigravity, never a command to run there', async () => {
+    mocks.fetchManagementControllers.mockResolvedValue([
+      { ...machine({ key: keys.publicKey, keyId: sealingKeyId(keys.publicKey) }), kind: 'ec2' },
+    ]);
+    mocks.readLocalProviderSignIn.mockResolvedValue(null);
+    const give = (provider: 'antigravity' | 'cursor') =>
+      managedAgentsController.giveMachineLogin({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider,
+        login: { source: 'this-computer' },
+        fingerprint: FINGERPRINT,
+      });
+    await expect(give('antigravity')).rejects.toThrow(
+      'Switch Cloud keeps its own Antigravity sign-in: sign it in with your browser instead.'
+    );
+    await expect(give('cursor')).rejects.toThrow(/sign it in with your browser/);
+    await expect(give('antigravity')).rejects.not.toThrow(/agy acp --login/);
+    expect(mocks.readLocalProviderSignIn).not.toHaveBeenCalled();
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it('starts a browser sign-in on the machine and follows it to the page it names', async () => {
+    mocks.startMachineBrowserSignIn.mockResolvedValue({ operationId: 'op-7' });
+    expect(
+      await managedAgentsController.startMachineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider: 'antigravity',
+      })
+    ).toEqual({ operationId: 'op-7' });
+    expect(mocks.startMachineBrowserSignIn.mock.calls[0]!.slice(1)).toEqual([
+      'controller-1',
+      'antigravity',
+    ]);
+
+    const read = () =>
+      managedAgentsController.machineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        operationId: 'op-7',
+      });
+    mocks.fetchMachineSignIn.mockResolvedValue(null);
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineSignIn.mockResolvedValue({
+      state: 'claimed',
+      progress: { sign_in: { url: 'https://accounts.example.com/o', needs_code: true } },
+      result: null,
+    });
+    expect(await read()).toEqual({
+      state: 'open',
+      url: 'https://accounts.example.com/o',
+      userCode: null,
+      needsCode: true,
+    });
+    mocks.fetchMachineSignIn.mockResolvedValue({ state: 'expired', progress: null, result: null });
+    expect(await read()).toEqual({
+      state: 'failed',
+      message: 'The machine did not finish the sign-in in time. Start it again.',
+    });
+
+    await managedAgentsController.sendMachineSignInCode({
+      serverId: 'server-1',
+      operationId: 'op-7',
+      code: '4/abc',
+    });
+    expect(mocks.sendMachineSignInCode.mock.calls[0]!.slice(1)).toEqual(['op-7', '4/abc']);
   });
 
   it('says how the machine took the login up', async () => {
