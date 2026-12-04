@@ -75,10 +75,11 @@ class OidcIdentityConflictError(Exception):
 
 
 class UnconfirmedAccountLinkError(OidcIdentityConflictError):
-    """A verified sign-in's address belongs to a password account that has
-    never confirmed it, so the sign-in is not linked to it: whoever made that
-    account need not own the address. The person confirms it by signing in
-    with the password, or an operator does (`switch-accounts verify-email`)."""
+    """A verified sign-in's address belongs to an account that already has a
+    sign-in credential (a password or linked identity) and has never confirmed
+    that address, so the sign-in is not linked to it: whoever made that account
+    need not own the address. The person confirms it by signing in to that
+    account, or an operator does (`switch-accounts verify-email`)."""
 
 
 class OidcIdentityRaceError(Exception):
@@ -339,6 +340,12 @@ class UserStore:
         )
         return subject
 
+    async def _has_oidc_identity(self, session: AsyncSession, user_id: str) -> bool:
+        result = await session.execute(
+            select(OidcIdentity.id).where(OidcIdentity.user_id == user_id).limit(1)
+        )
+        return result.first() is not None
+
     async def get_or_create_oidc_user(
         self,
         session: AsyncSession,
@@ -390,9 +397,9 @@ class UserStore:
         incoming claim — exactly as it did before this identity had its own
         table.
 
-        Nor may a verified email link into an existing account that has a
-        password and whose own address was never confirmed
-        (`users.email_verified_at`): whoever made that password may not own
+        Nor may a verified email link into an existing account that already has
+        a password or linked identity and whose own address was never confirmed
+        (`users.email_verified_at`): whoever made that account may not own
         the address, and linking would let them into the account its owner
         then signs in to. The account confirms its address first.
 
@@ -434,16 +441,16 @@ class UserStore:
                         f"An account with email {email!r} already exists and "
                         "this identity's email is not verified."
                     )
-                if (
+                if existing.email_verified_at is None and (
                     existing.password_hash is not None
-                    and existing.email_verified_at is None
+                    or await self._has_oidc_identity(session, existing.id)
                 ):
                     raise UnconfirmedAccountLinkError(
                         f"An account with email {email!r} already exists, has a "
-                        "password, and has never confirmed that address, so "
-                        "this sign-in is not linked to it. Sign in with its "
-                        "password and confirm the address first, or ask your "
-                        "administrator."
+                        "password or linked identity, and has never confirmed "
+                        "that address, so this sign-in is not linked to it. "
+                        "Sign in as that account and confirm the address first, "
+                        "or ask your administrator."
                     )
                 try:
                     async with session.begin_nested():
