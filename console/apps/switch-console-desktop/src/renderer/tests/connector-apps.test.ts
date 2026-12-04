@@ -9,6 +9,7 @@ import {
   changeBlocked,
   configuredSentence,
   confirmBeforeCheck,
+  fitsChoice,
   menuActions,
   menuLabel,
   missingPublicUrl,
@@ -44,6 +45,8 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     client_id: 'example-client-id',
     saved_client_id: 'example-client-id',
     fields: {},
+    choice_fields: [],
+    choices: {},
     secrets: { client_secret: { set: true, last4: 'ab12' } },
     saved_ignored: false,
     unreadable: false,
@@ -758,5 +761,43 @@ describe('Asana', () => {
     expect(moveChecklist(app({ ...ASANA, source: 'configuration' }))[1]!.text).toBe(
       "Remove ASANA_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.asanaClientSecret."
     );
+  });
+});
+
+describe('an app that pins the account it was made in', () => {
+  const field = {
+    name: 'account',
+    label: 'Account',
+    help: null,
+    pattern: '[a-z0-9]+(-[a-z0-9]+)+',
+  };
+
+  it('takes only a value its pattern matches in full', () => {
+    expect(fitsChoice(field, 'acme-xy123')).toBe(true);
+    expect(fitsChoice(field, 'evil.example.test')).toBe(false);
+    expect(fitsChoice(field, 'x acme-xy123')).toBe(false);
+    expect(fitsChoice(field, '')).toBe(false);
+  });
+
+  it('leaves a pattern it cannot read to Core', () => {
+    expect(fitsChoice({ ...field, pattern: '(?<' }, 'anything')).toBe(true);
+  });
+
+  it('shows the pinned account beside the client', () => {
+    const [credentials] = appDetails(
+      app({ choice_fields: [field], choices: { account: 'acme-xy123' } }),
+      PUBLIC_URL,
+      (iso) => iso
+    );
+    expect(credentials!.rows.map((detail) => [detail.label, detail.value])).toContainEqual([
+      'Account',
+      'acme-xy123',
+    ]);
+  });
+
+  it('reads an older server, which sends no pinned fields, as pinning none', () => {
+    const { choice_fields: _fields, choices: _choices, ...older } = app();
+    const parsed = connectorAppSchema.parse(older);
+    expect([parsed.choice_fields, parsed.choices]).toEqual([[], {}]);
   });
 });

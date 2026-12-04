@@ -223,6 +223,16 @@ export function configuredSentence(app: ConnectorApp): string {
   return from;
 }
 
+/** Whether `value` is one `field` takes, as Core checks it: its pattern, in full. */
+export function fitsChoice(field: ConnectorApp['choice_fields'][number], value: string): boolean {
+  try {
+    return new RegExp(`^(?:${field.pattern})$`).test(value);
+  } catch {
+    // A pattern this renderer can't read: Core still checks the value.
+    return value !== '';
+  }
+}
+
 export function secretFields(app: Pick<ConnectorApp, 'kind'>): SecretField[] {
   const secret: SecretField = { name: 'client_secret', label: 'Client secret', file: false };
   return app.kind === 'github_app'
@@ -755,6 +765,10 @@ export function appDetails(
         ? row(detailLabel(name), value, false, `https://github.com/apps/${value}`)
         : row(detailLabel(name), value)
     );
+  }
+  for (const field of app.choice_fields) {
+    const value = app.choices[field.name];
+    if (value) credentials.push(row(field.label, value, true));
   }
   for (const [name, secret] of Object.entries(app.secrets)) {
     const label = detailLabel(name);

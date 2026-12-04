@@ -7,6 +7,7 @@
  */
 import type {
   ConnectorApp,
+  ConnectorAppChoiceField,
   ConnectorAppField,
   ConnectorAppImpact,
   ConnectorAppScope,
@@ -224,6 +225,16 @@ export function configuredSentence(app: ConnectorApp): string {
   if (waitingForRestart(app))
     return `${from} A copy is saved here, same client. Remove the ${one ? "variable" : "variables"} and restart Switch to use the copy.`;
   return from;
+}
+
+/** Whether `value` is one `field` takes, as Core checks it: its pattern, in full. */
+export function fitsChoice(field: ConnectorAppChoiceField, value: string): boolean {
+  try {
+    return new RegExp(`^(?:${field.pattern})$`).test(value);
+  } catch {
+    // A pattern this browser can't read: Core still checks the value.
+    return value !== "";
+  }
 }
 
 export function secretFields(app: Pick<ConnectorApp, "kind">): SecretField[] {

@@ -1342,6 +1342,18 @@ describe('what a sign-in asks the person to pick first', () => {
     expect(signInChoicesReady(datadog.sign_in_choices, picked)).toEqual({ site: 'datadoghq.eu' });
   });
 
+  it('takes the one account an app pins without asking', () => {
+    const account = {
+      name: 'account',
+      label: 'Account',
+      secret: false,
+      help: null,
+      choices: ['acme-xy123'],
+    };
+    expect(signInChoicesReady([account], {})).toEqual({ account: 'acme-xy123' });
+    expect(signInChoicesReady([account, site], {})).toBeNull();
+  });
+
   it('forgets a site the service no longer offers', () => {
     expect(
       initialSignInChoices(entry({ sign_in_choices: [site], choices: { site: 'ddog-gov.com' } }))

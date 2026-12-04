@@ -165,7 +165,9 @@ export function signInChoicesReady(
 ): Record<string, string> | null {
   const ready: Record<string, string> = {};
   for (const field of fields ?? []) {
-    const value = picked[field.name];
+    // One value is no choice: the account an app pins is offered as its one.
+    const value =
+      picked[field.name] ?? (field.choices?.length === 1 ? field.choices[0] : undefined);
     if (value === undefined || !field.choices?.includes(value)) return null;
     ready[field.name] = value;
   }

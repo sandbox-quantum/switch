@@ -906,11 +906,17 @@ export const switchServersController = createRPCController({
     checkConnectorApp(await requireReachableServer(params.serverId), params.service),
 
   /** Who would have to reconnect if the app `clientId` names replaced the one in use. */
-  getConnectorAppImpact: async (params: { serverId: string; service: string; clientId: string }) =>
+  getConnectorAppImpact: async (params: {
+    serverId: string;
+    service: string;
+    clientId: string;
+    newPins: boolean;
+  }) =>
     fetchConnectorAppImpact(
       await requireReachableServer(params.serverId),
       params.service,
-      params.clientId
+      params.clientId,
+      params.newPins
     ),
 
   /** Remove a connector's saved app; the connections made through it are kept. */
