@@ -13,6 +13,7 @@ import {
   type Provider,
   type ProviderStatus,
 } from './schemas';
+import { loginRejected } from './status';
 
 export type OperationDeps = {
   client: Pick<ControllerClient, 'pendingOperations' | 'claimOperation' | 'operationResult'>;
@@ -37,7 +38,8 @@ export type OperationDeps = {
     provider: Provider,
     sealed: unknown
   ) => Promise<
-    { verdict: 'ok' | 'rejected' | 'unreachable' } | { problem: { code: string; message: string } }
+    | { verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable' }
+    | { problem: { code: string; message: string } }
   >;
   /**
    * Signs the provider in through a browser for someone elsewhere, keeps the
@@ -150,6 +152,8 @@ export async function executeOperation(
       if (checked.verdict === 'ok') return { outcome: 'succeeded', output: { verdict: 'ok' } };
       if (checked.verdict === 'rejected')
         return failed('login_rejected', `The provider didn't accept this ${provider} login.`);
+      if (checked.verdict === 'unsubscribed')
+        return failed('login_rejected', loginRejected(provider, 'unsubscribed'));
       return failed(
         'login_not_checked',
         `Couldn't reach the provider to check this ${provider} login.`

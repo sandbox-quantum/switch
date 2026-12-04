@@ -45,8 +45,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
   id that answers EPERM counts as alive; no device id is sent.
 - Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity
   (`providersFor` in `providers.ts`). Every other provider stays registered, for desktop and self-installed machines.
-- A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries
-  (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
+- A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
+  OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
   `HTTP_PROXY` and `ALL_PROXY`, upper and lower case), as the plain proxy URL lets nothing out and each CLI reads
   another spelling. That CLI runs as the controller's user, which holds that login already.
@@ -55,8 +55,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     minute after the box starts, and refuses it (407) until then. So the sign-in asks again every 5 seconds for up to
     2 minutes, reporting "Switch Cloud is still getting its network ready" as its progress, which the dashboard
     shows. Any other refusal, or a proxy it can't reach, fails the sign-in at once.
-  - Claude Code, Codex and OpenCode: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through
-    the provider gateway like a pasted one.
+  - Claude Code and Codex: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through the
+    provider gateway like a pasted one.
   - Cursor and Antigravity: their CLIs read a login only from their own files, so the gateway can't front it. The
     sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
     `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
@@ -69,8 +69,18 @@ Each item below is gated on box mode, with a test for box on and one showing box
     relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
     take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
     nothing to withdraw; a new sign-in replaces it.
+- OpenCode signs in with an OpenCode Go API key (OpenCode's subscription, provider `opencode-go`), given like any
+  pasted key. The box checks it before it is used by asking opencode.ai for its usage (`login-check.ts`): a 401 says
+  the key is wrong, a 403 that its account has no OpenCode Go subscription, each in words of its own. The gateway
+  holds the key. OpenCode gets the gateway as its `opencode-go` provider's base URL (`OPENCODE_CONFIG_CONTENT`, Zen
+  still off) and the agent's opaque token as that provider's key (`OPENCODE_AUTH_CONTENT`). OpenCode sends every
+  model's calls to that one base URL with its SDK's own suffix and key header (`/chat/completions` and
+  `/responses` with a bearer, `/messages` with `x-api-key`, `/models/<id>:streamGenerateContent` with
+  `x-goog-api-key`), and the gateway sends each to its own path under `https://opencode.ai/inference/go` with the
+  real key in that header, passing on OpenCode's `x-opencode-*` headers. Any other path is refused. OpenCode picks
+  its default model from OpenCode Go, its only signed-in provider.
 - A ChatGPT sign-in (Codex's from a browser or a pasted sign-in file, or OpenCode's, the `openai` entry of its
-  `auth.json`) is held by the gateway (`chatgpt-tokens.ts`), which
+  `auth.json`, given before OpenCode Go replaced it on a box) is held by the gateway (`chatgpt-tokens.ts`), which
   renews the access token before it expires and once when the backend refuses it, one refresh at a time for every
   agent, and keeps each rotation with Switch, sealed again, in place of the revision it came from. It is held per
   person who gave the login (`sealed_by`), and the gateway fronts a login only for agents whose owner (`owner_id` in
