@@ -207,6 +207,10 @@ async def _withdraw_unchecked(
     if slot is not None and slot.running is not None:
         return
     try:
+        # Cancelled while it read the account: that read is dropped, and
+        # the refund starts a transaction of its own.
+        if session.in_transaction():
+            await asyncio.shield(session.rollback())
         await asyncio.shield(attempt.withdrawn(session))
     except Exception:
         logger.warning(
@@ -287,11 +291,11 @@ async def login(
         raise HTTPException(status_code=403, detail="Password login is disabled")
 
     attempt = await admit_login(session, config, req.email, request)
-    user = await user_store.get_by_email(session, req.email)
-    # One connection at a time, and none held across bcrypt.
-    await session.commit()
     taken: PasswordCheckSlot | None = None
     try:
+        user = await user_store.get_by_email(session, req.email)
+        # One connection at a time, and none held across bcrypt.
+        await session.commit()
         async with password_check_slot(config) as slot:
             taken = slot
             matched = await password_matches_off_loop(user, req.password, slot)

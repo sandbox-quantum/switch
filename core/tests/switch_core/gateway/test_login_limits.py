@@ -710,6 +710,37 @@ class TestPasswordCheckSlots:
             row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
         ] == [0]
 
+    async def test_a_sign_in_cancelled_while_reading_the_account_is_not_counted(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The count is committed before the account is read, and the client
+        can go away in between: no password was checked, so nothing counts."""
+        reading = asyncio.Event()
+        read = UserStore.get_by_email
+
+        async def stalled_read(
+            store: UserStore, session: AsyncSession, email: str
+        ) -> User | None:
+            found = await read(store, session, email)
+            reading.set()
+            await asyncio.Event().wait()
+            return found
+
+        monkeypatch.setattr(UserStore, "get_by_email", stalled_read)
+        waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        counted = await world.rows(login_limits.LOGIN_EMAIL)
+        assert [row.attempts for row in counted] == [1]
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
     async def test_a_password_change_is_counted_like_a_sign_in(
         self, world: World
     ) -> None:
