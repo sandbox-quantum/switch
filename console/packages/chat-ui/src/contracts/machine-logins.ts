@@ -16,12 +16,13 @@ export type MachineLoginInput =
     };
 
 /**
- * Where a browser sign-in on a machine stands: the machine is starting it;
- * its page is open to sign in on (with a code to type there, or waiting for
- * the code the page shows to be pasted back); or it ended.
+ * Where a browser sign-in on a machine stands: the machine is starting it
+ * (with what it says it is doing, once it says); its page is open to sign in
+ * on (with a code to type there, or waiting for the code the page shows to be
+ * pasted back); or it ended.
  */
 export type BrowserSignInState =
-  | { state: 'starting' }
+  | { state: 'starting'; message?: string }
   | { state: 'open'; url: string; userCode: string | null; needsCode: boolean }
   | { state: 'succeeded' }
   | { state: 'failed'; message: string };

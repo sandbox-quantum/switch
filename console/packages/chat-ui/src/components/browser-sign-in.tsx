@@ -40,7 +40,7 @@ export function BrowserSignInPanel({
     return (
       <p className={`flex items-center gap-2 text-xs text-foreground-muted ${row}`} role="status">
         <Spinner className="size-3.5" />
-        Starting sign-in on {machineName}…
+        {state.message ?? `Starting sign-in on ${machineName}`}…
       </p>
     );
   if (state.state === 'succeeded')
