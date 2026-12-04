@@ -36,8 +36,8 @@ method and the rule, never the origin, the cookie or the body.
 
 The server's own origins come only from config, built once at start:
 `gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` (for local development). With none, the
-request's own `Host` is the one allowed host, and a WARN says production must
+to, and `gateway_extra_origins` (for local development). With none, every
+browser `Origin` and `Referer` is refused, and a WARN says production must
 set `GATEWAY_PUBLIC_URL`.
 """
 
@@ -140,8 +140,8 @@ def log_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
     """Once at start: say how the check is running."""
     if not allowed:
         logger.warning(
-            "No server origins are configured, so the Origin check allows only "
-            "the request's own host. Production must set GATEWAY_PUBLIC_URL."
+            "No server origins are configured, so the Origin check refuses every "
+            "browser Origin. Production must set GATEWAY_PUBLIC_URL."
         )
     if config.gateway_extra_origins:
         logger.warning(
@@ -181,15 +181,6 @@ def _is_sign_in(scope: Scope) -> bool:
     return path.rstrip("/") in SIGN_IN_PATHS
 
 
-def _host_origin(headers: dict[str, str], scope: Scope) -> str | None:
-    """With no configured origins: the request's own host, as an origin with
-    either scheme (a TLS proxy in front makes the scheme unreliable)."""
-    host = headers.get("host")
-    if not host:
-        return None
-    return normalise_origin(f"https://{host}")
-
-
 def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     """Which rule refuses this request, or None when it may pass."""
     if scope["type"] == "http":
@@ -223,17 +214,12 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     return None
 
 
-def _matcher(allowed: frozenset[str], headers: dict[str, str], scope: Scope):
-    if allowed:
-        return lambda origin: origin is not None and origin in allowed
-    own = _host_origin(headers, scope)
-
-    def same_host(origin: str | None) -> bool:
-        if origin is None or own is None:
-            return False
-        return origin.split("://", 1)[1] == own.split("://", 1)[1]
-
-    return same_host
+def _matcher(
+    allowed: frozenset[str],
+    headers: dict[str, str] | None = None,
+    scope: Scope | None = None,
+):
+    return lambda origin: origin is not None and origin in allowed
 
 
 class OriginCheckMiddleware:

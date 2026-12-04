@@ -262,10 +262,16 @@ def test_the_warn_names_the_method_and_rule_only(
 def test_unconfigured_the_requests_own_host_passes_and_a_sibling_fails() -> None:
     client, calls = _client(frozenset())
     own = {**COOKIE, "origin": "https://switch.example.com"}
-    assert client.post("/change", headers=own).status_code == 200
+    assert _refused(client.post("/change", headers=own))
+    rebound = {
+        **COOKIE,
+        "host": "attacker.example.com",
+        "origin": "http://attacker.example.com",
+    }
+    assert _refused(client.post("/change", headers=rebound))
     sibling = {**COOKIE, "origin": "https://evil.example.com"}
     assert _refused(client.post("/change", headers=sibling))
-    assert calls == ["change"]
+    assert calls == []
 
 
 # ── Building the allowed set ─────────────────────────────────────────────────
