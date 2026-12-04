@@ -45,6 +45,11 @@ const createOrganizationWorkspace = vi.hoisted(() => vi.fn());
 const fetchWorkspaceCreation = vi.hoisted(() => vi.fn());
 const fetchConnectorAppManagement = vi.hoisted(() => vi.fn());
 const requireWorkspaceForServer = vi.hoisted(() => vi.fn());
+const getActiveWorkspaceId = vi.hoisted(() => vi.fn());
+const fetchOnboardingSteps = vi.hoisted(() => vi.fn());
+const fetchLicenseStep = vi.hoisted(() => vi.fn());
+const fetchTeamSurveyStep = vi.hoisted(() => vi.fn());
+const answerTeamSurvey = vi.hoisted(() => vi.fn());
 const sessionScopes = vi.hoisted(() => [] as string[]);
 const acceptInvitation = vi.hoisted(() => vi.fn());
 // Stubbed rather than reimplemented: what the tests below assert is that the
@@ -97,6 +102,7 @@ vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
 }));
 vi.mock('@main/core/workspaces/workspaces-store', () => ({
+  getActiveWorkspaceId,
   listWorkspacesForServer,
   requireWorkspaceForServer,
 }));
@@ -153,6 +159,10 @@ vi.mock('./gateway-client', () => ({
   probeGateway,
   resetMyTestAccount,
   deleteMyAccount,
+  fetchOnboardingSteps,
+  fetchLicenseStep,
+  fetchTeamSurveyStep,
+  answerTeamSurvey,
   GatewayError: MockGatewayError,
 }));
 vi.mock('./server-address', async (importOriginal) => ({
@@ -709,6 +719,108 @@ describe('createWorkspace', () => {
       switchServersController.createWorkspace({ serverId: 'srv', name: 'Acme' })
     ).rejects.toThrow();
     expect(createOrganization).not.toHaveBeenCalled();
+  });
+});
+
+describe('onboardingState', () => {
+  const LICENSE = { version: 'v2', text: 'Apache License', reason: 'first' };
+  const SURVEY = {
+    choices: { companySize: ['1-10'], role: ['Other'], useCases: ['Other'], heardFrom: [] },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionScopes.length = 0;
+    getServer.mockResolvedValue(server({}));
+    managedServerHostBlocked.mockReturnValue(null);
+    getActiveWorkspaceId.mockResolvedValue(null);
+    fetchLicenseStep.mockResolvedValue(LICENSE);
+    fetchTeamSurveyStep.mockResolvedValue(SURVEY);
+  });
+
+  it('reads the team survey in the workspace the window is scoped to', async () => {
+    fetchOnboardingSteps.mockResolvedValue({ license: true, teamSurvey: true });
+    listWorkspacesForServer.mockResolvedValue([
+      workspaceRow({ id: 'ws-1', tenantId: 't1' }),
+      workspaceRow({ id: 'ws-2', tenantId: 't2' }),
+    ]);
+    getActiveWorkspaceId.mockResolvedValue('ws-2');
+
+    await expect(switchServersController.onboardingState('srv')).resolves.toEqual({
+      license: LICENSE,
+      teamSurvey: SURVEY,
+    });
+    expect(sessionScopes).toEqual(['ws-2']);
+  });
+
+  it('reads it in one of the account’s workspaces when the window is scoped elsewhere', async () => {
+    fetchOnboardingSteps.mockResolvedValue({ license: false, teamSurvey: true });
+    listWorkspacesForServer.mockResolvedValue([
+      workspaceRow({ id: 'ws-placeholder', tenantId: null }),
+      workspaceRow({ id: 'ws-gone', tenantId: 't0', role: null }),
+      workspaceRow({ id: 'ws-1', tenantId: 't1' }),
+    ]);
+    getActiveWorkspaceId.mockResolvedValue('ws-on-another-server');
+
+    await expect(switchServersController.onboardingState('srv')).resolves.toEqual({
+      license: null,
+      teamSurvey: SURVEY,
+    });
+    expect(sessionScopes).toEqual(['ws-1']);
+    expect(fetchLicenseStep).not.toHaveBeenCalled();
+  });
+
+  // The survey is asked only of someone who created an organization, which
+  // puts them in its workspace; with none, the server would refuse the read.
+  it('asks no team survey while the account is in no workspace', async () => {
+    fetchOnboardingSteps.mockResolvedValue({ license: true, teamSurvey: true });
+    listWorkspacesForServer.mockResolvedValue([workspaceRow({ id: 'ws-1', tenantId: null })]);
+
+    await expect(switchServersController.onboardingState('srv')).resolves.toEqual({
+      license: LICENSE,
+      teamSurvey: null,
+    });
+    expect(fetchTeamSurveyStep).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing a server does not onboard with', async () => {
+    fetchOnboardingSteps.mockResolvedValue({ license: false, teamSurvey: false });
+
+    await expect(switchServersController.onboardingState('srv')).resolves.toEqual({
+      license: null,
+      teamSurvey: null,
+    });
+    expect(listWorkspacesForServer).not.toHaveBeenCalled();
+    expect(fetchLicenseStep).not.toHaveBeenCalled();
+  });
+
+  it('raises a step that could not be read rather than skipping it', async () => {
+    fetchOnboardingSteps.mockResolvedValue({ license: true, teamSurvey: false });
+    fetchLicenseStep.mockRejectedValue(new MockGatewayError('http', 'boom', 503));
+
+    await expect(switchServersController.onboardingState('srv')).rejects.toThrow('boom');
+  });
+
+  it('sends the team answers in one of the account’s workspaces', async () => {
+    listWorkspacesForServer.mockResolvedValue([workspaceRow({ id: 'ws-1', tenantId: 't1' })]);
+    const answers = { companySize: '1-10', role: 'Other', useCases: ['Other'], heardFrom: null };
+
+    await switchServersController.answerTeamSurvey({ serverId: 'srv', answers });
+
+    expect(sessionScopes).toEqual(['ws-1']);
+    expect(answerTeamSurvey).toHaveBeenCalledWith(expect.objectContaining({ id: 'srv' }), answers);
+  });
+
+  it('refuses to send team answers while the account is in no workspace', async () => {
+    listWorkspacesForServer.mockResolvedValue([]);
+
+    await expect(
+      switchServersController.answerTeamSurvey({
+        serverId: 'srv',
+        answers: { companySize: '1-10', role: 'Other', useCases: ['Other'], heardFrom: null },
+      })
+    ).rejects.toThrow('in none on S yet');
+    expect(answerTeamSurvey).not.toHaveBeenCalled();
   });
 });
 

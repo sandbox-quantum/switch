@@ -26,6 +26,7 @@ import {
   workspaceServer,
 } from '@main/core/workspaces/workspace-session';
 import {
+  getActiveWorkspaceId,
   listWorkspacesForServer,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
@@ -36,6 +37,7 @@ import type {
   SaveConnectorAppInput,
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
+import type { OnboardingState, TeamSurveyAnswers } from '@shared/core/switch-servers/onboarding';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
 import {
   type InviteServer,
@@ -143,6 +145,10 @@ import {
   acceptLicense,
   fetchLicenseToAccept,
   type ServerLicense,
+  answerTeamSurvey,
+  fetchLicenseStep,
+  fetchOnboardingSteps,
+  fetchTeamSurveyStep,
 } from './gateway-client';
 import {
   startGitHubBrowserFlow,
@@ -249,6 +255,19 @@ async function recordMembership(
   const found = workspaces.find((workspace) => workspace.tenantId === tenant.id);
   if (!found) throw new Error(`${server.name} ${recorded}, but this install did not record it.`);
   return found;
+}
+
+/**
+ * A workspace of the signed-in account's on `serverId`, to read the person
+ * through on a route that binds one: the one the window is scoped to where it
+ * is among them, or else the first. Null while the account is in none.
+ */
+async function memberWorkspace(serverId: string): Promise<Workspace | null> {
+  const workspaces = (await listWorkspacesForServer(serverId)).filter(
+    (workspace) => workspace.tenantId !== null && !isWithdrawnWorkspace(workspace)
+  );
+  const activeId = await getActiveWorkspaceId();
+  return workspaces.find((workspace) => workspace.id === activeId) ?? workspaces[0] ?? null;
 }
 
 async function recordCreated(server: SwitchServer, tenant: RemoteTenant): Promise<Workspace> {
@@ -744,6 +763,46 @@ export const switchServersController = createRPCController({
    */
   acceptLicense: async (params: { serverId: string; version: string }): Promise<void> =>
     acceptLicense(await requireReachableServer(params.serverId), params.version),
+
+  /**
+   * The first-run steps a server still asks of the signed-in account, as its
+   * web dashboard asks them: see {@link OnboardingState}. Ask again after
+   * each step, and after creating or joining a workspace, since the team
+   * survey is read in one of the account's workspaces and is null while it is
+   * in none. A server too old for a step skips it; any other failure to read
+   * one is raised, never answered as nothing to ask.
+   */
+  onboardingState: async (serverId: string): Promise<OnboardingState> => {
+    const server = await requireReachableServer(serverId);
+    const steps = await fetchOnboardingSteps(server);
+    const workspace = steps.teamSurvey ? await memberWorkspace(serverId) : null;
+    const [license, teamSurvey] = await Promise.all([
+      steps.license ? fetchLicenseStep(server) : null,
+      workspace === null ? null : withReachableWorkspaceSession(workspace.id, fetchTeamSurveyStep),
+    ]);
+    return { license, teamSurvey };
+  },
+
+  /**
+   * Keep the signed-in account's answers to the team questions
+   * (`onboardingState().teamSurvey`), replacing any given before. Sent in one
+   * of the account's workspaces on the server, as they were read.
+   */
+  answerTeamSurvey: async (params: {
+    serverId: string;
+    answers: TeamSurveyAnswers;
+  }): Promise<void> => {
+    const workspace = await memberWorkspace(params.serverId);
+    if (workspace === null) {
+      const server = await requireServer(params.serverId);
+      throw new Error(
+        `The team questions are answered from a workspace, and this account is in none on ${server.name} yet.`
+      );
+    }
+    await withReachableWorkspaceSession(workspace.id, (server) =>
+      answerTeamSurvey(server, params.answers)
+    );
+  },
 
   /**
    * Create an organization on a server, with a first workspace of the same

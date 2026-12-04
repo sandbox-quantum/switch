@@ -93,6 +93,11 @@ import {
 } from '@shared/core/switch-servers/github-connection';
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
 import type {
+  OnboardingLicense,
+  TeamSurveyAnswers,
+  TeamSurveyChoices,
+} from '@shared/core/switch-servers/onboarding';
+import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
@@ -1567,8 +1572,7 @@ export type ServerLicense = { version: string; text: string };
  * the current license is accepted, so no other server is asked further. A
  * server older than the session route refused nothing for it either.
  *
- * The text is read after the acceptance and carries its own version, which is
- * what an accept names: a license that changed in between is the one shown.
+ * The step itself is {@link fetchLicenseStep}'s.
  */
 export async function fetchLicenseToAccept(server: SwitchServer): Promise<ServerLicense | null> {
   let res: Response;
@@ -1580,23 +1584,8 @@ export async function fetchLicenseToAccept(server: SwitchServer): Promise<Server
   }
   const session = (await res.json()) as Record<string, unknown>;
   if (!optionalFlag(server, session, 'organizations_in_directory', false)) return null;
-  const acceptance = (await (
-    await gatewayFetch(server, '/auth/me/license', { authenticated: true })
-  ).json()) as { version?: unknown; accepted_version?: unknown };
-  if (typeof acceptance.version !== 'string') {
-    throw new GatewayError(
-      'http',
-      `${server.name} reported an unreadable license version: ${String(acceptance.version)}`
-    );
-  }
-  if (acceptance.accepted_version === acceptance.version) return null;
-  const license = (await (
-    await gatewayFetch(server, '/license', { authenticated: false })
-  ).json()) as { version?: unknown; text?: unknown };
-  if (typeof license.version !== 'string' || typeof license.text !== 'string') {
-    throw new GatewayError('http', `${server.name} sent a license Switch Console can't read.`);
-  }
-  return { version: license.version, text: license.text };
+  const step = await fetchLicenseStep(server);
+  return step === null ? null : { version: step.version, text: step.text };
 }
 
 /**
@@ -1609,6 +1598,152 @@ export async function acceptLicense(server: SwitchServer, version: string): Prom
     authenticated: true,
     method: 'PUT',
     body: { version },
+  });
+}
+
+/** Whether `cause` is a 404: a server older than the route that was asked. */
+function isNotFound(cause: unknown): boolean {
+  return cause instanceof GatewayError && cause.status === 404;
+}
+
+/**
+ * Which first-run steps this server asks of people, as its dashboard decides
+ * them (`SetupGate`): the license where it onboards people
+ * (`gateway_onboarding`) or keeps organizations in the account every Switch
+ * product shares (`organizations_in_directory`), and the team survey where it
+ * onboards people.
+ *
+ * A server older than the flags route onboards nobody, and one older than the
+ * session route or its field keeps no organizations in that account.
+ */
+export async function fetchOnboardingSteps(
+  server: SwitchServer
+): Promise<{ license: boolean; teamSurvey: boolean }> {
+  const [flags, session] = await Promise.all([
+    fetchFeatureFlags(server).catch((cause: unknown) => {
+      if (isNotFound(cause)) return [];
+      throw cause;
+    }),
+    gatewayFetch(server, '/auth/session', { authenticated: true }).then(
+      async (res) => (await res.json()) as Record<string, unknown>,
+      (cause: unknown) => {
+        if (isNotFound(cause)) return {};
+        throw cause;
+      }
+    ),
+  ]);
+  const onboarding = flags.some((flag) => flag.key === 'gateway_onboarding' && flag.enabled);
+  const inDirectory = optionalFlag(server, session, 'organizations_in_directory', false);
+  return { license: onboarding || inDirectory, teamSurvey: onboarding };
+}
+
+/**
+ * The license the signed-in person has still to accept, with the text to
+ * show: null once they accepted the current version, and on a server older
+ * than the acceptance route, which asks for none.
+ *
+ * The text is read after the acceptance and carries its own version, which is
+ * what an accept names: a license that changed in between is the one shown.
+ */
+export async function fetchLicenseStep(server: SwitchServer): Promise<OnboardingLicense | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/me/license', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const acceptance = (await res.json()) as { version?: unknown; accepted_version?: unknown };
+  if (typeof acceptance.version !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an unreadable license version: ${String(acceptance.version)}`
+    );
+  }
+  if (acceptance.accepted_version === acceptance.version) return null;
+  const accepted = acceptance.accepted_version ?? null;
+  if (accepted !== null && typeof accepted !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an unreadable accepted license version: ${String(accepted)}`
+    );
+  }
+  const license = (await (
+    await gatewayFetch(server, '/license', { authenticated: false })
+  ).json()) as { version?: unknown; text?: unknown };
+  if (typeof license.version !== 'string' || typeof license.text !== 'string') {
+    throw new GatewayError('http', `${server.name} sent a license Switch Console can't read.`);
+  }
+  return {
+    version: license.version,
+    text: license.text,
+    reason: accepted === null ? 'first' : 'changed',
+  };
+}
+
+/** A list of choices the server sent for a question, or null when it sent none. */
+function surveyChoices(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.every((choice) => typeof choice === 'string')) return null;
+  return value;
+}
+
+/**
+ * The "Tell us about your team" questions, when the signed-in person is still
+ * to answer them; null once they have, where they are not asked (they joined
+ * an organization rather than created one), and on a server older than the
+ * route.
+ *
+ * The route reads the person through the workspace the session selects, so
+ * call it through the workspace session seam: with none selected the server
+ * refuses it.
+ */
+export async function fetchTeamSurveyStep(
+  server: SwitchServer
+): Promise<{ choices: TeamSurveyChoices } | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/me/team-survey', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const survey = (await res.json()) as {
+    choices?: Record<string, unknown>;
+    answers?: unknown;
+    asked?: unknown;
+  };
+  // A server from before `asked` asked everyone it showed the survey to.
+  if (survey.answers !== null || survey.asked === false) return null;
+  const choices = survey.choices ?? {};
+  const companySize = surveyChoices(choices.company_size);
+  const role = surveyChoices(choices.role);
+  const useCases = surveyChoices(choices.use_cases);
+  // Absent from a server older than the question.
+  const heardFrom = choices.heard_from === undefined ? [] : surveyChoices(choices.heard_from);
+  if (companySize === null || role === null || useCases === null || heardFrom === null) {
+    throw new GatewayError('http', `${server.name} sent team questions Switch Console can't read.`);
+  }
+  return { choices: { companySize, role, useCases, heardFrom } };
+}
+
+/**
+ * Keep the signed-in person's answers to the team questions, replacing any
+ * given before. The server refuses, 422, an answer that is not one of its
+ * choices. Like reading them, it goes through the workspace session seam.
+ */
+export async function answerTeamSurvey(
+  server: SwitchServer,
+  answers: TeamSurveyAnswers
+): Promise<void> {
+  await gatewayFetch(server, '/auth/me/team-survey', {
+    authenticated: true,
+    method: 'PUT',
+    body: {
+      company_size: answers.companySize,
+      role: answers.role,
+      use_cases: answers.useCases,
+      heard_from: answers.heardFrom,
+    },
   });
 }
 
