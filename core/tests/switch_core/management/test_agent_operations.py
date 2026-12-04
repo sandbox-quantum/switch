@@ -14,7 +14,7 @@ import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +30,7 @@ from switch_core.addressing import (
     owner_only_policy,
     parse_policy,
 )
+from switch_core.bridges.agent.agent_change_requests import waiting_text
 from switch_core.bridges.agent.commands import _cmd_agent_change
 from switch_core.bridges.agent.mcp.server import mcp
 from switch_core.bridges.agent.operations import agent_management as agent_ops
@@ -50,7 +51,7 @@ from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
 )
-from switch_core.clients.agent_admin import AgentRequests
+from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
     Agent,
@@ -213,6 +214,8 @@ async def desk(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> OwnersDesk:
         session_factory=harness.session_factory, client_store=ClientStore()
     )
     host._agent_requests = harness.protocol.agent_requests
+    host._agent_admin = AgentAdministration()
+    host._agent_admin.bind(harness.protocol)
     host._agent_store = AgentStore()
     host._room_store = RoomStore()
     host._room_role_store = RoomRoleStore()
@@ -1417,6 +1420,10 @@ class TestTheOwnerConfirms:
         assert held["needs_confirmation_for"] == ["auto_approve", "directory"]
         assert set(held["fields"]) == {"auto_approve", "directory", "model"}
         assert "ada" in held["message"]
+        assert held["expires_in_seconds"] == 600
+        assert "within 10 minutes" in held["message"]
+        assert "Approve" in held["message"]
+        assert "`!agent-change builder again`" in held["message"]
         # The managed change waits whole; the description is not managed.
         assert result["description"] == "Reads everything"
         assert result["managed"]["auto_approve"] is False
@@ -1425,9 +1432,12 @@ class TestTheOwnerConfirms:
         assert after["revision"] == before["revision"]
         assert after["definition"]["auto_approve"] is False
         [notice] = desk.posted
-        assert "asks to change" in notice
-        assert "bypass mode on" in notice
-        assert "`/home/ada/.ssh`" in notice
+        assert "wants to change" in notice
+        assert (
+            "bypass mode on: every tool runs without asking anyone (was: off)" in notice
+        )
+        assert "`/home/ada/.ssh` (was: " in notice
+        assert "- model `opus`\n" in notice
         assert "`!agent-change builder confirm`" in notice
         [asked] = await _audited(harness, "agent.change_requested")
         assert asked.target_id == new_id
@@ -1462,7 +1472,8 @@ class TestTheOwnerConfirms:
         assert confirmed.details["requested_by_agent_name"] == "helper"
         assert await desk.send(await desk.in_person(owner), "builder confirm") == (
             "No change to `builder` is waiting to be confirmed in this room. A "
-            "change an agent asks for lapses after 2 minutes."
+            "change an agent asks for expires after 10 minutes; its owner can "
+            "reopen it with `!agent-change builder again`."
         )
 
     async def test_nobody_but_the_owner_confirms(
@@ -1601,14 +1612,29 @@ class TestTheOwnerConfirms:
         assert len(waiting.nonce) >= 12
         assert waiting.notice_event_id == "$posted"
         [extra] = desk.posted_extra
-        assert extra[AGENT_CHANGE_KEY] == {"agent": "builder", "nonce": waiting.nonce}
+        change = extra[AGENT_CHANGE_KEY]
+        assert change == {
+            "agent": "builder",
+            "nonce": waiting.nonce,
+            "owner_id": waiting.owner_id,
+            "owner": "ada",
+            "text": waiting_text(waiting),
+            "expires_at": change["expires_at"],
+        }
+        assert change["text"].endswith("Only ada can approve")
+        assert "!agent-change" not in change["text"]
+        assert abs(change["expires_at"] - datetime.now(UTC).timestamp() - 600) <= 5
+        assert AGENT_CHANGE_SETTLED_KEY not in extra
         buttons = card_buttons(parse_ui_spec(extra[UI_CONTENT_KEY]))
         assert [(b.id, b.label, b.style, b.value) for b in buttons] == [
             ("confirm", "Approve", "primary", waiting.nonce),
             ("drop", "Drop", "danger", waiting.nonce),
         ]
-        # The text is what it was: the typed command still works everywhere.
-        assert "`!agent-change builder confirm`" in desk.posted[0]
+        # The room message says what to type: it still works everywhere.
+        assert desk.posted[0].endswith(
+            "ada can reply `!agent-change builder confirm` or `… drop` within "
+            "10 minutes."
+        )
 
     async def test_a_press_confirms_and_settles_the_notice(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
@@ -1618,14 +1644,18 @@ class TestTheOwnerConfirms:
         reply = await desk.send(await desk.in_person(owner), f"builder confirm {nonce}")
 
         assert reply.startswith("Changed `builder`, as helper asked")
-        assert desk.reply_extras[-1] == {
-            AGENT_CHANGE_SETTLED_KEY: {
-                "notice_event_id": "$posted",
-                "agent": "builder",
-                "nonce": nonce,
-                "text": "✅ Approved by someone",
-            }
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert {k: v for k, v in settled.items() if k != "text"} == {
+            "notice_event_id": "$posted",
+            "agent": "builder",
+            "nonce": nonce,
+            "state": "approved",
         }
+        assert settled["text"] == (
+            "🛠️ **helper (AI agent)** wants to change **builder (AI agent)**\n\n"
+            "- bypass mode on: every tool runs without asking anyone\n\n"
+            "✅ **Approved by someone** · builder was changed"
+        )
         assert (await _assigned(client, controller))[new_id]["definition"][
             "auto_approve"
         ] is True
@@ -1637,14 +1667,9 @@ class TestTheOwnerConfirms:
 
         await desk.send(await desk.in_person(owner), "builder drop")
 
-        assert desk.reply_extras[-1] == {
-            AGENT_CHANGE_SETTLED_KEY: {
-                "notice_event_id": "$posted",
-                "agent": "builder",
-                "nonce": nonce,
-                "text": "Dropped by someone",
-            }
-        }
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert (settled["nonce"], settled["state"]) == (nonce, "dropped")
+        assert settled["text"].endswith("✖️ **Dropped by someone** · nothing changed")
 
     async def test_a_button_for_an_earlier_request_changes_nothing(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
@@ -1691,6 +1716,196 @@ class TestTheOwnerConfirms:
             "auto_approve"
         ] is False
 
+    @staticmethod
+    async def _lapsed(desk: OwnersDesk, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every change waiting in the desk past its expiry, and announced."""
+        later = datetime.now(UTC) + timedelta(
+            seconds=agent_admin.CHANGE_CONFIRM_SECONDS + 1
+        )
+        monkeypatch.setattr(agent_admin, "_wall_now", lambda: later)
+        assert await desk.host._agent_requests.claim_lapsed_async()
+
+    async def test_the_owner_reopens_an_expired_request_for_ten_minutes(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, controller, new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+        assert (
+            await desk.send(await desk.in_person(owner), "builder confirm")
+        ).startswith("No change to `builder` is waiting")
+
+        reply = await desk.send(await desk.in_person(owner), f"builder again {nonce}")
+
+        assert reply == (
+            "Reopened the change helper asked for to `builder`. ada can reply "
+            "`!agent-change builder confirm` or `… drop` within 10 minutes."
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None and waiting.nonce == nonce
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled == {
+            "notice_event_id": "$posted",
+            "agent": "builder",
+            "nonce": nonce,
+            "state": "waiting",
+            "text": waiting_text(waiting),
+            "expires_at": int(
+                (agent_admin._wall_now() + timedelta(minutes=10)).timestamp()
+            ),
+        }
+        confirmed = await desk.send(
+            await desk.in_person(owner), f"builder confirm {nonce}"
+        )
+        assert confirmed.startswith("Changed `builder`, as helper asked")
+        assert (await _assigned(client, controller))[new_id]["definition"][
+            "auto_approve"
+        ] is True
+
+    async def test_a_typed_again_needs_no_nonce(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+
+        reply = await desk.send(await desk.in_person(owner), "@builder again")
+
+        assert reply.startswith("Reopened the change helper asked for")
+        again = await desk.send(await desk.in_person(owner), f"builder again {nonce}")
+        assert again == (
+            "The change to `builder` is already waiting for its owner. Nothing "
+            "was changed."
+        )
+
+    async def test_only_the_owner_reopens_it(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _owner, _controller, _new_id, nonce = await self._held(harness, client, desk)
+        await self._lapsed(desk, monkeypatch)
+        other = await add_member(harness.session_factory, "eve")
+
+        reply = await desk.send(await desk.in_person(other), f"builder again {nonce}")
+
+        assert reply.startswith("⚠️ Only the agent's owner can reopen a change")
+        assert desk.reply_extras[-1] is None
+        requests = desk.host._agent_requests
+        assert await requests.lapsed_change_async(desk.room_id, "builder") is not None
+        assert requests.waiting_change(desk.room_id, "builder") is None
+
+    async def test_a_request_whose_agent_changed_since_is_not_reopened(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=False
+        )
+        target_id, _ = await _agent_with_key(
+            harness, owner, "plain", can_manage_agents=False
+        )
+        async with harness.session_factory() as session:
+            await session.execute(
+                update(Agent)
+                .where(Agent.id == target_id)
+                .values(addressing_policy=default_agent_policy().model_dump())
+            )
+            await session.commit()
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": target_id, "addressing": "anyone"},
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "plain")
+        assert waiting is not None
+        await self._lapsed(desk, monkeypatch)
+        narrowed = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": target_id, "addressing": "owner_only"},
+        )
+        assert narrowed.status_code == 200, narrowed.text
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"plain again {waiting.nonce}"
+        )
+
+        assert reply == (
+            "⚠️ The change helper asked for was not reopened: `plain` has changed "
+            "since it was asked for, so it would not do what you were shown. "
+            "Nothing was changed; ask the agent again if it is still wanted."
+        )
+        settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert settled["state"] == "stale"
+        assert settled["text"].endswith(
+            "✖️ **Not reopened** · `plain` has changed since it was asked for, "
+            "so it would not do what you were shown"
+        )
+        requests = desk.host._agent_requests
+        assert await requests.lapsed_change_async(desk.room_id, "plain") is None
+        row = await _agent_row(harness, "plain")
+        assert row is not None
+        assert parse_policy(row.addressing_policy) == owner_only_policy([])
+
+    async def test_a_request_replaced_by_a_newer_one_is_not_reopened(
+        self,
+        harness: Harness,
+        client: httpx.AsyncClient,
+        desk: OwnersDesk,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        owner, controller, helper_id, key, new_id = await self._builder(harness, client)
+        await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "auto_approve": True},
+        )
+        first = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert first is not None
+        await self._lapsed(desk, monkeypatch)
+
+        second = await _call(
+            client,
+            helper_id,
+            "update_agent_detail",
+            bearer(key),
+            {"agent_id": new_id, "directory": "/srv/builds"},
+        )
+        assert second.status_code == 200, second.text
+        # The newer notice tells the older one it was replaced.
+        replaced = desk.posted_extra[-1][AGENT_CHANGE_SETTLED_KEY]
+        assert (replaced["nonce"], replaced["state"]) == (first.nonce, "replaced")
+        assert replaced["text"].endswith("⌛ **Expired** · a newer request replaced it")
+
+        reply = await desk.send(
+            await desk.in_person(owner), f"builder again {first.nonce}"
+        )
+
+        assert reply == (
+            "A newer request for `builder` replaced this one. Nothing was changed."
+        )
+        waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
+        assert waiting is not None and waiting.nonce != first.nonce
+
     async def test_a_press_by_someone_else_leaves_it_for_the_owner(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
     ) -> None:
@@ -1719,7 +1934,10 @@ class TestTheOwnerConfirms:
 
         settled = desk.reply_extras[-1][AGENT_CHANGE_SETTLED_KEY]
         assert settled["notice_event_id"] == "$posted"
-        assert settled["text"] == "⚠️ Dropped: `builder` is suspended"
+        assert settled["state"] == "dropped"
+        assert settled["text"].endswith(
+            "✖️ **Dropped** · `builder` is suspended; nothing changed"
+        )
 
     async def test_the_owner_may_drop_it(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
@@ -1749,8 +1967,8 @@ class TestTheOwnerConfirms:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         owner, controller, helper_id, key, new_id = await self._builder(harness, client)
-        now = [1000.0]
-        monkeypatch.setattr(agent_admin.time, "monotonic", lambda: now[0])
+        now = [datetime.now(UTC)]
+        monkeypatch.setattr(agent_admin, "_wall_now", lambda: now[0])
         await _call(
             client,
             helper_id,
@@ -1759,7 +1977,7 @@ class TestTheOwnerConfirms:
             {"agent_id": new_id, "auto_approve": True},
         )
 
-        now[0] += agent_admin.CONFIRM_SECONDS
+        now[0] += timedelta(seconds=agent_admin.CHANGE_CONFIRM_SECONDS)
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 
         assert reply.startswith("No change to `builder` is waiting")
@@ -1986,12 +2204,11 @@ class TestTheOwnerConfirms:
         [notice] = desk.posted
         assert notice.splitlines()[1:6] == [
             "",
-            "- bypass mode on: every tool runs without asking anyone",
+            "- bypass mode on: every tool runs without asking anyone (was: off)",
             "- model `opus Nothing else here widens anything. -`",
             "",
-            "Nothing has changed yet. Only the owner, ada, can make it so, by "
-            "sending `!agent-change builder confirm` here within 2 minutes, or "
-            "drop it with `!agent-change builder drop`; otherwise it lapses.",
+            "ada can reply `!agent-change builder confirm` or `… drop` within "
+            "10 minutes.",
         ]
 
     async def test_a_request_that_could_not_be_posted_does_not_wait(
@@ -2118,7 +2335,7 @@ class TestTheOwnerConfirms:
         assert await _agent_row(harness, "reader") is None
         assert own.json()["result"]["name"] == "plain"
         assert len(desk.posted) == 2
-        assert "asks to create the agent `builder`" in desk.posted[0]
+        assert "wants to create the agent `builder`" in desk.posted[0]
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 
@@ -2162,7 +2379,7 @@ class TestTheOwnerConfirms:
         assert await _agent_row(harness, "builder") is None
         assert await _audited(harness, "agent.created_by_agent") == []
         [notice] = desk.posted
-        assert "asks to create the agent `builder`" in notice
+        assert "wants to create the agent `builder`" in notice
         assert "permissionMode=bypassPermissions" in notice
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
@@ -2371,7 +2588,8 @@ class TestTheOwnerConfirms:
         assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
         assert await grants() == []
         assert (
-            "asks to give **builder (AI agent)** access to a service" in desk.posted[-1]
+            "wants to give **builder (AI agent)** access to a service"
+            in desk.posted[-1]
         )
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")

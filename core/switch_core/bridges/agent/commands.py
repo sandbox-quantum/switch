@@ -28,9 +28,16 @@ from switch_core.bridges.agent.agent_change_requests import (
     CONFIRM_COMMAND,
     apply_change_request,
     confirm_with,
+    ended_text,
+    made_result,
+    owner_can_reply,
     record_confirmed,
+    reopen_refusal,
+    settled_extra,
     suspension_refusal,
+    waiting_text,
 )
+from switch_core.bridges.agent.operations.agent_management import management_port
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentExistsError,
     AgentRenameRefused,
@@ -49,11 +56,8 @@ from switch_core.chat_account_links import (
     unlink_account,
 )
 from switch_core.chats import MEMBER_CLIENT_TYPE
-from switch_core.clients.admin_messages import (
-    AGENT_CHANGE_SETTLED_KEY,
-    AdminMessageType,
-)
-from switch_core.clients.agent_admin import ChangeRequest
+from switch_core.clients.admin_messages import AdminMessageType
+from switch_core.clients.agent_admin import CHANGE_CONFIRM_SECONDS, ChangeRequest
 from switch_core.clients.mentions import mention_tokens as _mention_tokens
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -2144,7 +2148,7 @@ async def _room_decision(
     decision = decide(Principal(user_ids[0] if user_ids else None, False))
     if decision.allowed or user_ids or (sender is not None and sender.kind != "user"):
         return decision
-    return RoomDecision(False, f"{decision.reason} {_LINK_YOUR_ACCOUNT}")
+    return RoomDecision(False, f"{decision.reason} {LINK_YOUR_ACCOUNT}")
 
 
 def _acting_user_ids(sender: SenderPrincipal | None) -> list[str]:
@@ -2160,7 +2164,7 @@ def _acting_user_ids(sender: SenderPrincipal | None) -> list[str]:
     return [sender.on_behalf_of] if sender.on_behalf_of else []
 
 
-_LINK_YOUR_ACCOUNT = (
+LINK_YOUR_ACCOUNT = (
     "Switch can't tell who you are until you link this chat account to your "
     "Switch account, in Switch Console."
 )
@@ -2539,27 +2543,34 @@ async def _cmd_delete_agent(
 AGENT_CHANGE_USAGE = (
     f"Usage: `!{CONFIRM_COMMAND} @agent` to see the change an agent asked to "
     f"make to it, then `!{CONFIRM_COMMAND} @agent confirm` to make it or "
-    f"`!{CONFIRM_COMMAND} @agent drop` to drop it."
+    f"`!{CONFIRM_COMMAND} @agent drop` to drop it, or "
+    f"`!{CONFIRM_COMMAND} @agent again` to reopen one that expired."
 )
+
+_CHANGE_MINUTES = int(CHANGE_CONFIRM_SECONDS // 60)
 
 
 async def _owner_refusal(
-    host: CommandConsumer, session: AsyncSession, event: CommandEvent, owner_id: str
+    host: CommandConsumer,
+    session: AsyncSession,
+    event: CommandEvent,
+    owner_id: str,
+    doing: str,
 ) -> str | None:
-    """Why this command's sender may not confirm a change to an agent of
-    `owner_id`'s, or None when they are that owner, in person: from a chat
-    account they linked, or in Switch Console. Never an agent, whoever owns
-    it, and never a workspace admin acting for the owner."""
+    """Why this command's sender may not `doing` (confirm, reopen) a change
+    to an agent of `owner_id`'s, or None when they are that owner, in person:
+    from a chat account they linked, or in Switch Console. Never an agent,
+    whoever owns it, and never a workspace admin acting for the owner."""
     sender = await _command_resolver(host).resolve_sender(session, event.user_id)
     if sender is not None and sender.kind == "user" and owner_id in sender.user_ids:
         return None
     if sender is not None and sender.kind == "user" and not sender.user_ids:
         return (
-            "Only the agent's owner can confirm a change an agent asked for. "
-            + _LINK_YOUR_ACCOUNT
+            f"Only the agent's owner can {doing} a change an agent asked for. "
+            + LINK_YOUR_ACCOUNT
         )
     return (
-        "Only the agent's owner can confirm a change an agent asked for, "
+        f"Only the agent's owner can {doing} a change an agent asked for, "
         "and only in person."
     )
 
@@ -2568,15 +2579,16 @@ async def _cmd_agent_change(
     client: AgentRecipient, room: RoomRef, event: CommandEvent, _is_direct: bool
 ) -> None:
     """See, confirm or drop a change an agent asked to make to one of its
-    owner's agents (`agent_change_requests`). Anyone in the room may see it;
-    only the owner may confirm or drop it. Confirming drops it instead while
-    the owner, the agent that asked or the agent it changes is suspended.
+    owner's agents (`agent_change_requests`), or reopen one that expired.
+    Anyone in the room may see it; only the owner may confirm, drop or
+    reopen it. Confirming drops it instead while the owner, the agent that
+    asked or the agent it changes is suspended; reopening refuses, and
+    forgets it, once it no longer makes sense (`reopen_refusal`).
 
-    A third argument is the request's nonce, which the notice's Approve and
-    Drop buttons send: a press drawn for an earlier request decides nothing.
-    Every answer once the request is taken names the notice
-    (`AGENT_CHANGE_SETTLED_KEY`) so it can drop its buttons and say how it
-    ended."""
+    A third argument is the request's nonce, which the notice's buttons
+    send: a press drawn for an earlier request decides nothing. Every answer
+    that moves the request on names the notice (`settled_extra`) so it can
+    show the request's new state and buttons."""
     host = cast("CommandConsumer", client)
     parts = (event.args or "").split()
     if not parts:
@@ -2586,6 +2598,9 @@ async def _cmd_agent_change(
     action = _bare_name(parts[1]).lower() if len(parts) > 1 else ""
     nonce = parts[2] if len(parts) > 2 else None
     meta = await host._resolve_room_meta(room.room_id)
+    if action == "again":
+        await _reopen_agent_change(host, room, event, meta, name, nonce)
+        return
     waiting = (
         await host._agent_requests.waiting_change_async(meta.room_id, name)
         if meta is not None
@@ -2597,7 +2612,8 @@ async def _cmd_agent_change(
             room,
             event,
             f"No change to `{name}` is waiting to be confirmed in this room. A "
-            "change an agent asks for lapses after 2 minutes.",
+            f"change an agent asks for expires after {_CHANGE_MINUTES} minutes; "
+            f"its owner can reopen it with `!{CONFIRM_COMMAND} {name} again`.",
         )
         return
     if nonce is not None and nonce != waiting.nonce:
@@ -2620,7 +2636,9 @@ async def _cmd_agent_change(
         )
         return
     async with host.session_factory() as session:
-        refusal = await _owner_refusal(host, session, event, waiting.owner_id)
+        refusal = await _owner_refusal(
+            host, session, event, waiting.owner_id, "confirm"
+        )
         suspended = (
             await suspension_refusal(session, waiting)
             if refusal is None and action == "confirm"
@@ -2645,24 +2663,18 @@ async def _cmd_agent_change(
         )
         return
 
-    notice = (
-        {
-            "notice_event_id": request.notice_event_id,
-            "agent": request.agent_name,
-            "nonce": request.nonce,
-        }
-        if request.notice_event_id is not None
-        else None
-    )
-
-    async def settle(body: str, outcome: str) -> None:
+    async def settle(body: str, state: str, result: str) -> None:
+        assert request is not None
         await host.reply_command(
             room.room_id,
             body,
             thread_root_id=event.thread_id,
-            extra_content=None
-            if notice is None
-            else {AGENT_CHANGE_SETTLED_KEY: {**notice, "text": outcome}},
+            extra_content=settled_extra(
+                request,
+                state=state,
+                text=ended_text(request, result),
+                expires_at=None,
+            ),
         )
 
     if suspended is not None:
@@ -2675,7 +2687,8 @@ async def _cmd_agent_change(
         await settle(
             f"⚠️ {suspended}, so the change {request.requested_by} asked for "
             "was dropped. Nothing was changed.",
-            f"⚠️ Dropped: {suspended}",
+            "dropped",
+            f"✖️ **Dropped** · {suspended}; nothing changed",
         )
         return
     if action == "drop":
@@ -2687,7 +2700,8 @@ async def _cmd_agent_change(
         await settle(
             f"Dropped the change {request.requested_by} asked for. Nothing was "
             "changed.",
-            f"Dropped by {event.user_name}",
+            "dropped",
+            f"✖️ **Dropped by {event.user_name}** · nothing changed",
         )
         return
     try:
@@ -2697,7 +2711,12 @@ async def _cmd_agent_change(
             await apply_change_request(host._agent_admin.core, request)
     except ValueError as exc:
         # Management's refusals already say that nothing was changed.
-        await settle(f"⚠️ {exc}", f"⚠️ Approved by {event.user_name}, but not made")
+        await settle(
+            f"⚠️ {exc}",
+            "failed",
+            f"⚠️ **Approved by {event.user_name}** · it could not be made; "
+            "nothing changed",
+        )
         return
     await record_confirmed(
         host.session_factory, owner_id=request.owner_id, request=request
@@ -2714,7 +2733,101 @@ async def _cmd_agent_change(
     )
     await settle(
         f"{done}, as {request.requested_by} asked:{lines}",
-        f"✅ Approved by {event.user_name}",
+        "approved",
+        made_result(request, event.user_name),
+    )
+
+
+async def _reopen_agent_change(
+    host: CommandConsumer,
+    room: RoomRef,
+    event: CommandEvent,
+    meta: RoomMeta | None,
+    name: str,
+    nonce: str | None,
+) -> None:
+    """`!agent-change <agent> again [nonce]`: put the change that expired
+    back for another `CHANGE_CONFIRM_SECONDS`, as it was asked for, once its
+    owner asks and it still makes sense."""
+    requests = host._agent_requests
+    lapsed = (
+        await requests.lapsed_change_async(meta.room_id, name)
+        if meta is not None
+        else None
+    )
+    if lapsed is None or (nonce is not None and nonce != lapsed.nonce):
+        current = lapsed or (
+            await requests.waiting_change_async(meta.room_id, name)
+            if meta is not None
+            else None
+        )
+        if current is not None and nonce is not None and nonce != current.nonce:
+            told = f"A newer request for `{name}` replaced this one."
+        elif current is not None:
+            told = f"The change to `{name}` is already waiting for its owner."
+        else:
+            told = (
+                f"No expired change to `{name}` can be reopened in this room: "
+                "it was already dealt with, or a new one was asked for."
+                if nonce is None
+                else "This request can no longer be reopened."
+            )
+        await _reply(host, room, event, f"{told} Nothing was changed.")
+        return
+    assert meta is not None
+    async with host.session_factory() as session:
+        refusal = await _owner_refusal(host, session, event, lapsed.owner_id, "reopen")
+    if refusal is not None:
+        await _reply(host, room, event, f"⚠️ {refusal} Nothing was changed.")
+        return
+    stale = await reopen_refusal(host._agent_admin.core, management_port(), lapsed)
+    if stale is not None:
+        await requests.delete_change_async(meta.room_id, name, lapsed.nonce)
+        logger.info(
+            "Did not reopen the change %s asked for to %s: %s",
+            lapsed.requested_by,
+            lapsed.agent_name,
+            stale,
+        )
+        await host.reply_command(
+            room.room_id,
+            f"⚠️ The change {lapsed.requested_by} asked for was not reopened: "
+            f"{stale}. Nothing was changed; ask the agent again if it is still "
+            "wanted.",
+            thread_root_id=event.thread_id,
+            extra_content=settled_extra(
+                lapsed,
+                state="stale",
+                text=ended_text(lapsed, f"✖️ **Not reopened** · {stale}"),
+                expires_at=None,
+            ),
+        )
+        return
+    reopened = await requests.reopen_change_async(meta.room_id, name, lapsed.nonce)
+    if reopened is None:
+        await _reply(
+            host,
+            room,
+            event,
+            f"The change to `{name}` was already dealt with. Nothing was changed.",
+        )
+        return
+    logger.info(
+        "Owner reopened the change %s asked for to %s",
+        lapsed.requested_by,
+        lapsed.agent_name,
+    )
+    await host.reply_command(
+        room.room_id,
+        f"Reopened the change {lapsed.requested_by} asked for to `{name}`. "
+        + owner_can_reply(reopened.request),
+        thread_root_id=event.thread_id,
+        extra_content=settled_extra(
+            reopened.request,
+            state="waiting",
+            text=waiting_text(reopened.request),
+            expires_at=reopened.expires_at,
+        ),
     )
 
 
@@ -3436,9 +3549,11 @@ COMMANDS: list[Command] = [
     ),
     Command(
         CONFIRM_COMMAND,
-        "Confirm or drop a change an agent asked to make to one of your agents. "
-        f"Owner only. Usage: `!{CONFIRM_COMMAND} @agent` to see it, then "
-        f"`!{CONFIRM_COMMAND} @agent confirm` or `!{CONFIRM_COMMAND} @agent drop`.",
+        "Confirm or drop a change an agent asked to make to one of your agents, "
+        f"or reopen one that expired. Owner only. Usage: `!{CONFIRM_COMMAND} "
+        f"@agent` to see it, then `!{CONFIRM_COMMAND} @agent confirm` or "
+        f"`!{CONFIRM_COMMAND} @agent drop`; `!{CONFIRM_COMMAND} @agent again` "
+        "reopens an expired one.",
         _cmd_agent_change,
         args_spec=(
             CommandArg(
@@ -3448,7 +3563,9 @@ COMMANDS: list[Command] = [
                 names_agent=True,
             ),
             CommandArg(
-                "action", "confirm, or drop (leave empty to see it)", required=False
+                "action",
+                "confirm, drop, or again (leave empty to see it)",
+                required=False,
             ),
         ),
         admin_owned=True,

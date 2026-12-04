@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.agent_change_requests import (
@@ -30,6 +30,7 @@ from switch_core.clients.agent_admin import (
     AgentRequests,
     ChangeAlreadyWaiting,
     ChangeRequest,
+    HeldChange,
 )
 from switch_core.connections.broker import CONNECTOR_REVOKED, ServiceError
 from switch_core.db.models import (
@@ -127,9 +128,13 @@ def _sample_change(
     return ChangeRequest(
         requested_by_id="agent-buddy-1",
         requested_by=requested_by,
+        requested_by_label=requested_by,
         owner_id=owner_id,
+        owner_name="Alex Rivera",
         agent_name=agent_name,
         agent_id=agent_id,
+        asks_to=f"give **{agent_name}** access to a service",
+        before={},
         fields=("service",),
         summary=(
             f"use Alex Rivera's `{service}` connection, access `read`",
@@ -246,8 +251,10 @@ async def test_expired_change_is_hidden_and_replaceable(
     assert await pod_b.waiting_change_async(room_id, first.agent_name) is None
     assert await pod_b.take_change_async(room_id, first.agent_name) is None
 
-    # A fresh hold replaces the lapsed row cleanly.
-    await pod_b.hold_change_async(room_id, second)
+    # A fresh hold replaces the lapsed row cleanly, and says which it replaced.
+    held = await pod_b.hold_change_async(room_id, second)
+    assert held.replaced is not None
+    assert held.replaced.to_payload() == first.to_payload()
     waiting = await pod_a.waiting_change_async(room_id, second.agent_name)
     assert waiting is not None
     assert waiting.to_payload() == second.to_payload()
@@ -322,10 +329,137 @@ async def test_concurrent_holds_only_one_succeeds(
         pod_b.hold_change_async(room_id, second),
         return_exceptions=True,
     )
-    successes = [r for r in results if r is None]
+    successes = [r for r in results if isinstance(r, HeldChange)]
     conflicts = [r for r in results if isinstance(r, ChangeAlreadyWaiting)]
     assert len(successes) == 1
     assert len(conflicts) == 1
+
+
+async def _lapse(
+    session_factory: async_sessionmaker[AsyncSession], room_id: str
+) -> None:
+    """Every change held in `room_id` past its expiry."""
+    async with session_factory() as session:
+        await session.execute(
+            update(PendingAgentRequest)
+            .where(PendingAgentRequest.room_id == room_id)
+            .values(expires_at=func.now() - timedelta(seconds=5))
+        )
+        await session.commit()
+
+
+async def test_a_hold_reports_the_databases_expiry_ten_minutes_on(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    async with session_factory() as session:
+        before = (await session.execute(select(func.now()))).scalar_one()
+
+    held = await AgentRequests(session_factory=session_factory).hold_change_async(
+        room_id, _sample_change()
+    )
+
+    async with session_factory() as session:
+        stored = await session.scalar(select(PendingAgentRequest.expires_at))
+    assert held.expires_at == stored
+    assert held.expires_at - before >= timedelta(minutes=10)
+    assert held.expires_at - before < timedelta(minutes=11)
+    assert held.replaced is None
+
+
+async def test_a_lapse_is_claimed_once_across_two_instances(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-1", notice_event_id="$notice")
+    await pod_a.hold_change_async(room_id, req)
+    assert await pod_b.claim_lapsed_async() == []
+
+    await _lapse(session_factory, room_id)
+    claims = await asyncio.gather(
+        pod_a.claim_lapsed_async(), pod_b.claim_lapsed_async()
+    )
+
+    assert sorted(len(claimed) for claimed in claims) == [0, 1]
+    [(claimed_room, claimed)] = claims[0] or claims[1]
+    assert claimed_room == room_id
+    assert claimed.to_payload() == req.to_payload()
+    lapsed = await pod_b.lapsed_change_async(room_id, req.agent_name.upper())
+    assert lapsed is not None and lapsed.nonce == "n-1"
+
+    # Handed back with another nonce, nothing; with its own, claimable again.
+    await pod_a.unclaim_lapsed_async(room_id, req.agent_name, "n-0")
+    assert await pod_b.claim_lapsed_async() == []
+    await pod_a.unclaim_lapsed_async(room_id, req.agent_name, "n-1")
+    assert [r.nonce for _room, r in await pod_b.claim_lapsed_async()] == ["n-1"]
+
+
+async def test_a_lapsed_change_cannot_be_confirmed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-1")
+    await pod_a.hold_change_async(room_id, req)
+    await _lapse(session_factory, room_id)
+    await pod_a.claim_lapsed_async()
+
+    assert await pod_b.waiting_change_async(room_id, req.agent_name) is None
+    assert await pod_b.take_change_async(room_id, req.agent_name) is None
+    assert await pod_b.take_change_async(room_id, req.agent_name, nonce="n-1") is None
+    assert await pod_a.lapsed_change_async(room_id, req.agent_name) is not None
+
+
+async def test_reopening_needs_its_nonce_and_a_lapse_and_restarts_the_wait(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod_a = AgentRequests(session_factory=session_factory)
+    pod_b = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-1", notice_event_id="$notice")
+    await pod_a.hold_change_async(room_id, req)
+
+    # Still waiting: nothing to reopen.
+    assert await pod_b.reopen_change_async(room_id, req.agent_name, "n-1") is None
+    await _lapse(session_factory, room_id)
+    # Due but not yet announced: not reopened either.
+    assert await pod_b.reopen_change_async(room_id, req.agent_name, "n-1") is None
+    await pod_a.claim_lapsed_async()
+    assert await pod_b.reopen_change_async(room_id, req.agent_name, "n-0") is None
+
+    async with session_factory() as session:
+        now = (await session.execute(select(func.now()))).scalar_one()
+    reopened = await pod_b.reopen_change_async(room_id, req.agent_name, "n-1")
+
+    assert reopened is not None
+    assert reopened.request.to_payload() == req.to_payload()
+    assert reopened.expires_at - now >= timedelta(minutes=10)
+    waiting = await pod_a.waiting_change_async(room_id, req.agent_name)
+    assert waiting is not None and waiting.nonce == "n-1"
+    assert await pod_a.lapsed_change_async(room_id, req.agent_name) is None
+    assert await pod_a.claim_lapsed_async() == []
+    # Only once: a second press finds it waiting, not lapsed.
+    assert await pod_a.reopen_change_async(room_id, req.agent_name, "n-1") is None
+
+
+async def test_a_change_is_deleted_by_its_own_nonce_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    pod = AgentRequests(session_factory=session_factory)
+    req = replace(_sample_change(), nonce="n-1")
+    await pod.hold_change_async(room_id, req)
+    await _lapse(session_factory, room_id)
+    await pod.claim_lapsed_async()
+
+    await pod.delete_change_async(room_id, req.agent_name, "n-0")
+    assert await pod.lapsed_change_async(room_id, req.agent_name) is not None
+    await pod.delete_change_async(room_id, req.agent_name, "n-1")
+
+    assert await pod.lapsed_change_async(room_id, req.agent_name) is None
 
 
 # ── Cross-pod apply_change_request tests (DB payload -> real dispatch) ────────
@@ -499,9 +633,13 @@ async def test_apply_agent_change_rebuilt_from_postgres(
     req = ChangeRequest(
         requested_by_id="agent-buddy-1",
         requested_by="switch-buddy",
+        requested_by_label="switch-buddy",
         owner_id="user-alex",
+        owner_name="Alex Rivera",
         agent_name="stay-on-track",
         agent_id="agent-target-1",
+        asks_to="change **stay-on-track**",
+        before={"auto_approve": False, "addressing": None},
         fields=("auto_approve", "model", "addressing"),
         summary=("bypass mode on", "model `claude-sonnet-4-5`"),
         action={
@@ -566,9 +704,13 @@ async def test_apply_new_agent_rebuilt_from_postgres_and_rechecks_collision(
     req = ChangeRequest(
         requested_by_id="agent-buddy-1",
         requested_by="switch-buddy",
+        requested_by_label="switch-buddy",
         owner_id="user-alex",
+        owner_name="Alex Rivera",
         agent_name=spec.name,
         agent_id=None,
+        asks_to="create the agent `fresh-helper`",
+        before={},
         fields=("new_agent", "auto_approve"),
         summary=("on machine `laptop`, run by `claude-code`",),
         action={

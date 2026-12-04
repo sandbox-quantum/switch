@@ -36,6 +36,7 @@ from switch_core.accounts.organization_purge import OrganizationPurge
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.announcer import Announcer
 from switch_core.box_cluster import box_cluster_at_boot
+from switch_core.bridges.agent.agent_change_requests import own_agent_change_lapses
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_TTL_SECONDS,
@@ -1388,6 +1389,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     )
     agent_admin.bind(protocol)
     protocol.agent_requests = agent_requests
+    # Changes an agent asked for that nobody answered in time are announced
+    # as expired from whichever process owns the sweep.
+    own_agent_change_lapses(ownership, protocol)
     # Every close reports, whichever of the five paths did it — and only for a
     # connection the handler saw start.
     connections.set_close_listener(protocol.sessions.on_close)
