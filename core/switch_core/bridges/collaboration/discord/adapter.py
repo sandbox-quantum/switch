@@ -2448,21 +2448,32 @@ class DiscordAdapter(PlatformAdapter):
             content = slash_forms_in(content)
         return self.translate_outbound(content)
 
+    def _admin_card_body(self, content: str, expires_at: datetime | None) -> str:
+        """An admin card's text, ending with when it expires, which Discord
+        shows relative to each reader's now."""
+        body = self._admin_text(content)
+        if expires_at is None:
+            return body
+        return f"{body} · expires <t:{int(expires_at.timestamp())}:R>"
+
     async def admin_card(
         self,
         channel_id: str,
         content: str,
         spec: UISpec,
         thread_root_id: str | None,
+        *,
+        fallback: str,
+        expires_at: datetime | None,
     ) -> str | None:
         """The notice as the bot's own message with the card's buttons under
         it and no embed, worded as `admin_message` words it. Where the bridge
         takes no presses, or the notice does not fit one message, or Discord
-        refuses the buttons, it goes as the text alone, which says what to
-        type instead."""
-        body = self._admin_text(content)
+        refuses the buttons, it goes as `fallback`, which says what to type
+        instead."""
+        body = self._admin_card_body(content, expires_at)
         if self._on_interaction is None or len(body) > MAX_MESSAGE:
-            return await self.admin_message(channel_id, content, thread_root_id)
+            return await self.admin_message(channel_id, fallback, thread_root_id)
         target = await self._admin_target(channel_id, thread_root_id)
         if target is None:
             return None
@@ -2481,37 +2492,44 @@ class DiscordAdapter(PlatformAdapter):
                 channel_id,
                 error,
             )
-            return await self.admin_message(channel_id, content, thread_root_id)
+            return await self.admin_message(channel_id, fallback, thread_root_id)
         return f"{sent.channel.id}:{sent.id}"
 
-    async def settle_admin_card(
-        self, channel_id: str, message_ref: str, content: str
+    async def update_admin_card(
+        self,
+        channel_id: str,
+        message_ref: str,
+        content: str,
+        spec: UISpec | None,
+        expires_at: datetime | None,
     ) -> None:
-        """Rewrite the bot's notice as `content`, with its buttons removed."""
+        """Rewrite the bot's notice as `content`, with the buttons of `spec`
+        or none."""
         location_id, message_id = self._parse_message_ref(message_ref)
-        body = self._admin_text(content)
+        body = self._admin_card_body(content, expires_at)
         if not message_id or len(body) > MAX_MESSAGE:
             logger.warning(
-                "Cannot settle the notice %s in %s: %s, so its buttons stay",
+                "Cannot update the notice %s in %s: %s, so it stays as it was",
                 message_ref,
                 channel_id,
                 "its reference names no message"
                 if not message_id
-                else "the settled text does not fit one message",
+                else "its new text does not fit one message",
             )
             return
         try:
+            view = _render_card(spec, interactive=True)[1] if spec is not None else None
             target = await self._get_channel(int(location_id or channel_id))
             message = await target.fetch_message(int(message_id))
             await message.edit(
                 content=body,
-                view=None,
+                view=view,
                 allowed_mentions=self._mentions_allowed(body, everyone=False),
             )
-        except (discord.HTTPException, RuntimeError) as error:
+        except (discord.HTTPException, RuntimeError, CardRejectedError) as error:
             logger.warning(
-                "Discord refused to settle the notice %s in %s (%s), so its "
-                "buttons stay",
+                "Discord refused to update the notice %s in %s (%s), so it stays "
+                "as it was",
                 message_ref,
                 channel_id,
                 error,

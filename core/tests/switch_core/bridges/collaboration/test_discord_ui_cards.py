@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import discord
 import pytest
 
-from switch_core.bridges.agent.agent_change_requests import notice_card
+from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.adapter import CardRejectedError
 from switch_core.bridges.collaboration.discord.adapter import (
     _WEBHOOK_NAME,
@@ -454,18 +455,26 @@ async def test_a_dm_card_is_the_bots_own_message_with_the_agent_named() -> None:
 
 
 NOTICE = parse_ui_spec(notice_card("n-1"))
-NOTICE_TEXT = "Only the owner can, by sending `!agent-change builder confirm` here."
+NOTICE_TEXT = "**helper** wants to change **builder**\n\nOnly ada can approve"
+TYPED = "ada can reply `!agent-change builder confirm` or `… drop` within 10 minutes."
+EXPIRES = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
+EXPIRY_MARK = f" · expires <t:{int(EXPIRES.timestamp())}:R>"
 
 
 async def test_a_notice_with_buttons_is_the_bots_own_message() -> None:
+    """With when it expires, relative to each reader's now, and no command to
+    type."""
     adapter, channel, _thread, _ = _guild_setup()
     _handled(adapter)
 
-    ref = await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+    ref = await adapter.admin_card(
+        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
+    )
 
     [sent] = channel.sent
     assert ref == f"{CHANNEL_ID}:501"
-    assert sent["content"] == NOTICE_TEXT
+    assert sent["content"] == adapter.translate_outbound(NOTICE_TEXT) + EXPIRY_MARK
+    assert "!agent-change" not in sent["content"]
     assert "embeds" not in sent
     assert _buttons(sent["view"]) == [
         ("Approve", "switch.ui:confirm n-1", discord.ButtonStyle.primary),
@@ -474,43 +483,71 @@ async def test_a_notice_with_buttons_is_the_bots_own_message() -> None:
     assert all(w.sent == [] for w in channel.existing_webhooks)
 
 
-async def test_a_notice_where_only_mentions_are_heard_names_the_slash_command() -> None:
-    adapter, channel, _thread, _ = _guild_setup()
-    _handled(adapter)
-    adapter._hears_only_mentions = lambda: True  # type: ignore[method-assign]
-
-    await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
-
-    [sent] = channel.sent
-    assert "`/agent-change agent:builder action:confirm`" in sent["content"]
-    assert sent["view"] is not None
-
-
-async def test_a_notice_where_presses_go_nowhere_is_its_text_alone() -> None:
+async def test_a_notice_where_presses_go_nowhere_is_its_typed_text() -> None:
     adapter, channel, _thread, _ = _guild_setup()
 
-    await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+    await adapter.admin_card(
+        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
+    )
 
     [sent] = channel.sent
-    assert sent["content"] == NOTICE_TEXT
+    assert sent["content"] == adapter.translate_outbound(TYPED)
     assert "view" not in sent
 
 
-async def test_settling_a_notice_takes_its_buttons_off() -> None:
+async def test_a_typed_notice_where_only_mentions_are_heard_names_the_slash_command() -> (
+    None
+):
+    adapter, channel, _thread, _ = _guild_setup()
+    adapter._hears_only_mentions = lambda: True  # type: ignore[method-assign]
+
+    await adapter.admin_card(
+        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
+    )
+
+    [sent] = channel.sent
+    assert "`/agent-change agent:builder action:confirm`" in sent["content"]
+
+
+async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:
     adapter, channel, _thread, _ = _guild_setup()
     _handled(adapter)
-    adapter._hears_only_mentions = lambda: True  # type: ignore[method-assign]
-    ref = await adapter.admin_card(str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None)
+    ref = await adapter.admin_card(
+        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
+    )
     assert ref is not None
 
-    await adapter.settle_admin_card(
-        str(CHANNEL_ID), ref, f"{NOTICE_TEXT}\n\n✅ Approved by ada"
+    await adapter.update_admin_card(
+        str(CHANNEL_ID), ref, "asks\n\n✅ Approved by ada", None, None
     )
 
     [edit] = channel.messages[501].edits
     assert edit["view"] is None
-    assert edit["content"].endswith("✅ Approved by ada")
-    assert "`/agent-change agent:builder action:confirm`" in edit["content"]
+    assert edit["content"] == adapter.translate_outbound("asks\n\n✅ Approved by ada")
+
+
+async def test_updating_a_notice_draws_the_buttons_of_its_new_state() -> None:
+    adapter, channel, _thread, _ = _guild_setup()
+    _handled(adapter)
+    ref = await adapter.admin_card(
+        str(CHANNEL_ID), NOTICE_TEXT, NOTICE, None, fallback=TYPED, expires_at=EXPIRES
+    )
+    assert ref is not None
+
+    await adapter.update_admin_card(
+        str(CHANNEL_ID), ref, "Expired", parse_ui_spec(again_card("n-1")), None
+    )
+    await adapter.update_admin_card(str(CHANNEL_ID), ref, "Waiting", NOTICE, EXPIRES)
+
+    expired, waiting = channel.messages[501].edits
+    assert _buttons(expired["view"]) == [
+        ("Ask again", "switch.ui:again n-1", discord.ButtonStyle.primary),
+    ]
+    assert waiting["content"] == "Waiting" + EXPIRY_MARK
+    assert [label for label, _id, _style in _buttons(waiting["view"])] == [
+        "Approve",
+        "Drop",
+    ]
 
 
 # ── Pressing ─────────────────────────────────────────────────────────────────
