@@ -3,8 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { answerFetch } from "../test/answerFetch";
 import WorkspaceMenu from "./WorkspaceMenu";
 
-const auth = vi.hoisted(() => ({ membersFromDirectory: false }));
-
 const ACME = {
   id: "t1",
   slug: "acme",
@@ -18,14 +16,10 @@ const ACME = {
 vi.mock("../data/AuthContext", () => ({
   useAuth: () => ({
     session: { tenant: ACME, tenants: [ACME] },
-    capabilities: {
-      administersWorkspace: true,
-      membersFromDirectory: auth.membersFromDirectory,
-    },
   }),
 }));
 
-function renderMenu() {
+function renderMenu(inviteTarget: string | null) {
   render(
     <WorkspaceMenu
       anchor={document.body}
@@ -33,6 +27,7 @@ function renderMenu() {
       organizations={[{ id: "o1", name: "Acme Org" }]}
       organizationsError={null}
       onSwitch={() => {}}
+      inviteTarget={inviteTarget}
       onInvite={() => {}}
     />,
   );
@@ -42,22 +37,20 @@ describe("WorkspaceMenu", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-    auth.membersFromDirectory = false;
   });
 
-  it("lets an admin invite people to the current workspace", async () => {
+  it("offers to invite people to where an invitation takes them", async () => {
     answerFetch({ "GET /tenants/counts": [200, []] });
-    renderMenu();
+    renderMenu("Acme Org");
 
-    expect(await screen.findByText("Invite people to Acme")).toBeTruthy();
+    expect(await screen.findByText("Invite people to Acme Org")).toBeTruthy();
   });
 
-  it("offers no invite where the organization's members come from a directory", async () => {
-    auth.membersFromDirectory = true;
+  it("offers no invite to someone who may not invite", async () => {
     answerFetch({ "GET /tenants/counts": [200, []] });
-    renderMenu();
+    renderMenu(null);
 
     expect(await screen.findByText("Acme")).toBeTruthy();
-    expect(screen.queryByText("Invite people to Acme")).toBeNull();
+    expect(screen.queryByText(/Invite people/)).toBeNull();
   });
 });
