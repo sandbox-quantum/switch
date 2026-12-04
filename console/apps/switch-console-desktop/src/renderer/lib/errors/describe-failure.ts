@@ -130,3 +130,19 @@ export function failureText(error: unknown, fallback: string): string {
   const { headline, detail } = describeFailure(error, fallback);
   return detail ? `${headline} (${detail})` : headline;
 }
+
+/**
+ * A failure as {@link failureText} words it, keeping the failure itself: for a
+ * shared component that shows what it catches by its message, so it says what
+ * this app would rather than the raw RPC failure, while a caller can still
+ * tell which failure it was.
+ */
+export class DescribedFailure extends Error {
+  constructor(
+    readonly failure: unknown,
+    fallback: string
+  ) {
+    super(failureText(failure, fallback));
+    this.name = 'DescribedFailure';
+  }
+}

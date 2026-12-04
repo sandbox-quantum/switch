@@ -22,6 +22,10 @@ const joinByDomain = vi.hoisted(() => vi.fn());
 const workspaceCreation = vi.hoisted(() => vi.fn());
 const licenseToAccept = vi.hoisted(() => vi.fn());
 const acceptLicense = vi.hoisted(() => vi.fn());
+const listOrganizationsWithoutWorkspace = vi.hoisted(() => vi.fn());
+const leaveOrganization = vi.hoisted(() => vi.fn());
+const acceptInvitation = vi.hoisted(() => vi.fn());
+const oidcLogin = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -40,6 +44,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       workspaceCreation,
       licenseToAccept,
       acceptLicense,
+      listOrganizationsWithoutWorkspace,
+      leaveOrganization,
       switchCloud: () => Promise.resolve(null),
     },
     embeddedController: { precheckProviders: () => {} },
@@ -57,6 +63,7 @@ vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
     setActive: setActiveWorkspace,
     create: createWorkspace,
     acceptPendingInvitation,
+    acceptInvitation,
     joinByDomain,
     idOnServerInScope: () => 'ws-1',
   },
@@ -74,6 +81,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     setActive: vi.fn(),
     errorText: null,
     serverById: (id: string | null) => (id === SERVER.id ? SERVER : null),
+    signInError: () => null,
     // Stepping back off the picker draws the sign-in page, which reads these.
     ensureAuthConfig: () => Promise.resolve(),
     authConfigFor: () => ({
@@ -88,7 +96,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     authConfigFailure: () => null,
     authConfigChecking: () => false,
     passwordLogin: () => Promise.resolve(true),
-    oidcLogin: () => Promise.resolve(true),
+    oidcLogin,
   },
 }));
 
@@ -154,6 +162,12 @@ beforeEach(() => {
   });
   licenseToAccept.mockReset().mockResolvedValue(null);
   acceptLicense.mockReset().mockResolvedValue(undefined);
+  listOrganizationsWithoutWorkspace
+    .mockReset()
+    .mockResolvedValue({ kind: 'listed', organizations: [] });
+  leaveOrganization.mockReset().mockResolvedValue(undefined);
+  acceptInvitation.mockReset();
+  oidcLogin.mockReset().mockResolvedValue(true);
   onboardingStore.reset();
 });
 
@@ -216,7 +230,7 @@ function deferred<T>() {
 }
 
 async function settle(): Promise<void> {
-  for (let i = 0; i < 8; i++) await act(async () => await Promise.resolve());
+  for (let i = 0; i < 20; i++) await act(async () => await Promise.resolve());
 }
 
 async function click(el: HTMLElement, text: string): Promise<void> {
@@ -251,7 +265,7 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).toContain('Choose your workspace');
     expect(el.textContent).toContain('Acme');
     expect(el.textContent).toContain('Skunkworks');
-    expect(el.textContent).toContain('Create your own workspace');
+    expect(el.textContent).toContain('Set up a new organization');
   });
 
   it('leaves out the invite and join rows on a server too old to list them', async () => {
@@ -411,7 +425,7 @@ describe('picking a workspace after signing in', () => {
     const el = await renderAtPickWorkspace();
 
     expect(el.textContent).toContain('Acme');
-    expect(el.textContent).not.toContain('Create your own workspace');
+    expect(el.textContent).not.toContain('Set up a new organization');
   });
 
   it('asks for an invitation rather than creating one when in none and refused', async () => {
@@ -428,7 +442,9 @@ describe('picking a workspace after signing in', () => {
 
     expect(onboardingStore.page).toBe('pickWorkspace');
     expect(el.textContent).toContain('Ask a workspace admin to invite you.');
-    expect(el.textContent).not.toContain('Create your own workspace');
+    expect(el.textContent).not.toContain('Set up a new organization');
+    // An invite link is the way in, as on the dashboard.
+    expect(el.querySelector('#invite-link')).not.toBeNull();
   });
 
   it('says the organizations could not be checked, rather than asking for an invitation', async () => {
@@ -457,7 +473,7 @@ describe('picking a workspace after signing in', () => {
     });
     await click(el, 'Retry');
 
-    expect(el.textContent).toContain('Create your own workspace');
+    expect(el.textContent).toContain('Set up a new organization');
   });
 
   it('says the organization could not be connected, and how to go on', async () => {
@@ -476,6 +492,89 @@ describe('picking a workspace after signing in', () => {
 
     expect(el.textContent).toContain('couldn’t connect your organization. Sign in again');
     expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain('Back');
+  });
+
+  it('signs in again from there, and goes on with what the fresh sign-in brings', async () => {
+    resolveWorkspaces.mockResolvedValueOnce([]);
+    workspaceCreation.mockResolvedValueOnce({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    await click(el, 'Sign in again');
+
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null);
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+    expect(onboardingStore.page).toBe('meetBuddy');
+  });
+
+  it('stays put, and asks nothing again, when the fresh sign-in is closed', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: true,
+      workspaceId: 'ws-1',
+    });
+    oidcLogin.mockResolvedValue(false);
+
+    const el = await renderAtPickWorkspace();
+    await click(el, 'Sign in again');
+
+    expect(resolveWorkspaces).toHaveBeenCalledTimes(1);
+    expect(onboardingStore.page).toBe('pickWorkspace');
+    expect(el.textContent).toContain('couldn’t connect your organization');
+  });
+
+  it('lists the organizations you are still in without a workspace, and leaves one', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
+    listOrganizationsWithoutWorkspace
+      .mockResolvedValueOnce({
+        kind: 'listed',
+        organizations: [{ id: 'org-old', name: 'Old Co' }],
+      })
+      .mockResolvedValue({ kind: 'listed', organizations: [] });
+
+    const el = await renderAtPickWorkspace();
+    expect(el.textContent).toContain('You’re still in Old Co, though in none of its workspaces.');
+    await click(el, 'Leave');
+    // Asked first: its admins have to invite the person back.
+    expect(leaveOrganization).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Leave Old Co?');
+    const confirm = [
+      ...el.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="organizations-without-workspace"] button'
+      ),
+    ].find((b) => b.textContent?.trim() === 'Leave');
+    await act(async () => confirm!.click());
+    await settle();
+
+    expect(leaveOrganization).toHaveBeenCalledWith({
+      serverId: 'srv-1',
+      organizationId: 'org-old',
+    });
+    expect(el.textContent).toContain('You left Old Co.');
+    expect(el.textContent).not.toContain('You’re still in Old Co');
+  });
+
+  it('leaves the organizations section out on a server too old to list them', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
+    listOrganizationsWithoutWorkspace.mockResolvedValue({ kind: 'unsupported' });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.querySelector('[data-testid="organizations-without-workspace"]')).toBeNull();
+    expect(el.textContent).not.toContain('Leave');
   });
 
   it('goes back by a button and not only by a chevron', async () => {

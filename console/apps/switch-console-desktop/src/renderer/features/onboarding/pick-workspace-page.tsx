@@ -1,3 +1,5 @@
+import { OrDivider } from '@switch-console/chat-ui/components/first-run';
+import { JoinWithInvite } from '@switch-console/chat-ui/components/join-with-invite';
 import {
   invitationSummary,
   joinableSummary,
@@ -22,7 +24,7 @@ import {
   workspaceCreationKey,
   workspacesStore,
 } from '@renderer/features/workspaces/workspaces-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import { DescribedFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { report } from '@renderer/lib/telemetry/report';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
@@ -30,7 +32,9 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { onboardingStore } from './onboarding-store';
-import { reportOnboardingAction } from './onboarding-telemetry';
+import { ONBOARDING_STEP_TELEMETRY, reportOnboardingAction } from './onboarding-telemetry';
+import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
+import { signInAgain } from './sign-in-again';
 
 /**
  * Which of the server's workspaces the window should be scoped to.
@@ -48,9 +52,13 @@ import { reportOnboardingAction } from './onboarding-telemetry';
  * of the account's address, is joined the same way and left out on the same
  * terms.
  *
- * Creating one is offered unless the server says the account may not, as the
- * workspace switcher does: someone who already created their organization
- * joins others by invitation.
+ * Setting up an organization is offered unless the server says the account
+ * may not, as the workspace switcher does: someone who already created their
+ * organization joins others by invitation. Where the server cannot say, or
+ * the account is in an organization it does not follow, the page says so,
+ * with a fresh sign-in for the second. The organizations the account is still
+ * in without a workspace are listed too, each with Leave, as the dashboard's
+ * organization step lists them.
  */
 export const PickWorkspacePage = observer(function PickWorkspacePage({
   server,
@@ -136,6 +144,22 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     [server.id, onPicked]
   );
 
+  const joinWithInvite = useCallback(
+    async (token: string) => {
+      setOpening('invite');
+      setOpenError(null);
+      try {
+        const workspace = await workspacesStore.acceptInvitation(server.id, token);
+        await workspacesStore.setActive(workspace.id);
+      } catch (cause) {
+        setOpening(null);
+        throw new DescribedFailure(cause, `${server.name} didn’t accept that invite.`);
+      }
+      onPicked();
+    },
+    [server.id, server.name, onPicked]
+  );
+
   // Once per answer, not once per render: the callbacks are made fresh by the
   // page above, so without the latch a re-render would re-run the choice that
   // is already under way. Every question has to be answered first — an
@@ -184,6 +208,29 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     onCreate,
     server.id,
   ]);
+
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  // A fresh sign-in can bring an organization the last one did not, so the
+  // page asks every question again and decides again from the answers.
+  const signInThenAskAgain = async () => {
+    setSigningIn(true);
+    setSignInError(null);
+    try {
+      if (!(await signInAgain(server.id))) return;
+      settled.current = false;
+      await Promise.all([
+        query.refetch(),
+        invitationsQuery.refetch(),
+        joinableQuery.refetch(),
+        creation.refetch(),
+      ]);
+    } catch (cause) {
+      setSignInError(failureText(cause, `Couldn’t sign in to ${server.name} again.`));
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   return (
     <WizardFrame
@@ -297,6 +344,8 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
 
           {openError && <p className="text-sm text-destructive">{openError}</p>}
 
+          <OrganizationsWithoutWorkspace server={server} />
+
           {canCreate ? (
             <>
               <div className="flex items-center gap-3">
@@ -312,7 +361,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
               >
                 <Plus className="size-4" />
-                Create your own workspace
+                Set up a new organization
               </button>
             </>
           ) : creation.data?.organizationsUnreadable ? (
@@ -329,11 +378,32 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
             </div>
           ) : (
             (workspaces ?? []).length + offers === 0 && (
-              <p className="text-sm text-foreground-muted">
-                {creation.data?.inUnfollowedOrganization
-                  ? `${server.name} couldn’t connect your organization. Sign in again, and if that doesn’t help, contact support.`
-                  : 'You’re not in a workspace here yet. Ask a workspace admin to invite you.'}
-              </p>
+              <div className="flex flex-col gap-4">
+                {creation.data?.inUnfollowedOrganization ? (
+                  <div className="flex flex-col items-start gap-3">
+                    <p className="text-sm text-foreground-muted">
+                      {server.name} couldn’t connect your organization. Sign in again, and if that
+                      doesn’t help, contact support.
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={signingIn || opening !== null}
+                      onClick={() => void signInThenAskAgain()}
+                    >
+                      {signingIn && <Spinner className="size-3.5" />}
+                      Sign in again
+                    </Button>
+                    {signInError && <p className="text-sm text-destructive">{signInError}</p>}
+                  </div>
+                ) : (
+                  <p className="text-sm text-foreground-muted">
+                    You’re not in a workspace here yet. Ask a workspace admin to invite you.
+                  </p>
+                )}
+                <OrDivider />
+                <JoinWithInvite onJoin={joinWithInvite} telemetry={ONBOARDING_STEP_TELEMETRY} />
+              </div>
             )
           )}
         </div>
