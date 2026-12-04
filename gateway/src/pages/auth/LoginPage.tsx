@@ -180,6 +180,7 @@ export default function LoginPage() {
   // an invitation.
   const ownWorkspace = canSignUp && authConfig?.signup_mode === "open" && readPendingInvite() === null;
   const oidcOpensAccounts = oidcEnabled && authConfig?.signup_mode === "open";
+  const oidcSignUpScreen = authConfig?.oidc_sign_up_screen === true;
   // Invited, on a server with a sign-in of its own: that comes first.
   // Asking for the password form puts the page back as it always is.
   const invitedFirst = invited && oidcEnabled && oidcButtons.length > 0 && !creating && !passwordAsked;
@@ -234,6 +235,15 @@ export default function LoginPage() {
     [step, creating, name, email, password, login, signUp],
   );
 
+  const startOidc = (
+    provider: string | null,
+    options?: { screenHint?: "sign-in" | "sign-up" },
+  ) => {
+    reportDone("oidc_started");
+    noteHandOff(Date.now());
+    window.location.href = oidcLoginUrl(provider, next, options);
+  };
+
   /** A sign-in through the server's identity provider: the main button when
    * it is offered first, otherwise an outlined one with its mark. */
   const oidcButton = (option: (typeof oidcButtons)[number], primary: boolean) => (
@@ -241,11 +251,7 @@ export default function LoginPage() {
       key={option.id ?? "sso"}
       variant={primary ? "default" : "outline"}
       className={primary ? PRIMARY_BUTTON : OUTLINE_BUTTON}
-      onClick={() => {
-        reportDone("oidc_started");
-        noteHandOff(Date.now());
-        window.location.href = oidcLoginUrl(option.id, next);
-      }}
+      onClick={() => startOidc(option.id)}
     >
       {!primary && <ProviderMark label={option.label} />}
       {`Continue with ${option.label}`}
@@ -265,7 +271,9 @@ export default function LoginPage() {
   const subheading = creating
     ? undefined
     : invited
-      ? "Sign in to accept your invitation."
+      ? oidcOpensAccounts || canSignUp
+        ? "Sign in or create an account to accept your invitation."
+        : "Sign in to accept your invitation."
       : arrival.signedOut
         ? "You're signed out."
         : !canSignUp && oidcOpensAccounts
@@ -325,6 +333,18 @@ export default function LoginPage() {
         {invitedFirst && step === "start" && (
           <div className="flex flex-col gap-3">
             {oidcButtons.map((option) => oidcButton(option, true))}
+            {oidcOpensAccounts && oidcSignUpScreen && oidcButtons.length === 1 && (
+              <p className="text-center text-sm text-neutral-700 dark:text-neutral-300">
+                New to Switch?{" "}
+                <button
+                  type="button"
+                  className={TEXT_LINK}
+                  onClick={() => startOidc(oidcButtons[0].id, { screenHint: "sign-up" })}
+                >
+                  Create an account
+                </button>
+              </p>
+            )}
             {passwordLoginEnabled && (
               <button
                 type="button"
@@ -425,7 +445,7 @@ export default function LoginPage() {
             {oidcButtons.map((option) => oidcButton(option, false))}
           </div>
         )}
-        {step === "start" && canSignUp && (
+        {step === "start" && canSignUp && !invitedFirst && (
           <p className="text-center text-sm text-neutral-700 dark:text-neutral-300">
             {creating ? "Already have an account? " : "Don't have an account? "}
             <button type="button" className={TEXT_LINK} onClick={() => switchMode(!creating)}>
