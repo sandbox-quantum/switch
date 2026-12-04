@@ -239,7 +239,13 @@ export function GiveMachineLogin({
     queryFn: () => rpc.managedAgents.localClaudeUsesVertex(),
     enabled: provider === 'claude',
   });
-  if (provider === 'claude' && claudeOnVertex.isPending) return null;
+  if (provider === 'claude' && claudeOnVertex.isPending)
+    return (
+      <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
+        <Spinner className="size-3.5" />
+        Checking how Claude signs in on this computer…
+      </p>
+    );
   const offered = machineLoginKinds(machine, provider);
   const kinds = claudeOnVertex.data === true ? vertexFirst(offered.kinds) : offered.kinds;
   const { browserNote } = offered;
