@@ -5,9 +5,7 @@ Postgres.
 
 The detail says whether auto-route is on, whether it can act (the
 workspace's decision backend) and why not, and the room's triage agent; the
-toggle writes the same settings `!auto-route` does. On a server with the
-`decision_routing` flag off there is neither: the detail has no auto-route
-and the toggle's route is not mounted, as `gateway/app.py` mounts it.
+toggle writes the same settings `!auto-route` does.
 """
 
 from __future__ import annotations
@@ -90,7 +88,6 @@ class _Protocol:
 def _app(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    enabled: bool = True,
     server_url: str | None = "http://decision.test/decide",
     default_routing: RoutingMode = RoutingMode.FOLLOW_UPS,
 ) -> FastAPI:
@@ -100,8 +97,7 @@ def _app(
 
     app = FastAPI()
     app.include_router(rooms_router, prefix="/rooms")
-    if enabled:
-        app.include_router(auto_route_router, prefix="/rooms")
+    app.include_router(auto_route_router, prefix="/rooms")
     app.include_router(routing_router)
     protocol = _Protocol()
     app.dependency_overrides.update(
@@ -117,7 +113,6 @@ def _app(
                 keyring=KEYRING, gateway_tenant_choice_enabled=False
             ),
             get_decision_availability: lambda: DecisionAvailability(
-                enabled=enabled,
                 server=ServerDefault(
                     endpoint_url=server_url, api_key=None, endpoint_allowed=True
                 ),
@@ -246,38 +241,6 @@ class TestTheRoomDetail:
             "assigned_agent_name": None,
         }
 
-    async def test_absent_with_the_flag_off(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        """A server without auto-route shows rooms with no auto-route at all,
-        so Console and the dashboard leave the section out."""
-        owner = await _user(session_factory, "owner", "member")
-        room, _, _ = await _room(session_factory, owner)
-        async with _as(_app(session_factory, enabled=False), owner) as client:
-            response = await client.get(f"/rooms/{room.id}")
-
-        assert response.status_code == 200, response.text
-        assert response.json()["auto_route"] is None
-
-    async def test_settings_kept_while_the_flag_is_off_come_back_with_it(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        owner = await _user(session_factory, "owner", "member")
-        room, triage, _ = await _room(session_factory, owner)
-        async with _as(_app(session_factory), owner) as client:
-            await client.put(
-                f"/rooms/{room.id}/auto-route",
-                json={"on": True, "fallback_agent": triage.id},
-            )
-        async with _as(_app(session_factory, enabled=False), owner) as client:
-            off = (await client.get(f"/rooms/{room.id}")).json()
-        async with _as(_app(session_factory), owner) as client:
-            back = (await client.get(f"/rooms/{room.id}")).json()
-
-        assert off["auto_route"] is None
-        assert back["auto_route"]["on"] is True
-        assert back["auto_route"]["fallback_agent"] == triage.id
-
     async def test_unavailable_with_no_backend(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -354,21 +317,6 @@ class TestTheToggle:
         assert off.json()["fallback_agent"] == triage.id
         assert cleared.json()["fallback_agent"] is None
         assert cleared.json()["on"] is False
-
-    async def test_there_is_no_toggle_with_the_flag_off(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        owner = await _user(session_factory, "owner", "member")
-        room, triage, _ = await _room(session_factory, owner)
-        async with _as(_app(session_factory, enabled=False), owner) as client:
-            put = await client.put(
-                f"/rooms/{room.id}/auto-route", json={"fallback_agent": triage.id}
-            )
-
-        assert put.status_code == 404, put.text
-        metadata = await _metadata(session_factory, room.id)
-        assert AUTO_ROUTE_FALLBACK_KEY not in metadata
-        assert AUTO_ROUTE_ON_KEY not in metadata
 
     async def test_on_is_refused_where_it_cannot_act(
         self, session_factory: async_sessionmaker[AsyncSession]

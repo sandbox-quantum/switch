@@ -55,7 +55,6 @@ PAGE_PATHS: tuple[str, ...] = (
     # Where Switch Console's sign-in link opens.
     "/auth/handoff",
     "/ecosystem",
-    # Behind `gateway_chats`.
     "/chats",
     "/chats/agents/{agent_id}",
     "/chats/rooms/{room_id}",
@@ -83,7 +82,7 @@ PAGE_PATHS: tuple[str, ...] = (
     "/workspace",
     "/workspace/private-channel-rooms",
     "/organization",
-    # Behind `gateway_onboarding`.
+    # Getting started, on a server with cloud machines (`hosted_agents`).
     "/get-started",
     "/overview",
     "/templates",

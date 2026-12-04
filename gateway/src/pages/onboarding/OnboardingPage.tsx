@@ -14,7 +14,7 @@ import { inviteTokenFrom, storePendingInvite } from "../../data/sessionState";
 import { OUTLINE_BUTTON, OrDivider, PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
 import BuddyFrame, { BuddyFrameBackdrop, greeting } from "./BuddyFrame";
 import CenteredCard from "./CenteredCard";
-import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING } from "../../data/featureFlags";
+import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { GET_STARTED } from "../get-started/paths";
 import CreateWorkspaceForm from "./CreateWorkspaceForm";
 import { LicenseStep, licenseLines } from "./License";
@@ -221,7 +221,7 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
  * the team questions (`SetupGate`). */
 export default function OnboardingPage() {
   const { session, capabilities, user } = useAuth();
-  const onboarding = capabilities.features[GATEWAY_ONBOARDING] === true;
+  const onboarding = capabilities.features[HOSTED_AGENTS] === true;
   const landing =
     onboarding && capabilities.features[AGENT_MANAGEMENT] === true ? GET_STARTED : "/";
   const canCreate = session?.can_create_workspace ?? false;

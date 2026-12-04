@@ -6,7 +6,7 @@ const auth = vi.hoisted(() => ({
   current: {
     user: { id: "me" },
     session: { tenant: { id: "t1" } },
-    capabilities: { features: { gateway_onboarding: true, agent_management: true, switch_buddy: true } as Record<string, boolean> },
+    capabilities: { features: { hosted_agents: true, agent_management: true } as Record<string, boolean> },
   },
 }));
 vi.mock("../../data/AuthContext", () => ({ useAuth: () => auth.current }));
@@ -53,7 +53,6 @@ async function renderWarmUp() {
 
 beforeEach(() => {
   vi.resetModules();
-  auth.current.capabilities.features.switch_buddy = true;
   localStorage.clear();
   onboarding.fetchHostedMachines.mockResolvedValue({ available: true, machines: [] });
   onboarding.ensureCloudMachine.mockResolvedValue({ machine_id: "m-new" });
@@ -88,14 +87,6 @@ describe("FirstVisitGate", () => {
     onboarding.fetchHostedMachines.mockResolvedValue({ available: false, machines: [] });
     await renderGateAt("/rooms");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
-    expect(localStorage.getItem(KEY)).toBeNull();
-  });
-
-  it("sends nobody to Get started where the server offers no switch-buddy", async () => {
-    auth.current.capabilities.features.switch_buddy = false;
-    await renderGateAt("/rooms");
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/rooms"));
-    expect(management.fetchManagedAgents).not.toHaveBeenCalled();
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 

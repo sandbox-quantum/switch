@@ -322,7 +322,6 @@ def build_harness(
         deployment_kind=deployment_kind,
         feature_flags={
             "agent_management": True,
-            "switch_buddy": True,
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
         },
     )

@@ -472,7 +472,7 @@ async def test_the_agent_named_for_a_channel_does_not_count_against_its_sender(
     bridge = _bridge(
         session_factory, human_actor, _FakeAdapter(), _FixedTrustClient(_OK)
     )
-    bridge._resolve_self_mention_target = AsyncMock(return_value="helper")
+    bridge._self_mention_to_buddy = AsyncMock(return_value="helper")
     message = _message("hello").model_copy(update={"self_mention_token": "bot"})
 
     await CollaborationCore._handle_inbound_message(bridge, message)

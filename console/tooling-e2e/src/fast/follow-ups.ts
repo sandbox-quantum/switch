@@ -10,7 +10,6 @@ import {
 import type { BridgedRoom } from '../fixtures/fixtures.ts';
 import type { FastScenario } from './scenario.ts';
 
-const FLAG = 'follow_the_conversation';
 const DEADLINE_MS = 60_000;
 
 /** The window the server was started with: set by the ephemeral stack, which starts it. */
@@ -36,8 +35,8 @@ function followWindowMs(): number {
  * notifications arrive in order, so if the untagged one had reached it, it
  * would have arrived first.
  *
- * Ephemeral only: the flag is server-wide, and the window has to be short
- * enough to wait out.
+ * Ephemeral only: the window is server-wide, and has to be short enough to
+ * wait out.
  */
 export const followUps: FastScenario = {
   header: {
@@ -49,12 +48,6 @@ export const followUps: FastScenario = {
     requires: ['mattermost'],
   },
   async run({ fixtures, names, switchClient, mattermost, log }) {
-    const flags = await switchClient.enabledFeatureFlags();
-    if (!flags.has(FLAG)) {
-      throw new Error(
-        `The server does not have '${FLAG}' on; the ephemeral stack starts it with it.`
-      );
-    }
     const windowMs = followWindowMs();
     const a = await fixtures.agent('fa');
     const b = await fixtures.agent('fb');

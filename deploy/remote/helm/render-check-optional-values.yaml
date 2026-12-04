@@ -2,10 +2,6 @@
 # optional workloads switched on, so an image reference behind a feature flag
 # is checked too (see scripts/pin_chart_images.py). Never deploy with these.
 switchCore:
-  featureFlags:
-    enabled:
-      - follow_the_conversation
-      - decision_routing
   migrations:
     preUpgradeJob: true
   teamsBridge:

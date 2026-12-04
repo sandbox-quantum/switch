@@ -37,13 +37,7 @@ import {
  */
 
 /** The flags every row of the matrix assumes are on. A row that needs another names it. */
-const MATRIX_FLAGS = [
-  'agent_management',
-  'service_connections',
-  'organization_connector_apps',
-  'gateway_chats',
-  'gateway_onboarding',
-];
+const MATRIX_FLAGS = ['agent_management', 'hosted_agents'];
 
 /** The server's flags, which the dashboard reads, once the matrix's assumed ones are seen on. */
 async function matrixFlags(switchClient: SwitchClient): Promise<Set<string>> {

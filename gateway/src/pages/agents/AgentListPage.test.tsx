@@ -156,7 +156,7 @@ describe("AgentListPage", () => {
   });
 
   it("opens an agent from its card", async () => {
-    signedInAs("admin", { ...ALL_OFF, gateway_chats: true });
+    signedInAs("admin");
     answer({ "GET /agents": [200, [agent("mine", "u1")]] });
     render(
       <MemoryRouter initialEntries={["/agents"]}>
@@ -422,7 +422,7 @@ describe("AgentListPage", () => {
   });
 
   describe("New agent, where Switch runs agents on people's devices", () => {
-    const managed = { ...ALL_OFF, agent_management: true, gateway_chats: true };
+    const managed = { ...ALL_OFF, agent_management: true };
     const cloudDevice = {
       id: "box",
       name: "Switch cloud",

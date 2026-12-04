@@ -1,7 +1,6 @@
 import { Alert, Box, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
 import { type ReactNode, useState } from "react";
-import { CONNECTORS_NOT_ENABLED, type ConnectorAppScope } from "../../data/api";
-import { useAuth } from "../../data/AuthContext";
+import type { ConnectorAppScope } from "../../data/api";
 import { useConnectorApps } from "../../data/hooks";
 import ConnectorAppCard from "./ConnectorAppCard";
 import {
@@ -25,9 +24,7 @@ function Heading({ publicUrl }: { publicUrl: string | null }) {
   );
 }
 
-/** Every app of `scope`, a card each, under `heading`. Render it only where
- * the server mounts the routes it reads: `service_connections`, and for an
- * organization's apps `organization_connector_apps` too. */
+/** Every app of `scope`, a card each, under `heading`. */
 export function ConnectorAppsList({
   scope,
   heading: headingOf,
@@ -102,23 +99,15 @@ export function ConnectorAppsList({
  * operator, and the admins of its only organization while it has no other.
  * The route table lets no one else in (`connectorAppManagers`). */
 export default function ConnectorAppsPage() {
-  const { capabilities } = useAuth();
   // Read once: a reload after saving finds the app set up, so nothing reopens.
   const [setUp] = useState(() => new URLSearchParams(window.location.search).get("set_up"));
   return (
     <Box>
-      {capabilities.features.service_connections ? (
-        <ConnectorAppsList
-          scope="server"
-          setUp={setUp}
-          heading={(publicUrl) => <Heading publicUrl={publicUrl} />}
-        />
-      ) : (
-        <>
-          <Heading publicUrl={null} />
-          <Alert severity="info">{CONNECTORS_NOT_ENABLED}</Alert>
-        </>
-      )}
+      <ConnectorAppsList
+        scope="server"
+        setUp={setUp}
+        heading={(publicUrl) => <Heading publicUrl={publicUrl} />}
+      />
     </Box>
   );
 }

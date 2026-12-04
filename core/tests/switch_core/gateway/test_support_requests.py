@@ -57,7 +57,7 @@ def _config(per_hour: int = 5, per_day: int = 50) -> SimpleNamespace:
     return SimpleNamespace(
         keyring=_KEYRING,
         gateway_tenant_choice_enabled=False,
-        gateway_onboarding_enabled=False,
+        hosted_agents_enabled=False,
         gateway_support_email=SUPPORT,
         gateway_support_requests_per_hour=per_hour,
         gateway_support_requests_per_day=per_day,

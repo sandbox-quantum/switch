@@ -1,9 +1,8 @@
 """Decision routing: the decision service picks who answers a message that no
 rule delivered to anyone.
 
-In a room with automatic routing on (`!auto-route on`, on a server with the
-`decision_routing` feature, in a workspace with a decision service:
-`decision/settings.py`), a person's text message that names nobody and that
+In a room with automatic routing on (`!auto-route on`, in a workspace with a
+decision service: `decision/settings.py`), a person's text message that names nobody and that
 no follow-up or assigned agent took is marked undecided as it is written
 (`MessageRouter._follow_the_conversation`). So is a post of files with a
 caption on the same terms, the caption being its text

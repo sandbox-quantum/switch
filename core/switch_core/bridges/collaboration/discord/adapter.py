@@ -2262,7 +2262,7 @@ class DiscordAdapter(PlatformAdapter):
             "@name to talk to it."
         )
 
-    def lobby_notice(self, command: str | None) -> str:
+    def lobby_notice(self, command: str) -> str:
         """Discord has no Start, and the bot writes here itself: link prompts
         and private notices about a message. Only a bridge with its own
         connection hears a direct message at all; the shared connection asks

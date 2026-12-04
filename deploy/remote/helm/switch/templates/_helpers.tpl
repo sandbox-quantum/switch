@@ -968,20 +968,8 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: ALLOW_NON_EXPIRING_KEYS
   value: "true"
 {{- end }}
-{{- if has "follow_the_conversation" .Values.switchCore.featureFlags.enabled }}
 - name: FOLLOW_THE_CONVERSATION_WINDOW_SECONDS
   value: {{ .Values.switchCore.followTheConversation.windowSeconds | quote }}
-{{- end }}
-{{- if and (has "decision_routing" .Values.switchCore.featureFlags.enabled) (not (has "follow_the_conversation" .Values.switchCore.featureFlags.enabled)) }}
-{{- fail "The decision_routing feature flag needs follow_the_conversation in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." }}
-{{- end }}
-{{- if has "gateway_onboarding" .Values.switchCore.featureFlags.enabled }}
-{{- range list "gateway_chats" "switch_buddy" "hosted_agents" }}
-{{- if not (has . $.Values.switchCore.featureFlags.enabled) }}
-{{- fail (printf "The gateway_onboarding feature flag needs %s in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." .) }}
-{{- end }}
-{{- end }}
-{{- end }}
 {{- with include "switch.decisionEndpointUrl" . }}
 - name: DECISION_ENDPOINT_URL
   value: {{ . | quote }}

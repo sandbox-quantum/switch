@@ -58,7 +58,7 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
         keyring=_KEYRING,
         gateway_tenant_choice_enabled=False,
-        gateway_onboarding_enabled=False,
+        hosted_agents_enabled=False,
     )
     app.state.hosted_controller_settings = None
     return app
