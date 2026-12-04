@@ -66,6 +66,11 @@ _ALLOWED_MODULES = {
     # and claim its due schedules under its own policy, the same shape as
     # session-activity upkeep above.
     "switch_core.room_schedules",
+    # Agent changes nobody answered in time are announced as expired from
+    # every tenant: enumerate the tenants with one due, then bind each and
+    # claim its requests under its own policy, the same shape as room
+    # schedules above.
+    "switch_core.bridges.agent.agent_change_requests",
     # Service-token upkeep revokes tokens whose grant or owner is gone and
     # prunes issuance records past retention, in every tenant: enumerate,
     # then bind each tenant and work under its own policy, the same shape as

@@ -507,15 +507,20 @@ class SystemActor(Actor[ClientConfig]):
         message_type: AdminMessageType,
         thread_root_id: str | None,
         mentions: list[str] | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> str | None:
-        """Post an admin notice. Returns its event id, or None when the
-        transport refused it (logged by `send_message`)."""
+        """Post an admin notice, with `extra_content` beside its marker.
+        Returns its event id, or None when the transport refused it (logged
+        by `send_message`)."""
         return await self.send_message(
             room_id,
             body,
             format="markdown",
             mentions=mentions,
             thread_root_id=thread_root_id,
-            extra_content=admin_extra_content(message_type),
+            extra_content={
+                **(extra_content or {}),
+                **admin_extra_content(message_type),
+            },
             metered=False,
         )

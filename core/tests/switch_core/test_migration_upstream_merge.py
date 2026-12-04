@@ -127,6 +127,7 @@ _AFTER_SEVENTEENTH = (
     "e7a2c9f4b816",  # hosted_operator_reports.rollout
     "f4b9c2e8a3d1",  # pending_agent_requests
     "b1cd35fd8d20",  # channel_connection_notices.predates_notice
+    "b8d3f1a6c2e4",  # pending_agent_requests.lapsed_at and its lookup
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

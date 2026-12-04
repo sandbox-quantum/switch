@@ -57,6 +57,22 @@ PLATFORM_MARKER = "com.switch.platform"
 SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
 
 
+# On the notice asking an owner to confirm a change an agent asked for
+# (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,
+# "owner_id", "owner": who may answer it, "text": the notice as drawn with
+# buttons, "expires_at": epoch seconds}. With ADMIN_MARKER, a press on one of
+# its buttons (Approve, Drop, or Ask again once it expired) runs
+# `!agent-change <agent> confirm|drop|again <nonce>` as the presser.
+AGENT_CHANGE_KEY = "com.switch.agent_change"
+
+# On each message that moves such a notice on (an `!agent-change` answer, the
+# expiry announcement, a newer request replacing it): {"notice_event_id": <the
+# notice>, "agent", "nonce": as on the notice, "state": "waiting", "expired" or
+# how it ended, "text": the notice as it now reads, "expires_at": epoch
+# seconds, waiting only}, so the notice can be edited to that state.
+AGENT_CHANGE_SETTLED_KEY = "com.switch.agent_change_settled"
+
+
 class OnBehalfOf(NamedTuple):
     """Whose authority a platform message carries.
 

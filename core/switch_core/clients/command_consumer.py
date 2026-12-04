@@ -141,15 +141,20 @@ class CommandConsumer(Consumer[SystemActor]):
         *,
         format: Literal["text", "markdown"] = "markdown",
         thread_root_id: str | None = None,
+        extra_content: dict[str, object] | None = None,
     ) -> None:
         """Post a command result as an admin/system message (renders natively
-        per bridge via the admin rail)."""
+        per bridge via the admin rail), with `extra_content` beside its
+        marker."""
         await self.actor.send_message(
             room_id,
             body,
             format=format,
             thread_root_id=thread_root_id,
-            extra_content=admin_extra_content(AdminMessageType.COMMAND_RESULT),
+            extra_content={
+                **(extra_content or {}),
+                **admin_extra_content(AdminMessageType.COMMAND_RESULT),
+            },
             metered=False,
         )
 

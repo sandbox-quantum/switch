@@ -3,6 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SetupGate from "./SetupGate";
 import { preferReducedMotion } from "../../test/reducedMotion";
 
+/** The accept button once the license has loaded, so a press is not lost on a button still disabled. */
+async function acceptLicenseButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole("button", { name: "I have reviewed and accept the license" });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  return button;
+}
+
 // Before each test, since some unstub every global after theirs.
 beforeEach(() => preferReducedMotion());
 
@@ -93,7 +100,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: null });
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.fetchTeamSurvey).not.toHaveBeenCalled();
@@ -115,7 +122,7 @@ describe("SetupGate", () => {
     server({ answered: false, accepted: "v1" });
     renderGate();
     expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
 
@@ -156,7 +163,7 @@ describe("SetupGate", () => {
     expect(screen.getByText(/First things first – the license/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Tell us about your team" })).toBeNull();
@@ -167,7 +174,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Review the license" })).toBeTruthy();
     expect(await screen.findByText(/The terms\./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
   });
 
@@ -176,7 +183,7 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByText(/The license Switch is offered under has changed/)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Sign-up steps" })).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.answerTeamSurvey).not.toHaveBeenCalled();
   });
@@ -190,7 +197,7 @@ describe("SetupGate", () => {
       await screen.findByText(/^First things first – the license/),
     ).toBeTruthy();
     expect(screen.queryByText(/has changed/)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledWith("v2"));
     expect(await screen.findByText("The dashboard")).toBeTruthy();
   });
@@ -201,7 +208,7 @@ describe("SetupGate", () => {
     api.acceptLicense.mockImplementationOnce(() => new Promise(() => {}));
     renderGate();
     await screen.findByText(/The terms\./);
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     await waitFor(() => expect(api.acceptLicense).toHaveBeenCalledTimes(1));
     // The page goes away and loads again; the console says so both times,
     // with nothing of the person.
@@ -220,7 +227,7 @@ describe("SetupGate", () => {
     expect(logged).not.toContain("u1");
     expect(logged).not.toContain("ada@example.com");
     warn.mockRestore();
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(await screen.findByText("The dashboard")).toBeTruthy();
     expect(api.acceptLicense).toHaveBeenCalledTimes(2);
   });
@@ -230,7 +237,7 @@ describe("SetupGate", () => {
     api.acceptLicense.mockRejectedValueOnce(new Error("Not signed in"));
     renderGate();
     await screen.findByText(/The terms\./);
-    fireEvent.click(screen.getByRole("button", { name: "I have reviewed and accept the license" }));
+    fireEvent.click(await acceptLicenseButton());
     expect(
       await screen.findByText(
         "Couldn't record that you accepted the license (Not signed in). Press accept again to try once more.",
