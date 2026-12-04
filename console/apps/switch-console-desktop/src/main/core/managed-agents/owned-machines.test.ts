@@ -20,6 +20,7 @@ function controller(patch: Partial<ManagementController> & { id: string }): Mana
     workspacesDir: null,
     os: null,
     sealingKey: null,
+    browserSignIn: false,
     platform: null,
     version: null,
     connection: null,
@@ -135,6 +136,7 @@ describe('ownedMachines', () => {
         local: { kind: 'this-computer' },
         acceptsLogins: false,
         cloud: false,
+        browserSignIn: false,
       },
       {
         id: 'box',
@@ -148,6 +150,7 @@ describe('ownedMachines', () => {
         local: { kind: 'ssh-host', sshHost: 'devbox' },
         acceptsLogins: false,
         cloud: false,
+        browserSignIn: false,
       },
       {
         id: 'cloud-vm',
@@ -161,6 +164,7 @@ describe('ownedMachines', () => {
         local: null,
         acceptsLogins: true,
         cloud: false,
+        browserSignIn: false,
       },
     ]);
   });
@@ -201,6 +205,7 @@ describe('thisComputerReport', () => {
       providers: [claude],
       acceptsLogins: false,
       cloud: false,
+      browserSignIn: false,
       workspacesDir: null,
       os: null,
       lastSeenAt: null,

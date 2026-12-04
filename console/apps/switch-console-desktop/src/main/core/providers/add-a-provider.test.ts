@@ -112,6 +112,7 @@ describe('a provider added as a plugin and a runtime', () => {
         ],
         acceptsLogins: false,
         cloud: false,
+        browserSignIn: false,
         workspacesDir: null,
         os: null,
         lastSeenAt: null,

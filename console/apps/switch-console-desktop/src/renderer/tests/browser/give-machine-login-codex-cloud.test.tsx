@@ -27,6 +27,7 @@ vi.mock('@renderer/lib/ipc', () => ({
 
 import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
 import { GiveMachineLogin } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
+import { machineLoginOffer } from '@renderer/features/machines/machine-login-offer';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import '@renderer/index.css';
 
@@ -40,6 +41,7 @@ const BOX: OwnedMachine = {
   providers: [],
   acceptsLogins: true,
   cloud: true,
+  browserSignIn: false,
   workspacesDir: null,
   os: null,
   lastSeenAt: null,
@@ -52,6 +54,7 @@ const OWN: OwnedMachine = {
   name: 'studio',
   kind: 'console',
   cloud: false,
+  browserSignIn: false,
 };
 
 let container: HTMLDivElement | null = null;
@@ -94,11 +97,16 @@ async function render(machine: OwnedMachine): Promise<HTMLElement> {
 }
 
 describe('giving Codex a login on Switch Cloud', () => {
-  it("offers a cloud box only an OpenAI API key, never Codex's own sign-in", async () => {
+  it("offers a cloud box a browser sign-in or an OpenAI API key, never Codex's own sign-in", async () => {
     expect(providerLoginKinds('codex', true, true).map((kind) => kind.value)).toEqual(['api-key']);
+    expect(machineLoginOffer(BOX, 'codex').kinds.map((kind) => kind.value)).toEqual([
+      'browser',
+      'api-key',
+    ]);
     const el = await render(BOX);
     expect(el.textContent).not.toContain("This computer's sign-in");
-    expect(el.textContent).toContain('Paste an OpenAI API key.');
+    expect(el.textContent).toContain('Sign in with browser');
+    expect(el.textContent).toContain('API key');
   });
 
   it("keeps Codex's own sign-in for a machine of the person's own", async () => {

@@ -2,9 +2,9 @@ import { MachineProviderPicker as SharedMachineProviderPicker } from '@switch-co
 import {
   type MachineProviderOption,
   machineProviderOptions as optionsOnMachine,
-  providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { useCallback, useMemo } from 'react';
+import { machineLoginShown } from '@renderer/features/machines/machine-login-offer';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import type { FeatureFlags } from '@shared/core/feature-flags/feature-flags';
@@ -65,7 +65,7 @@ export function MachineProviderPicker({
       autoSelect={autoSelect}
       icon={(id) => <AgentIcon id={id} size={22} />}
       acceptsLogins={machine.acceptsLogins}
-      loginOffered={(id) => providerLoginKinds(id, true, machine.cloud).length > 0}
+      loginOffered={(id) => machineLoginShown(machine, id)}
       loginInCard={false}
       giveLogin={(provider, onClose) => (
         <GiveMachineLogin

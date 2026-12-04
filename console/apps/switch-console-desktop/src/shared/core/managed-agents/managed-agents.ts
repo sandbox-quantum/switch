@@ -134,6 +134,11 @@ export type OwnedMachine = ManagedMachine & {
   /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**
+   * Its controller signs a provider in through a browser, as it says in its
+   * status: false for one too old to, or that has not said yet.
+   */
+  browserSignIn: boolean;
+  /**
    * Where the machine makes agents' workspaces (an agent's is `<workspacesDir>/<name>`);
    * null before it has said.
    */

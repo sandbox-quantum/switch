@@ -1,9 +1,9 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { machineLoginOffer } from '@renderer/features/machines/machine-login-offer';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -149,16 +149,48 @@ export function GiveMachineLogin({
   const key = sealingKey.data;
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
+  const offer = machineLoginOffer(machine, provider);
+  const browser = offer.kinds.some((each) => each.value === 'browser');
+
+  if (offer.kinds.length === 0)
+    return (
+      <p className="flex items-start gap-2 text-xs" role="note">
+        <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+        {offer.note ??
+          `${providerDisplayName(provider) ?? provider} can't be given a login on ${machine.name} from here.`}
+      </p>
+    );
 
   return (
     <GiveLogin
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true, machine.cloud)}
+      kinds={offer.kinds}
       thisComputer
-      browser={null}
-      browserNote={null}
+      browser={
+        browser
+          ? {
+              start: async () =>
+                (
+                  await rpc.managedAgents.startMachineBrowserSignIn({
+                    serverId,
+                    machineId: machine.id,
+                    provider,
+                  })
+                ).operationId,
+              read: (operationId) =>
+                rpc.managedAgents.machineBrowserSignIn({
+                  serverId,
+                  machineId: machine.id,
+                  operationId,
+                }),
+              sendCode: (operationId, code) =>
+                rpc.managedAgents.sendMachineSignInCode({ serverId, operationId, code }),
+            }
+          : null
+      }
+      browserNote={offer.note}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);

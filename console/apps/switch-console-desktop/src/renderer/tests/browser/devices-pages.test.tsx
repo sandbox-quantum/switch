@@ -100,6 +100,7 @@ function machine(patch: Partial<MachineDetail> & { id: string; name: string }): 
     providers: [],
     acceptsLogins: true,
     cloud: false,
+    browserSignIn: false,
     workspacesDir: '/home/ada/switch-workspaces',
     os: 'linux',
     local: null,

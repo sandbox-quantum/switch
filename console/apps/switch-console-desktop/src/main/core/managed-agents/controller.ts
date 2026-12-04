@@ -6,7 +6,11 @@ import {
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
-import type { MachineLoginInput } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  BrowserSignInState,
+  MachineLoginInput,
+} from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -16,6 +20,7 @@ import {
   fetchAdvancedConfigSchema,
   fetchManagedAgents,
   fetchMachineOperation,
+  fetchMachineSignIn,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
@@ -24,7 +29,9 @@ import {
   type ManagementController,
   managementErrorMessage,
   revokeManagementController,
+  sendMachineSignInCode,
   setManagedAgentDesiredState,
+  startMachineBrowserSignIn,
   updateManagedAgent,
   updateManagementController,
 } from '@main/core/switch-servers/gateway-client';
@@ -51,6 +58,7 @@ import type {
   OwnedMachine,
   ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
+import { isCloudMachine } from '@shared/core/managed-agents/managed-agents';
 import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
@@ -304,7 +312,7 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
       const { controller, key } = await sealingKeyFor(server, params.machineId);
       const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
-      const login = await loginToGive(params.provider, params.login);
+      const login = await loginToGive(params.provider, params.login, isCloudMachine(controller));
       if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
       const { operationId } = await giveMachineLogin(
         server,
@@ -319,6 +327,47 @@ export const managedAgentsController = createRPCController({
       );
       return { operationId };
     }),
+
+  /**
+   * Has one of the owner's machines sign a provider in through a browser on
+   * the machine itself, as a Switch Cloud machine does for the providers it
+   * runs. Answers the operation; `machineBrowserSignIn` follows it.
+   */
+  startMachineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<{ operationId: string }> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      startMachineBrowserSignIn(server, params.machineId, params.provider)
+    ),
+
+  /** Where a browser sign-in `startMachineBrowserSignIn` started stands. */
+  machineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    operationId: string;
+  }): Promise<BrowserSignInState> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      browserSignInState(
+        (await fetchMachineSignIn(server, params.machineId, params.operationId)) ?? undefined,
+        {
+          expired: 'The machine did not finish the sign-in in time. Start it again.',
+          cancelled: 'A newer sign-in replaced this one.',
+          failed: 'The machine could not sign in.',
+        }
+      )
+    ),
+
+  /** Sends a machine's browser sign-in the code its page showed. */
+  sendMachineSignInCode: (params: {
+    serverId: string;
+    operationId: string;
+    code: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      sendMachineSignInCode(server, params.operationId, params.code)
+    ),
 
   /**
    * A one-time code to enroll a new machine with, and the address it enrolls
@@ -470,7 +519,8 @@ function definitionBody(changes: ManagedAgentChanges['definition']): Record<stri
 /** The login a machine is given, from what was typed or this computer's own sign-in. */
 async function loginToGive(
   provider: AgentProviderId,
-  input: MachineLoginInput
+  input: MachineLoginInput,
+  cloud: boolean
 ): Promise<ProviderLogin> {
   if (input.source === 'vertex') {
     if (!signsInThroughVertex(provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
@@ -494,6 +544,10 @@ async function loginToGive(
       throw new Error('Only Claude takes a setup token.');
     return { kind: input.kind, credential };
   }
+  if (cloud && (provider === 'antigravity' || provider === 'cursor'))
+    throw new Error(
+      `Switch Cloud keeps its own ${provider === 'cursor' ? 'Cursor' : 'Antigravity'} sign-in: sign it in with your browser instead.`
+    );
   if (provider !== 'codex' && provider !== 'opencode' && provider !== 'antigravity')
     throw new Error(
       `This computer's ${provider} sign-in cannot be given to another machine; give it an API key or token.`

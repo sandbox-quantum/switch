@@ -93,6 +93,7 @@ describe('permissionsOnCreate', () => {
     providers: [{ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true }],
     acceptsLogins: true,
     cloud: false,
+    browserSignIn: false,
     workspacesDir: '/home/me/.switch/agents',
     os: 'linux',
     lastSeenAt: null,
