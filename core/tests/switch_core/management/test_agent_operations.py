@@ -54,11 +54,13 @@ from switch_core.clients.admin_messages import (
 from switch_core.clients.agent_admin import AgentAdministration, AgentRequests
 from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     Agent,
     AgentDefinition,
     ApiKey,
     AuditEvent,
     Client,
+    PendingAgentRequest,
     Room,
     ServiceGrant,
     Template,
@@ -1905,6 +1907,49 @@ class TestTheOwnerConfirms:
         )
         waiting = desk.host._agent_requests.waiting_change(desk.room_id, "builder")
         assert waiting is not None and waiting.nonce != first.nonce
+
+    async def test_again_on_a_request_from_an_older_version_is_refused_clearly(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        """A change the release before this held, which expired after it
+        deployed: it lacks what its notice needs, so it is not reopened."""
+        owner, _controller, _helper_id, _key, new_id = await self._builder(
+            harness, client
+        )
+        requests = AgentRequests(session_factory=harness.session_factory)
+        desk.host._agent_requests = requests
+        async with harness.session_factory() as session:
+            session.add(
+                PendingAgentRequest(
+                    tenant_id=TENANT_ZERO_ID,
+                    room_id=desk.room_id,
+                    kind="change",
+                    target_key="builder",
+                    payload={
+                        "requested_by_id": "agent-helper",
+                        "requested_by": "helper",
+                        "owner_id": owner.id,
+                        "agent_name": "builder",
+                        "agent_id": new_id,
+                        "fields": ["auto_approve"],
+                        "summary": ["bypass mode on"],
+                        "action": None,
+                        "nonce": "n-old",
+                        "notice_event_id": "$old",
+                    },
+                    expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                )
+            )
+            await session.commit()
+        assert await requests.claim_lapsed_async() == []
+
+        reply = await desk.send(await desk.in_person(owner), "builder again n-old")
+
+        assert reply == (
+            "This request is from an older version of Switch and can't be "
+            "reopened; ask the agent again. Nothing was changed."
+        )
+        assert desk.reply_extras[-1] is None
 
     async def test_a_press_by_someone_else_leaves_it_for_the_owner(
         self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk

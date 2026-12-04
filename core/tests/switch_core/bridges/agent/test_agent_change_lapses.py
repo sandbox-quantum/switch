@@ -4,6 +4,7 @@ announced as expired, once, under its notice, from requests kept in Postgres."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -212,3 +213,36 @@ async def test_a_process_without_the_tenants_admin_leaves_it_unclaimed(
     await announce_lapses(_protocol(session_factory, None))  # type: ignore[arg-type]
 
     assert await _lapsed_at(session_factory) is None
+
+
+async def test_an_old_shape_request_is_claimed_without_a_post_or_a_crash(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One held by the release before this, expiring after it deployed."""
+    room_id = await _room(session_factory)
+    payload = _request().to_payload()
+    for field in ("requested_by_label", "owner_name", "asks_to", "before"):
+        del payload[field]
+    async with session_factory() as session:
+        session.add(
+            PendingAgentRequest(
+                tenant_id=TENANT_ZERO_ID,
+                room_id=room_id,
+                kind="change",
+                target_key="builder",
+                payload=payload,
+                expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+        await session.commit()
+    admin = _Admin()
+    protocol = _protocol(session_factory, admin)
+
+    with caplog.at_level(logging.WARNING):
+        await announce_lapses(protocol)  # type: ignore[arg-type]
+        await announce_lapses(protocol)  # type: ignore[arg-type]
+
+    assert admin.posts == []
+    assert await _lapsed_at(session_factory) is not None
+    assert caplog.text.count("from before this release expired") == 1

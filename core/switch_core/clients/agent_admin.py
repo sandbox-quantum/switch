@@ -9,6 +9,7 @@ reach the very same rename and delete the gateway and the agent tool use.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -25,6 +26,8 @@ from switch_core.db.session_scope import tenant_session
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
+
+logger = logging.getLogger(__name__)
 
 
 class AgentAdministration:
@@ -65,6 +68,23 @@ def _person_delete_key(sender: str, agent_id: str) -> str:
 class DeletionRequest:
     requested_by: str
     expires: float
+
+
+# What a held change records since its notice kept its state, which a row held
+# by an earlier version of Switch lacks.
+_FIELDS_SINCE_LAPSES = ("requested_by_label", "owner_name", "asks_to", "before")
+
+
+class OutdatedChangeRequest(ValueError):
+    """A held change written by a version of Switch from before its notice
+    kept its state: it lacks what the notice needs, so it can be neither
+    shown again nor reopened."""
+
+    def __init__(self, agent_name: str) -> None:
+        super().__init__(
+            f"The change to {agent_name} was held by an older version of Switch"
+        )
+        self.agent_name = agent_name
 
 
 @dataclass(frozen=True)
@@ -122,6 +142,9 @@ class ChangeRequest:
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> ChangeRequest:
+        """Raises `OutdatedChangeRequest` for a row an earlier version held."""
+        if any(field not in payload for field in _FIELDS_SINCE_LAPSES):
+            raise OutdatedChangeRequest(str(payload.get("agent_name", "an agent")))
         return cls(
             requested_by_id=str(payload["requested_by_id"]),
             requested_by=str(payload["requested_by"]),
@@ -163,6 +186,34 @@ class _ChangeInMemory:
 
 def _wall_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _already_waiting(payload: dict[str, Any]) -> ValueError:
+    """The refusal of a second hold while the change `payload` waits."""
+    try:
+        return ChangeAlreadyWaiting(ChangeRequest.from_payload(payload))
+    except OutdatedChangeRequest as outdated:
+        return ValueError(
+            f"A change to {outdated.agent_name} that an older version of Switch "
+            "held is already waiting for its owner to confirm it in this room. "
+            "Nothing was changed; ask again once it is confirmed, dropped or "
+            "expired."
+        )
+
+
+def _readable(payload: dict[str, Any], room_id: str) -> ChangeRequest | None:
+    """The change `payload` records, or None, logged, for one an earlier
+    version of Switch held, which expired and is left as it was."""
+    try:
+        return ChangeRequest.from_payload(payload)
+    except OutdatedChangeRequest as outdated:
+        logger.warning(
+            "An agent change to %s in room %s from before this release expired; "
+            "its notice is left as it was",
+            outdated.agent_name,
+            room_id,
+        )
+        return None
 
 
 class ChangeAlreadyWaiting(ValueError):
@@ -425,7 +476,7 @@ class AgentRequests:
             ).scalar_one_or_none()
             if existing is not None:
                 await session.commit()
-                raise ChangeAlreadyWaiting(ChangeRequest.from_payload(existing))
+                raise _already_waiting(existing)
             try:
                 expires_at = (
                     await session.execute(
@@ -456,13 +507,11 @@ class AgentRequests:
                     )
                 ).scalar_one_or_none()
                 if raced is not None:
-                    raise ChangeAlreadyWaiting(
-                        ChangeRequest.from_payload(raced)
-                    ) from None
+                    raise _already_waiting(raced) from None
                 raise
         return HeldChange(
             expires_at,
-            ChangeRequest.from_payload(replaced) if replaced is not None else None,
+            _readable(replaced, room_id) if replaced is not None else None,
         )
 
     async def waiting_change_async(
@@ -579,9 +628,12 @@ class AgentRequests:
         async with tenant_session(self._session_factory, tenant_id) as session:
             rows = (await session.execute(stmt)).all()
             await session.commit()
-        return [
-            (room_id, ChangeRequest.from_payload(payload)) for room_id, payload in rows
-        ]
+        claimed = []
+        for room_id, payload in rows:
+            request = _readable(payload, room_id)
+            if request is not None:
+                claimed.append((room_id, request))
+        return claimed
 
     async def unclaim_lapsed_async(
         self, room_id: str, agent_name: str, nonce: str

@@ -7,8 +7,9 @@ database, mirroring two switch-core pods handling the hold and confirm turns.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,6 +32,7 @@ from switch_core.clients.agent_admin import (
     ChangeAlreadyWaiting,
     ChangeRequest,
     HeldChange,
+    OutdatedChangeRequest,
 )
 from switch_core.connections.broker import CONNECTOR_REVOKED, ServiceError
 from switch_core.db.models import (
@@ -460,6 +462,77 @@ async def test_a_change_is_deleted_by_its_own_nonce_only(
     await pod.delete_change_async(room_id, req.agent_name, "n-1")
 
     assert await pod.lapsed_change_async(room_id, req.agent_name) is None
+
+
+async def _old_shape_row(
+    session_factory: async_sessionmaker[AsyncSession],
+    room_id: str,
+    *,
+    expired: bool,
+) -> None:
+    """A change as the release before this one held it: no label, owner name,
+    request wording or earlier values."""
+    payload = _sample_change().to_payload()
+    for field in ("requested_by_label", "owner_name", "asks_to", "before"):
+        del payload[field]
+    async with session_factory() as session:
+        session.add(
+            PendingAgentRequest(
+                tenant_id=TENANT_ZERO_ID,
+                room_id=room_id,
+                kind="change",
+                target_key="stay-on-track",
+                payload=payload,
+                expires_at=datetime.now(UTC)
+                + (timedelta(seconds=-5) if expired else timedelta(minutes=1)),
+            )
+        )
+        await session.commit()
+
+
+async def test_an_old_shape_change_that_expires_is_claimed_and_left_alone(
+    session_factory: async_sessionmaker[AsyncSession],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    room_id = await _seed_room(session_factory)
+    await _old_shape_row(session_factory, room_id, expired=True)
+    pod = AgentRequests(session_factory=session_factory)
+
+    with caplog.at_level(logging.WARNING):
+        assert await pod.claim_lapsed_async() == []
+
+    assert "from before this release expired" in caplog.text
+    assert "stay-on-track" in caplog.text and room_id in caplog.text
+    async with session_factory() as session:
+        assert await session.scalar(select(PendingAgentRequest.lapsed_at)) is not None
+    assert await pod.claim_lapsed_async() == []
+    with pytest.raises(OutdatedChangeRequest):
+        await pod.lapsed_change_async(room_id, "stay-on-track")
+
+
+async def test_a_new_ask_replaces_an_expired_old_shape_change(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    await _old_shape_row(session_factory, room_id, expired=True)
+
+    held = await AgentRequests(session_factory=session_factory).hold_change_async(
+        room_id, _sample_change()
+    )
+
+    assert held.replaced is None
+
+
+async def test_an_old_shape_change_still_waiting_refuses_a_new_ask_clearly(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room_id = await _seed_room(session_factory)
+    await _old_shape_row(session_factory, room_id, expired=False)
+
+    with pytest.raises(ValueError, match="older version of Switch held is already"):
+        await AgentRequests(session_factory=session_factory).hold_change_async(
+            room_id, _sample_change()
+        )
 
 
 # ── Cross-pod apply_change_request tests (DB payload -> real dispatch) ────────

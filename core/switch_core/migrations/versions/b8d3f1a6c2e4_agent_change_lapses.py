@@ -12,6 +12,11 @@ discloses. Its DDL below is a verbatim copy of `switch_core/db/tenant_lookup.py`
 as it stood when this migration was written, copied rather than imported so a
 later edit cannot change what this revision means.
 
+A change that had already expired when this revision runs is marked as
+claimed (`lapsed_at = expires_at`), so the sweep never announces requests that
+went unanswered before the release: their rooms moved on long ago, and their
+rows predate the fields the new notice text needs.
+
 Expand only: a nullable column a process from before this revision never
 reads, and a function it never calls.
 
@@ -44,12 +49,20 @@ DROP_TENANTS_WITH_AGENT_CHANGES_LAPSED = (
     "DROP FUNCTION IF EXISTS tenants_with_agent_changes_lapsed(text)"
 )
 
+BACKFILL_LAPSED_AT = (
+    "UPDATE pending_agent_requests SET lapsed_at = expires_at "
+    "WHERE kind = 'change' AND expires_at <= now()"
+)
+
 
 def upgrade() -> None:
     op.add_column(
         "pending_agent_requests",
         sa.Column("lapsed_at", sa.DateTime(timezone=True), nullable=True),
     )
+    # Runs as the schema owner, which row-level security does not restrict, so
+    # every tenant's rows are seen.
+    op.execute(BACKFILL_LAPSED_AT)
     op.execute(CREATE_TENANTS_WITH_AGENT_CHANGES_LAPSED)
 
 

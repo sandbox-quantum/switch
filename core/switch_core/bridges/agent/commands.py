@@ -57,7 +57,11 @@ from switch_core.chat_account_links import (
 )
 from switch_core.chats import MEMBER_CLIENT_TYPE
 from switch_core.clients.admin_messages import AdminMessageType
-from switch_core.clients.agent_admin import CHANGE_CONFIRM_SECONDS, ChangeRequest
+from switch_core.clients.agent_admin import (
+    CHANGE_CONFIRM_SECONDS,
+    ChangeRequest,
+    OutdatedChangeRequest,
+)
 from switch_core.clients.mentions import mention_tokens as _mention_tokens
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
@@ -2598,9 +2602,32 @@ async def _cmd_agent_change(
     action = _bare_name(parts[1]).lower() if len(parts) > 1 else ""
     nonce = parts[2] if len(parts) > 2 else None
     meta = await host._resolve_room_meta(room.room_id)
-    if action == "again":
-        await _reopen_agent_change(host, room, event, meta, name, nonce)
-        return
+    try:
+        if action == "again":
+            await _reopen_agent_change(host, room, event, meta, name, nonce)
+        else:
+            await _answer_agent_change(host, room, event, meta, name, action, nonce)
+    except OutdatedChangeRequest:
+        await _reply(
+            host,
+            room,
+            event,
+            "This request is from an older version of Switch and can't be "
+            f"{'reopened' if action == 'again' else 'answered here'}; ask the "
+            "agent again. Nothing was changed.",
+        )
+
+
+async def _answer_agent_change(
+    host: CommandConsumer,
+    room: RoomRef,
+    event: CommandEvent,
+    meta: RoomMeta | None,
+    name: str,
+    action: str,
+    nonce: str | None,
+) -> None:
+    """Show, confirm or drop the change waiting for `name` in this room."""
     waiting = (
         await host._agent_requests.waiting_change_async(meta.room_id, name)
         if meta is not None
