@@ -236,6 +236,42 @@ describe("LoginPage", () => {
       expect(await screen.findByRole("button", { name: "Continue with email" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
     });
+
+    it("offers a sign-up link with screen_hint=sign-up when open sign-up goes through the identity provider", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          signup_mode: "open",
+        }),
+      );
+      const location = captureNavigation();
+      renderPage();
+
+      expect(await screen.findByText("Sign in or create an account to accept your invitation.")).toBeTruthy();
+      const createAccount = screen.getByRole("button", { name: "Create an account" });
+      fireEvent.click(createAccount);
+      expect(location.href).toBe("/gateway/auth/oidc/login?screen_hint=sign-up");
+    });
+
+    it("hides the identity-provider create-account link when multiple login options are listed", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          signup_mode: "open",
+          oidc_login_options: [
+            { id: "github", label: "GitHub" },
+            { id: "google", label: "Google" },
+          ],
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
   });
 
   it("shows the sign-in page as always to someone not invited", async () => {

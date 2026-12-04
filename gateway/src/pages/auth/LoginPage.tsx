@@ -263,7 +263,9 @@ export default function LoginPage() {
   const subheading = creating
     ? undefined
     : invited
-      ? "Sign in to accept your invitation."
+      ? oidcOpensAccounts || canSignUp
+        ? "Sign in or create an account to accept your invitation."
+        : "Sign in to accept your invitation."
       : arrival.signedOut
         ? "You're signed out."
         : !canSignUp && oidcOpensAccounts
@@ -323,6 +325,24 @@ export default function LoginPage() {
         {invitedFirst && step === "start" && (
           <div className="flex flex-col gap-3">
             {oidcButtons.map((option) => oidcButton(option, true))}
+            {oidcOpensAccounts && !canSignUp && oidcButtons.length === 1 && (
+              <p className="text-center text-sm text-neutral-700 dark:text-neutral-300">
+                New to Switch?{" "}
+                <button
+                  type="button"
+                  className={TEXT_LINK}
+                  onClick={() => {
+                    reportDone("oidc_started");
+                    noteHandOff(Date.now());
+                    window.location.href = oidcLoginUrl(oidcButtons[0].id, next, {
+                      screenHint: "sign-up",
+                    });
+                  }}
+                >
+                  Create an account
+                </button>
+              </p>
+            )}
             {passwordLoginEnabled && (
               <button
                 type="button"
