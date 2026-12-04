@@ -19,6 +19,7 @@ from switch_core.gateway.origin_check import (
     check_extra_origin,
     log_origin_setup,
     normalise_origin,
+    refusal_rule,
 )
 
 SERVER = "https://switch.example.com"
@@ -386,6 +387,34 @@ def test_a_malformed_cookie_beside_switch_auth_cant_hide_it(cookie: str) -> None
     foreign = {"cookie": cookie, "origin": "https://evil.example.com"}
     assert _refused(client.post("/change", headers=foreign))
     assert calls == []
+
+
+def test_repeated_cookie_headers_cant_hide_switch_auth() -> None:
+    """Security: when an ASGI request carries multiple `Cookie` headers (e.g.
+    HTTP/2 split cookies or repeated header lines), `switch_auth` in a later
+    `Cookie` header must still trigger the Origin check just as Starlette's
+    `request.cookies` reads all `Cookie` headers."""
+    client, calls = _client()
+    repeated = [
+        ("cookie", "dummy=1"),
+        ("cookie", "switch_auth=session-token-zz7"),
+        ("origin", "https://evil.example.com"),
+    ]
+    assert _refused(client.post("/change", headers=repeated))
+    assert calls == []
+    raw_headers = [
+        (b"cookie", b"dummy=1"),
+        (b"cookie", b"switch_auth=session-token-zz7"),
+        (b"origin", b"https://evil.example.com"),
+    ]
+    for scope_type in ("http", "websocket"):
+        scope = {
+            "type": scope_type,
+            "method": "POST",
+            "path": "/change",
+            "headers": raw_headers,
+        }
+        assert refusal_rule(scope, frozenset({SERVER})) == "origin"
 
 
 # ── Sign-in is checked with no cookie ───────────────────────────────
