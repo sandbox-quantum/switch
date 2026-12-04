@@ -30,7 +30,6 @@ import {
   formatDateTime,
   sentenceCase,
 } from "../../theme/format";
-import { useAuth } from "../../data/AuthContext";
 import ChatWithAgentButton from "../chats/ChatWithAgentButton";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
@@ -77,7 +76,6 @@ function StatusDot({ color, title }: { color: string; title?: string }) {
 export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
@@ -200,17 +198,13 @@ export default function AgentDetailPage() {
           canEdit={agent.can_change_manage_agents}
           onUpdated={refetch}
         />
-        {capabilities.features.service_connections && (
-          <>
-            <Divider />
-            <Typography variant="h6">Service Access</Typography>
-            <ServiceAccessSection
-              agent={agent}
-              canGrant={agent.can_grant_services}
-              onAgentUpdated={refetch}
-            />
-          </>
-        )}
+        <Divider />
+        <Typography variant="h6">Service Access</Typography>
+        <ServiceAccessSection
+          agent={agent}
+          canGrant={agent.can_grant_services}
+          onAgentUpdated={refetch}
+        />
         {agent.known_agent_type && (
           <>
             <Divider />
@@ -253,7 +247,7 @@ export default function AgentDetailPage() {
         {agent.children.length > 0 && (
           <>
             <Divider />
-            <SubagentsSection children={agent.children} capabilities={capabilities} />
+            <SubagentsSection children={agent.children} />
           </>
         )}
       </Stack>
@@ -642,13 +636,7 @@ function ListSection({
   );
 }
 
-function SubagentsSection({
-  children,
-  capabilities,
-}: {
-  children: AgentSummary[];
-  capabilities: import("../../data/capabilities").Capabilities;
-}) {
+function SubagentsSection({ children }: { children: AgentSummary[] }) {
   const navigate = useNavigate();
   return (
     <Stack spacing={1}>
@@ -662,7 +650,7 @@ function SubagentsSection({
             label={child.name}
             size="small"
             variant="outlined"
-            onClick={() => navigate(agentPath(child.id, capabilities))}
+            onClick={() => navigate(agentPath(child.id))}
             sx={{ cursor: "pointer" }}
           />
         ))}

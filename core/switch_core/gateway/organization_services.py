@@ -22,9 +22,7 @@ one does, or the process stops part way: the periodic upkeep
 off in its workspace on each pass, within five minutes, and retries what the
 vendor has not revoked yet. Grants are kept.
 
-`org_admin` only, acting on the bound workspace's organization. Mounted only
-with both `service_connections` and `organization_connector_apps` on, the
-flag the rest of the organization's say in services ships under.
+`org_admin` only, acting on the bound workspace's organization.
 """
 
 from __future__ import annotations

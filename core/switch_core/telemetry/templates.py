@@ -12,8 +12,7 @@ from switch_core.telemetry.service import TelemetryService, emit_safely
 # Each official template's name, as a room made from it is told it was.
 _OFFICIAL_NAMES = {
     template.name: template.id.removeprefix(OFFICIAL_PREFIX)
-    for switch_buddy in (True, False)
-    for template in official_templates(switch_buddy)
+    for template in official_templates()
 }
 
 

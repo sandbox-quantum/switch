@@ -86,7 +86,6 @@ from switch_core.delivery.addressing import (
     SenderPrincipal,
 )
 from switch_core.events import CommandEvent
-from switch_core.feature_flags import DECISION_ROUTING
 from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import not_addressable_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
@@ -983,25 +982,6 @@ async def _cmd_list_room_agents(
     await _reply(client, room, event, "\n".join(lines))
 
 
-_FOLLOW_THE_CONVERSATION_OFF = (
-    "Following the conversation isn't switched on in Switch, so "
-    "`!follow-ups` and `!assign-agent` have no effect here. Agents only get "
-    "messages that mention them."
-)
-
-
-async def _reject_if_following_is_off(
-    client: AgentRecipient, room: RoomRef, event: CommandEvent
-) -> bool:
-    """True, after saying so, when the server has the feature off: a command
-    must not claim a change that nothing will act on."""
-    host = cast("CommandConsumer", client)
-    if host._follow_the_conversation_enabled:
-        return False
-    await _reply(client, room, event, _FOLLOW_THE_CONVERSATION_OFF)
-    return True
-
-
 _ROUTING_USAGE = (
     "Usage: `!routing` to see how messages that tag nobody reach agents here, "
     "or `!routing auto`, `!routing follow-ups`, `!routing mentions`, "
@@ -1078,12 +1058,6 @@ def _routing_reply(state: RoomRoutingState, *, changed: bool) -> str:
         f"{lead} {_routing_explained(state)} Change it with "
         "`!routing auto|follow-ups|mentions|one-agent @agent|default`."
     )
-
-
-_FOLLOW_THE_CONVERSATION_OFF_ROUTING = (
-    "Following the conversation isn't switched on in Switch, so a room's "
-    "routing has no effect here. Agents only get messages that mention them."
-)
 
 
 async def _show_routing(
@@ -1190,10 +1164,6 @@ async def _cmd_routing(
     event: CommandEvent,
     _is_direct: bool,
 ) -> None:
-    host = cast("CommandConsumer", client)
-    if not host._follow_the_conversation_enabled:
-        await _reply(client, room, event, _FOLLOW_THE_CONVERSATION_OFF_ROUTING)
-        return
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         await _reply(client, room, event, "Room not found.")
@@ -1237,8 +1207,6 @@ async def _cmd_follow_ups(
     _is_direct: bool,
 ) -> None:
     """`!follow-ups on|off`: Follow-ups or Mentions only."""
-    if await _reject_if_following_is_off(client, room, event):
-        return
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         await _reply(client, room, event, "Room not found.")
@@ -1268,10 +1236,6 @@ async def _cmd_follow_ups(
     )
 
 
-_AUTO_ROUTE_FLAG_OFF = (
-    "Automatic routing isn't switched on in Switch, so "
-    "`!auto-route` has no effect here. See the room's routing with `!routing`."
-)
 _AUTO_ROUTE_USAGE = (
     "Usage: `!auto-route on` (routing Auto-route), `!auto-route off` (routing "
     "Follow-ups), `!auto-route` to see the room's routing, or "
@@ -1288,10 +1252,6 @@ async def _cmd_auto_route(
 ) -> None:
     """`!auto-route on|off`: Auto-route or Follow-ups. `!auto-route fallback`
     names the room's triage agent."""
-    host = cast("CommandConsumer", client)
-    if not host._decision_availability.enabled:
-        await _reply(client, room, event, _AUTO_ROUTE_FLAG_OFF)
-        return
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         await _reply(client, room, event, "Room not found.")
@@ -1407,8 +1367,6 @@ async def _cmd_assign_agent(
     _is_direct: bool,
 ) -> None:
     """`!assign-agent @agent`: One agent."""
-    if await _reject_if_following_is_off(client, room, event):
-        return
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         await _reply(client, room, event, "Room not found.")
@@ -1435,8 +1393,6 @@ async def _cmd_unassign_agent(
     _is_direct: bool,
 ) -> None:
     """`!unassign-agent`: a One agent room back to the workspace default."""
-    if await _reject_if_following_is_off(client, room, event):
-        return
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         await _reply(client, room, event, "Room not found.")
@@ -3200,7 +3156,6 @@ COMMANDS: list[Command] = [
             CommandArg("state", "on, off, or fallback @agent|off", required=False),
         ),
         admin_owned=True,
-        flag=DECISION_ROUTING,
     ),
     Command(
         "assign-agent",

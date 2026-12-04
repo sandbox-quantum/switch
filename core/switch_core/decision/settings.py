@@ -25,8 +25,8 @@ release does not know at all (a newer release wrote it during a rolling deploy
 or before a rollback) turns auto-route off in the workspace, with a warning,
 rather than sending the workspace's rooms anywhere it did not choose.
 
-Auto-route is available in a workspace when the `decision_routing` flag is
-on and the workspace resolves to a decision service. The room detail, the
+Auto-route is available in a workspace when the workspace resolves to a
+decision service. The room detail, the
 room toggle and `!auto-route` all ask `DecisionAvailability`.
 """
 
@@ -65,10 +65,6 @@ LEGACY_MODEL_CHOICES: frozenset[str] = frozenset(
 # Saved by a release that turned auto-route off per workspace this way.
 LEGACY_OFF = "none"
 
-FLAG_OFF_REASON = (
-    "Auto-route isn't switched on here. Whoever runs Switch turns it on "
-    "with the decision_routing feature flag."
-)
 #: Where in Switch Console a workspace admin sets up message routing.
 DECISION_ROUTING_PAGE = "Switch Console → Settings → Message routing"
 
@@ -227,9 +223,7 @@ class Availability:
     reason: str | None
 
 
-def availability(enabled: bool, settings: ResolvedSettings) -> Availability:
-    if not enabled:
-        return Availability(available=False, reason=FLAG_OFF_REASON)
+def availability(settings: ResolvedSettings) -> Availability:
     if not settings.has_backend:
         return Availability(available=False, reason=settings.reason)
     return Availability(available=True, reason=None)
@@ -238,11 +232,10 @@ def availability(enabled: bool, settings: ResolvedSettings) -> Availability:
 @dataclass(frozen=True)
 class DecisionAvailability:
     """The one availability check, for the room detail, the room toggle and
-    `!auto-route`: the server's flag and default, and the workspace's row.
+    `!auto-route`: the server's default and the workspace's row.
     `default_routing` is the server's default routing mode, for rooms whose
     workspace has none (`SwitchConfig.default_routing`)."""
 
-    enabled: bool
     server: ServerDefault
     store: DecisionSettingsStore
     default_routing: RoutingMode
@@ -250,7 +243,6 @@ class DecisionAvailability:
     @classmethod
     def from_config(cls, config: SwitchConfig) -> DecisionAvailability:
         return cls(
-            enabled=config.decision_routing_enabled,
             server=ServerDefault.from_config(config),
             store=DecisionSettingsStore(),
             default_routing=config.default_routing,
@@ -260,4 +252,4 @@ class DecisionAvailability:
         return resolve(await self.store.get(session, tenant_id), self.server)
 
     async def check(self, session: AsyncSession, tenant_id: str) -> Availability:
-        return availability(self.enabled, await self.settings(session, tenant_id))
+        return availability(await self.settings(session, tenant_id))

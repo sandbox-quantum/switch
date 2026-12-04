@@ -13,9 +13,8 @@
  * test fails until the two agree.
  *
  * Plain data with no imports, because the harness reads it too. Every page
- * assumes the server has `agent_management`, `service_connections`,
- * `organization_connector_apps`, `gateway_chats` and `gateway_onboarding` on,
- * as the harness's stack does, and more than one organization: the server's
+ * assumes the server has `agent_management` and `hosted_agents` on, as the
+ * harness's stack does, and more than one organization: the server's
  * default one and the harness's own. A page that needs a flag beyond those
  * names it (`MatrixPage.flag`, `MENU_FLAGS`), and is held to the dashboard
  * with the flag on and off. */
@@ -108,7 +107,7 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/messaging-apps", EVERYONE),
   page("/settings/connectors", EVERYONE),
   page("/settings/guardrails", EVERYONE),
-  page("/settings/message-routing", ADMINS, "decision_routing"),
+  page("/settings/message-routing", ADMINS),
   page("/settings/ai-providers", EVERYONE),
   page("/settings/devices", EVERYONE),
   page("/settings/devices/:deviceId", EVERYONE),
@@ -161,7 +160,7 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
 ];
 
 // The ecosystem graph has no rail item of its own: Home links to it. Nor do
-// rooms where there are Chats: they are opened from there. Nor does Get
+// rooms: they are opened from Chats. Nor does Get
 // started: a first visit opens it, and Home leads back while setup is unfinished.
 const RAIL_EVERYONE = [
   "Home",
@@ -210,7 +209,7 @@ const WORKSPACE_MENU_ADMIN = [
 /** The menu rows that need a flag beyond the ones every page assumes, by
  * label, and the flag: where it is off, the menu leaves the row out. */
 export const MENU_FLAGS: Record<MatrixSettingsArea, Readonly<Record<string, string>>> = {
-  workspace: { "Message routing": "decision_routing" },
+  workspace: {},
   organization: {},
 };
 

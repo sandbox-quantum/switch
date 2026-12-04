@@ -182,7 +182,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
     render(<OnboardingPage />, { wrapper: MemoryRouter });
 
@@ -212,7 +212,7 @@ describe("OnboardingPage where the dashboard onboards people", () => {
         can_create_workspace: true,
       },
       refresh: vi.fn(),
-      capabilities: { features: { gateway_onboarding: true } },
+      capabilities: { features: { hosted_agents: true } },
     } as unknown as ReturnType<typeof useAuth>);
     render(<OnboardingPage />, { wrapper: MemoryRouter });
 

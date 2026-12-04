@@ -543,45 +543,12 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomDetail> {
   return jsonRequest<RoomDetail>("/rooms", "POST", input);
 }
 
-export interface FailedAttachment {
-  kind: string;
-  id: string | null;
-  error: string;
-}
-
-export interface ProvisionResult {
-  room_id: string;
-  room_name: string;
-  attached_reference_ids: string[];
-  attached_package_ids: string[];
-  created_reference_ids: string[];
-  created_document_ids: string[];
-  role_names: string[];
-  failed_attachments: FailedAttachment[];
-}
-
 export interface ExportYamlToggles {
   agents?: boolean;
   users?: boolean;
   references?: boolean;
   docs?: boolean;
   roles?: boolean;
-}
-
-export async function createRoomFromYaml(
-  yamlText: string,
-): Promise<ProvisionResult> {
-  const res = await gatewayFetch(
-    `${BASE}/rooms/from-yaml`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-yaml" },
-      body: yamlText,
-    },
-    LONG_REQUEST_TIMEOUT_MS,
-  );
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as ProvisionResult;
 }
 
 export async function exportRoomYaml(
@@ -4508,11 +4475,6 @@ export class ConnectorAppRefusal extends ApiError {
     this.field = field;
   }
 }
-
-/** What the operator reads when the server has no connector-apps routes:
- * they are mounted only with the `service_connections` flag. */
-export const CONNECTORS_NOT_ENABLED =
-  "Connectors aren't turned on here. An operator turns them on by adding service_connections to FEATURE_FLAGS_ENABLED.";
 
 /** Whose apps a page manages: the server's, its operator's alone, or the
  * current workspace's organization's, its org admins'. */

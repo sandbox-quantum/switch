@@ -73,7 +73,6 @@ class CommandConsumer(Consumer[SystemActor]):
         agent_admin: AgentAdministration,
         agent_requests: AgentRequests,
         frontend_base_url: str | None,
-        follow_the_conversation_enabled: bool,
         decision_availability: DecisionAvailability,
         feature_flags: Mapping[str, bool],
     ) -> None:
@@ -96,11 +95,8 @@ class CommandConsumer(Consumer[SystemActor]):
         # ask is kept in Postgres (`AgentRequests`), so the `confirm` works on
         # whichever process takes it.
         self._pending_deletes: dict[tuple[str, str, str], float] = {}
-        # Whether `!follow-ups` and `!assign-agent` mean anything here: with
-        # the feature flag off they say so rather than claim a change.
-        self._follow_the_conversation_enabled = follow_the_conversation_enabled
-        # Whether `!auto-route` means anything in a room: the feature flag,
-        # and a decision backend for the room's workspace.
+        # Whether `!auto-route` can act in a room: a decision backend for the
+        # room's workspace.
         self._decision_availability = decision_availability
         # The deployment's feature flags: which commands exist here
         # (`commands.commands_for`).

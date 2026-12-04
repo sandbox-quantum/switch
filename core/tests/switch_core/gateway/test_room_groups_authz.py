@@ -35,7 +35,6 @@ from switch_core.gateway.schemas import (
 _GROUPS = RoomGroupStore()
 _ROOMS = RoomStore()
 _NO_DECISIONS = DecisionAvailability(
-    enabled=False,
     server=ServerDefault(endpoint_url=None, api_key=None, endpoint_allowed=True),
     store=DecisionSettingsStore(),
     default_routing=RoutingMode.FOLLOW_UPS,

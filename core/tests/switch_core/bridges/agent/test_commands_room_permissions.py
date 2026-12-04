@@ -126,9 +126,7 @@ class _World:
             _agent_store=AgentStore(),
             _room_role_store=RoomRoleStore(),
             _fake_resolve_sender=_resolve_sender,
-            _follow_the_conversation_enabled=True,
             _decision_availability=DecisionAvailability(
-                enabled=False,
                 server=ServerDefault(
                     endpoint_url=None, api_key=None, endpoint_allowed=True
                 ),

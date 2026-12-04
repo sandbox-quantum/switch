@@ -16,7 +16,6 @@ from switch_core.official_templates import (
     _SHIPPED,
     OfficialTemplate,
     current_revision,
-    document_in,
     official_template,
     official_templates,
     released_agent_fingerprints,
@@ -42,41 +41,10 @@ def _buddy_skills_text() -> str:
     return "\n\n".join(p.read_text(encoding="utf-8") for p in _buddy_skill_files())
 
 
-def _agent_templates(switch_buddy: bool) -> list[OfficialTemplate]:
+def _agent_templates() -> list[OfficialTemplate]:
     """The official agent templates, without the room templates (see
     test_official_room_templates)."""
-    return [t for t in official_templates(switch_buddy) if t.kind == "agent"]
-
-
-def test_the_switch_expert_copies_match_the_repository():
-    """The package carries copies of switch-expert/ at the repository root;
-    an edit to one side must reach the other."""
-    for name in ("template.yaml", "template.console.yaml", "AGENT.md"):
-        assert (_PACKAGED / "switch-expert" / name).read_text() == (
-            _REPO / "switch-expert" / name
-        ).read_text(), (
-            f"core/switch_core/official_templates/switch-expert/{name} is stale"
-        )
-
-
-def test_the_server_serves_the_managed_document():
-    served = official_template("official:switch-expert", switch_buddy=False)
-    assert served is not None
-    assert yaml.safe_load(served.content)["version"] == 2
-    console = document_in(_PACKAGED / "switch-expert", agent_management=False)
-    assert yaml.safe_load(console)["version"] == 1
-
-
-def test_switch_expert_is_served_only_where_switch_buddy_is_not():
-    """Buddy covers what the Switch expert does, so a server offers exactly
-    one built-in assistant: buddy where it is served, the expert elsewhere."""
-    assert [t.id for t in _agent_templates(switch_buddy=True)] == [
-        "official:switch-buddy"
-    ]
-    assert official_template("official:switch-expert", switch_buddy=True) is None
-    assert [t.id for t in _agent_templates(switch_buddy=False)] == [
-        "official:switch-expert"
-    ]
+    return [t for t in official_templates() if t.kind == "agent"]
 
 
 def test_switch_buddy_reads_the_published_docs_not_a_clone():
@@ -94,58 +62,52 @@ def test_switch_buddy_reads_the_published_docs_not_a_clone():
 
 
 def test_the_instructions_are_written_in_and_the_documents_are_clean():
-    for switch_buddy in (True, False):
-        for template in _agent_templates(switch_buddy):
-            data = yaml.safe_load(template.content)
-            agent = (
-                next(iter(data["resources"].values()))
-                if "resources" in data
-                else data["agent"]
-            )
-            assert len(agent["instructions"]) > 1000
-            result = lint_template(template.content)
-            assert result.errors == [] and result.warnings == [], template.id
+    for template in _agent_templates():
+        data = yaml.safe_load(template.content)
+        agent = (
+            next(iter(data["resources"].values()))
+            if "resources" in data
+            else data["agent"]
+        )
+        assert len(agent["instructions"]) > 1000
+        result = lint_template(template.content)
+        assert result.errors == [] and result.warnings == [], template.id
 
 
 def test_every_official_template_s_instructions_fit_the_server_limit():
     """The server refuses longer agent instructions, so an AGENT.md past it
     is a template nobody can create."""
-    for switch_buddy in (True, False):
-        for template in _agent_templates(switch_buddy):
-            data = yaml.safe_load(template.content)
-            agents = (
-                [r for r in data["resources"].values() if r["type"] == "agent"]
-                if "resources" in data
-                else [data["agent"]]
-            )
-            for agent in agents:
-                # A template with a repo appends its note to the instructions.
-                note = repo_note(agent["repo"]) if agent.get("repo") else ""
-                size = len((agent["instructions"] + note).encode())
-                assert size <= MAX_INSTRUCTIONS_BYTES, (template.id, size)
+    for template in _agent_templates():
+        data = yaml.safe_load(template.content)
+        agents = (
+            [r for r in data["resources"].values() if r["type"] == "agent"]
+            if "resources" in data
+            else [data["agent"]]
+        )
+        for agent in agents:
+            # A template with a repo appends its note to the instructions.
+            note = repo_note(agent["repo"]) if agent.get("repo") else ""
+            size = len((agent["instructions"] + note).encode())
+            assert size <= MAX_INSTRUCTIONS_BYTES, (template.id, size)
 
 
-def test_switch_buddy_is_served_only_with_its_flag():
-    assert [t.id for t in _agent_templates(switch_buddy=False)] == [
-        "official:switch-expert"
-    ]
-    buddy = official_template("official:switch-buddy", switch_buddy=True)
+def test_switch_buddy_is_the_one_official_agent_template():
+    assert [t.id for t in _agent_templates()] == ["official:switch-buddy"]
+    buddy = official_template("official:switch-buddy")
     assert buddy is not None
     agent = yaml.safe_load(buddy.content)["resources"]["buddy"]
     assert agent["can_manage_agents"] is True
     assert agent["addressing"] == "owner-agents"
 
 
-def test_only_switch_buddy_tells_a_person_not_to_run_it():
+def test_switch_buddy_tells_a_person_not_to_run_it():
     """Switch Console makes each person's buddy itself, so a client greys Run
-    on it; the expert is run like any other template."""
-    buddy = official_template("official:switch-buddy", switch_buddy=True)
+    on it."""
+    buddy = official_template("official:switch-buddy")
     assert buddy is not None
     assert buddy.run_blocked_reason == (
         "Switch Console sets up your switch-buddy for you."
     )
-    (expert,) = _agent_templates(switch_buddy=False)
-    assert expert.run_blocked_reason is None
 
 
 def test_switch_buddy_puts_itself_in_the_rooms_it_creates():
@@ -289,7 +251,7 @@ def test_switch_buddy_never_loops_on_a_refused_room():
 
 
 def test_an_unknown_official_id_is_none():
-    assert official_template("official:nope", switch_buddy=True) is None
+    assert official_template("official:nope") is None
 
 
 def test_a_release_records_a_revision_for_each_template_that_changed(
@@ -309,17 +271,15 @@ def test_a_release_records_a_revision_for_each_template_that_changed(
         agent_md.write("\nOne more thing.\n")
 
     assert revisions.stale("switch-buddy")
-    assert not revisions.stale("switch-expert")
     assert revisions.record_all() == {"switch-buddy": len(before["switch-buddy"]) + 1}
     after = revisions.recorded("switch-buddy")
     assert after[:-1] == before["switch-buddy"]
     assert after[-1]["agents"] != before["switch-buddy"][-1]["agents"]
-    assert revisions.recorded("switch-expert") == before["switch-expert"]
     assert revisions.record_all() == {}
 
 
 def test_a_template_is_served_at_its_last_revision():
-    buddy = official_template("official:switch-buddy", switch_buddy=True)
+    buddy = official_template("official:switch-buddy")
     assert buddy is not None
     assert buddy.version == revisions.recorded("switch-buddy")[-1]["revision"]
     assert buddy.version == current_revision("switch-buddy")
@@ -329,9 +289,7 @@ def test_what_a_revision_sets_on_its_agents_does_not_depend_on_who_runs_it():
     """Old agents are matched against the fingerprints of every revision,
     rendered with sample inputs; a person's own inputs must give the same."""
     for shipped in _SHIPPED:
-        document = official_template(f"official:{shipped.slug}", True) or (
-            official_template(f"official:{shipped.slug}", False)
-        )
+        document = official_template(f"official:{shipped.slug}")
         assert document is not None
         sample = revisions.entry_for(_PACKAGED / shipped.slug)["agents"]
         inputs = {
@@ -505,9 +463,7 @@ def test_every_playbook_section_switch_buddy_is_pointed_at_exists():
     assert referenced == shipped, (referenced - shipped, shipped - referenced)
     # The compiled switch-buddy template ships all 7 skills on the agent resource.
     buddy_doc = yaml.safe_load(
-        next(
-            t for t in _agent_templates(True) if t.id == "official:switch-buddy"
-        ).content
+        next(t for t in _agent_templates() if t.id == "official:switch-buddy").content
     )
     buddy_agent = next(
         r for r in buddy_doc["resources"].values() if r["type"] == "agent"

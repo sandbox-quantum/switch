@@ -160,8 +160,7 @@ does, and there is no polling tool to call.
   and asks you to call `connect_to_room` for that room before replying; do
   that rather than answering as if the room had none.
 
-  Where a server has "follow the conversation" switched on, a person's message
-  can reach you without naming you. Each room has one **routing mode**, which
+  A person's message can reach you without naming you. Each room has one **routing mode**, which
   decides what happens to a person's message that tags nobody:
 
   - **Follow-ups**: a reply in a thread where you spoke, or were tagged, more
@@ -195,12 +194,11 @@ does, and there is no polling tool to call.
   Follow-ups.
   Changing it is for the room's owner, a room admin or a workspace admin.
 
-  Automatic routing is a feature only some Switch servers have. On a server
-  without it, `!auto-route` answers "Unknown command" and is missing from
-  `!help`, `!routing auto` says auto-route isn't switched on, and Switch
-  Console offers no Auto-route; there, don't suggest it, and offer what the
-  server does have instead: tagging the agent, or `!routing one-agent @agent`.
-  Where the server has it:
+  Auto-route needs a decision service: the server's, or one a workspace admin
+  set up (see below). An older Switch server may not have automatic routing at
+  all: there `!auto-route` answers "Unknown command" and is missing from
+  `!help`, so don't suggest it, and offer tagging the agent or
+  `!routing one-agent @agent` instead.
 
   In an Auto-route room, a message that tags nobody and that no channel
   follow-up caught goes to a decision service, which picks the one agent best
@@ -498,8 +496,7 @@ session details; use the Switch messaging tools for explicit room replies.
   `thread_id`** so the conversation stays in its thread.
 - Threads bridge to and from Mattermost natively, and to Telegram forum
   topics. You are delivered threaded replies that address you, and the
-  follow-ups in a thread you own where the server follows the conversation
-  (see "Receiving room events"); pull the rest with `read_context`.
+  follow-ups in a thread you own (see "Receiving room events"); pull the rest with `read_context`.
 - **Mattermost and Discord — post at the root unless you were asked in a
   thread.** Mattermost shows a threaded reply as a reply count under the
   original post rather than in the channel, so the people waiting on you may

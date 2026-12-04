@@ -81,9 +81,7 @@
     {
       "route": "DELETE /gateway/agents/{agent_id}/service-grants/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
@@ -133,17 +131,12 @@
     {
       "route": "DELETE /gateway/connector-apps/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/decision-settings",
       "auth": "session",
-      "flags": [
-        "decision_routing",
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/documents/{document_id}",
@@ -173,10 +166,7 @@
     {
       "route": "DELETE /gateway/organizations/current/connector-apps/{service}",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/organizations/current/guardrails",
@@ -196,10 +186,7 @@
     {
       "route": "DELETE /gateway/organizations/current/services/{service}",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/organizations/current/workspaces/{workspace_id}/devices/{controller_id}",
@@ -304,23 +291,17 @@
     {
       "route": "DELETE /gateway/service-connections/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/service-connections/{service}/flows/{flow_id}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/service-connections/{service}/people/{user_id}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "DELETE /gateway/templates/{template_id}",
@@ -365,9 +346,7 @@
     {
       "route": "DELETE /gateway/workspace/services/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/agent-sessions/approvals",
@@ -407,9 +386,7 @@
     {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/api-keys",
@@ -574,31 +551,22 @@
     {
       "route": "GET /gateway/connector-apps",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/connector-apps/{service}/impact",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/decision-settings",
       "auth": "session",
-      "flags": [
-        "decision_routing",
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/decision-settings/default-routing",
       "auth": "session",
-      "flags": [
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/docs",
@@ -778,18 +746,12 @@
     {
       "route": "GET /gateway/organizations/current/connector-apps",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/organizations/current/connector-apps/{service}/impact",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/organizations/current/devices",
@@ -819,10 +781,7 @@
     {
       "route": "GET /gateway/organizations/current/services",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/organizations/current/workspaces",
@@ -987,9 +946,7 @@
     {
       "route": "GET /gateway/rooms/{room_id}/routing",
       "auth": "session",
-      "flags": [
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/rooms/{room_id}/schedules",
@@ -1004,44 +961,32 @@
     {
       "route": "GET /gateway/service-connections",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/service-connections/{service}/agents",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/service-connections/{service}/flows/authorize",
       "auth": "none",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/service-connections/{service}/flows/callback",
       "auth": "none",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/service-connections/{service}/flows/{flow_id}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/service-connections/{service}/workspace",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "GET /gateway/shared-cloud/audit-events",
@@ -1182,9 +1127,7 @@
     {
       "route": "GET /gateway/workspace/services",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PATCH /gateway/agents/{agent_id}/options",
@@ -1479,24 +1422,17 @@
     {
       "route": "POST /gateway/connector-apps/{service}/check",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/connector-apps/{service}/import",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/decision-settings/test",
       "auth": "session",
-      "flags": [
-        "decision_routing",
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/documents",
@@ -1685,10 +1621,7 @@
     {
       "route": "POST /gateway/organizations/current/connector-apps/{service}/check",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/organizations/current/invitations",
@@ -1883,30 +1816,22 @@
     {
       "route": "POST /gateway/service-connections/{service}/flows",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/web",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/complete",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/fail",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "POST /gateway/shared-cloud/boxes/{box_keyed_id}/restart",
@@ -2068,9 +1993,7 @@
     {
       "route": "PUT /gateway/agents/{agent_id}/service-grants/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/auth/me/license",
@@ -2100,24 +2023,17 @@
     {
       "route": "PUT /gateway/connector-apps/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/decision-settings",
       "auth": "session",
-      "flags": [
-        "decision_routing",
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/decision-settings/default-routing",
       "auth": "session",
-      "flags": [
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/management/agents/{agent_id}",
@@ -2132,10 +2048,7 @@
     {
       "route": "PUT /gateway/organizations/current/connector-apps/{service}",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/organizations/current/guardrails",
@@ -2145,10 +2058,7 @@
     {
       "route": "PUT /gateway/organizations/current/services/{service}",
       "auth": "session",
-      "flags": [
-        "organization_connector_apps",
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/organizations/current/workspaces/{workspace_id}/admins",
@@ -2168,10 +2078,7 @@
     {
       "route": "PUT /gateway/rooms/{room_id}/auto-route",
       "auth": "session",
-      "flags": [
-        "decision_routing",
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/group",
@@ -2186,9 +2093,7 @@
     {
       "route": "PUT /gateway/rooms/{room_id}/routing",
       "auth": "session",
-      "flags": [
-        "follow_the_conversation"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}",
@@ -2203,16 +2108,12 @@
     {
       "route": "PUT /gateway/service-connections/{service}/key",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/service-connections/{service}/paste",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "PUT /gateway/tenants/{tenant_id}/budgets/{budget_id}",
@@ -2239,9 +2140,7 @@
     {
       "route": "PUT /gateway/workspace/services/{service}",
       "auth": "session",
-      "flags": [
-        "service_connections"
-      ]
+      "flags": []
     },
     {
       "route": "WS /gateway/changes/ws",

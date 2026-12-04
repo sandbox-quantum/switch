@@ -503,16 +503,11 @@ your agents" can be safe for an agent with grants, is a later follow-up.
 
 ## Switching connections on
 
-The whole feature is behind the `service_connections` feature flag
-(`FEATURE_FLAGS_ENABLED`), off by default. Off, the routes for connections,
-sign-ins, keys, grants, the workspace's switches and connector apps are not
-mounted, on either the gateway or the agent API: an agent host reads the
-missing `service-grants` route as no grants, and Switch Console and the
-dashboard, which show connectors and an agent's grants only with the flag on,
-offer no service at all. GitHub's own connect routes and the older catalog
-(`/gateway/provider-connections`, for a Console from before connections), the
-boot-time GitHub move and the token upkeep run either way; a GitHub
-connection made through those routes cannot be granted until the flag is on.
+Connections are always on. The `service_connections` feature flag that once
+held the whole feature back is still accepted in `FEATURE_FLAGS_ENABLED`, so a
+deployment that lists it keeps starting, and is always reported on. GitHub's
+own connect routes and the older catalog (`/gateway/provider-connections`, for
+a Console from before connections) stay for older Consoles.
 
 ## Switching a service off
 
@@ -531,8 +526,7 @@ workspace made since services started off, so a new workspace has none until
 an admin switches each on, and on for the workspaces that already had members
 then, so nothing they used stopped working. A row is written only when an
 admin touches the switch, and each change is audited
-(`workspace_service.enabled` / `.disabled`). The switch applies only with the
-`service_connections` flag on; with it off, GitHub works as it always has.
+(`workspace_service.enabled` / `.disabled`).
 The list carries `connected_members` and `granted_agents`, what Console shows
 before an admin confirms switching off.
 

@@ -307,17 +307,16 @@ class _Registered(PropertyType):
         return None
 
 
-# Every official template, by its slug; `saved` for a template a person or
-# agent saved; `custom` for a document run without being saved; `none` for no
-# template at all. A saved template's name is free text, and never goes on
-# the wire.
+# Every official template, by its slug, and `switch-expert`, which the server
+# no longer serves but Switch Console still runs against an older server;
+# `saved` for a template a person or agent saved; `custom` for a document run
+# without being saved; `none` for no template at all. A saved template's name
+# is free text, and never goes on the wire.
 TEMPLATE = _Registered(
     registered=frozenset(
-        template.id.removeprefix("official:")
-        for switch_buddy in (True, False)
-        for template in official_templates(switch_buddy)
+        template.id.removeprefix("official:") for template in official_templates()
     ),
-    extra=frozenset({"saved", "custom", "none"}),
+    extra=frozenset({"switch-expert", "saved", "custom", "none"}),
 )
 
 # A service connection (`connections/catalog`), by its slug: code, not text.

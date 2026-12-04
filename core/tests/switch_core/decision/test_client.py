@@ -161,7 +161,6 @@ def _client(
     *,
     api_key: str | None = None,
     endpoint_allowed: bool = True,
-    enabled: bool = True,
     telemetry: _Telemetry | None = None,
     cache_seconds: float = 0,
     keyring: Keyring = TEST_KEYRING,
@@ -170,7 +169,6 @@ def _client(
     return DynamicDecisionClient(
         session_factory=session_factory,
         availability=DecisionAvailability(
-            enabled=enabled,
             server=ServerDefault(
                 endpoint_url=url, api_key=api_key, endpoint_allowed=endpoint_allowed
             ),
@@ -346,19 +344,6 @@ class TestTheServerDefault:
         assert isinstance(outcome, Unavailable)
         assert outcome.reason is not None
         assert "Message routing" in outcome.reason
-
-    async def test_the_flag_off_is_unavailable(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        stub: _Stub,
-        http: httpx.AsyncClient,
-    ) -> None:
-        client = _client(session_factory, http, stub.url, enabled=False)
-
-        assert isinstance(await _decide(client), Unavailable)
-        async with session_factory() as session:
-            assert not await client.available(session, TENANT_ZERO_ID)
-        assert stub.received == []
 
 
 class TestFailures:

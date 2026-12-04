@@ -4,7 +4,6 @@ import {
   buddyHandoffRequestId,
   buddyRestartedHandoffRequestId,
   buddyResumeBridges,
-  buddySetupCardsEnabled,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button";
@@ -21,13 +20,13 @@ import { useAppLogos } from "./appLogos";
 
 /**
  * The person's switch-buddy, when it can move to `app` for them: they have a
- * buddy, the server hands buddies off to messaging apps, and `app` is one
+ * buddy, the server manages agents, and `app` is one
  * where the buddy makes them a private channel (Slack, Discord) and is
  * connected. Null otherwise, and while that is being read.
  */
 export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agentId: string } | null {
   const { capabilities } = useAuth();
-  const offered = buddySetupCardsEnabled(capabilities.features) && capabilities.features[AGENT_MANAGEMENT] === true;
+  const offered = capabilities.features[AGENT_MANAGEMENT] === true;
   const hosts =
     buddyResumeBridges(
       [

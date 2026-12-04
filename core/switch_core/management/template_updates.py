@@ -124,13 +124,11 @@ class TemplateUpdates:
         session_factory: async_sessionmaker[AsyncSession],
         management: ManagementService,
         protocol: AgentCore,
-        switch_buddy: bool,
     ) -> None:
         self._engine = engine
         self._session_factory = session_factory
         self._management = management
         self._protocol = protocol
-        self._switch_buddy = switch_buddy
         self._store = TemplateInstallStore()
 
     async def run(self, tenant_ids: Sequence[str]) -> None:
@@ -154,7 +152,7 @@ class TemplateUpdates:
                         )
                         continue
                     await self.record_existing_buddies(tenant_id)
-                    for template in official_templates(self._switch_buddy):
+                    for template in official_templates():
                         if template.kind == "agent":
                             await self.update_installs(tenant_id, template)
             except Exception:
@@ -198,9 +196,8 @@ class TemplateUpdates:
         ``switch-buddy-…``), and still carrying the buddy's icon or
         description from some revision. A name alone is anyone's to take.
         """
-        buddy = official_template(BUDDY_ID, self._switch_buddy)
-        if buddy is None:
-            return 0
+        buddy = official_template(BUDDY_ID)
+        assert buddy is not None
         released = [
             (revision, agents[BUDDY_KEY])
             for revision, agents in released_agent_fingerprints(slug_of(BUDDY_ID))

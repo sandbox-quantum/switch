@@ -27,7 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.account_links import is_prompt_token
 from switch_core.agent_display_name import defuse_label_markup
-from switch_core.aliases import AliasError, validate_alias_format
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.commands import AGENT_GREETING_KEY, stop_control_frame
@@ -119,7 +118,6 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -2033,98 +2031,6 @@ class CollaborationCore:
             agent = await self._agent_store.get_by_name(session, name)
         return agent is not None
 
-    async def _maybe_guide_self_mention(
-        self, msg: InboundMessage, room_id: str
-    ) -> None:
-        """When a user tags the bridge bot itself but the bot is not an alias
-        for any agent in this room, post guidance instead of letting the
-        mention fall through silently. A bot mention that IS an alias routes to
-        the aliased agent via the normal path, so it is left alone."""
-        token = msg.self_mention_token
-        if token is None:
-            return
-        async with self._session_factory() as session:
-            if await self._room_store.get_agent_id_by_alias(session, room_id, token):
-                return
-            agent_ids = await self._room_store.get_agent_ids(session, room_id)
-            agents: list[tuple[str, str]] = []
-            for aid in agent_ids:
-                agent = await self._agent_store.get(session, aid)
-                if agent is not None:
-                    agents.append((agent.name, agent.description))
-
-        named = mentionable_text(self._adapter.translate_inbound(msg.content))
-        if any(mention_regex(name).search(named) for name, _ in agents):
-            # It names an agent here as well, and reaches that agent: the
-            # app's mention is how it got through, on a platform that shows
-            # the bot only the messages that mention it.
-            return
-        app_mention = self._adapter.render_app_mention(token)
-        if agents:
-            agent_list = "\n".join(
-                f"• @{name} — {description}" for name, description in agents
-            )
-        else:
-            agent_list = "_No agents are in this channel yet._"
-        heading = (
-            f"Mention {app_mention} together with one of these agents"
-            if await self._adapter.sees_only_replies_and_commands(msg.channel_id)
-            else "Agents you can tag directly"
-        )
-        content = (
-            f"👋 You tagged {app_mention} directly — I'm not linked to an agent "
-            "in this channel yet.\n\n"
-            f"**{heading}:**\n{agent_list}"
-        )
-        # The `!set-alias` shortcut only makes sense when the bot handle is a
-        # valid alias token. Some platforms (e.g. Teams) use a bot id containing
-        # characters an alias can't hold (a `:`), so we omit the line there —
-        # tagging an agent by name (above) works regardless.
-        try:
-            validate_alias_format(token)
-        except AliasError:
-            pass
-        else:
-            content += (
-                "\n\n**To make me an agent's entry point**, copy the line below and "
-                "swap in the agent's name — after that, tagging me here routes to "
-                f"that agent:\n!set-alias @agent_name {app_mention}"
-            )
-        await self._adapter.admin_message(
-            msg.channel_id,
-            content,
-            await self._adapter.answer_thread(
-                msg.channel_id, msg.root_id or msg.message_ref
-            ),
-            message_type=AdminMessageType.SELF_MENTION_UNALIASED.value,
-        )
-
-    async def _resolve_self_mention_target(
-        self, msg: InboundMessage, room_id: str
-    ) -> str | None:
-        """The agent a bot @mention should address, or None.
-
-        A bot mention resolves to an agent when the bot handle is that agent's
-        room alias (matching Slack's behaviour), or — the common single-agent
-        case — when the room holds exactly one agent. Zero or several unaliased
-        agents are ambiguous, so we return None and let the caller post guidance.
-        """
-        token = msg.self_mention_token
-        if token is None:
-            return None
-        async with self._session_factory() as session:
-            agent_id = await self._room_store.get_agent_id_by_alias(
-                session, room_id, token
-            )
-            if agent_id is None:
-                agent_ids = await self._room_store.get_agent_ids(session, room_id)
-                if len(agent_ids) == 1:
-                    agent_id = agent_ids[0]
-            if agent_id is None:
-                return None
-            agent = await self._agent_store.get(session, agent_id)
-        return agent.name if agent is not None else None
-
     async def _remember_lobby_sender(
         self, sender_id: str, sender_name: str
     ) -> BridgeLimitReached | None:
@@ -2256,13 +2162,6 @@ class CollaborationCore:
             )
         return people[0] if len(people) == 1 else None
 
-    def _buddies_on(self) -> bool:
-        # A test's stand-in bridge may have no adapter, or one without flags.
-        flags: Mapping[str, bool] | None = getattr(
-            getattr(self, "_adapter", None), "feature_flags", None
-        )
-        return bool(flags is not None and flags.get(SWITCH_BUDDY, False))
-
     async def _senders_buddy(
         self, sender_id: str
     ) -> tuple[str | None, PersonsBuddy | None]:
@@ -2336,8 +2235,7 @@ class CollaborationCore:
     async def _self_mention_to_buddy(
         self, msg: InboundMessage, room_id: str
     ) -> str | None:
-        """The agent a message tagging the app reaches, on a server with
-        switch-buddies (`SWITCH_BUDDY`).
+        """The agent a message tagging the app reaches.
 
         The agent the app's handle is an alias of in this room comes first.
         A message that also names an agent here reaches that agent by name,
@@ -2387,25 +2285,6 @@ class CollaborationCore:
                 message_type=AdminMessageType.SELF_MENTION_UNALIASED.value,
             )
         return buddy.name if buddy is not None else None
-
-    async def _handle_lobby_message(self, msg: InboundMessage) -> None:
-        """The app's direct messages ("lobby") are not for talking to agents.
-        Reply with a pointer to where agents are instead of routing, once per
-        sender in `LOBBY_NOTICE_EVERY_SECONDS`: the direct chat may carry link
-        prompts and other notices too, and each message someone writes there
-        need not be answered with the same pointer."""
-        if not self._lobby_notice_due(msg.sender_id):
-            logger.debug(
-                "[BRIDGE-IN] direct message from %s left unanswered: told "
-                "within the last %.0fs that agents don't answer there",
-                _log_id(msg.sender_id),
-                LOBBY_NOTICE_EVERY_SECONDS,
-            )
-            return
-        thread_root_id = msg.root_id or msg.message_ref
-        await self._adapter.admin_message(
-            msg.channel_id, self._adapter.lobby_notice(None), thread_root_id
-        )
 
     def _lobby_notice_due(self, sender_id: str) -> bool:
         """Whether `sender_id` is due the lobby notice, and if so, that it is
@@ -2510,20 +2389,16 @@ class CollaborationCore:
             )
             return None
         if msg.channel_type == "lobby":
-            # The app's direct messages ("lobby") are not a place to talk to
-            # agents: point the user at the docs instead of auto-creating a room
-            # and routing the message.
+            # The app's direct messages ("lobby"): a room with the sender's
+            # switch-buddy once they have one.
             reached = await self._remember_lobby_sender(msg.sender_id, msg.sender_name)
             if reached is not None:
                 await self._adapter.admin_message(
                     msg.channel_id, f"🚫 {reached}", msg.root_id or msg.message_ref
                 )
                 return None
-            if not CollaborationCore._buddies_on(self):
-                await self._handle_lobby_message(msg)
-                return None
-            # On a server with switch-buddies, the direct chat is a room with the sender's
-            # switch-buddy, and the message goes on into it below.
+            # The direct chat is a room with the sender's switch-buddy, and
+            # the message goes on into it below.
             try:
                 if await self._buddy_dm_room(msg) is None:
                     return None
@@ -2564,15 +2439,10 @@ class CollaborationCore:
 
         # A bot @mention carries no agent name in its text (the platform tags the
         # bot, not the agent). Resolve which agent it addresses so we can inject
-        # an `@<agent>` the addressing layer matches on; if it can't be resolved,
-        # fall back to guidance.
+        # an `@<agent>` the addressing layer matches on.
         mention_target: str | None = None
-        if msg.self_mention_token is not None and CollaborationCore._buddies_on(self):
+        if msg.self_mention_token is not None:
             mention_target = await self._self_mention_to_buddy(msg, room_id)
-        elif msg.self_mention_token is not None:
-            mention_target = await self._resolve_self_mention_target(msg, room_id)
-            if mention_target is None:
-                await self._maybe_guide_self_mention(msg, room_id)
 
         await self._repair_placeholder_username(msg.sender_id, msg.sender_name)
         try:

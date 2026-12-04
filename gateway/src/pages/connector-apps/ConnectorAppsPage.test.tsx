@@ -1,12 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECTORS_NOT_ENABLED, type ConnectorApp, type ConnectorApps } from "../../data/api";
-import { useAuth } from "../../data/AuthContext";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorApp, ConnectorApps } from "../../data/api";
 import ConnectorAppsPage from "./ConnectorAppsPage";
 import { audienceText, PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";
-
-vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
 const NONE_GOOGLE = app({
   source: "none",
@@ -63,32 +60,14 @@ function listOf(...apps: ConnectorApp[]): ConnectorApps {
   };
 }
 
-// Only the operator reaches this page (the route table guards it); what it
-// reads is whether the server runs connectors at all.
-function connectors(enabled = true) {
-  vi.mocked(useAuth).mockReturnValue({
-    capabilities: { features: { service_connections: enabled } },
-  } as ReturnType<typeof useAuth>);
-}
-
 function card(slug: string) {
   return within(screen.getByTestId(`connector-app-${slug}`));
 }
 
 describe("ConnectorAppsPage", () => {
-  beforeEach(() => connectors());
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-  });
-
-  it("says what to turn on where the server has no connectors, and asks nothing of it", () => {
-    connectors(false);
-    const calls = serve(listOf());
-    render(<ConnectorAppsPage />);
-    expect(screen.getByText(CONNECTORS_NOT_ENABLED)).toBeTruthy();
-    expect(screen.queryAllByTestId(/connector-app-/)).toEqual([]);
-    expect(calls).toEqual([]);
   });
 
   it("lists every app, what needs setting up first, and who sets themselves up", async () => {

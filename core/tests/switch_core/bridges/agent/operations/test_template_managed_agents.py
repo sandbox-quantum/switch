@@ -9,6 +9,7 @@ what management refuses, and an agent it creates is a real agent row.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -38,11 +39,13 @@ from switch_core.bridges.agent.protocol.agent_management import (
 )
 from switch_core.db.models import Agent, Room, Template, require_tenant_id
 from switch_core.db.stores.template_install_store import TemplateInstallStore
-from switch_core.official_templates import current_revision
+from switch_core.official_templates import document_in
 from switch_core.providers.registry import provider_ids
 from switch_core.template_installs import fingerprint
 from switch_core.template_runs import AgentsNotCreated, RunUndone, TemplateAgents
 from tests.switch_core.bridges.agent.operations.conftest import _make_agent
+
+_REPO = Path(__file__).resolve().parents[6]
 
 MACHINES = [
     {
@@ -168,7 +171,6 @@ async def managed(env, monkeypatch):
         template_max_bytes=64 * 1024,
         feature_flags={
             "agent_management": True,
-            "switch_buddy": True,
             "additional_agent_providers": True,
         },
     )
@@ -646,24 +648,23 @@ async def test_switch_buddy_run_by_an_agent_is_refused(managed):
     ("chosen", "defined"),
     [(None, None), ("/home/me/code/switch", "/home/me/code/switch")],
 )
-async def test_an_agent_runs_switch_expert_in_the_folder_the_person_chose(
+async def test_an_agent_runs_an_agent_template_in_the_folder_the_person_chose(
     managed, chosen, defined
 ):
     """An agent running an agent template passes the folder the person named
     as `directory` (switch-buddy's AGENT.md, "Where it works"), or none for a
     fresh one. The run creates the agent there, with nobody asked to confirm:
     the machine asks its person before an agent works outside its
-    workspaces. The Switch expert is served where switch-buddy is not."""
-    managed["protocol"].config.feature_flags["switch_buddy"] = False
+    workspaces."""
+    template_id = await _stored(
+        managed, document_in(_REPO / "switch-expert", agent_management=True), "agent"
+    )
     inputs = {"start_in": "new_room"} | (
         {} if chosen is None else {"directory": chosen}
     )
 
     result = await _as(
-        managed["agent_id"],
-        run_template,
-        template_id="official:switch-expert",
-        inputs=inputs,
+        managed["agent_id"], run_template, template_id=template_id, inputs=inputs
     )
 
     assert [a["name"] for a in result["created_agents"]] == ["switch-expert"]
@@ -1167,28 +1168,6 @@ async def _install_of(env: dict[str, Any], template_id: str) -> Any:
     async with env["session_factory"]() as session:
         installs = await store.of_template(session, template_id)
         return [(i, await store.resources(session, i.id)) for i in installs]
-
-
-@pytest.mark.asyncio
-async def test_an_official_template_run_by_an_agent_is_recorded_as_its_install(
-    managed,
-):
-    managed["protocol"].config.feature_flags["switch_buddy"] = False
-    result = await _as(
-        managed["agent_id"],
-        run_template,
-        template_id="official:switch-expert",
-        inputs={"start_in": "new_room"},
-    )
-
-    ((install, (resource,)),) = await _install_of(managed, "official:switch-expert")
-    assert (install.source, install.owner_id, install.revision) == (
-        "official",
-        managed["user_id"],
-        current_revision("switch-expert"),
-    )
-    assert resource.key == "expert"
-    assert resource.agent_id == result["created_agents"][0]["agent_id"]
 
 
 @pytest.mark.asyncio

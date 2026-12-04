@@ -308,7 +308,7 @@ async def _fake_collab_core_full(
     ) -> None:
         pass
 
-    async def _maybe_guide_self_mention(msg: InboundMessage, room_id: str) -> None:
+    async def _self_mention_to_buddy(msg: InboundMessage, room_id: str) -> None:
         pass
 
     async with chats.factory() as session:
@@ -338,7 +338,7 @@ async def _fake_collab_core_full(
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_text_answer=_handle_text_answer,
         _repair_placeholder_username=_repair_placeholder_username,
-        _maybe_guide_self_mention=_maybe_guide_self_mention,
+        _self_mention_to_buddy=_self_mention_to_buddy,
         _max_attachment_bytes=1024 * 1024,
         _trust_client=NullTrustClient(),
     )

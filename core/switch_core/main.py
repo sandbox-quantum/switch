@@ -227,7 +227,6 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -1022,9 +1021,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     trust_client, trust_http = build_trust_client(session_factory, config)
     trust_signals = TrustSettingsSignals(client=trust_client, bus=signal_bus)
 
-    # ── Decision routing (off unless the decision_routing flag is on) ────────
-    # Built either way, so workspace admins can set up and test a backend; only
-    # the router's copy is withheld with the flag off.
+    # ── Decision routing ─────────────────────────────────────────────────────
     decision_client = build_decision_client(config, session_factory, telemetry)
     # The operator's kill switch and this process's breaker, in front of every
     # decision the router asks for (`decision/gate.py`).
@@ -1118,24 +1115,22 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             agent_store=agent_store,
             room_role_store=room_role_store,
         ),
-        decisions=decision_client if config.decision_routing_enabled else None,
+        decisions=decision_client,
         decision_gate=decision_gate,
         decision_max_age_seconds=config.decision_pending_max_age_seconds,
         send_limits=SendLimits.from_config(config, clock=time.monotonic),
         media_limits=MediaLimits.from_config(config, clock=time.monotonic),
         fan_out=FanOutLimits.from_config(config),
     )
-    killswitch: KillSwitchWatcher | None = None
-    if config.decision_routing_enabled:
-        killswitch = KillSwitchWatcher(
-            gate=decision_gate,
-            session_factory=session_factory,
-            bus=signal_bus,
-            recheck_seconds=KILLSWITCH_RECHECK_SECONDS,
-        )
-        # Before anything is routed: a restart must not route by decision
-        # while the operator has auto-route turned off.
-        await killswitch.read()
+    killswitch = KillSwitchWatcher(
+        gate=decision_gate,
+        session_factory=session_factory,
+        bus=signal_bus,
+        recheck_seconds=KILLSWITCH_RECHECK_SECONDS,
+    )
+    # Before anything is routed: a restart must not route by decision while
+    # the operator has auto-route turned off.
+    await killswitch.read()
     metrics().register_observer(router.media_limits.readings)
 
     MembershipSignals(invites=invites, bus=signal_bus, router=router)
@@ -1318,7 +1313,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         agent_requests=agent_requests,
         connections=connections,
         frontend_base_url=config.dashboard_base_url,
-        follow_the_conversation_enabled=config.follow_the_conversation_enabled,
         decision_availability=decision_client.availability,
         feature_flags=config.feature_flags,
     )
@@ -1496,7 +1490,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         staged_upload_max_files=config.chat_staged_upload_max_files,
         staged_upload_max_bytes=config.chat_staged_upload_max_bytes,
         staged_upload_ttl=timedelta(seconds=config.chat_staged_upload_ttl_seconds),
-        buddy_slack_handoff_enabled=config.buddy_slack_handoff_enabled,
         connections=connections,
         trust_client=trust_client,
         message_observer=message_telemetry,
@@ -1681,15 +1674,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # ── Lifespan ──────────────────────────────────────────────────────────────
     original_lifespan = agent_bridge_app.router.lifespan_context
 
-    # With `organization_connector_apps` on, a workspace whose organization
-    # saved its own app goes through that one (`connections/organization_apps.py`).
-    organization_apps = (
-        OrganizationApps(
-            apps=connector_apps,
-            store=OrganizationAppCredentialStore(config.keyring),
-        )
-        if config.organization_connector_apps_enabled
-        else None
+    # A workspace whose organization saved its own app goes through that one
+    # (`connections/organization_apps.py`).
+    organization_apps = OrganizationApps(
+        apps=connector_apps,
+        store=OrganizationAppCredentialStore(config.keyring),
     )
     service_broker = build_service_broker(
         config,
@@ -1752,8 +1741,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         state=gateway_app.state,
         bus=signal_bus,
     )
-    if config.service_connections_enabled:
-        protocol.service_broker = service_broker
+    protocol.service_broker = service_broker
     protocol.install_service = install_service
     workos_mirror: WorkOSMirror | None = None
     if isinstance(organization_directory, WorkOSDirectory):
@@ -1828,34 +1816,28 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             )
             if workos_mirror is not None:
                 metrics().register_observer(workos_mirror.readings)
-            decision_task = None
-            routing_gauge_task = None
-            if config.decision_routing_enabled:
-                pending_gauge = PendingDecisionGauge(
-                    sweep_seconds=DECISION_SWEEP_SECONDS
+            pending_gauge = PendingDecisionGauge(sweep_seconds=DECISION_SWEEP_SECONDS)
+            metrics().register_observer(pending_gauge.readings)
+            metrics().register_observer(decision_gate.readings)
+            routing_gauge = RoomRoutingGauge(
+                server_default=config.default_routing,
+                workspace_default=DecisionSettingsStore().default_routing,
+                sample_seconds=ROUTING_SAMPLE_SECONDS,
+                clock=time.monotonic,
+            )
+            metrics().register_observer(routing_gauge.readings)
+            routing_gauge_task = asyncio.create_task(
+                _routing_gauge_loop(session_factory, routing_gauge)
+            )
+            killswitch.start()
+            decision_task = asyncio.create_task(
+                _decision_sweep_loop(
+                    session_factory,
+                    router,
+                    config.decision_sweep_concurrency,
+                    pending_gauge,
                 )
-                metrics().register_observer(pending_gauge.readings)
-                metrics().register_observer(decision_gate.readings)
-                routing_gauge = RoomRoutingGauge(
-                    server_default=config.default_routing,
-                    workspace_default=DecisionSettingsStore().default_routing,
-                    sample_seconds=ROUTING_SAMPLE_SECONDS,
-                    clock=time.monotonic,
-                )
-                metrics().register_observer(routing_gauge.readings)
-                routing_gauge_task = asyncio.create_task(
-                    _routing_gauge_loop(session_factory, routing_gauge)
-                )
-                if killswitch is not None:
-                    killswitch.start()
-                decision_task = asyncio.create_task(
-                    _decision_sweep_loop(
-                        session_factory,
-                        router,
-                        config.decision_sweep_concurrency,
-                        pending_gauge,
-                    )
-                )
+            )
             connection_sweep_task = asyncio.create_task(
                 _connection_sweep_loop(protocol)
             )
@@ -1874,7 +1856,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     session_factory=session_factory,
                     management=management.service,
                     protocol=protocol,
-                    switch_buddy=config.feature_flags[SWITCH_BUDDY],
                 ).run(tenant_ids)
             )
             # Turns of a box that never came back: only where agents run on
@@ -1964,12 +1945,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 sweep_task.cancel()
                 retention_task.cancel()
                 attachment_group_task.cancel()
-                if decision_task is not None:
-                    decision_task.cancel()
-                if routing_gauge_task is not None:
-                    routing_gauge_task.cancel()
-                if killswitch is not None:
-                    await killswitch.stop()
+                decision_task.cancel()
+                routing_gauge_task.cancel()
+                await killswitch.stop()
                 if hosted_actions_task is not None:
                     hosted_actions_task.cancel()
                 router.close()
@@ -2729,7 +2707,7 @@ def build_service_broker(
         store=ServiceConnectionStore(),
         token_retention=timedelta(days=config.service_token_retention_days),
         workspace_services=WorkspaceServiceStore(),
-        workspace_gate=config.service_connections_enabled,
+        workspace_gate=True,
         public_url=config.gateway_public_url,
         allow_non_expiring_keys=config.allow_non_expiring_keys,
     )

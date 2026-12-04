@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWebChats } from "../pages/chats/WebChatHost";
 import PageShell from "./PageShell";
 
-const features = vi.hoisted(() => ({ gateway_chats: true }));
 vi.mock("../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "user-1", name: "Test User", email: "test@example.com" },
@@ -15,7 +14,7 @@ vi.mock("../data/AuthContext", () => ({
       tenant: { id: "tenant-1", name: "Workspace" },
     },
     isOperator: false,
-    capabilities: { features },
+    capabilities: { features: {} },
     logout: vi.fn(),
     logoutEverywhere: vi.fn(),
     canAdminTenant: false,
@@ -89,7 +88,6 @@ async function railLink(name: string) {
 
 describe("NavRail in the page shell", () => {
   beforeEach(() => {
-    features.gateway_chats = true;
     // The live feeds stay open and say nothing.
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     listChats.mockResolvedValue([chat("r1", 3), chat("r2", 5), chat("slack-room", 7, "slack")]);
@@ -104,15 +102,6 @@ describe("NavRail in the page shell", () => {
     renderShell();
     const badge = await screen.findByLabelText("8 unread");
     expect(badge.textContent).toBe("8");
-  });
-
-  it("shows the rail with no badge where the server has no chats in the dashboard", async () => {
-    features.gateway_chats = false;
-    renderShell();
-    await screen.findByText("chats");
-    expect(screen.getByRole("complementary")).toBeTruthy();
-    expect(screen.queryByLabelText(/unread/)).toBeNull();
-    expect(listChats).not.toHaveBeenCalled();
   });
 
   it("takes Agents to the agents list, lit there and not on Chats", async () => {

@@ -5,13 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSummary, Member, RoomSummary, Session } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
-import {
-  AGENT_MANAGEMENT,
-  ALL_OFF,
-  type FeatureFlags,
-  GATEWAY_CHATS,
-  GATEWAY_ONBOARDING,
-} from "../../data/featureFlags";
+import { AGENT_MANAGEMENT, ALL_OFF, type FeatureFlags, HOSTED_AGENTS } from "../../data/featureFlags";
 import WebChatHost from "../chats/WebChatHost";
 import OverviewPage from "./OverviewPage";
 
@@ -197,24 +191,21 @@ describe("OverviewPage", () => {
     );
   });
 
-  it.each([
-    ["Chats' Rooms tab where there are Chats", true, "/chats?tab=rooms"],
-    ["the Rooms page where there are none", false, "/rooms"],
-  ])("opens each list from its card, rooms in %s, and the graph from the page", async (_, chats, rooms) => {
-    signedInAs("member", { ...ALL_OFF, [GATEWAY_CHATS]: chats });
+  it("opens each list from its card, rooms in Chats' Rooms tab, and the graph from the page", async () => {
+    signedInAs("member");
     answer(WORKSPACE);
     renderPage();
     await counts();
     expect(card("Agents").getAttribute("href")).toBe("/agents");
     expect(card("Users").getAttribute("href")).toBe("/settings/users");
-    expect(card("Rooms").getAttribute("href")).toBe(rooms);
+    expect(card("Rooms").getAttribute("href")).toBe("/chats?tab=rooms");
     expect(screen.getByRole("link", { name: "View graph" }).getAttribute("href")).toBe(
       "/ecosystem",
     );
   });
 
   describe("while getting started is unfinished", () => {
-    const onboarding = { ...ALL_OFF, [GATEWAY_ONBOARDING]: true, [AGENT_MANAGEMENT]: true };
+    const onboarding = { ...ALL_OFF, [HOSTED_AGENTS]: true, [AGENT_MANAGEMENT]: true };
     const withoutAgentsOfAda = {
       ...WORKSPACE,
       "/agents": [200, [agent("b1", "u2")]] as [number, unknown],
@@ -236,7 +227,7 @@ describe("OverviewPage", () => {
       expect(screen.queryByRole("link", { name: "Get started" })).toBeNull();
     });
 
-    it("leaves it out where getting started on the web is off", async () => {
+    it("leaves it out where the server has no cloud machines", async () => {
       signedInAs("member");
       answer(withoutAgentsOfAda);
       renderPage();
@@ -247,7 +238,7 @@ describe("OverviewPage", () => {
 });
 
 describe("OverviewPage where the dashboard has chats", () => {
-  const withChats = { ...ALL_OFF, [GATEWAY_CHATS]: true, [AGENT_MANAGEMENT]: true, [GATEWAY_ONBOARDING]: true };
+  const withChats = { ...ALL_OFF, [AGENT_MANAGEMENT]: true, [HOSTED_AGENTS]: true };
   const buddy = { agent_id: "buddy1", name: "switch-buddy-ada", template: null };
   let fetched: string[] = [];
 
@@ -345,8 +336,8 @@ describe("OverviewPage where the dashboard has chats", () => {
     expect(screen.getByTestId("where").textContent).toBe("/get-started");
   });
 
-  it("offers no way to set one up where getting started on the web is off", async () => {
-    signedInAs("member", { ...withChats, [GATEWAY_ONBOARDING]: false });
+  it("offers no way to set one up where the server has no cloud machines", async () => {
+    signedInAs("member", { ...withChats, [HOSTED_AGENTS]: false });
     serve({ "/management/agents": [] });
     renderHome();
 

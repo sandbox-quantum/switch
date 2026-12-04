@@ -301,7 +301,7 @@ describe("TemplatesPage", () => {
 
   it("asks switch-buddy in a new chat where the dashboard has chats, or writes the YAML here", async () => {
     const ask = vi.fn();
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true, switch_buddy: true }, { useAskBuddy: () => ask });
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true }, { useAskBuddy: () => ask });
     const user = userEvent.setup();
     const menuItems = async () => {
       await user.click(await screen.findByRole("button", { name: "Create template" }));
@@ -322,14 +322,14 @@ describe("TemplatesPage", () => {
   });
 
   it("offers no switch-buddy to someone who has none yet", async () => {
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true, switch_buddy: true }, { useAskBuddy: () => null });
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true }, { useAskBuddy: () => null });
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
     const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
     expect(items.map((i) => i.textContent)).toEqual(["Write the YAML herePaste it in or load a file"]);
   });
 
   it("asks switch-buddy in Switch Console where the dashboard has no chats", async () => {
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true, switch_buddy: true });
+    showWith([MINE], {}, { ...ALL_OFF, agent_management: true });
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
     const menu = within(await screen.findByRole("menu"));
     expect(menu.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
@@ -347,8 +347,8 @@ describe("TemplatesPage", () => {
     );
   });
 
-  it("offers no switch-buddy where it is not served", async () => {
-    showWith([MINE], {}, { ...ALL_OFF, agent_management: true });
+  it("offers no switch-buddy where agents are not managed", async () => {
+    showWith([MINE], {}, ALL_OFF);
     await userEvent.setup().click(await screen.findByRole("button", { name: "Create template" }));
     const items = within(await screen.findByRole("menu")).getAllByRole("menuitem");
     expect(items.map((i) => i.textContent)).toEqual(["Write the YAML herePaste it in or load a file"]);

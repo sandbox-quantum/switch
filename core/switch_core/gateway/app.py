@@ -282,18 +282,12 @@ def create_gateway_app(
         config.service_sign_in_redirect,
         app.state.sign_in_flows,
     )
-    if config.service_connections_enabled:
-        app.include_router(service_connections_router, tags=["service-connections"])
-        app.include_router(service_flows_router, tags=["service-connections"])
-        app.include_router(workspace_services_router, tags=["service-connections"])
-        app.include_router(connector_apps_router, tags=["connector-apps"])
-        if config.organization_connector_apps_enabled:
-            app.include_router(
-                organization_connector_apps_router, tags=["connector-apps"]
-            )
-            app.include_router(
-                organization_services_router, tags=["service-connections"]
-            )
+    app.include_router(service_connections_router, tags=["service-connections"])
+    app.include_router(service_flows_router, tags=["service-connections"])
+    app.include_router(workspace_services_router, tags=["service-connections"])
+    app.include_router(connector_apps_router, tags=["connector-apps"])
+    app.include_router(organization_connector_apps_router, tags=["connector-apps"])
+    app.include_router(organization_services_router, tags=["service-connections"])
 
     # authlib's OIDC client stores transient state/nonce/PKCE in the request
     # session across the IdP redirect round-trip; SameSite=Lax lets the cookie
@@ -354,10 +348,8 @@ def create_gateway_app(
     app.include_router(organizations_router, tags=["organizations"])
     app.include_router(organization_workspaces_router, tags=["organizations"])
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
-    if config.decision_routing_enabled:
-        app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
-    if config.follow_the_conversation_enabled:
-        app.include_router(routing_router, tags=["routing"])
+    app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
+    app.include_router(routing_router, tags=["routing"])
     app.include_router(moderation_router, tags=["moderation"])
     app.include_router(changes_router, tags=["changes"])
     app.include_router(chats_router, prefix="/chats", tags=["chats"])
@@ -384,8 +376,7 @@ def create_gateway_app(
     app.include_router(trust_settings_router, tags=["trust-settings"])
     app.include_router(organization_guardrails_router, tags=["organizations"])
     app.include_router(workspace_guardrails_router, tags=["trust-settings"])
-    if config.decision_routing_enabled:
-        app.include_router(decision_settings_router, tags=["decision-settings"])
+    app.include_router(decision_settings_router, tags=["decision-settings"])
     app.include_router(feature_flags_router, tags=["feature-flags"])
     # The dashboard's Contact support dialog, for Switch Cloud's own users.
     if config.deployment_kind == "switch_cloud":

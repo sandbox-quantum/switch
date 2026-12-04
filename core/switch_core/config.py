@@ -28,16 +28,11 @@ from switch_core.bridges.collaboration.inbound_limits import (
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
-    BUDDY_SLACK_HANDOFF,
-    DECISION_ROUTING,
     FLAG_REQUIRES,
-    FOLLOW_THE_CONVERSATION,
-    GATEWAY_ONBOARDING,
+    FOLLOWING_FEATURE_FLAGS,
     HOSTED_AGENTS,
     HOSTED_AWAKE_BUDGETS,
     KNOWN_FEATURE_FLAGS,
-    ORGANIZATION_CONNECTOR_APPS,
-    SERVICE_CONNECTIONS,
     SWITCH_CLOUD,
 )
 from switch_core.keys import Keyring
@@ -279,16 +274,17 @@ class SwitchConfig(BaseSettings):
 
     # Feature flags that are on for this deployment: comma-separated keys from
     # `feature_flags.KNOWN_FEATURE_FLAGS`. Every other flag is off, except the
-    # `ALWAYS_ON_FEATURE_FLAGS`. Fixed for the life of the process; an unknown
+    # `ALWAYS_ON_FEATURE_FLAGS`, and each of the `FOLLOWING_FEATURE_FLAGS` is
+    # whatever the flag it follows is. Fixed for the life of the process; an unknown
     # key is a startup error rather than a silently ignored typo.
     feature_flags_enabled: str = ""
     # Set by Switch Console on a server it runs for someone (MANAGED_BY_CONSOLE),
     # so an agent can tell them apart from Switch Cloud and a self-hosted server.
     managed_by_console: bool = False
 
-    # Follow the conversation (feature flag `follow_the_conversation`).
-    # How long after an agent's answer a person's next channel message still
-    # counts as a follow-up to it.
+    # Follow the conversation (`delivery/conversation.py`): how long after an
+    # agent's answer a person's next channel message still counts as a
+    # follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
     # How far one message reaches (`delivery/router.py`). The most agents one
@@ -303,7 +299,7 @@ class SwitchConfig(BaseSettings):
     message_max_addressed_agents: int = Field(default=20, ge=1)
     agent_turns_without_person: int = Field(default=0, ge=0)
 
-    # Decision routing (feature flag `decision_routing`): the decision service
+    # Decision routing (`delivery/decision.py`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
     # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
     # behind it is that service's configuration, unless (self-hosted servers
@@ -2016,6 +2012,11 @@ class SwitchConfig(BaseSettings):
         """Every known flag and whether this deployment turned it on, or
         whether it is on whatever the deployment says."""
         enabled = self._enabled_feature_flags() | ALWAYS_ON_FEATURE_FLAGS
+        for flag, leader in FOLLOWING_FEATURE_FLAGS.items():
+            if leader in enabled:
+                enabled.add(flag)
+            else:
+                enabled.discard(flag)
         return {key: key in enabled for key in sorted(KNOWN_FEATURE_FLAGS)}
 
     @property
@@ -2043,45 +2044,15 @@ class SwitchConfig(BaseSettings):
         return self.feature_flags[HOSTED_AWAKE_BUDGETS]
 
     @property
-    def gateway_onboarding_enabled(self) -> bool:
-        return self.feature_flags[GATEWAY_ONBOARDING]
-
-    @property
-    def service_connections_enabled(self) -> bool:
-        return self.feature_flags[SERVICE_CONNECTIONS]
-
-    @property
-    def organization_connector_apps_enabled(self) -> bool:
-        return self.feature_flags[ORGANIZATION_CONNECTOR_APPS]
-
-    @property
-    def follow_the_conversation_enabled(self) -> bool:
-        return self.feature_flags[FOLLOW_THE_CONVERSATION]
-
-    @property
-    def decision_routing_enabled(self) -> bool:
-        return self.feature_flags[DECISION_ROUTING]
-
-    @property
     def default_routing(self) -> RoutingMode:
         """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
         `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
-        false, else `auto_route`. A server that does not route by decision
-        defaults to `follow_ups` in place of `auto_route`, which could not
-        act there."""
+        false, else `auto_route`."""
         if self.decision_default_routing is not None:
-            mode = RoutingMode(self.decision_default_routing)
-        elif self.decision_auto_route_default_on is False:
-            mode = RoutingMode.FOLLOW_UPS
-        else:
-            mode = RoutingMode.AUTO_ROUTE
-        if mode is RoutingMode.AUTO_ROUTE and not self.decision_routing_enabled:
+            return RoutingMode(self.decision_default_routing)
+        if self.decision_auto_route_default_on is False:
             return RoutingMode.FOLLOW_UPS
-        return mode
-
-    @property
-    def buddy_slack_handoff_enabled(self) -> bool:
-        return self.feature_flags[BUDDY_SLACK_HANDOFF]
+        return RoutingMode.AUTO_ROUTE
 
     @model_validator(mode="after")
     def _validate_outbound_allowed_private_hosts(self) -> "SwitchConfig":

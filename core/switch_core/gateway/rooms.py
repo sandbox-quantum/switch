@@ -47,7 +47,6 @@ from switch_core.decision.room import (
     set_auto_route_on,
 )
 from switch_core.decision.settings import DecisionAvailability
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.gateway.auth import (
     authorize_room,
     decide_room_action,
@@ -174,8 +173,6 @@ from switch_core.template_v2 import is_v2_text
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-# Mounted only with the `decision_routing` flag on (`gateway/app.py`): a
-# server without auto-route has no such setting to change.
 auto_route_router = APIRouter()
 
 
@@ -325,9 +322,7 @@ async def _build_room_detail(
             if uid not in taken
         ]
     routing = await room_routing_state(session, decisions, room)
-    auto_route = (
-        _auto_route_detail(auto_route_from(routing)) if decisions.enabled else None
-    )
+    auto_route = _auto_route_detail(auto_route_from(routing))
     # Not held across the deeplink, which can ask the platform on a cache miss.
     await session.commit()
     external_channel_url = await _external_channel_url(room)
@@ -940,16 +935,12 @@ async def run_template_document(
     """
     loaded = (
         await readable_template(
-            body.template_id, session, template_store, user, is_admin, config
+            body.template_id, session, template_store, user, is_admin
         )
         if body.template_id is not None
         else None
     )
-    source = vouched_source(
-        body.template,
-        loaded,
-        switch_buddy=config.feature_flags[SWITCH_BUDDY],
-    )
+    source = vouched_source(body.template, loaded)
     inputs = body.inputs or {}
     try:
         if is_v2_text(body.template):

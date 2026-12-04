@@ -65,7 +65,9 @@ class TestMappings:
         assert template_of_room(True, None) == "saved"
         assert template_of_room(False, "Architecture Decision Room") == "none"
 
-    def test_every_official_template_is_a_value_the_catalogue_takes(self) -> None:
+    def test_every_official_template_and_switch_expert_are_values_the_catalogue_takes(
+        self,
+    ) -> None:
         assert {
             "switch-buddy",
             "switch-expert",

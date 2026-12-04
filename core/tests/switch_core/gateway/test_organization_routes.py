@@ -164,7 +164,7 @@ def _app(
         organizations_created_in_directory=False,
         trust_app_url="https://app.switchagents.ai",
         one_organization_one_workspace=one_organization_one_workspace,
-        gateway_onboarding_enabled=False,
+        hosted_agents_enabled=False,
     )
     app.state.hosted_controller_settings = None
     return app
