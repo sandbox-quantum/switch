@@ -228,6 +228,8 @@ def _app(
         gateway_signup_mode=signup_mode,
         gateway_invite_emails_per_day=invite_emails_per_day,
         gateway_email_confirmations_per_day=email_confirmations_per_day,
+        deployment_kind="self_hosted",
+        gateway_support_email="support@example.com",
         dashboard_base_url="https://switch.example.com/",
         **QUOTA_DEFAULTS,
     )

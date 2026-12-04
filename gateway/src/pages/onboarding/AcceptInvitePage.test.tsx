@@ -171,10 +171,13 @@ describe("AcceptInvitePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Email me a confirmation link" }));
 
     await screen.findByText(/Check ivy@example.com/);
-    expect(JSON.parse(window.localStorage.getItem("switch.inviteAwaitingConfirmation")!).token).toBe("tok");
+    expect(JSON.parse(window.localStorage.getItem("switch.inviteAwaitingConfirmation")!)).toMatchObject({
+      token: "tok",
+      userId: "u1",
+    });
   });
 
-  it("names where to turn when Switch Cloud's mail relay refuses the link", async () => {
+  it("shows the server's words when the mail relay refuses the link, and keeps no invitation", async () => {
     vi.mocked(useAuth).mockReturnValue({
       refresh: vi.fn(),
       session: {
@@ -189,7 +192,7 @@ describe("AcceptInvitePage", () => {
       ],
       "POST /auth/email/confirmation": [
         502,
-        { detail: "We couldn't send the email. Try again later, or contact support if it keeps happening." },
+        { detail: "We couldn't send the email. Try again later, or contact help@example.com if it keeps happening." },
       ],
     });
     render(<AcceptInvitePage token="tok" />);

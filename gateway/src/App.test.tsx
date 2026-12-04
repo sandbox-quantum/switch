@@ -15,7 +15,7 @@ import {
   noteHandOff,
   readSignOutNotice,
   signedOutOnPurpose,
-  storePendingInvite,
+  keepInviteForConfirmation, storePendingInvite,
 } from "./data/sessionState";
 import { leaveFor } from "./pages/auth/handOff";
 
@@ -265,6 +265,7 @@ describe("AppRoutes", () => {
 
   it("drops a pending invite on sign-out, so the next person does not inherit it", async () => {
     storePendingInvite("abc");
+    keepInviteForConfirmation("abc", "u1");
     mockFetch({
       ...signedInAs("org_admin"),
       "/auth/logout": [200, { ok: true }],
@@ -274,6 +275,8 @@ describe("AppRoutes", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in to Switch Rooms" })).toBeTruthy();
     expect(window.sessionStorage.getItem("switch.pendingInvite")).toBeNull();
+    // Nor the one kept for a confirmation link's tab.
+    expect(window.localStorage.getItem("switch.inviteAwaitingConfirmation")).toBeNull();
   });
 
   it("stays signed in, saying so, when signing out fails", async () => {

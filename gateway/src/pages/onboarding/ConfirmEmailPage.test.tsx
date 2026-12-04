@@ -16,7 +16,10 @@ function confirming(email = "ivy@example.com") {
 }
 
 beforeEach(() => {
-  vi.mocked(useAuth).mockReturnValue({ refresh } as unknown as ReturnType<typeof useAuth>);
+  vi.mocked(useAuth).mockReturnValue({
+    refresh,
+    session: { user: { id: "u1", name: "Ivy", email: "ivy@example.com", is_operator: false } },
+  } as unknown as ReturnType<typeof useAuth>);
 });
 
 afterEach(() => {
@@ -30,7 +33,7 @@ afterEach(() => {
 
 describe("ConfirmEmailPage", () => {
   it("goes on to the invitation that asked for the confirmation, from another tab", async () => {
-    keepInviteForConfirmation("tok");
+    keepInviteForConfirmation("tok", "u1");
     confirming();
     render(<ConfirmEmailPage token="confirm-token" />);
 
@@ -51,10 +54,22 @@ describe("ConfirmEmailPage", () => {
     expect(readPendingInvite()).toBeNull();
   });
 
+  it("leaves an invitation kept for someone else on this browser alone", async () => {
+    keepInviteForConfirmation("theirs", "u2");
+    confirming();
+    render(<ConfirmEmailPage token="confirm-token" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(readPendingInvite()).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem("switch.inviteAwaitingConfirmation")!).userId).toBe("u2");
+  });
+
   it("drops an invitation kept for longer than the confirmation link lasts", async () => {
     window.localStorage.setItem(
       "switch.inviteAwaitingConfirmation",
-      JSON.stringify({ token: "old", savedAt: Date.now() - 25 * 60 * 60 * 1000 }),
+      JSON.stringify({ token: "old", userId: "u1", savedAt: Date.now() - 25 * 60 * 60 * 1000 }),
     );
     confirming();
     render(<ConfirmEmailPage token="confirm-token" />);

@@ -253,7 +253,9 @@ describe("LoginPage", () => {
     api.fetchAuthConfig.mockResolvedValue(
       config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
     );
-    auth.login.mockRejectedValue(new Error("Incorrect username or password"));
+    auth.login.mockRejectedValue(
+      new ApiError(401, "Incorrect username or password", "Incorrect username or password"),
+    );
     const location = captureNavigation();
     renderPage();
     await screen.findByLabelText("Email");
@@ -266,6 +268,22 @@ describe("LoginPage", () => {
     expect(screen.getByText("No password? You may sign in with WorkOS instead.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Continue with WorkOS" }));
     expect(location.href).toBe("/gateway/auth/oidc/login");
+  });
+
+  it("says nothing of another sign-in when the sign-in failed for another reason", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    auth.login.mockRejectedValue(new ApiError(429, "Too many attempts", "Too many attempts. Try again later."));
+    renderPage();
+    await screen.findByLabelText("Email");
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Too many attempts. Try again later.")).toBeTruthy();
+    expect(screen.queryByText(/No password\?/)).toBeNull();
   });
 
   it("says nothing of another sign-in after a failed password where there is none", async () => {

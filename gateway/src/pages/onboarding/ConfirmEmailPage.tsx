@@ -15,7 +15,7 @@ import CenteredCard from "./CenteredCard";
  * The link is dropped from this tab whatever the answer: one that failed will
  * not succeed on a retry, and a new one is sent from where it was asked for. */
 export default function ConfirmEmailPage({ token }: { token: string }) {
-  const { refresh } = useAuth();
+  const { refresh, session } = useAuth();
   const [confirmed, setConfirmed] = useState<EmailConfirmed | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The invitation that asked for this confirmation, from the tab it was
@@ -27,7 +27,7 @@ export default function ConfirmEmailPage({ token }: { token: string }) {
     confirmEmail(token).then(
       (answer) => {
         if (!current) return;
-        setInvite(takeInviteAfterConfirmation());
+        if (session?.user) setInvite(takeInviteAfterConfirmation(session.user.id));
         setConfirmed(answer);
       },
       (err: unknown) => {

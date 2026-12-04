@@ -3,7 +3,6 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { useEffect, useState } from "react";
 import {
-  ApiError,
   alreadySentText,
   type EmailConfirmationRequested,
   fetchAuthConfig,
@@ -61,15 +60,12 @@ export default function ConfirmEmailNotice({
     setError(null);
     try {
       setRequested(await requestEmailConfirmation());
-      if (inviteToken !== undefined) keepInviteForConfirmation(inviteToken);
+      if (inviteToken !== undefined && session?.user)
+        keepInviteForConfirmation(inviteToken, session.user.id);
     } catch (err) {
-      // A mail relay that refused it: retrying may never help, so name where
-      // to turn, where Switch Cloud says.
-      if (err instanceof ApiError && err.status === 502 && session?.support_email)
-        setError(
-          `We couldn't send the email. Try again later, or contact ${session.support_email} if it keeps happening.`,
-        );
-      else setError(err instanceof Error ? err.message : "We couldn't send the email.");
+      // The server's words: they say where to turn here (Switch Cloud's
+      // support address, or the administrator elsewhere).
+      setError(err instanceof Error ? err.message : "We couldn't send the email.");
     } finally {
       setSending(false);
     }

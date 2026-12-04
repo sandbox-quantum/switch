@@ -8,7 +8,7 @@ import { KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { brandSvg } from "../../components/connectors/brandMarks";
-import { type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
+import { ApiError, type AuthConfig, fetchAuthConfig, oidcLoginUrl } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import {
   clearSignOutNotice,
@@ -216,7 +216,9 @@ export default function LoginPage() {
         else await login(email, password);
         reportDone(doing);
       } catch (err) {
-        if (!creating) setPasswordFailed(true);
+        // Only a refused email and password: a network error, a rate limit
+        // or a server fault says nothing about whether the account has one.
+        if (!creating) setPasswordFailed(err instanceof ApiError && err.status === 401);
         reportFailed(doing, signInFailure(doing, err));
         setError(
           err instanceof Error

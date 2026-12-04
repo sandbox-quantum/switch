@@ -367,6 +367,19 @@ class EmailConfirmationRequested(BaseModel):
     retry_after_seconds: int
 
 
+def _not_sent_message(config: SwitchConfig) -> str:
+    """Why no link went out, and where to turn. Retrying may not help: a relay
+    that refuses the address (a mail service in its sandbox, say) refuses it
+    every time. Switch Cloud names its support address, as the dashboard's
+    Contact Support does; elsewhere whoever runs Switch is the one to ask."""
+    turn_to = (
+        f"contact {config.gateway_support_email}"
+        if config.deployment_kind == "switch_cloud"
+        else "ask your administrator"
+    )
+    return f"We couldn't send the email. Try again later, or {turn_to} if it keeps happening."
+
+
 @router.post("/auth/email/confirmation")
 async def request_email_confirmation(
     caller: Annotated[AuthenticatedCaller, Depends(get_authenticated_caller)],
@@ -408,15 +421,7 @@ async def request_email_confirmation(
             ),
         ) from None
     except ConfirmationNotSent:
-        raise HTTPException(
-            status_code=502,
-            # Retrying may not help: a relay that refuses the address (a mail
-            # service in its sandbox, say) refuses it every time.
-            detail=(
-                "We couldn't send the email. Try again later, or contact "
-                "support if it keeps happening."
-            ),
-        ) from None
+        raise HTTPException(status_code=502, detail=_not_sent_message(config)) from None
     return EmailConfirmationRequested(
         status=outcome.status,
         email=outcome.email,
