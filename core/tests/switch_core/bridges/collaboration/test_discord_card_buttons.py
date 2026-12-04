@@ -124,6 +124,7 @@ class _Interaction:
         kind: discord.InteractionType = discord.InteractionType.component,
     ) -> None:
         self.type = kind
+        self.id = 9001
         self.guild_id = guild_id
         self.data: dict[str, Any] = {"custom_id": custom_id, "component_type": 2}
         self.channel = channel

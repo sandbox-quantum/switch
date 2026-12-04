@@ -103,6 +103,8 @@ function message(seq: number, second: number, body: string, agentId: string | nu
     threadReplyCount: 0,
     threadLastReplySeq: null,
     kickoff: null,
+    agentChange: null,
+    agentChangeSettled: null,
   };
 }
 

@@ -15,9 +15,9 @@ import {
   organizationName,
   switcherWorkspaces,
 } from "../data/workspaceSwitcher";
-import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
 import { areaOf, outsideWorkspace } from "../routes/routeTable";
 import { DevRoleSlot } from "./DevRoleSlot";
+import { useInvitePeople } from "./useInvitePeople";
 import ProductSwitcher from "./ProductSwitcher";
 import { useWayBackToWorkspace } from "./wayBack";
 import WorkspaceMenu from "./WorkspaceMenu";
@@ -53,7 +53,7 @@ function WorkspaceCrumbs({
   const [organizations, setOrganizations] = useState<OrganizationName[]>([]);
   const [organizationsError, setOrganizationsError] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const invite = useInvitePeople();
   const [switchError, setSwitchError] = useState<string | null>(null);
 
   const tenant = session?.tenant ?? null;
@@ -146,21 +146,13 @@ function WorkspaceCrumbs({
         organizations={organizations}
         organizationsError={organizationsError}
         onSwitch={switchWorkspace}
+        inviteTarget={invite.canInvite ? invite.target : null}
         onInvite={() => {
           setAnchor(null);
-          setInviteOpen(true);
+          invite.open();
         }}
       />
-      {tenant !== null && (
-        <CreateInvitationDialog
-          open={inviteOpen}
-          tenantId={tenant.id}
-          fromOrganization={false}
-          workspaceName={tenant.name}
-          emailEnabled={session?.invite_email_enabled ?? false}
-          onClose={() => setInviteOpen(false)}
-        />
-      )}
+      {invite.dialog}
       <Snackbar
         open={switchError !== null}
         onClose={() => setSwitchError(null)}

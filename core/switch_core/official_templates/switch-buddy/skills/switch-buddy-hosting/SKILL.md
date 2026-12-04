@@ -68,9 +68,10 @@ look first.
 - **Changes that wait for your owner:** a new agent with bypass or its own folder, and
   turning another agent's bypass or auto mode on, moving its folder, machine or provider,
   or widening who may address it. The tool answers `awaiting_confirmation` with the
-  command; tell them in one line to send it in this room within two minutes, and don't
-  call it done until they have. Only they can confirm. Turning bypass or auto mode off
-  applies at once.
+  command; tell them in one line to press Approve on Switch's notice in this room, or send
+  the command, within ten minutes, and don't call it done until they have. If it expires
+  they can reopen it with the notice's Ask again button or `!agent-change <name> again`.
+  Only they can confirm. Turning bypass or auto mode off applies at once.
 
 ## Which server they're on
 

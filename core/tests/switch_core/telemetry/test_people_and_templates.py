@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -209,7 +209,9 @@ def _bridge(
         _bridge_tenant_id=TENANT_ZERO_ID,
         _bridge_id=bridge_id,
     )
-    core._read_linked_person = MethodType(CollaborationCore._read_linked_person, core)
+    core._read_linked_person = lambda external_user_id: (
+        CollaborationCore._read_linked_person(core, external_user_id)  # type: ignore[arg-type]
+    )
     return core
 
 
