@@ -28,6 +28,8 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import OnBehalfOf
 from switch_core.clients.mentions import mention_regex, mentionable_text
+from switch_core.db.models import require_tenant_id
+from switch_core.db.tenant_session import CrossTenantIdentityMapError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -411,12 +413,31 @@ class RunService:
     ) -> bool:
         """Admins, the owner of an agent that created rooms in the run, and
         the person who ran the template that started it."""
+        tenant_id = require_tenant_id()
+        rooms = (
+            await self._room_store.run_rooms(session, root_id)
+            if hasattr(self._room_store, "run_rooms")
+            else []
+        )
+        root = next((r for r in rooms if r.id == root_id), None)
+        if root is None and hasattr(self._room_store, "get"):
+            try:
+                candidate = await self._room_store.get(session, root_id)
+            except CrossTenantIdentityMapError:
+                return False
+            if candidate is not None and isinstance(
+                getattr(candidate, "tenant_id", None), str
+            ):
+                root = candidate
+        if root is None or root.tenant_id != tenant_id:
+            return False
         if is_admin:
             return True
         return any(
-            room.created_by == user_id
+            room.tenant_id == tenant_id
+            and room.created_by == user_id
             and (room.created_by_agent_id is not None or room.template_name is not None)
-            for room in await self._room_store.run_rooms(session, root_id)
+            for room in rooms
         )
 
     async def set_state(
@@ -428,9 +449,10 @@ class RunService:
         user_name: str,
     ) -> None:
         """Continue a paused run, or stop a run. Stopping keeps its rooms."""
+        tenant_id = require_tenant_id()
         async with self._session_factory() as session:
             root = await self._room_store.get(session, root_id)
-            if root is None:
+            if root is None or root.tenant_id != tenant_id:
                 raise LookupError(root_id)
             current = run_control(root)
             if current is not None and current.state == "stopped":
