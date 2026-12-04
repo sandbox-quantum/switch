@@ -36,9 +36,8 @@ import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "
 import AddToChatDialog from "../collaborations/AddToChatDialog";
 import AttentionBanner from "../collaborations/AttentionBanner";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
-import { deleteConnection, installsBacking, mayHoldChats } from "../collaborations/deleteConnection";
+import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
-import InstalledAppsSection from "../collaborations/InstalledAppsSection";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
@@ -115,10 +114,6 @@ export default function MessagingAppsPage() {
   }, [accounts.pending, accounts.linked]);
   const logos = useAppLogos();
   const [registerOpen, setRegisterOpen] = useState(false);
-  // Bumped to reload the chats and installs below after something that
-  // changes them: deleting an app disconnects its chats, and disconnecting
-  // an app from its row ends its install.
-  const [installsVersion, setInstallsVersion] = useState(0);
 
   const appsFailed = loadError !== null && bridges === null;
   // Both stable, so the table's columns, which depend on this, are not
@@ -159,7 +154,6 @@ export default function MessagingAppsPage() {
           staleError={bridges !== null ? loadError : null}
           logos={logos}
           onChanged={refreshAll}
-          onInstallsChanged={() => setInstallsVersion((v) => v + 1)}
         />
       )}
 
@@ -174,8 +168,6 @@ export default function MessagingAppsPage() {
           showHeading={isAdmin}
         />
       </Box>
-
-      <InstalledAppsSection key={installsVersion} onConnectionsChanged={refreshAll} memberView={!isAdmin} />
 
       <RegisterMessagingAppDialog
         open={registerOpen}
@@ -198,7 +190,6 @@ function ConnectedApps({
   staleError,
   logos,
   onChanged,
-  onInstallsChanged,
 }: {
   workspaceName: string;
   bridges: BridgeDetail[] | null;
@@ -211,7 +202,6 @@ function ConnectedApps({
   staleError: string | null;
   logos: ReadonlyMap<string, string>;
   onChanged: () => void;
-  onInstallsChanged: () => void;
 }) {
   const { data: installablePlatforms } = useInstallablePlatforms();
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -560,8 +550,6 @@ function ConnectedApps({
             await deleteConnection(deleteTarget);
           } finally {
             onChanged();
-            // Its chats were disconnected on the way, however far it got.
-            if (mayHoldChats(deleteTarget)) onInstallsChanged();
           }
         }}
         onClose={() => setDeleteTarget(null)}
@@ -573,7 +561,6 @@ function ConnectedApps({
         onDisconnected={() => {
           setDisconnectTarget(null);
           onChanged();
-          onInstallsChanged();
         }}
       />
 

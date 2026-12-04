@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Folder, type LucideIcon, MessagesSquare, Network, Plus, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, type LucideIcon, MessagesSquare, Plus, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -464,9 +464,6 @@ export default function RoomsPage() {
             )}
             <Button variant="outlined" startIcon={<Folder size="1em" />} onClick={() => navigate("/rooms/groups")}>
               Manage groups
-            </Button>
-            <Button variant="outlined" startIcon={<Network size="1em" />} onClick={() => navigate("/rooms/graph")}>
-              Graph view
             </Button>
             {newRoom}
           </>

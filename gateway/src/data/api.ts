@@ -3426,36 +3426,6 @@ export async function fetchInboundLinkedRooms(
   );
 }
 
-export interface RoomGraphNode {
-  id: string;
-  name: string;
-  description: string;
-  group_id: string | null;
-}
-
-export interface RoomGraphLink {
-  source_room_id: string;
-  target_room_id: string;
-  label: string;
-}
-
-export interface RoomGraphGroup {
-  id: string;
-  name: string;
-  color: string | null;
-  parent_group_id: string | null;
-}
-
-export interface RoomGraphData {
-  rooms: RoomGraphNode[];
-  links: RoomGraphLink[];
-  groups: RoomGraphGroup[];
-}
-
-export async function fetchRoomGraph(): Promise<RoomGraphData | null> {
-  return fetchJson<RoomGraphData>("/linked-rooms/graph");
-}
-
 // ── Ecosystem graph ──────────────────────────────────────────────────────────
 
 export type EcosystemNodeKind = "switch" | "agent_type" | "agent" | "bridge";
