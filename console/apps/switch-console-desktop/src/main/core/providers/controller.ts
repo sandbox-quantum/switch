@@ -18,6 +18,7 @@ import { clearResolvedPathCache } from '../agent-runtime/impl/resolve-agent-exec
 import { agentUpdateService } from '../dependencies/agent-update-service';
 import { getDependencyManager } from '../dependencies/dependency-managers';
 import { hostDependencyStore } from '../dependencies/host-dependency-store';
+import { embeddedControllerService } from '../embedded-controller/embedded-controllers';
 import {
   buildAgentPayload,
   buildAgentPayloads,
@@ -124,6 +125,14 @@ export const providersController = createRPCController({
     clearResolvedPathCache(id, connectionId);
     const mgr = await getDependencyManager(connectionId);
     await mgr.probe(id);
+    // This computer's controller runs the executable chosen here too.
+    if (!connectionId)
+      void embeddedControllerService.followProviderExecutables().catch((error: unknown) =>
+        log.error('Could not restart this computer’s controller on the executable chosen', {
+          provider: id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
   },
 
   refreshLatestVersion: async (id: DependencyId, connectionId?: string): Promise<void> => {

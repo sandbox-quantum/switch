@@ -214,6 +214,24 @@ model overrides, and the Vertex AI, Bedrock and Google Cloud settings), plus the
 basics a CLI needs. The file is read once at start; restart the service after
 changing it.
 
+### A provider executable of your own
+
+To run something other than the CLI on `PATH` for a provider (a wrapper that
+reaches Claude through a gateway, say), choose it with
+`--provider-executable <provider>=<executable>` on `run`, or in the env file:
+
+```bash
+SWITCH_CONTROLLER_CLAUDE_EXECUTABLE=/usr/local/bin/cf-claude-code
+```
+
+The flag wins over the variable. An absolute path is run as given, a bare name
+is looked up on `PATH`. Agents' sessions, the sign-in check and the test prompt
+all run it; one that is not there is passed over for the CLI on `PATH`, with a
+warning. For an executable that is not the provider's own CLI the controller
+does not suggest the provider's login command, since it cannot know how that
+executable signs in. Switch Console passes the executable chosen in its
+settings to the controller it runs on this computer.
+
 ### What this machine allows its agents
 
 An agent's definition comes from the Switch server, so whoever can edit it there

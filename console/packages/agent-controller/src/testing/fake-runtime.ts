@@ -193,6 +193,11 @@ export class FakeRuntime implements AgentRuntime {
 /** Every provider installed at `/usr/bin/<provider>`, unless listed as missing. */
 export class FakeLocator implements ProviderLocator {
   readonly missing = new Set<Provider>();
+  readonly chosenPaths = new Map<Provider, string>();
+
+  chosen(provider: Provider): string | null {
+    return this.chosenPaths.get(provider) ?? null;
+  }
 
   async locate(provider: Provider): Promise<LocatedProvider | null> {
     if (this.missing.has(provider)) return null;

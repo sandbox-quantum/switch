@@ -1,9 +1,13 @@
+import { constants } from 'node:fs';
 import { mkdir, statfs } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { arch, freemem, platform, release, totalmem } from 'node:os';
-import { join } from 'node:path';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import {
   execProvider,
   findOnPath,
+  loginCommandOf,
+  providerRuntime,
   type ProviderReadiness,
   providerUnsupportedReason,
   readCliToolStatuses,
@@ -15,6 +19,7 @@ import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
 import { errorMessage, type Logger } from './log';
+import type { ProviderExecutables } from './provider-executables';
 import type { AgentObservation, AgentRuntime } from './runtime';
 import {
   type AgentAssignment,
@@ -56,6 +61,8 @@ export type LocatedProvider = {
   path: string;
   version: string | null;
   versionProblem: string | null;
+  /** Set when `path` is the executable chosen for the provider, not one found under its own names. */
+  chosen?: true;
 };
 
 /**
@@ -95,13 +102,10 @@ async function gitHubToolStatuses(
 /** Finds a provider's CLI on this machine. */
 export interface ProviderLocator {
   locate(provider: Provider): Promise<LocatedProvider | null>;
+  /** The executable chosen for `provider`, as it was given; null when none was. */
+  chosen(provider: Provider): string | null;
 }
 
-/**
- * Looks each provider's CLI up on `PATH` under the names its plugin declares,
- * as Console's dependency detection does, and asks it for its version. `path`
- * is read on every lookup, so a PATH refreshed since start is the one used.
- */
 /**
  * Where an agent's sessions stand, the most awake first, from its live
  * watcher's own report: `waking`, then `active`, then `parked`. Null when the
@@ -131,6 +135,16 @@ export function awakeSessions(
   return Object.values(health.sessions).filter((state) => state !== 'parked').length;
 }
 
+/**
+ * Finds each provider's CLI: the executable chosen for it when there is one
+ * (Switch Console passes what is chosen in its settings), otherwise on `PATH`
+ * under the names its plugin declares, as Console's dependency detection does;
+ * and asks it for its version. `path` is read on every lookup, so a PATH
+ * refreshed since start is the one used.
+ *
+ * A chosen executable that is not there is passed over for the PATH lookup,
+ * with a warning, as Console's own sessions do.
+ */
 export class PathProviderLocator implements ProviderLocator {
   /**
    * `probeHome` is the home CLIs run with to print their version: some
@@ -140,26 +154,97 @@ export class PathProviderLocator implements ProviderLocator {
    */
   constructor(
     private readonly path: () => string | undefined,
-    private readonly probeHome: string
+    private readonly probeHome: string,
+    private readonly executables: ProviderExecutables,
+    private readonly log: Logger
   ) {}
+
+  chosen(provider: Provider): string | null {
+    return this.executables[provider] ?? null;
+  }
 
   async locate(provider: Provider): Promise<LocatedProvider | null> {
     const plugin = pluginRegistry.get(provider);
     if (!plugin) throw new Error(`No provider plugin is registered for '${provider}'.`);
     const dependency = plugin.capabilities.hostDependency;
     if (providerUnsupportedReason(provider, process.platform) !== null) return null;
+    const chosen = this.chosen(provider);
+    if (chosen !== null) {
+      const found = await this.findChosen(chosen);
+      if (found !== null) return { ...(await this.described(found, dependency)), chosen: true };
+      this.log.warn(
+        `The executable chosen for ${provider}, ${chosen}, was not found or cannot be run; looking for ${provider} on PATH instead.`,
+        { provider }
+      );
+    }
     for (const name of dependency.binaryNames) {
       const candidate = await findOnPath(name, this.path());
       if (candidate === null) continue;
-      if (dependency.skipVersionProbe)
-        return { path: candidate, version: null, versionProblem: null };
-      return {
-        path: candidate,
-        ...(await readVersion(candidate, dependency.versionArgs ?? ['--version'], this.probeHome)),
-      };
+      return this.described(candidate, dependency);
     }
     return null;
   }
+
+  /** `executable` as a file this user can run: as given when it is a path, else found on PATH. */
+  private async findChosen(executable: string): Promise<string | null> {
+    if (!isAbsolute(executable)) return findOnPath(executable, this.path());
+    try {
+      await access(executable, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+      return executable;
+    } catch {
+      return null;
+    }
+  }
+
+  private async described(
+    path: string,
+    dependency: { skipVersionProbe?: boolean; versionArgs?: string[] }
+  ): Promise<LocatedProvider> {
+    if (dependency.skipVersionProbe) return { path, version: null, versionProblem: null };
+    return {
+      path,
+      ...(await readVersion(path, dependency.versionArgs ?? ['--version'], this.probeHome)),
+    };
+  }
+}
+
+/**
+ * Whether `path` is the provider's own CLI under one of the names its plugin
+ * declares, rather than something else chosen to stand in for it (a wrapper
+ * that reaches the provider another way).
+ */
+export function isProvidersOwnCli(provider: Provider, path: string): boolean {
+  const names = pluginRegistry.get(provider)?.capabilities.hostDependency.binaryNames ?? [];
+  const file = basename(path);
+  const bare =
+    process.platform === 'win32' ? file.slice(0, file.length - extname(file).length) : file;
+  return names.some((name) =>
+    process.platform === 'win32' ? name.toLowerCase() === bare.toLowerCase() : name === bare
+  );
+}
+
+/**
+ * What a sign-in check said, for an executable chosen in place of the
+ * provider's own CLI: whatever route it takes to the provider (a gateway, a
+ * cloud's own login), the provider's login command is not known to be it, so
+ * it is not offered. Anything else is as the check said.
+ */
+export function readinessOfChosen(
+  provider: Provider,
+  located: LocatedProvider,
+  readiness: ProviderReadiness | null
+): ProviderReadiness | null {
+  if (!readiness || !located.chosen || readiness.status === 'authenticated') return readiness;
+  if (isProvidersOwnCli(provider, located.path)) return readiness;
+  const loginCommand = loginCommandOf(providerRuntime(provider), located.path);
+  const said = readiness.message
+    .replace(`Sign in on the execution machine with ${loginCommand}.`, '')
+    .trim();
+  return {
+    ...readiness,
+    message: `${said ? `${said} ` : ''}This runs ${located.path}, the executable chosen for ${provider}, not the provider's own CLI: check how that executable signs in.`,
+    loginHelps: false,
+  };
 }
 
 /** The version a CLI prints, or why none could be read. */
@@ -379,7 +464,9 @@ export class ProviderStatuses {
       if (
         !isProvider(status.provider) ||
         !this.deps.providers.includes(status.provider) ||
-        this.entries.has(status.provider)
+        this.entries.has(status.provider) ||
+        // Checked here, with the executable chosen for it.
+        this.deps.locator.chosen(status.provider) !== null
       )
         continue;
       const own = status.auth === 'ok' && status.auth_source === 'local';
@@ -425,6 +512,7 @@ export class ProviderStatuses {
       (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
     )
       readiness = (await this.tryLogin(provider, located.path)) ?? readiness;
+    if (located) readiness = readinessOfChosen(provider, located, readiness);
     let status = providerStatusFrom(provider, located, readiness, checkedAt);
     let login: GivenLogin | null = null;
     let problem: ProviderEntry['problem'] = null;

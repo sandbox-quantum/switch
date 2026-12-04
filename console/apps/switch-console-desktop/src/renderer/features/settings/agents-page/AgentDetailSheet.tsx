@@ -43,8 +43,8 @@ const AgentDetailSheetContent = observer(function AgentDetailSheetContent({
                 <p className="text-xs text-foreground-muted">
                   What Console finds, used to install and update, including an executable chosen
                   here. The status above is what this computer’s agents controller reported to
-                  Switch: it looks for the CLI on its own PATH and does not use an executable chosen
-                  here.
+                  Switch: it runs the executable chosen here, restarting when you change it, and
+                  looks for the CLI on its own PATH only when none is chosen or it cannot be found.
                 </p>
               )}
               <InstallSection

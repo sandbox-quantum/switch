@@ -2,6 +2,7 @@ import {
   type ControllerProviderReport,
   providerReport,
 } from '@main/core/switch-servers/controller-provider-report';
+import { providerExecutableArgs } from './provider-executables';
 
 /**
  * Checks this computer's providers as onboarding opens, before it is enrolled
@@ -19,6 +20,8 @@ export type ProviderPrecheckDeps = {
   seedFile: () => string;
   /** Where the checks run, and the CLIs keep what they write when asked their version. */
   probeDir: () => string;
+  /** The executable chosen in Settings for each provider that has one, checked in place of PATH's. */
+  providerExecutables: () => Promise<Readonly<Record<string, string>>>;
   /** Runs the check to its end; rejects, saying why, when it fails. */
   execute: (executable: string, args: string[], env: NodeJS.ProcessEnv) => Promise<void>;
   log: { warn: (message: string, fields?: Record<string, unknown>) => void };
@@ -45,19 +48,23 @@ export class ProviderPrecheck {
     if (this.startedAt !== null && this.deps.now() - this.startedAt < FRESH_MS) return;
     this.startedAt = this.deps.now();
     this.running = this.deps
-      .execute(
-        this.deps.execPath,
-        [
-          this.deps.bundles.controller(),
-          'precheck',
-          '--out',
-          this.deps.seedFile(),
-          '--probe-dir',
-          this.deps.probeDir(),
-          '--shared-host-bundle',
-          this.deps.bundles.sharedHost(),
-        ],
-        { ...this.deps.env(), ELECTRON_RUN_AS_NODE: '1', SWITCH_CONTROLLER_LOG_LEVEL: 'warn' }
+      .providerExecutables()
+      .then((executables) =>
+        this.deps.execute(
+          this.deps.execPath,
+          [
+            this.deps.bundles.controller(),
+            'precheck',
+            '--out',
+            this.deps.seedFile(),
+            '--probe-dir',
+            this.deps.probeDir(),
+            '--shared-host-bundle',
+            this.deps.bundles.sharedHost(),
+            ...providerExecutableArgs(executables),
+          ],
+          { ...this.deps.env(), ELECTRON_RUN_AS_NODE: '1', SWITCH_CONTROLLER_LOG_LEVEL: 'warn' }
+        )
       )
       .catch((error: unknown) => {
         // The controller checks every provider itself, as it did before.
