@@ -684,7 +684,7 @@ switchCore:
   # them while the server runs. An unknown flag stops switch-core at startup.
   # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
   # service_connections, follow_the_conversation, switch_buddy,
-  # buddy_slack_handoff, decision_routing,
+  # buddy_slack_handoff, app_buddy, decision_routing,
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
   # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory

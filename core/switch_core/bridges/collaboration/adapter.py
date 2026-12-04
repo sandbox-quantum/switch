@@ -1048,6 +1048,12 @@ class PlatformAdapter(ABC):
         avatar service (`agent_icon.is_third_party_avatar`)."""
         self._third_party_avatars = enabled
 
+    @property
+    def gateway_public_url(self) -> str | None:
+        """The dashboard's public origin links are built from, or None where
+        the deployment has none."""
+        return getattr(self, "_gateway_public_url", None)
+
     def set_gateway_public_url(self, gateway_public_url: str | None) -> None:
         """The server's public address (`GATEWAY_PUBLIC_URL`), which a link to
         a Switch Console page is rewritten to on a platform that cannot open
