@@ -5592,6 +5592,31 @@ export async function recheckMachineProvider(
   return { operationId: body.id };
 }
 
+/** One of a machine's operations as its owner sees it, by id; null when the server lists none by it. */
+export async function fetchMachineOperation(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<{ state: string; error: { code: string; message: string } | null } | null> {
+  const res = await managementFetch(
+    server,
+    `/operations?controller_id=${encodeURIComponent(controllerId)}`,
+    { authenticated: true }
+  );
+  const listed = (await res.json()) as unknown;
+  if (!Array.isArray(listed))
+    throw new Error("The server's list of the machine's operations is not a list.");
+  const found = (
+    listed as {
+      id: string;
+      state: string;
+      result?: { outcome?: string; error?: { code: string; message: string } } | null;
+    }[]
+  ).find((operation) => operation.id === operationId);
+  if (!found) return null;
+  return { state: found.state, error: found.result?.error ?? null };
+}
+
 function jsonRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
