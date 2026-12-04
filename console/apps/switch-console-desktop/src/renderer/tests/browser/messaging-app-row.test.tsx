@@ -223,6 +223,7 @@ describe('a link that needs its code', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-slack',
+      offerBuddy: true,
       confirm: { identityId: 'eu-1', externalUsername: 'amaudruz.louis', kind: 'pending' },
     });
   });
@@ -293,6 +294,7 @@ describe('a link that needs its code', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-slack',
+      offerBuddy: true,
       confirm: { identityId: 'eu-1', externalUsername: 'amaudruz.louis', kind: 'unverified' },
     });
   });

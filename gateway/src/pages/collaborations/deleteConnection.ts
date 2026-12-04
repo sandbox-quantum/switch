@@ -20,6 +20,22 @@ export function mayHoldChats(bridge: BridgeDetail): boolean {
   return CHAT_PLATFORMS.has(bridge.bridge_type);
 }
 
+/**
+ * The live installs that keep `bridge` from being deleted, which are
+ * disconnected instead: the server refuses to delete a connection an install
+ * created, and disconnecting the install removes it. None for a Telegram
+ * connection, whose chats deleting it disconnects first.
+ */
+export function installsBacking(
+  bridge: BridgeDetail,
+  installs: readonly InstalledApp[],
+): InstalledApp[] {
+  if (mayHoldChats(bridge)) return [];
+  return installs.filter(
+    (i) => i.bridge_id === bridge.bridge_id && i.status === "active",
+  );
+}
+
 /** The chats still connected through `bridge`; none for any connection but a
  *  Switch Telegram app's. */
 export async function connectedChats(

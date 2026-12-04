@@ -41,6 +41,9 @@ ASK_INTERVAL_S = 300.0  # at most one `prepare` per box per 5 minutes
 RETRY_AFTER_REFUSAL_S = (
     10.0  # for a box whose starter is waiting: a refused or failed ask is tried again this soon
 )
+# A 409 for a waiting box is most often `not_bound`: a warm pool box just given to its person, whose owner Core is
+# writing that moment. That clears within seconds, so it's asked again sooner.
+RETRY_AFTER_CONFLICT_S = 2.0
 # Core's box code lifetime (`MACHINE_ENROLLMENT_CODE_LIFETIME`, 15 minutes with hosted agents v2 on). Not used to
 # decide anything here; the scaler's waits are tested against it (`box_scaler.ROOM_LIMIT_S`), so a box that waited
 # for room is still on the code it was given when it's placed.
@@ -97,6 +100,8 @@ class RegistrationCodes:
         try:
             answer = self._core.prepare(machine_id)
         except Exception as exc:  # never stop a start over it
+            if retry_after is not None and getattr(exc, "status", None) == 409:
+                failed_at = now - ASK_INTERVAL_S + min(retry_after, RETRY_AFTER_CONFLICT_S)
             self._asked[machine_id] = failed_at
             logger.warning(
                 "Machine %s: could not ask Core for its registration code (%s).",
@@ -149,17 +154,18 @@ class RegistrationCodes:
         if codes:
             self._write(machine_id, namespace, codes)
 
-    def starter_waiting(self, machine_id: str, namespace: str) -> None:
+    def starter_waiting(self, machine_id: str, namespace: str) -> bool:
         """A box running with its starter still waiting: when its Secret holds no code, ask Core now and write the
         code (or, when Core says it's registered, the `registered` mark), with no restart. The starter picks it up
         when the kubelet refreshes the Secret. A refused or failed ask is tried again after
         `RETRY_AFTER_REFUSAL_S`. Once given, the box is left alone for `ASK_INTERVAL_S` (it's waiting on the
-        kubelet, or on its login), and `stuck` still restarts it if its code goes dead."""
+        kubelet, or on its login), and `stuck` still restarts it if its code goes dead. True when it wrote a code or
+        the mark just now, so the scaler can nudge the box at once."""
         if not self._ours(machine_id, namespace):
-            return
+            return False
         given = self._given.get(machine_id)
         if given is not None and self._clock() - given < ASK_INTERVAL_S:
-            return
+            return False
         try:
             current = self._kube.enrol_code(namespace)
         except Exception as exc:
@@ -169,16 +175,17 @@ class RegistrationCodes:
                 namespace,
                 type(exc).__name__,
             )
-            return
+            return False
         if current:
-            return  # it has a code: the kubelet's refresh, or its login, is all it waits for
+            return False  # it has a code: the kubelet's refresh, or its login, is all it waits for
         codes = self._ask(machine_id, retry_after=RETRY_AFTER_REFUSAL_S)
         if codes is None:
-            return
+            return False
         if codes:
             if self._write(machine_id, namespace, codes):
                 self._given[machine_id] = self._clock()
-            return
+                return True
+            return False
         try:  # registered already, with no mark: mark it, so its starter lets it start
             self._kube.set_enrol_code(namespace, None)
         except Exception as exc:
@@ -188,12 +195,13 @@ class RegistrationCodes:
                 namespace,
                 type(exc).__name__,
             )
-            return
+            return False
         self._given[machine_id] = self._clock()
         self._cleared.add(machine_id)
         logger.info(
             "Machine %s: registered; %s marked so its starter lets it start.", machine_id, namespace
         )
+        return True
 
     def stuck(self, machine_id: str, namespace: str, waited_s: float) -> bool:
         """A box running but not ready: when it isn't registered and Core has a code its Secret doesn't hold (its

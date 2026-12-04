@@ -1,12 +1,14 @@
 import {
   Bot,
   Brain,
+  Check,
   ChevronRightIcon,
   CircleAlert,
   FileText,
   Globe,
   Hammer,
   ListTodo,
+  LoaderCircle,
   MessagesSquare,
   Plug,
   Search,
@@ -14,7 +16,8 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { cn } from '../model/cn';
 import type { ToolKind } from '../model/tool-presentation';
 
@@ -44,8 +47,81 @@ export function ToolKindIcon({ kind }: { kind: ToolKind | null }) {
   return <Icon aria-hidden className="size-3.5" />;
 }
 
-export const ThinkingIcon = () => <Brain aria-hidden className="size-3.5" />;
+/** The thinking mark; `active` while the agent is at it, when it breathes. */
+export function ThinkingIcon({ active }: { active: boolean }) {
+  const reduced = useReducedMotion() ?? false;
+  const brain = <Brain aria-hidden className="size-3.5" />;
+  if (!active || reduced) return brain;
+  return (
+    <motion.span
+      data-slot="thinking-pulse"
+      className="flex"
+      animate={{ scale: [0.9, 1.12, 0.9], opacity: [0.5, 1, 0.5] }}
+      transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+    >
+      {brain}
+    </motion.span>
+  );
+}
+
 export const FailedIcon = () => <CircleAlert aria-hidden className="size-3.5" />;
+
+/** In place of a step's icon while the step runs. */
+export const RunningIcon = () => (
+  <LoaderCircle
+    aria-hidden
+    data-slot="running-icon"
+    className="size-3.5 animate-spin motion-reduce:animate-none"
+  />
+);
+
+/** "4s", "2m 05s", "1h 03m". */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
+
+/** How long a live counter waits before it shows, so a quick step does not flash one. */
+export const LIVE_ELAPSED_FROM_MS = 2000;
+
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+const elapsedClass = 'shrink-0 text-xs text-foreground-passive tabular-nums';
+
+/** Time since `since` (ms), ticking each second, once {@link LIVE_ELAPSED_FROM_MS} have passed. */
+export function LiveElapsed({ since }: { since: number | null }) {
+  const now = useNow(since !== null);
+  if (since === null || now - since < LIVE_ELAPSED_FROM_MS) return null;
+  return (
+    <span data-slot="live-elapsed" className={elapsedClass}>
+      {formatElapsed(now - since)}
+    </span>
+  );
+}
+
+/** A finished step's mark, with how long it took when that was a second or more. */
+export function DoneMark({ duration }: { duration: number | null }) {
+  return (
+    <span data-slot="done-mark" className="flex shrink-0 items-center gap-1">
+      {duration !== null && duration >= 1000 && (
+        <span className={elapsedClass}>{formatElapsed(duration)}</span>
+      )}
+      <Check role="img" aria-label="Done" className="size-3 text-foreground-success" />
+    </span>
+  );
+}
 
 export function WorkLogRow({
   icon,
@@ -63,7 +139,7 @@ export function WorkLogRow({
   trailing?: ReactNode;
   /** `failed` tints the icon red; `passive` mutes the label further. */
   tone?: 'default' | 'failed' | 'passive';
-  /** Work still under way: the label shimmers. */
+  /** Work still under way: the label shimmers and the icon stands out. */
   active?: boolean;
   /** Present with `onToggle` only: whether the details are showing. */
   open?: boolean;
@@ -76,7 +152,11 @@ export function WorkLogRow({
       <span
         className={cn(
           'flex size-5 shrink-0 items-center justify-center',
-          tone === 'failed' ? 'text-foreground-destructive' : 'text-foreground-passive'
+          tone === 'failed'
+            ? 'text-foreground-destructive'
+            : active
+              ? 'text-foreground-muted'
+              : 'text-foreground-passive'
         )}
       >
         {icon}
@@ -87,7 +167,7 @@ export function WorkLogRow({
         {active ? <span className="text-shimmer">{label}</span> : label}
       </span>
       {trailing}
-      {onToggle && (
+      {onToggle ? (
         <ChevronRightIcon
           aria-hidden
           className={cn(
@@ -95,6 +175,8 @@ export function WorkLogRow({
             open && 'rotate-90 opacity-100'
           )}
         />
+      ) : (
+        trailing && <span aria-hidden className="size-3 shrink-0" />
       )}
     </>
   );

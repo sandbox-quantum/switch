@@ -22,6 +22,7 @@ const chatsClient = vi.hoisted(() => ({
   listArchivedChats: vi.fn(async () => []),
   createChat: vi.fn(),
   sendChatMessage: vi.fn(),
+  renameChat: vi.fn(async () => undefined),
 }));
 vi.mock("../chats/webChatClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../chats/webChatClient")>()),
@@ -316,6 +317,7 @@ describe("OverviewPage where the dashboard has chats", () => {
       "room-new",
       expect.objectContaining({ body: "Set up a room for my team" }),
     );
+    await waitFor(() => expect(chatsClient.renameChat).toHaveBeenCalledWith("room-new", expect.any(String)));
   });
 
   it("keeps the message and says why when the chat cannot be made", async () => {

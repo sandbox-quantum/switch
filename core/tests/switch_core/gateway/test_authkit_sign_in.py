@@ -257,6 +257,20 @@ class TestStartingASignIn:
             )
         assert response.status_code == 400
 
+    async def test_screen_hint_is_forwarded_to_authkit(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            sign_up = await _start(client, "?screen_hint=sign-up")
+            sign_in = await _start(client, "?screen_hint=sign-in")
+            bad = await client.get(
+                "/gateway/auth/oidc/login", params={"screen_hint": "reset"}
+            )
+        assert sign_up["screen_hint"] == "sign-up"
+        assert sign_in["screen_hint"] == "sign-in"
+        assert bad.status_code == 400
+
     async def test_there_are_no_login_options(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -599,6 +613,9 @@ class _Directory:
     async def linkable_organization(
         self, workos_organization_id: str
     ) -> DirectoryOrganization | None:
+        return None
+
+    async def created_by(self, workos_organization_id: str) -> str | None:
         return None
 
 
@@ -1128,6 +1145,138 @@ class TestLinkingAtSignIn:
                 )
             )
         assert (organizations, memberships, counted) == ([], [], [])
+
+
+class _CreatorsDirectory(_Directory):
+    """A directory that answers `created_by` from `creators`, raises any
+    exception found there, and records each organization asked about."""
+
+    def __init__(
+        self,
+        memberships: list[DirectoryMembership],
+        creators: dict[str, str | Exception | None],
+    ) -> None:
+        super().__init__(memberships)
+        self.creators = creators
+        self.read: list[str] = []
+
+    async def created_by(self, workos_organization_id: str) -> str | None:
+        self.read.append(workos_organization_id)
+        answer = self.creators[workos_organization_id]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class TestTheCreatorAtSignIn:
+    """Sign-in records the WorkOS organization the person created, so the
+    session stops offering to create one to someone in a workspace."""
+
+    async def _sign_in(
+        self, session_factory: async_sessionmaker[AsyncSession], directory: object
+    ) -> User:
+        config = _config(organization_directory="workos", gateway_signup_mode="open")
+        app = _app(session_factory, _WorkOS(), config, directory)
+        async with _client(app) as client:
+            response = await _come_back(client, await _start(client))
+        assert "switch_auth" in response.cookies
+        user, _ = await _signed_in_as(session_factory, response)
+        return user
+
+    async def test_an_org_admin_who_created_their_organization_is_recorded(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        directory = _CreatorsDirectory(
+            [
+                DirectoryMembership("org_SOMEONE_ELSES", "org_admin"),
+                DirectoryMembership("org_THEIRS", "org_admin"),
+                DirectoryMembership("org_ANOTHER", "org_admin"),
+            ],
+            {
+                "org_SOMEONE_ELSES": "user_SOMEONE_ELSE",
+                "org_THEIRS": "user_ADA",
+                "org_ANOTHER": "user_SOMEONE_ELSE",
+            },
+        )
+
+        user = await self._sign_in(session_factory, directory)
+
+        assert user.created_directory_organization_id == "org_THEIRS"
+        # It stops at the first that names them.
+        assert directory.read == ["org_SOMEONE_ELSES", "org_THEIRS"]
+
+    async def test_a_member_causes_no_read(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        directory = _CreatorsDirectory(
+            [DirectoryMembership("org_THEIRS", "member")], {"org_THEIRS": "user_ADA"}
+        )
+
+        user = await self._sign_in(session_factory, directory)
+
+        assert directory.read == []
+        assert user.created_directory_organization_id is None
+
+    async def test_an_organization_someone_else_created_records_nothing(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        directory = _CreatorsDirectory(
+            [DirectoryMembership("org_SOMEONE_ELSES", "org_admin")],
+            {"org_SOMEONE_ELSES": "user_SOMEONE_ELSE"},
+        )
+
+        user = await self._sign_in(session_factory, directory)
+
+        assert user.created_directory_organization_id is None
+
+    async def test_an_organization_workos_cannot_read_is_skipped(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        directory = _CreatorsDirectory(
+            [
+                DirectoryMembership("org_UNREADABLE", "org_admin"),
+                DirectoryMembership("org_THEIRS", "org_admin"),
+            ],
+            {
+                "org_UNREADABLE": DirectoryUnavailable("WorkOS answered 404."),
+                "org_THEIRS": "user_ADA",
+            },
+        )
+
+        user = await self._sign_in(session_factory, directory)
+
+        assert user.created_directory_organization_id == "org_THEIRS"
+        assert directory.read == ["org_UNREADABLE", "org_THEIRS"]
+        [record] = [r for r in caplog.records if "WorkOS answered 404." in r.message]
+        assert record.levelname == "WARNING"
+
+    async def test_workos_failing_does_not_stop_the_sign_in(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        directory = _CreatorsDirectory(
+            [DirectoryMembership("org_THEIRS", "org_admin")],
+            {"org_THEIRS": DirectoryUnavailable("WorkOS answered 500.")},
+        )
+
+        user = await self._sign_in(session_factory, directory)
+
+        assert user.created_directory_organization_id is None
+
+    async def test_someone_already_recorded_causes_no_read(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        memberships = [DirectoryMembership("org_THEIRS", "org_admin")]
+        await self._sign_in(
+            session_factory, _CreatorsDirectory(memberships, {"org_THEIRS": "user_ADA"})
+        )
+        again = _CreatorsDirectory(memberships, {"org_THEIRS": "user_ADA"})
+
+        user = await self._sign_in(session_factory, again)
+
+        assert again.read == []
+        assert user.created_directory_organization_id == "org_THEIRS"
 
 
 class TestHandingTheSignInBackToConsole:

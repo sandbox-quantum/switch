@@ -3233,6 +3233,9 @@ class ChannelConnectionNotice(TenantScoped, Base):
 
     Keyed on the channel, not the room: a second room bound to the same
     channel later tells nobody anything new.
+
+    `predates_notice` marks a channel bound before the notice existed: it was
+    never told, and is not owed it.
     """
 
     __tablename__ = "channel_connection_notices"
@@ -3251,6 +3254,9 @@ class ChannelConnectionNotice(TenantScoped, Base):
     external_channel_id: Mapped[str] = mapped_column(Text, nullable=False)
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    predates_notice: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
     )
 
 

@@ -20,6 +20,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundMessageDeleted,
     InboundMessageEdited,
+    OutboundAttachment,
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
@@ -814,6 +815,36 @@ def test_a_send_slack_refuses_raises_for_the_caller() -> None:
         _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
 
     assert SlackAdapter.classify_refusal(refused.value) == "transient"
+
+
+def test_a_send_to_an_archived_channel_is_told_apart(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The bridge unlinks the room on it, so it is a warning, not an error."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient("is_archived")  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+    assert SlackAdapter.refused_as_archived(refused.value)
+    assert [r.levelname for r in caplog.records if "refused" in r.message] == [
+        "WARNING"
+    ]
+
+
+@pytest.mark.parametrize(
+    "error", ["channel_not_found", "not_in_channel", "ratelimited"]
+)
+def test_only_is_archived_counts_as_archived(error: str) -> None:
+    """channel_not_found is also what a private channel the app was removed
+    from answers, so it does not unlink the room."""
+    refusal = SlackApiError(error, {"error": error})
+    wrapped = RuntimeError("relay failed")
+    wrapped.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+
+    assert not SlackAdapter.refused_as_archived(refusal)
+    assert SlackAdapter.refused_as_archived(wrapped)
 
 
 def test_a_send_with_no_client_raises() -> None:
@@ -1766,6 +1797,34 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert "cat.png" in fake.calls[0]["text"]
     assert fake.calls[0]["username"] == "agent-a (AI agent)"
     assert ref == "C123:999.9"
+
+
+def test_an_upload_to_an_archived_channel_raises_without_the_text_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The fallback post would be refused the same way; the bridge unlinks
+    the room on the first refusal instead."""
+    adapter = _adapter()
+    fake = _FakeUploadWebClient(upload_error="is_archived")
+    adapter._web_client = fake  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError):
+        _run(adapter.send_attachment("C123", "agent-a", "cat.png", "image/png", b"x"))
+    with pytest.raises(SlackApiError):
+        _run(
+            adapter.send_attachments(
+                "C123",
+                "agent-a",
+                [
+                    OutboundAttachment(
+                        filename="a.md", mimetype="text/markdown", data=b"x"
+                    )
+                ],
+            )
+        )
+
+    assert fake.calls == []
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 
 # ── Code-formatted commands (near-miss intake) ───────────────────────────────

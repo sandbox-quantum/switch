@@ -26,14 +26,6 @@ OPERATOR_CANNOT_CREATE = (
     "operator can't create one for them."
 )
 
-# Why someone who already belongs to an organization in the shared account
-# can't create one: the members service would make them a second, which can't
-# be deleted, and each person has one organization in every product sharing it.
-IN_AN_ORGANIZATION_ALREADY = (
-    "You're already in an organization in your organization's account. Switch "
-    "Rooms opens it for you once it's connected here: ask its admin, or sign "
-    "in again if you've just been added."
-)
 # The members service answered with an organization the creator made before
 # and is no longer in.
 NOT_IN_IT_ANY_MORE = (

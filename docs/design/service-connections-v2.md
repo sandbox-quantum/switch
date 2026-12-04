@@ -76,6 +76,19 @@ endpoints are discovered from the first MCP server: the metadata its 401 names
 metadata (RFC 8414), which must offer PKCE with S256. A dynamically registered
 client always discovers. Placeholder entries keep their short form.
 
+An `oauth` entry's MCP server may name a `read_url`: the same server in the
+vendor's own read-only mode, differing from `url` only in its query (Supabase's
+`?read_only=true`). A read grant is given it in place of `url`. It is for a
+vendor whose tools both read and write, such as a SQL tool, where no list of
+tools by level could hold a grant to reading, and only for an entry that also
+has a write level. A pass-through grant takes its connection's level, so a
+read-level connection's grants call the read-only server.
+
+An identity path may index a list with `0`, for a vendor that answers with the
+one account a sign-in reaches inside a list (Supabase's organizations, since
+its sign-in picks one). The list must hold exactly that entry: an answer with
+none or several fails the sign-in rather than picking one.
+
 The adapter is named for how it signs in, `oauth`, not for how its tools are
 reached. Its entry delivers its tools one of two ways, never both: the vendor's
 MCP servers (`mcp`), or the vendor's command-line tool (`cli`), which the
@@ -1197,6 +1210,76 @@ To connect: Connectors in Switch Console, then Asana. To roll back, add
 `asana` to `DISABLED_SERVICES`, remove its client under Connector apps or
 unset `ASANA_CLIENT_CONFIG_PATH`, or set the entry's `enabled: false`.
 
+## Cloudflare
+
+Built from Cloudflare's API MCP server's published source
+([cloudflare/mcp](https://github.com/cloudflare/mcp)) and its authorization
+server's metadata, then measured from Switch Console against a free account
+on 2026-12-03. That account had no zone, so DNS records and Worker routes
+were not tried.
+
+- **One server, the whole API.** `mcp.cloudflare.com/mcp` serves Cloudflare's
+  whole API in Code Mode: `search` finds endpoints in its OpenAPI description,
+  `execute` runs a short JavaScript function that calls them, `docs` searches
+  the documentation and `whoami` names the account. The product servers
+  (`observability.mcp.cloudflare.com` and the rest) each need a sign-in of
+  their own, so one connection would be several; the API server alone covers
+  DNS, Workers and their logs, and scopes narrow it.
+- **Dynamic registration, any loopback port.** The authorization server
+  (workers-oauth-provider) offers RFC 7591 registration, PKCE S256 only, and
+  takes a loopback redirect on any port (RFC 8252), so the entry fixes none.
+  A registration answers with a public client
+  (`token_endpoint_auth_method: none`, grants `authorization_code` and
+  `refresh_token`), and every later sign-in reuses it. Sign-ins come back to
+  Switch Console, which needs no `GATEWAY_PUBLIC_URL`. Cloudflare ties a
+  sign-in to the browser that started it: once a newer one is started, an
+  older consent tab answers `invalid_request`.
+- **Tokens of its own.** The server issues its own tokens and keeps the
+  Cloudflare one behind them, so `api.cloudflare.com/client/v4/user` refuses
+  the token Switch holds. Its `whoami` tool says whose a token is: it
+  answers exactly `id` (`user:<id>`) and `email`, and the entry reads the
+  account from it (`mcp_tool`, under Adding a connector). Access tokens live
+  an hour, on sign-in and on each refresh. Refresh tokens rotate: Cloudflare
+  keeps the newest and the one before it, using the previous one again voids
+  the newest, and one two refreshes old answers `invalid_grant`. A second
+  refresh within about 10 s answers 429, which Core reports as unavailable
+  and retries on the next issue. A refresh does not end earlier access tokens
+  at the MCP server, but their Cloudflare calls fail once the grant is
+  refreshed again.
+- **Scopes are a starting point.** Core asks for the write level on every
+  connect. Cloudflare's consent page starts on "Requested scopes", with
+  presets beside it (Minimal, Read only, Full access) and an Advanced box to
+  edit the scopes as text; deleting the four `.write` scopes there gives a
+  read connection. The granted scopes come back with the token and decide
+  the level recorded. A person who widens
+  a read sign-in gets a read connection whose token reaches further, as with
+  any vendor whose consent screen can widen. The skill tells the agent not to
+  rely on a refusal. Required by the server whatever is asked:
+  `offline_access`, `user:read`, `account:read`. Read adds `zone.read` (listing
+  zones), `dns.read`, `workers-scripts.read`, `workers-routes.read` and
+  `workers-observability.read`; write adds the matching `.write` scopes. A
+  Workers Logs query (`POST .../workers/observability/telemetry/query`)
+  works with `workers-observability.read` alone, although the API
+  description lists the write permission for it. Not asked
+  for: `zone.write` (creating and deleting zones), `workers-scripts.admin`,
+  and `logs.write`, which sets up Logpush jobs that copy logs to a
+  destination outside Cloudflare. A refused call's error names the permission
+  it needed (a Worker change on a read connection answered 403, and the
+  server named `workers-scripts.write`); Switch does not step up, so the
+  owner connects again.
+- **Revocation.** The metadata advertises RFC 7009 revocation at the token
+  endpoint. Revoking ends the grant and every access token issued under it:
+  within 5 s of a disconnect, and of a reconnect that replaces a sign-in, the
+  old access token answers 401 at the MCP server and the old refresh token
+  `invalid_grant` ("Grant not found"). The new sign-in keeps working, so the
+  entry has `revocation_ends_tokens` and not `revocation_ends_grant`. The
+  server does not then revoke its own Cloudflare sign-in behind the grant,
+  which nothing Switch held can reach.
+
+To connect: Connectors in Switch Console, then Cloudflare. Nothing
+needs configuring on the server. To roll back, add `cloudflare` to
+`DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 ## Google Workspace
 
 Drive, Docs, Sheets, Slides and Calendar; not Gmail. Google's Workspace MCP
@@ -1479,6 +1562,48 @@ operator's setup is in [`salesforce-setup.md`](../old/salesforce-setup.md).
 To connect: Settings, Connections in Switch Console, then Salesforce. To roll
 back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
 or remove its app.
+
+## Supabase
+
+Built from sign-in runs against a free Supabase organization through
+Supabase's hosted MCP server, with dynamically registered clients:
+
+- Supabase offers dynamic registration. Asked for a public client, it answers
+  with a secret that never expires and names no authentication method, so the
+  secret goes as HTTP Basic. It matches a loopback redirect exactly, port
+  included (one without the registered port is refused), so Supabase connects
+  through Switch Console on the same five fixed ports as Atlassian.
+- Its consent screen picks one organization and grants every scope asked for,
+  with nothing to untick. Supabase's `/v1/profile` refuses OAuth tokens, so the
+  account is the organization, read as `0.id` from `/v1/organizations`, which
+  must list exactly one.
+- Access tokens live 24 hours, and each refresh returns a new refresh token;
+  a spent one is answered 404, and the access token it replaced answers 401. Supabase advertises no revocation endpoint, so
+  disconnecting says where to remove Switch: the organization's settings,
+  OAuth Apps, Authorized apps.
+- Scopes: read covers organizations, projects, databases, logs and edge
+  functions; write adds database and edge function writes. Not asked for:
+  `projects:write` (creating, pausing and restoring projects, which can add to
+  the bill), `secrets:read` (the projects' keys), `environment` (development
+  branches, billed by the hour) and `storage` (off by default on the server).
+- The server lists 37 tools, 23 with `?read_only=true` (measured 4 Dec; 31
+  and 19 on 7 Nov, before the notebook tools), which also runs SQL in
+  a read-only transaction. With only the read scopes, the normal server refuses
+  `execute_sql` outright for want of `database:write`, so a read grant is
+  given the read-only server (`read_url`). Supabase grants every scope asked
+  for and Switch Console asks for the write level, so connections today are
+  read and write.
+- Supabase asks for confirmation through MCP elicitation forms (destructive
+  SQL, notebooks, a new project's cost). Switch's session hosts do not show
+  them: destructive SQL runs without one, and `delete_notebook` is refused
+  (measured 4 Dec). The skill's own confirmation is the only check, so it
+  asks before any drop or delete, and the person deletes notebooks in the
+  dashboard.
+
+To connect: Connectors in Switch Console, then Supabase. Nothing needs
+configuring on the server. To roll back, add `supabase` to
+`DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 
 ## Not yet
 

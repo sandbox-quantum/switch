@@ -55,6 +55,7 @@ def _prompt(token: str = "lnk.AbCdEfGhIjKlMnOp") -> DirectPrompt:
         choices=[12, 47, 83],
         token=token,
         escape=lambda text: text,
+        way_back="Back to Switch: https://switch.example/settings/messaging-apps",
     )
 
 
@@ -76,6 +77,8 @@ async def test_the_prompt_goes_to_the_persons_own_chat_rendered_as_html() -> Non
     assert sent["parse_mode"] == "HTML"
     assert "<b>Ada Lovelace</b>" in sent["text"]
     assert "**" not in sent["text"]
+    assert "https://switch.example/settings/messaging-apps" in sent["text"]
+    assert sent["link_preview_options"].is_disabled is True
 
 
 async def test_the_numbers_share_a_row_and_not_me_has_its_own_in_red() -> None:

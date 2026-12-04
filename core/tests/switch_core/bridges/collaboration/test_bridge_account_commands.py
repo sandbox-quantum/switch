@@ -51,6 +51,7 @@ _STORE = ExternalUserStore()
 class _Adapter:
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
+        self.dashboard_base_url: str | None = None
 
     async def answer_command(self, command: InboundCommand, text: str) -> None:
         self.answers.append((command, text))
@@ -518,6 +519,28 @@ class TestUnlinkAccount:
         )
 
         assert adapter.answers[0][1] == NOT_LINKED
+
+
+class TestTheAnswerPointsBackToSwitch:
+    async def test_linking_and_unlinking_end_with_the_dashboard_page(
+        self, world: _World
+    ) -> None:
+        code = await _code(world)
+        bridge, adapter = _bridge(world)
+        adapter.dashboard_base_url = "https://switch.example/"
+
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("link-account", code)
+        )
+        await CollaborationCore._handle_inbound_command(
+            bridge, _command("unlink-account", "Ada")
+        )
+
+        linked, unlinked = (text for _command_, text in adapter.answers)
+        back = "\n\nBack to Switch: https://switch.example/settings/messaging-apps"
+        assert linked.startswith("✅ Linked this Acme Slack account (ada)")
+        assert linked.endswith(back)
+        assert unlinked == f"Unlinked this account from Switch user **Ada**.{back}"
 
 
 class _PrivateDummy(DummyChatAdapter):

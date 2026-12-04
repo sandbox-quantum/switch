@@ -1672,9 +1672,10 @@ def session_tenant(
 
 
 #: What the session found of the caller in the shared account's
-#: organizations, which decides whether it offers creating one there: in one
-#: already (`member`), in none, couldn't be read (`unreadable`), or not asked,
-#: because organizations aren't created there or the caller has a workspace.
+#: organizations. It asks only where organizations are created there, and
+#: only for someone in no workspace who is not the operator. `member` means
+#: they are in one they didn't create. `none` means they are in none.
+#: `unreadable` means the read failed. `not_asked` means it did not ask.
 DirectoryOrganizations = Literal["member", "none", "unreadable", "not_asked"]
 
 
@@ -1698,9 +1699,12 @@ def describe_session_state(
     `/invitations/accept` gets it unstuck. `linked_organization` says whether
     `tenant`'s organization takes its members from a directory. If so,
     `can_add_workspace` is false. Where organizations are created in the
-    shared account, `directory_organizations` says what was found of the
-    caller there (`DirectoryOrganizations`): only someone in none may create
-    one, and the platform operator never may (`OPERATOR_CANNOT_CREATE`)."""
+    shared account, creating one is not offered to the platform operator
+    (`OPERATOR_CANNOT_CREATE`) or to someone in a workspace who created one
+    there. A creator in no workspace is offered it, because creating connects
+    their organization. It is not offered to someone in no workspace who is in
+    one of its organizations that they didn't create. It is also not offered
+    when their organizations can't be read (`DirectoryOrganizations`)."""
     if tenant is not None:
         state: Literal["ready", "needs_selection", "needs_workspace"] = "ready"
     elif tenants:
@@ -1730,7 +1734,11 @@ def describe_session_state(
         is None
         and not (
             config.organizations_created_in_directory
-            and (is_operator or directory_organizations != "none")
+            and (
+                is_operator
+                or directory_organizations in ("member", "unreadable")
+                or (user.created_directory_organization_id is not None and tenants)
+            )
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",

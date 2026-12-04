@@ -635,6 +635,8 @@ def test_the_answer_is_a_private_follow_up_to_the_command() -> None:
         "This account is linked to:\n- **Jane**"
     )
     assert sent["ephemeral"] is True
+    # The answer can point back to Switch, and that link shows no preview.
+    assert sent["suppress_embeds"] is True
     assert posted == []
 
 

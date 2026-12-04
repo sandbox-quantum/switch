@@ -21,7 +21,7 @@ Expand only: a nullable column a process from before this revision never
 reads, and a function it never calls.
 
 Revision ID: b8d3f1a6c2e4
-Revises: f4b9c2e8a3d1
+Revises: b1cd35fd8d20
 Create Date: 2026-12-04 00:00:00.000000
 
 """
@@ -32,7 +32,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b8d3f1a6c2e4"
-down_revision: str | Sequence[str] | None = "f4b9c2e8a3d1"
+down_revision: str | Sequence[str] | None = "b1cd35fd8d20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
