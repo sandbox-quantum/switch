@@ -192,3 +192,25 @@ async def test_for_room_requires_bound_tenant_and_filters_by_tenant_id() -> None
         assert "room_schedules.room_id = 'room-123'" in compiled
 
 
+async def test_count_in_room_requires_bound_tenant_and_filters_by_tenant_id() -> None:
+    store = RoomScheduleStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalar_one.return_value = 3
+    mock_session.execute.return_value = mock_result
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.count_in_room(mock_session, "room-123")
+
+    with tenant_scope("tenant-abc"):
+        count = await store.count_in_room(mock_session, "room-123")
+        assert count == 3
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "room_schedules.tenant_id = 'tenant-abc'" in compiled
+        assert "room_schedules.room_id = 'room-123'" in compiled
+
+
+

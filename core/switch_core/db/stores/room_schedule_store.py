@@ -42,7 +42,8 @@ class RoomScheduleStore:
         await session.flush()
 
     async def count_in_room(self, session: AsyncSession, room_id: str) -> int:
-        """How many schedules the room holds, paused and spent ones included."""
+        """How many schedules the room holds in the bound workspace, paused and
+        spent ones included."""
         result = await session.execute(
             select(func.count())
             .select_from(RoomSchedule)
