@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -52,6 +53,7 @@ class _RecordingAdapter:
         self.message_calls: list[str] = []
         self.card_calls: list[tuple[str, UISpec]] = []
         self.settled: list[tuple[str, str]] = []
+        self.draws_cards = False
 
     def translate_outbound(self, content: str) -> str:
         escaped = (
@@ -95,6 +97,9 @@ class _RecordingAdapter:
         expires_at: datetime | None,
     ) -> None:
         self.settled.append((message_ref, content, spec, expires_at))
+
+    def draws_admin_cards(self) -> bool:
+        return self.draws_cards
 
     async def send_message(
         self,
@@ -376,3 +381,33 @@ async def test_an_answer_settles_nothing_but_its_own_notice(
 
     assert adapter.admin_calls == ["Changed `builder`, as helper asked"]
     assert adapter.settled == []
+
+
+@pytest.mark.parametrize(
+    ("draws_cards", "posted"),
+    [
+        # Where the notice draws its buttons: no command to type.
+        (True, "⌛ Expired. Nothing changed."),
+        # Where it is text, the message says what to type.
+        (False, "⌛ Expired. Ada can reopen it with `!agent-change builder again`."),
+    ],
+)
+async def test_an_answer_names_no_command_where_the_notice_draws_buttons(
+    draws_cards: bool, posted: str
+) -> None:
+    adapter = _RecordingAdapter()
+    adapter.draws_cards = draws_cards
+    notice = SimpleNamespace(
+        room_id="room-uuid", body=NOTICE_BODY, content=_notice_content()
+    )
+    core = _with_notice(_bridge(adapter), notice)
+    answer = replace(
+        _answer(
+            state="expired", text="⌛ Expired", brief="⌛ Expired. Nothing changed."
+        ),
+        body="⌛ Expired. Ada can reopen it with `!agent-change builder again`.",
+    )
+
+    await core.handle_outbound_message(RoomRef("!r:switch.local"), answer)
+
+    assert adapter.admin_calls == [posted]

@@ -656,18 +656,23 @@ class TestTheNoticeText:
         req = replace(_request(), nonce="n-1", notice_event_id="$notice")
         expires = datetime(2026, 12, 4, 10, 38, tzinfo=UTC)
 
-        assert settled_extra(req, state="waiting", text="t", expires_at=expires) == {
+        assert settled_extra(
+            req, state="waiting", text="t", brief="b", expires_at=expires
+        ) == {
             AGENT_CHANGE_SETTLED_KEY: {
                 "notice_event_id": "$notice",
                 "agent": "builder",
                 "nonce": "n-1",
                 "state": "waiting",
                 "text": "t",
+                "brief": "b",
                 "expires_at": int(expires.timestamp()),
             }
         }
         assert (
-            settled_extra(_request(), state="expired", text="t", expires_at=None)
+            settled_extra(
+                _request(), state="expired", text="t", brief="b", expires_at=None
+            )
             is None
         )
 

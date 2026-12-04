@@ -1652,6 +1652,7 @@ class TestTheOwnerConfirms:
             "agent": "builder",
             "nonce": nonce,
             "state": "approved",
+            "brief": reply,
         }
         assert settled["text"] == (
             "🛠️ **helper (AI agent)** wants to change **builder (AI agent)**\n\n"
@@ -1755,6 +1756,7 @@ class TestTheOwnerConfirms:
             "nonce": nonce,
             "state": "waiting",
             "text": waiting_text(waiting),
+            "brief": "Reopened for 10 minutes.",
             "expires_at": int(
                 (agent_admin._wall_now() + timedelta(minutes=10)).timestamp()
             ),

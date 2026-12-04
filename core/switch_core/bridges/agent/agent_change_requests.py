@@ -728,11 +728,13 @@ def settled_extra(
     *,
     state: str,
     text: str,
+    brief: str,
     expires_at: datetime | None,
 ) -> dict[str, object] | None:
     """What rides on a message that moves the request's notice to `state`
     (waiting, expired, or how it ended), showing `text`, so the notice can be
-    edited to it; None when no notice was recorded for it."""
+    edited to it; None when no notice was recorded for it. `brief` stands for
+    the message where the notice draws its buttons, so it names no command."""
     if request.notice_event_id is None:
         return None
     settled: dict[str, object] = {
@@ -741,6 +743,7 @@ def settled_extra(
         "nonce": request.nonce,
         "state": state,
         "text": text,
+        "brief": brief,
     }
     if expires_at is not None:
         settled["expires_at"] = int(expires_at.timestamp())
@@ -1091,6 +1094,7 @@ async def _hold(
                 text=ended_text(
                     held.replaced, "⌛ **Expired** · a newer request replaced it"
                 ),
+                brief="⌛ A newer request replaced this one.",
                 expires_at=None,
             )
             or {}
@@ -1289,7 +1293,11 @@ async def _announce_lapse(
             message_type=AdminMessageType.AGENT_LIFECYCLE,
             thread_root_id=request.notice_event_id,
             extra_content=settled_extra(
-                request, state="expired", text=expired_text(request), expires_at=None
+                request,
+                state="expired",
+                text=expired_text(request),
+                brief="⌛ Expired. Nothing changed.",
+                expires_at=None,
             ),
         )
         failure = None if posted is not None else "the room refused the post"

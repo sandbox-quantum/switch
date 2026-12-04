@@ -1504,6 +1504,12 @@ class PlatformAdapter(ABC):
         which is the default: it says what to type."""
         return await self.admin_message(channel_id, fallback, thread_root_id)
 
+    def draws_admin_cards(self) -> bool:
+        """Whether `admin_card` draws its buttons here, rather than posting
+        the text that says what to type. Only a platform that overrides
+        `admin_card` to draw them says so."""
+        return False
+
     async def update_admin_card(
         self,
         channel_id: str,

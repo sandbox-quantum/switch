@@ -2761,6 +2761,9 @@ class SlackAdapter(PlatformAdapter):
             )
         return f"{channel_id}:{ts}"
 
+    def draws_admin_cards(self) -> bool:
+        return self._web_client is not None
+
     async def update_admin_card(
         self,
         channel_id: str,

@@ -5410,6 +5410,17 @@ class CollaborationCore:
             ):
                 body = f"On behalf of {person.label}:\n\n{body}"
             change = event_content.get(AGENT_CHANGE_KEY)
+            settled = event_content.get(AGENT_CHANGE_SETTLED_KEY)
+            if (
+                change is None
+                and isinstance(settled, dict)
+                and isinstance(settled.get("brief"), str)
+                and self._adapter.draws_admin_cards()
+            ):
+                # shortcut: a notice that fell back to text here (too long, or
+                # its buttons refused) also gets the brief, which names no
+                # command; recording how each notice was drawn would fix it.
+                body = settled["brief"]
             if isinstance(change, dict) and UI_CONTENT_KEY in event_content:
                 try:
                     spec = parse_ui_spec(event_content[UI_CONTENT_KEY])

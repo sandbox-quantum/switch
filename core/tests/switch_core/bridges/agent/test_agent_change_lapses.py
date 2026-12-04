@@ -139,6 +139,7 @@ async def test_an_expired_request_is_announced_once_under_its_notice(
                     "nonce": "n-1",
                     "state": "expired",
                     "text": expired_text(request),
+                    "brief": "⌛ Expired. Nothing changed.",
                 }
             },
         }

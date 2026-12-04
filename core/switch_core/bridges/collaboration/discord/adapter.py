@@ -2495,6 +2495,9 @@ class DiscordAdapter(PlatformAdapter):
             return await self.admin_message(channel_id, fallback, thread_root_id)
         return f"{sent.channel.id}:{sent.id}"
 
+    def draws_admin_cards(self) -> bool:
+        return self._on_interaction is not None
+
     async def update_admin_card(
         self,
         channel_id: str,

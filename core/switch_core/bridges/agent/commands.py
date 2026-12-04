@@ -2699,6 +2699,7 @@ async def _answer_agent_change(
                 request,
                 state=state,
                 text=ended_text(request, result),
+                brief=body,
                 expires_at=None,
             ),
         )
@@ -2815,16 +2816,20 @@ async def _reopen_agent_change(
             lapsed.agent_name,
             stale,
         )
-        await host.reply_command(
-            room.room_id,
+        told = (
             f"⚠️ The change {lapsed.requested_by} asked for was not reopened: "
             f"{stale}. Nothing was changed; ask the agent again if it is still "
-            "wanted.",
+            "wanted."
+        )
+        await host.reply_command(
+            room.room_id,
+            told,
             thread_root_id=event.thread_id,
             extra_content=settled_extra(
                 lapsed,
                 state="stale",
                 text=ended_text(lapsed, f"✖️ **Not reopened** · {stale}"),
+                brief=told,
                 expires_at=None,
             ),
         )
@@ -2852,6 +2857,7 @@ async def _reopen_agent_change(
             reopened.request,
             state="waiting",
             text=waiting_text(reopened.request),
+            brief=f"Reopened for {_CHANGE_MINUTES} minutes.",
             expires_at=reopened.expires_at,
         ),
     )
