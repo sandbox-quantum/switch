@@ -691,6 +691,10 @@ def test_the_shipped_asana_entry_signs_in_through_an_operators_mcp_app():
         "pass_through",
         3600,
     )
+    # A user's gid is the same in every workspace, so a reconnect to another
+    # workspace keeps the grants, and the page says so.
+    assert definition.token.note is not None
+    assert "another workspace" in definition.token.note
     assert definition.mcp is not None
     # The standard server only, never the Command server.
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
