@@ -13,7 +13,7 @@ agent:
   repo: https://github.com/sandbox-quantum/switch
   sources:
     - label: Stand up a Switch expert
-      url: https://docs.switchagents.ai/flintai/switch/getting-started/switch-expert
+      url: https://docs.switchagents.ai/switch-rooms/getting-started/switch-expert
     - https://docs.switchagents.ai
 room:
   name: "Ask {agent}"
@@ -33,7 +33,7 @@ describe('parseAgentTemplate', () => {
     expect(t.sources).toEqual([
       {
         label: 'Stand up a Switch expert',
-        url: 'https://docs.switchagents.ai/flintai/switch/getting-started/switch-expert',
+        url: 'https://docs.switchagents.ai/switch-rooms/getting-started/switch-expert',
       },
       { label: null, url: 'https://docs.switchagents.ai' },
     ]);

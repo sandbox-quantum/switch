@@ -168,7 +168,7 @@ CONSOLE_LINK_REDIRECT_PATH = "/deeplink/open"
 
 # Where someone without Switch Console is sent to get it.
 GET_SWITCH_CONSOLE_URL = (
-    "https://docs.switchagents.ai/flintai/switch/getting-started/install-switch-console"
+    "https://docs.switchagents.ai/switch-rooms/getting-started/install-switch-console"
 )
 
 _CONSOLE_LINK_HOST = "open"

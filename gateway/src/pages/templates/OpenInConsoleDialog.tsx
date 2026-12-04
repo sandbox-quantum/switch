@@ -12,7 +12,7 @@ import {
 /** Where someone without Switch Console is sent to get it (the same page
  * switch-core's link hand-off offers). */
 export const GET_SWITCH_CONSOLE_URL =
-  "https://docs.switchagents.ai/flintai/switch/getting-started/install-switch-console";
+  "https://docs.switchagents.ai/switch-rooms/getting-started/install-switch-console";
 
 /**
  * Hand something over to Switch Console: using a template, where its inputs
