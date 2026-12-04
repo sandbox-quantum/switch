@@ -1994,6 +1994,9 @@ export interface AuthConfig {
   /** One sign-in button each (Google, GitHub…); empty for one labelled
    * `oidc_provider_label`. Absent from older servers. */
   oidc_login_options?: OidcLoginOption[];
+  /** Whether `/auth/oidc/login?screen_hint=sign-up` opens the identity
+   * provider on its sign-up screen (WorkOS AuthKit); absent from older servers. */
+  oidc_sign_up_screen?: boolean;
   signup_mode: SignupMode;
   /** Whether this server reports usage, so the dashboard sends it none when
    * it does not; absent from older servers, which take none. */

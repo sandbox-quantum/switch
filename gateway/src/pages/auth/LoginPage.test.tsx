@@ -237,12 +237,13 @@ describe("LoginPage", () => {
       expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
     });
 
-    it("offers a sign-up link with screen_hint=sign-up when open sign-up goes through the identity provider", async () => {
+    it("offers a sign-up link with screen_hint=sign-up when open sign-up uses AuthKit", async () => {
       storePendingInvite("invite-token");
       api.fetchAuthConfig.mockResolvedValue(
         config(false, {
           oidc_enabled: true,
           oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
           signup_mode: "open",
         }),
       );
@@ -255,11 +256,44 @@ describe("LoginPage", () => {
       expect(location.href).toBe("/gateway/auth/oidc/login?screen_hint=sign-up");
     });
 
+    it("hides the create-account link on generic OIDC where screen_hint is not supported", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: false,
+          signup_mode: "open",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByText("Sign in or create an account to accept your invitation.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
+    it("keeps the sign-in subheading and hides the create-account link when sign-up is closed", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
+          signup_mode: "default_tenant",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByText("Sign in to accept your invitation.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
     it("hides the identity-provider create-account link when multiple login options are listed", async () => {
       storePendingInvite("invite-token");
       api.fetchAuthConfig.mockResolvedValue(
         config(false, {
           oidc_enabled: true,
+          oidc_sign_up_screen: true,
           signup_mode: "open",
           oidc_login_options: [
             { id: "github", label: "GitHub" },
@@ -271,6 +305,25 @@ describe("LoginPage", () => {
 
       expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Create an account" })).toBeNull();
+    });
+
+    it("hides password sign-up behind 'Use a password instead' when an identity provider is offered first", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(true, {
+          oidc_enabled: true,
+          oidc_provider_label: "WorkOS",
+          oidc_sign_up_screen: true,
+          signup_mode: "open",
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with WorkOS" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Use a password instead" }));
+      expect(screen.getByRole("button", { name: "Sign up" })).toBeTruthy();
     });
   });
 
