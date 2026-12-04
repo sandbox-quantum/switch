@@ -74,6 +74,43 @@ describe('doctor', () => {
     expect(status(checks, 'Providers')).toBe('fail');
   });
 
+  it('asks for an install when no provider CLI is on PATH', async () => {
+    const checks = await runDoctor(inputs({ locate: async () => null }));
+    const detail = checks.find((check) => check.name === 'Providers')?.detail;
+    expect(status(checks, 'Providers')).toBe('fail');
+    expect(detail).toMatch(/^No provider CLI is installed on PATH/);
+    expect(detail).toContain('claude');
+  });
+
+  it('asks for a sign-in, naming them, when provider CLIs are installed but none is signed in', async () => {
+    const checks = await runDoctor(
+      inputs({
+        locate: async (provider) =>
+          provider === 'claude' || provider === 'codex'
+            ? { path: `/usr/bin/${provider}`, version: '1.0.0', versionProblem: null }
+            : null,
+        probe: async () => ({ status: 'unauthenticated', message: 'Sign in', models: [] }),
+      })
+    );
+    const detail = checks.find((check) => check.name === 'Providers')?.detail;
+    expect(status(checks, 'Providers')).toBe('fail');
+    expect(detail).toMatch(/^(claude, codex|codex, claude) are installed, but none is signed in/);
+    expect(detail).not.toMatch(/No provider CLI is installed/);
+  });
+
+  it('says sign-in went unchecked, not that nothing is installed, without the shared-host bundle', async () => {
+    const checks = await runDoctor(
+      inputs({
+        bundle: () => {
+          throw new Error('no bundle');
+        },
+      })
+    );
+    const detail = checks.find((check) => check.name === 'Providers')?.detail;
+    expect(status(checks, 'Providers')).toBe('fail');
+    expect(detail).toMatch(/^claude is installed, but no sign-in could be checked/);
+  });
+
   it('points at the proxy when the server answers, but not as the Switch API', async () => {
     const checks = await runDoctor(
       inputs({
