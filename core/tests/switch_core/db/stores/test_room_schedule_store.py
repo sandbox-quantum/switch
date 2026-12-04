@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Room, RoomSchedule, Tenant, User
+from switch_core.db.models import (
+    Room,
+    RoomSchedule,
+    Tenant,
+    TenantNotBoundError,
+    User,
+)
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 NOW = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
 
@@ -161,4 +169,26 @@ async def test_a_schedule_is_not_visible_from_another_tenant(
                 )
                 is False
             )
+
+
+async def test_for_room_requires_bound_tenant_and_filters_by_tenant_id() -> None:
+    store = RoomScheduleStore()
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = []
+    mock_session.execute.return_value = mock_result
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.for_room(mock_session, "room-123")
+
+    with tenant_scope("tenant-abc"):
+        schedules = await store.for_room(mock_session, "room-123")
+        assert schedules == []
+        assert mock_session.execute.call_count == 1
+        stmt = mock_session.execute.call_args[0][0]
+        compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+        assert "room_schedules.tenant_id = 'tenant-abc'" in compiled
+        assert "room_schedules.room_id = 'room-123'" in compiled
+
 

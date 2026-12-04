@@ -26,7 +26,7 @@ class RoomScheduleStore:
         return result.scalar_one_or_none()
 
     async def for_room(self, session: AsyncSession, room_id: str) -> list[RoomSchedule]:
-        """The room's schedules, oldest first."""
+        """The room's schedules in the bound workspace, oldest first."""
         result = await session.execute(
             select(RoomSchedule)
             .where(
