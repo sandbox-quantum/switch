@@ -252,6 +252,20 @@ describe('GiveMachineLogin', () => {
     expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
   });
 
+  it('leaves a failed attempt behind when another way to sign in is picked', async () => {
+    const props = form({
+      outcome: async () => ({ state: 'failed', message: 'The key was refused.' }),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'bad');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+
+    expect(screen.queryByText('The key was refused.')).toBeNull();
+  });
+
   it('gives Codex the sign-in file picked, and refuses a file that is not one', async () => {
     const props = form({
       provider: 'codex',

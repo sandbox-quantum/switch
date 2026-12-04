@@ -167,6 +167,7 @@ export function GiveMachineLogin({
     setPickedFile(null);
     setPickError(null);
     giving.reset();
+    setOperationId(null);
     starting.reset();
     setSignInId(null);
   };
