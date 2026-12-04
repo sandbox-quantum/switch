@@ -72,7 +72,7 @@ class SwitchCloudStore {
 export const switchCloudStore = new SwitchCloudStore();
 
 /** Whether a server is the one this build treats as Switch Cloud. */
-export function isSwitchCloudServer(server: SwitchServer): boolean {
+export function isSwitchCloudServer(server: Pick<SwitchServer, 'url'>): boolean {
   const origin = switchCloudStore.origin;
   if (origin === null) return false;
   try {
