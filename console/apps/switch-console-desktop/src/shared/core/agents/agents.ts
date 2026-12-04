@@ -71,17 +71,20 @@ export type CreateAgentParams = {
 
 /**
  * The permission settings a new agent on `providerId` starts with, wherever it
- * runs. A provider with no auto mode to offer (`supportsAutoMode`, Cursor over
- * ACP) starts with bypass on. Every other starts with bypass off, and the
- * provider's auto mode on unless nothing would review an action in it
- * (OpenCode), where the agent asks its owner instead. `newAgentAutoMode` comes
- * from the provider's runtime in `@switch-console/agent-providers`.
+ * runs. Approval-required is the default: a provider with no auto mode to offer
+ * (`supportsAutoMode`, Cursor over ACP) starts with both switches off, so a tool
+ * action asks before it runs. Bypass is a separate explicit opt-in whose
+ * consequences have to be shown, never a new-agent default. Every other
+ * provider starts with bypass off, and the provider's auto mode on unless
+ * nothing would review an action in it (OpenCode), where the agent asks its
+ * owner instead. `newAgentAutoMode` comes from the provider's runtime in
+ * `@switch-console/agent-providers`.
  */
 export function newAgentPermissions(providerId: AgentProviderId): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const provider = requireProvider(providerId);
-  if (!provider.supportsAutoMode) return { autoApprove: true, autoMode: false };
+  if (!provider.supportsAutoMode) return { autoApprove: false, autoMode: false };
   return { autoApprove: false, autoMode: provider.newAgentAutoMode };
 }

@@ -1,5 +1,6 @@
 """Provider defaults apply only to new agents and preserve explicit approval
-choices; a bypass default still waits for the owner, as any bypass does."""
+choices. Bypass is never a default; an explicit bypass still waits for the owner,
+as any bypass does."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,7 +13,8 @@ from switch_core.bridges.agent.operations import agent_management
 @pytest.mark.parametrize(
     ("provider", "settings", "expected", "held"),
     [
-        ("cursor", {}, (False, True), True),
+        ("cursor", {}, (False, False), False),
+        ("cursor", {"auto_approve": True}, (False, True), True),
         ("cursor", {"auto_approve": False}, (False, False), False),
         ("cursor", {"auto_mode": False}, (False, False), False),
         ("claude", {}, (True, False), False),

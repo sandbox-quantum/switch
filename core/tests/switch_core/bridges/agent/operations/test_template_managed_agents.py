@@ -556,9 +556,8 @@ async def test_an_agent_cannot_make_a_stronger_agent_through_a_template(managed,
 async def test_an_agent_run_template_gives_a_cursor_agent_approvals_not_bypass(
     managed,
 ):
-    """Cursor's default is bypass, which an agent may not give another agent
-    without its owner; a template that does not ask for bypass is not refused
-    for that default, and its Cursor agent asks for approval instead."""
+    """Cursor asks before every action by default, so a template an agent runs
+    creates a Cursor agent that asks for approval rather than bypassing them."""
     template_id = await _stored(
         managed,
         "agent:\n"

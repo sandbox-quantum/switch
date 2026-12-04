@@ -1173,23 +1173,24 @@ does not manage agents, so say so rather than looking for another way.
   asking, so it defaults off and the agent asks before each action; turn it on
   for OpenCode only when the person asks for that), `auto_approve` (bypass:
   skips every permission check and overrides `auto_mode`). New Cursor agents
-  default to bypass on and auto mode off because Cursor's ACP interface has no
-  automatic review; disclose that in the proposal. Respect an explicit request
-  for approvals by setting both false. Other providers default to bypass off;
-  enable it only when the person asks. Optional fields also include
-  `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
+  default to bypass off and auto mode off because Cursor's ACP interface has no
+  automatic review: they ask before every tool action, as all new agents do
+  unless bypass is explicitly requested. Enable bypass only when the person
+  asks for it, and disclose its consequences in the proposal. Optional fields
+  also include `display_name`, `icon_url`, and `start=false` to create it
+  stopped. Leave
   `directory` null and Switch fills in the machine's own workspace for the
   agent, which the machine makes; any other directory must be an absolute path
   with no `..` in it and already exist there. Change it later with
-  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
-  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, or
+  `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
   `!agent-change <name> confirm` there within two minutes, as for
   `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
-  `run_template` gives a Cursor agent that it does not explicitly give bypass
-  approvals instead.
+  `run_template` gives its agents the same defaults: an agent that does not
+  explicitly set bypass asks before every tool action.
   A machine applies bypass (`auto_approve`, or a `permissionMode` of
   `bypassPermissions` or `dontAsk`), or a directory outside its workspace
   folder, only once the person using that machine has allowed it for the

@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it } from 'vitest';
  * reviews (OpenCode's answers every ask itself) would run whatever anyone who
  * can post in its rooms asks for. Such an agent starts asking its owner; auto
  * mode stays an explicit choice, and a choice made for one provider does not
- * follow the form to another.
+ * follow the form to another. A provider with no auto mode at all (Cursor over
+ * ACP) also starts approval-required: bypass is never a new-agent default.
  */
 import {
   type ConfigureAgentFormState,
@@ -62,6 +63,11 @@ describe('a new agent’s permission switches', () => {
 
   it('start with auto mode off for OpenCode, so it asks before running commands', async () => {
     const { form } = await renderForm('opencode');
+    expect([form().autoMode, form().autoApprove]).toEqual([false, false]);
+  });
+
+  it('start approval-required for a provider with no auto mode, such as Cursor', async () => {
+    const { form } = await renderForm('cursor');
     expect([form().autoMode, form().autoApprove]).toEqual([false, false]);
   });
 

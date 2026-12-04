@@ -89,7 +89,6 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
     TemplateAgents,
-    asking_instead_of_default_bypass,
     opening_rooms_as_made,
     owner_confirmation_problems,
     pending_addressing,
@@ -2087,7 +2086,6 @@ async def _provision_as_agent(
                         for p in new_agents
                     ]
                 )
-        new_agents = asking_instead_of_default_bypass(new_agents)
         if unconfirmed := owner_confirmation_problems(new_agents):
             raise AgentsNotCreated(unconfirmed)
         creator = TemplateAgents(

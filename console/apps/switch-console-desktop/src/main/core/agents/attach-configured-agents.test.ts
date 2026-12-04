@@ -127,7 +127,7 @@ vi.mock('@main/lib/logger', () => ({ log: { info: vi.fn(), warn: h.warn, error: 
 
 const { attachConfiguredAgents } = await import('./attach-configured-agents');
 
-function params(agents: Array<{ name: string; providerId: 'codex' | 'claude' }>) {
+function params(agents: Array<{ name: string; providerId: 'codex' | 'claude' | 'cursor' }>) {
   return { sshHost: 'vm-1', dir: '/repo', serverId: 'srv-1', agents };
 }
 
@@ -171,6 +171,14 @@ describe('attachConfiguredAgents', () => {
 
     expect(h.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({ autoApprove: false, autoMode: true })
+    );
+  });
+
+  it('starts an attached Cursor agent approval-required, with no automatic review to rely on', async () => {
+    await attachConfiguredAgents(params([{ name: 'theirs', providerId: 'cursor' }]));
+
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ autoApprove: false, autoMode: false })
     );
   });
 

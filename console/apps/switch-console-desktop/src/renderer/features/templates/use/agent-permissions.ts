@@ -144,7 +144,7 @@ export function permissionsOnCreate(
 /**
  * The permissions an agent this Console runs for a version 1 template is
  * created with, whatever the template says: its provider's automatic review,
- * or bypass for a provider without one (Cursor).
+ * or approval-required for a provider without one (Cursor).
  */
 export function consoleRunPermissions(provider: AgentProviderId | null): {
   autoApprove: boolean;

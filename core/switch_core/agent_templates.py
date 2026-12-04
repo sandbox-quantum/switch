@@ -833,7 +833,6 @@ class _Planner:
             if provider is not None and provider in provider_ids()
             else None
         )
-        supports_auto_mode = provider_entry is None or provider_entry.supports_auto_mode
         auto_mode = interpolate(
             entry.get(
                 "auto_mode",
@@ -843,14 +842,9 @@ class _Planner:
         )
         if not isinstance(auto_mode, bool):
             self.problem(slot, "invalid_auto_mode", "auto_mode is not true or false.")
-        auto_approve = interpolate(
-            entry.get(
-                "auto_approve",
-                not supports_auto_mode
-                and not ("auto_mode" in entry and auto_mode is False),
-            ),
-            values,
-        )
+        # Bypass is an explicit opt-in. A provider without automatic review asks
+        # before every action instead of running everything unasked.
+        auto_approve = interpolate(entry.get("auto_approve", False), values)
         if not isinstance(auto_approve, bool):
             self.problem(
                 slot, "invalid_auto_approve", "auto_approve is not true or false."
@@ -927,7 +921,6 @@ class _Planner:
             isolation=isolation,
             auto_mode=bool(auto_mode),
             auto_approve=bool(auto_approve),
-            bypass_by_default=bool(auto_approve) and "auto_approve" not in entry,
             directory=directory,
             addressing=addressing,
             can_manage_agents=bool(can_manage_agents),

@@ -180,11 +180,11 @@ describe('permissionsOnCreate', () => {
     });
   });
 
-  it('shows a Console-run Cursor agent with the bypass it is created with', () => {
-    // Cursor has no automatic review, so the agent this Console creates runs every tool unasked.
-    const entry = v1(['auto_approve: false']);
+  it('shows a Console-run Cursor agent as approval-required, whatever the template says', () => {
+    // Cursor has no automatic review, so the agent this Console creates asks before every tool call.
+    const entry = v1(['auto_approve: true']);
     const shown = permissionsOnCreate(entry, {}, 'console', 'cursor');
-    expect(shown.bypass).toBe(true);
+    expect(shown.bypass).toBe(false);
     expect(shown.bypass).toBe(consoleRunPermissions('cursor').autoApprove);
     expect(consoleRunPermissions('cursor')).toEqual(newAgentPermissions('cursor'));
   });

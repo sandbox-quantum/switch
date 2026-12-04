@@ -262,12 +262,15 @@ def test_an_existing_room_left_out_is_refused():
 @pytest.mark.parametrize(
     ("written", "expected"),
     [
-        ("", (False, True)),
+        ("", (False, False)),
+        ("    auto_approve: true\n", (False, True)),
         ("    auto_approve: false\n", (False, False)),
         ("    auto_mode: false\n", (False, False)),
     ],
 )
-def test_cursor_defaults_to_bypass_but_honors_manual_approval(written, expected):
+def test_cursor_defaults_to_approval_required_but_honors_explicit_bypass(
+    written, expected
+):
     template = (
         """version: 2
 resources:
