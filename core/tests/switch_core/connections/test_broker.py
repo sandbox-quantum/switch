@@ -1531,6 +1531,32 @@ class TestPassThrough:
             )
         assert (decided.access, decided.reach) == ("read", {"scopes": ["read:items"]})
 
+    async def test_a_grants_summary_follows_the_connections_level(
+        self, session_factory, tmp_path
+    ) -> None:
+        """A grant made on a read connection reads as write once the owner
+        reconnects with write, since the agent then gets the write token."""
+        pt = await _pass_through(session_factory, tmp_path / "c", expires_in=50 * 60)
+        async with session_factory() as session:
+            await session.execute(
+                update(ServiceGrant)
+                .where(ServiceGrant.id == pt.world.grant.id)
+                .values(access="read")
+            )
+            await session.commit()
+            grant = await STORE.get_grant(session, pt.world.agent.id, "example")
+            assert grant is not None
+            written = await pt.broker.summary(session, "planner", grant)
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="read")
+            )
+            await session.commit()
+            read = await pt.broker.summary(session, "planner", grant)
+        assert written == "planner can push to 0 repositories, as the GitHub App."
+        assert read == "planner can read 0 repositories, as the GitHub App."
+
     async def test_removing_the_grant_or_the_sweep_never_revokes_the_owners_token(
         self, session_factory, tmp_path
     ) -> None:

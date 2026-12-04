@@ -2089,8 +2089,20 @@ class ServiceBroker:
     async def summary(
         self, session: AsyncSession, agent_name: str, grant: ServiceGrant
     ) -> str:
-        """A grant's reach in a sentence, as the vendor's adapter words it."""
+        """A grant's reach in a sentence, as the vendor's adapter words it.
+        Where the agent gets the owner's own token, the level is the
+        connection's as it is now, as when a token is issued."""
         access: AccessLevel = "write" if grant.access == "write" else "read"
+        entry = self._catalog.get(grant.service)
+        connection = await self._store.get_connection(
+            session, grant.owner_id, grant.service
+        )
+        if (
+            entry is not None
+            and connection is not None
+            and (_passes_through(entry) or _pasted(connection))
+        ):
+            access = _consent(connection)
         adapter = await self._here(session, grant.service)
         if adapter is not None:
             return adapter.summary(agent_name, access, dict(grant.resources))
