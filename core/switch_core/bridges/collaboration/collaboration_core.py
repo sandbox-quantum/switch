@@ -85,6 +85,7 @@ from switch_core.clients.actor import Actor, ClientConfig, HumanActor
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SAID_FOR_AGENT_FLAG,
     SENDER_IS_APP_MARKER,
@@ -532,7 +533,7 @@ def _inert(text: str) -> str:
 
 
 def _inbound_extra_content(
-    msg: InboundMessage, check: TrustCheckResult | None
+    msg: InboundMessage, check: TrustCheckResult | None, *, answered_card: bool
 ) -> dict[str, object] | None:
     extra = dict(msg.extra_content)
     if check is not None and (
@@ -543,6 +544,8 @@ def _inbound_extra_content(
         extra.pop(UI_PRESS_KEY, None)
     if msg.sender_is_app:
         extra[SENDER_IS_APP_MARKER] = True
+    if answered_card:
+        extra[CARD_ANSWER_MARKER] = True
     return extra or None
 
 
@@ -2240,9 +2243,10 @@ class CollaborationCore:
         The agent the app's handle is an alias of in this room comes first.
         A message that also names an agent here reaches that agent by name,
         so it is left to. Otherwise it reaches the sender's switch-buddy,
-        which is added to the room the first time and stays. None when the
-        sender has no linked Switch account or no buddy, having told them how
-        to get one and which agents are here."""
+        which is added to the room the first time and stays. A sender with no
+        linked Switch account or no buddy reaches the room's only agent; with
+        none or several, None, having told them how to get a buddy and which
+        agents are here."""
         token = msg.self_mention_token
         if token is None:
             return None
@@ -2262,6 +2266,8 @@ class CollaborationCore:
         if any(mention_regex(name).search(named) for name, _ in agents):
             return None
         person, buddy = await self._senders_buddy(msg.sender_id)
+        if buddy is None and len(agents) == 1:
+            return agents[0][0]
         notice: str | None = None
         if buddy is None:
             notice = self._buddy_notice(
@@ -2583,7 +2589,9 @@ class CollaborationCore:
                         format="markdown",
                         thread_root_id=thread_root_id,
                         metered=True,
-                        extra_content=_inbound_extra_content(msg, check),
+                        extra_content=_inbound_extra_content(
+                            msg, check, answered_card=answered_card
+                        ),
                         authored=authored,
                     )
             except MessageRefused as refused:
@@ -2748,7 +2756,9 @@ class CollaborationCore:
                             else None
                         ),
                         metered=True,
-                        extra_content=_inbound_extra_content(msg, caption_check),
+                        extra_content=_inbound_extra_content(
+                            msg, caption_check, answered_card=answered_card
+                        ),
                         authored=authored if index == 0 else None,
                     )
                 if event_id is None:

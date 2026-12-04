@@ -56,6 +56,12 @@ PLATFORM_MARKER = "com.switch.platform"
 # such a message, and usage telemetry counts its sender as a bot, not a person.
 SENDER_IS_APP_MARKER = "com.switch.sender_is_app"
 
+# Set by the collaboration bridge on a person's message that answered an
+# approval card, typed rather than pressed. The card has taken the answer, so
+# following the conversation (`delivery/conversation.py`) does not deliver it
+# to an agent as well; the room still sees it.
+CARD_ANSWER_MARKER = "com.switch.card_answer"
+
 
 class OnBehalfOf(NamedTuple):
     """Whose authority a platform message carries.

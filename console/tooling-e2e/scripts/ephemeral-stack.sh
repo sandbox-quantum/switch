@@ -119,9 +119,8 @@ elif [ "$NEEDS_CONTROLLER" = 0 ]; then
   # A follow-up window short enough for a scenario to wait out.
   printf 'FOLLOW_THE_CONVERSATION_WINDOW_SECONDS=%s\n' "$FOLLOW_WINDOW_SECONDS" >>"$ENV_FILE"
 else
-  # Mentions only on the controller lanes: there an untagged answer to a
-  # request card, or an agentic scenario's unaddressed setup message, would
-  # otherwise become a follow-up.
+  # Mentions only on the controller lanes: there an agentic scenario's
+  # unaddressed setup message would otherwise become a follow-up.
   printf 'DECISION_DEFAULT_ROUTING=mentions_only\n' >>"$ENV_FILE"
 fi
 # The harness makes its own accounts by signing up, as people do: sign-up on,

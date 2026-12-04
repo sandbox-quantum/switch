@@ -647,9 +647,9 @@ switchCore:
     # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
     # chosen its own (`!routing`, or the room's routing in Console or the
     # dashboard) in a workspace that has not set a default: auto_route,
-    # follow_ups or mentions_only. Empty keeps switch-core's default,
-    # auto_route (which acts as follow_ups where the room's workspace has no
-    # decision service).
+    # follow_ups or mentions_only. Empty keeps switch-core's default:
+    # auto_route where switch-core has a decision service (decision.enabled or
+    # endpointUrl), follow_ups where it has none.
     defaultRouting: ""
     # Deprecated, replaced by defaultRouting: false, with defaultRouting
     # empty, sets it to follow_ups.

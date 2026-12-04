@@ -13,6 +13,7 @@ import pytest
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
@@ -62,6 +63,13 @@ class TestMayFollow:
     def test_never_for_switch_agents_or_apps(self, marker: str) -> None:
         assert not may_follow(
             _settings(), channel_type=None, message=_msg(**{marker: True})
+        )
+
+    def test_never_for_an_answer_a_card_took(self) -> None:
+        assert not may_follow(
+            _settings(),
+            channel_type=None,
+            message=_msg(**{CARD_ANSWER_MARKER: True}),
         )
 
 

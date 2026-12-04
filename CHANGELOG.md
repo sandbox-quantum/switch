@@ -316,13 +316,26 @@ version of their own to them without also giving them a release of their own.
   are always reported on. Auto-route still needs a decision service
   (`DECISION_ENDPOINT_URL`, or a workspace's own); without one, a room set to
   Auto-route says auto-route is unavailable and follows the follow-up rules.
-  `gateway_onboarding` (getting started in the dashboard) is now on exactly
-  when `hosted_agents` is, whatever `FEATURE_FLAGS_ENABLED` says about it, and
-  no longer needs other flags listed. With switch-buddy always on, the
+  A room that has not chosen a mode, in a workspace without a default, now
+  defaults to Follow-ups on a server without `DECISION_ENDPOINT_URL`, and to
+  Auto-route only where it is set; `DECISION_DEFAULT_ROUTING` still decides
+  where it is given. On a server that had `follow_the_conversation` off,
+  people's untagged messages now reach agents by the follow-up rules (a reply
+  in an agent's thread, the next message in an exchange with it, every message
+  in a room with one agent and one person). To keep only mentions, set
+  `DECISION_DEFAULT_ROUTING=mentions_only` (Helm:
+  `switchCore.decision.defaultRouting`), or `!follow-ups off` in a room. A
+  typed answer an approval card takes is never delivered to an agent as a
+  follow-up as well. `gateway_onboarding` (getting started in the dashboard)
+  is now on exactly when `hosted_agents` is, whatever `FEATURE_FLAGS_ENABLED`
+  says about it, and no longer needs other flags listed: a server with
+  `hosted_agents` on now also offers sign-up on the web and starts a person's
+  cloud machine when they sign in. With switch-buddy always on, the
   server no longer serves the Switch expert template (switch-buddy covers
   it); agents already made from it keep running. Tagging the Switch app in a
   channel, or writing to it directly, reaches the sender's switch-buddy, as
-  it already did where switch-buddy was on. Helm:
+  it already did where switch-buddy was on; a sender with no linked account
+  or no switch-buddy reaches the channel's only agent, as before. Helm:
   `followTheConversation.windowSeconds` is always passed, and the chart no
   longer checks flag combinations.
 

@@ -67,18 +67,29 @@ def test_the_defaults_with_nothing_configured() -> None:
     assert config.decision_sweep_concurrency == 4
     assert config.decision_default_routing is None
     assert config.decision_auto_route_default_on is None
-    assert config.default_routing is RoutingMode.AUTO_ROUTE
+    assert config.default_routing is RoutingMode.FOLLOW_UPS
     client = build_decision_client(config, _NO_DB, None)
-    assert client.availability.default_routing is RoutingMode.AUTO_ROUTE
+    assert client.availability.default_routing is RoutingMode.FOLLOW_UPS
     assert client.server.configured is False
     assert client.server.endpoint_allowed is True
 
 
 class TestTheDefaultRouting:
-    def test_auto_route_by_default(self) -> None:
-        _config()
+    def test_auto_route_by_default_with_a_decision_service(self) -> None:
+        config = _config(decision_endpoint_url="http://decider.example:8230")
 
+        assert config.default_routing is RoutingMode.AUTO_ROUTE
         assert deprecated_env_names() == []
+
+    def test_follow_ups_by_default_without_a_decision_service(self) -> None:
+        assert _config().default_routing is RoutingMode.FOLLOW_UPS
+
+    def test_auto_route_asked_for_is_kept_without_a_decision_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("DECISION_DEFAULT_ROUTING", "auto_route")
+
+        assert _config().default_routing is RoutingMode.AUTO_ROUTE
 
     @pytest.mark.parametrize("mode", ["auto_route", "follow_ups", "mentions_only"])
     def test_each_default_mode(
@@ -98,7 +109,7 @@ class TestTheDefaultRouting:
     def test_blank_is_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DECISION_DEFAULT_ROUTING", " ")
 
-        assert _config().default_routing is (RoutingMode.AUTO_ROUTE)
+        assert _config().default_routing is RoutingMode.FOLLOW_UPS
 
     def test_the_deprecated_switch_off_is_follow_ups_with_a_warning(
         self, monkeypatch: pytest.MonkeyPatch

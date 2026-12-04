@@ -322,7 +322,8 @@ class SwitchConfig(BaseSettings):
     decision_breaker_cooloff_s: float = Field(default=300.0, gt=0, le=86400)
     # The routing mode of a room that has not chosen one (`!routing`) in a
     # workspace that has no default of its own (`decision/routing.py`):
-    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route`. Read
+    # `auto_route`, `follow_ups` or `mentions_only`. Unset, `auto_route` where
+    # DECISION_ENDPOINT_URL is set and `follow_ups` where it is not. Read
     # through `default_routing`.
     decision_default_routing: DefaultRoutingSetting | None = None
     # Deprecated, replaced by DECISION_DEFAULT_ROUTING: false, with that unset,
@@ -2046,11 +2047,19 @@ class SwitchConfig(BaseSettings):
     @property
     def default_routing(self) -> RoutingMode:
         """The server's default routing mode: DECISION_DEFAULT_ROUTING, else
-        `follow_ups` where the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON is
-        false, else `auto_route`."""
+        what the deprecated DECISION_AUTO_ROUTE_DEFAULT_ON says (`follow_ups`
+        for false, `auto_route` for true), else `auto_route` on a server with
+        a decision service (DECISION_ENDPOINT_URL) and `follow_ups` on one
+        without, where auto-route could not act."""
         if self.decision_default_routing is not None:
             return RoutingMode(self.decision_default_routing)
-        if self.decision_auto_route_default_on is False:
+        if self.decision_auto_route_default_on is not None:
+            return (
+                RoutingMode.AUTO_ROUTE
+                if self.decision_auto_route_default_on
+                else RoutingMode.FOLLOW_UPS
+            )
+        if self.decision_endpoint_url is None:
             return RoutingMode.FOLLOW_UPS
         return RoutingMode.AUTO_ROUTE
 

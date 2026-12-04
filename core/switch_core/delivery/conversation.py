@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING
 from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AUTO_REPLY_FLAG,
+    CARD_ANSWER_MARKER,
     PLATFORM_MARKER,
     SENDER_IS_APP_MARKER,
 )
@@ -210,6 +211,7 @@ def may_follow(
         for marker in (
             ADMIN_MARKER,
             AUTO_REPLY_FLAG,
+            CARD_ANSWER_MARKER,
             PLATFORM_MARKER,
             SENDER_IS_APP_MARKER,
         )

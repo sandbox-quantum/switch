@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration.collaboration_core import (
     CollaborationCore,
     _buddy_unavailable_notice,
@@ -227,11 +229,33 @@ async def test_naming_an_agent_too_reaches_that_agent() -> None:
     assert bridge._adapter.notices == []
 
 
+@pytest.mark.parametrize("sender", [("user-alice", None), (None, None)])
+async def test_someone_without_a_buddy_reaches_the_rooms_only_agent(
+    sender: tuple[str | None, None],
+) -> None:
+    bridge = _bridge(
+        _adapter(),
+        sender,
+        room_agents=[("agent-rel", "release-bot", "Cuts releases")],
+    )
+
+    target = await CollaborationCore._self_mention_to_buddy(  # type: ignore[arg-type]
+        bridge, _msg("channel_public", "<@UAPP> hi"), "room-1"
+    )
+
+    assert target == "release-bot"
+    assert bridge.added == []
+    assert bridge._adapter.notices == []
+
+
 async def test_someone_without_a_buddy_is_told_which_agents_are_here() -> None:
     bridge = _bridge(
         _adapter(),
         ("user-alice", None),
-        room_agents=[("agent-rel", "release-bot", "Cuts releases")],
+        room_agents=[
+            ("agent-rel", "release-bot", "Cuts releases"),
+            ("agent-doc", "doc-bot", "Writes docs"),
+        ],
     )
 
     target = await CollaborationCore._self_mention_to_buddy(  # type: ignore[arg-type]
