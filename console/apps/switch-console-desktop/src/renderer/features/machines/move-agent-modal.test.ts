@@ -34,6 +34,7 @@ function device(id: string, patch: Partial<OwnedMachine> = {}): OwnedMachine {
     os: null,
     lastSeenAt: null,
     local: null,
+    browserSignIn: false,
     ...patch,
   } as OwnedMachine;
 }

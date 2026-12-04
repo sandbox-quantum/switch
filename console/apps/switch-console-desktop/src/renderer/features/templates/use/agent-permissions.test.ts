@@ -97,6 +97,7 @@ describe('permissionsOnCreate', () => {
     os: 'linux',
     lastSeenAt: null,
     local: { kind: 'this-computer' },
+    browserSignIn: false,
   };
   // Version 2's cases, as the Switch expert template writes them.
   const CASES = [

@@ -26,6 +26,7 @@ function machine(overrides: Partial<OwnedMachine>): OwnedMachine {
     os: 'linux',
     lastSeenAt: null,
     local: { kind: 'this-computer' },
+    browserSignIn: false,
     ...overrides,
   };
 }

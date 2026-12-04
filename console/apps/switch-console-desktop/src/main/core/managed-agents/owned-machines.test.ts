@@ -133,6 +133,7 @@ describe('ownedMachines', () => {
         os: null,
         lastSeenAt: null,
         local: { kind: 'this-computer' },
+        browserSignIn: false,
         acceptsLogins: false,
         cloud: false,
       },
@@ -159,6 +160,7 @@ describe('ownedMachines', () => {
         os: null,
         lastSeenAt: null,
         local: null,
+        browserSignIn: false,
         acceptsLogins: true,
         cloud: false,
       },
@@ -205,6 +207,7 @@ describe('thisComputerReport', () => {
       os: null,
       lastSeenAt: null,
       local: { kind: 'this-computer' },
+      browserSignIn: false,
       ...patch,
     };
   }

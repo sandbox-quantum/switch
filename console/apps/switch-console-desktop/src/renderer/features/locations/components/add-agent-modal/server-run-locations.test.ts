@@ -16,6 +16,7 @@ function machine(patch: Partial<OwnedMachine> & { id: string }): OwnedMachine {
     state: 'online',
     providers: [],
     local: null,
+    browserSignIn: false,
     workspacesDir: null,
     os: null,
     lastSeenAt: null,
