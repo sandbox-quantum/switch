@@ -93,6 +93,7 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("atlassian") == "not_connected"
     assert result.pop("bigquery") == "not_connected"
     assert result.pop("bitbucket") == "not_connected"
+    assert result.pop("cloudflare") == "not_connected"
     assert result.pop("google-workspace") == "not_connected"
     assert result.pop("datadog") == "not_connected"
     assert result.pop("gitlab") == "not_connected"

@@ -1210,6 +1210,76 @@ To connect: Connectors in Switch Console, then Asana. To roll back, add
 `asana` to `DISABLED_SERVICES`, remove its client under Connector apps or
 unset `ASANA_CLIENT_CONFIG_PATH`, or set the entry's `enabled: false`.
 
+## Cloudflare
+
+Built from Cloudflare's API MCP server's published source
+([cloudflare/mcp](https://github.com/cloudflare/mcp)) and its authorization
+server's metadata, then measured from Switch Console against a free account
+on 2026-12-03. That account had no zone, so DNS records and Worker routes
+were not tried.
+
+- **One server, the whole API.** `mcp.cloudflare.com/mcp` serves Cloudflare's
+  whole API in Code Mode: `search` finds endpoints in its OpenAPI description,
+  `execute` runs a short JavaScript function that calls them, `docs` searches
+  the documentation and `whoami` names the account. The product servers
+  (`observability.mcp.cloudflare.com` and the rest) each need a sign-in of
+  their own, so one connection would be several; the API server alone covers
+  DNS, Workers and their logs, and scopes narrow it.
+- **Dynamic registration, any loopback port.** The authorization server
+  (workers-oauth-provider) offers RFC 7591 registration, PKCE S256 only, and
+  takes a loopback redirect on any port (RFC 8252), so the entry fixes none.
+  A registration answers with a public client
+  (`token_endpoint_auth_method: none`, grants `authorization_code` and
+  `refresh_token`), and every later sign-in reuses it. Sign-ins come back to
+  Switch Console, which needs no `GATEWAY_PUBLIC_URL`. Cloudflare ties a
+  sign-in to the browser that started it: once a newer one is started, an
+  older consent tab answers `invalid_request`.
+- **Tokens of its own.** The server issues its own tokens and keeps the
+  Cloudflare one behind them, so `api.cloudflare.com/client/v4/user` refuses
+  the token Switch holds. Its `whoami` tool says whose a token is: it
+  answers exactly `id` (`user:<id>`) and `email`, and the entry reads the
+  account from it (`mcp_tool`, under Adding a connector). Access tokens live
+  an hour, on sign-in and on each refresh. Refresh tokens rotate: Cloudflare
+  keeps the newest and the one before it, using the previous one again voids
+  the newest, and one two refreshes old answers `invalid_grant`. A second
+  refresh within about 10 s answers 429, which Core reports as unavailable
+  and retries on the next issue. A refresh does not end earlier access tokens
+  at the MCP server, but their Cloudflare calls fail once the grant is
+  refreshed again.
+- **Scopes are a starting point.** Core asks for the write level on every
+  connect. Cloudflare's consent page starts on "Requested scopes", with
+  presets beside it (Minimal, Read only, Full access) and an Advanced box to
+  edit the scopes as text; deleting the four `.write` scopes there gives a
+  read connection. The granted scopes come back with the token and decide
+  the level recorded. A person who widens
+  a read sign-in gets a read connection whose token reaches further, as with
+  any vendor whose consent screen can widen. The skill tells the agent not to
+  rely on a refusal. Required by the server whatever is asked:
+  `offline_access`, `user:read`, `account:read`. Read adds `zone.read` (listing
+  zones), `dns.read`, `workers-scripts.read`, `workers-routes.read` and
+  `workers-observability.read`; write adds the matching `.write` scopes. A
+  Workers Logs query (`POST .../workers/observability/telemetry/query`)
+  works with `workers-observability.read` alone, although the API
+  description lists the write permission for it. Not asked
+  for: `zone.write` (creating and deleting zones), `workers-scripts.admin`,
+  and `logs.write`, which sets up Logpush jobs that copy logs to a
+  destination outside Cloudflare. A refused call's error names the permission
+  it needed (a Worker change on a read connection answered 403, and the
+  server named `workers-scripts.write`); Switch does not step up, so the
+  owner connects again.
+- **Revocation.** The metadata advertises RFC 7009 revocation at the token
+  endpoint. Revoking ends the grant and every access token issued under it:
+  within 5 s of a disconnect, and of a reconnect that replaces a sign-in, the
+  old access token answers 401 at the MCP server and the old refresh token
+  `invalid_grant` ("Grant not found"). The new sign-in keeps working, so the
+  entry has `revocation_ends_tokens` and not `revocation_ends_grant`. The
+  server does not then revoke its own Cloudflare sign-in behind the grant,
+  which nothing Switch held can reach.
+
+To connect: Connectors in Switch Console, then Cloudflare. Nothing
+needs configuring on the server. To roll back, add `cloudflare` to
+`DISABLED_SERVICES`, or set the entry's `enabled: false`.
+
 ## Google Workspace
 
 Drive, Docs, Sheets, Slides and Calendar; not Gmail. Google's Workspace MCP

@@ -253,6 +253,7 @@ class TestResults:
             "atlassian",
             "bigquery",
             "bitbucket",
+            "cloudflare",
             "datadog",
             "github",
             "gitlab",
