@@ -34,6 +34,50 @@ export function clearPendingInvite(): void {
   window.sessionStorage.removeItem(INVITE_KEY);
 }
 
+/** An invitation waiting on its account's address being confirmed, kept
+ * where the confirmation link's new tab can find it (session storage is the
+ * one tab's), for as long as that link is good, and for that account only:
+ * on a shared browser, someone else confirming their own address there is
+ * not sent to it. Signing out drops it. */
+const INVITE_AWAITING_CONFIRMATION_KEY = "switch.inviteAwaitingConfirmation";
+const INVITE_AWAITING_CONFIRMATION_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function keepInviteForConfirmation(token: string, userId: string): void {
+  window.localStorage.setItem(
+    INVITE_AWAITING_CONFIRMATION_KEY,
+    JSON.stringify({ token, userId, savedAt: Date.now() }),
+  );
+}
+
+export function forgetInviteForConfirmation(): void {
+  window.localStorage.removeItem(INVITE_AWAITING_CONFIRMATION_KEY);
+}
+
+/** The invitation kept by `keepInviteForConfirmation` for `userId`, removed
+ * so it is used once. One kept for someone else is left for them; one older
+ * than the confirmation link is dropped. */
+export function takeInviteAfterConfirmation(userId: string): string | null {
+  const stored = window.localStorage.getItem(INVITE_AWAITING_CONFIRMATION_KEY);
+  if (stored === null) return null;
+  try {
+    const kept = JSON.parse(stored) as { token?: unknown; userId?: unknown; savedAt?: unknown };
+    if (
+      typeof kept.token !== "string" ||
+      typeof kept.savedAt !== "number" ||
+      Date.now() - kept.savedAt > INVITE_AWAITING_CONFIRMATION_TTL_MS
+    ) {
+      forgetInviteForConfirmation();
+      return null;
+    }
+    if (kept.userId !== userId) return null;
+    forgetInviteForConfirmation();
+    return kept.token;
+  } catch {
+    forgetInviteForConfirmation();
+    return null;
+  }
+}
+
 const EMAIL_CONFIRMATION_KEY = "switch.pendingEmailConfirmation";
 
 /** A link confirming the account's address, kept through sign-in as an

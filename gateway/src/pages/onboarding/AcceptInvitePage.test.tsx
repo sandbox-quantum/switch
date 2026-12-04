@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuth } from "../../data/AuthContext";
 import AcceptInvitePage, { joinSentence } from "./AcceptInvitePage";
@@ -40,6 +40,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 describe("joinSentence", () => {
@@ -50,6 +51,16 @@ describe("joinSentence", () => {
     expect(joinSentence({ workspace_name: "Old", organization_name: null, role: "admin" })).toBe(
       "Join Old as Workspace admin",
     );
+  });
+
+  it("names an organization called as its workspace only once", () => {
+    expect(
+      joinSentence({
+        workspace_name: "Simon's Switch",
+        organization_name: "Simon's Switch",
+        role: "member",
+      }),
+    ).toBe("Join Simon's Switch as Member");
   });
 });
 
@@ -82,9 +93,10 @@ describe("AcceptInvitePage", () => {
 
     expect(await screen.findByText("Confirm your email address first.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send confirmation link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email me a confirmation link" }));
 
-    expect(await screen.findByText(/We sent a confirmation link to ivy@example.com/)).toBeTruthy();
+    expect(await screen.findByText(/Check ivy@example.com for an email from Switch Rooms/)).toBeTruthy();
+    expect(screen.getByText(/brings you back to this invitation/)).toBeTruthy();
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).endsWith("/auth/email/confirmation")),
     ).toBe(true);
@@ -103,13 +115,13 @@ describe("AcceptInvitePage", () => {
     });
     render(<AcceptInvitePage token="tok" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Send confirmation link" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Email me a confirmation link" }));
 
     const info = await screen.findByText(
       /We sent a link to ivy@example.com; you can send another in 3 minutes\./,
     );
     expect(info.className).toContain("bg-background-info");
-    expect(screen.queryByRole("button", { name: "Send confirmation link" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Email me a confirmation link" })).toBeNull();
   });
 
   it("shows why the server won't send another link", async () => {
@@ -130,9 +142,121 @@ describe("AcceptInvitePage", () => {
     });
     render(<AcceptInvitePage token="tok" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Send confirmation link" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Email me a confirmation link" }));
 
     expect(await screen.findByText(/none was opened/)).toBeTruthy();
+  });
+
+  it("names the account's own address, keeps the invitation for the link's tab, and offers Not now", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      refresh: vi.fn(),
+      session: { user: { id: "u1", name: "Ivy", email: "ivy@example.com", is_operator: false } },
+    } as unknown as ReturnType<typeof useAuth>);
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "POST /auth/email/confirmation": [
+        200,
+        { status: "sent", email: "ivy@example.com", retry_after_seconds: 300 },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    expect(
+      await screen.findByText("To accept this invitation, confirm that ivy@example.com is yours."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Email me a confirmation link" }));
+
+    await screen.findByText(/Check ivy@example.com/);
+    expect(JSON.parse(window.localStorage.getItem("switch.inviteAwaitingConfirmation")!)).toMatchObject({
+      token: "tok",
+      userId: "u1",
+    });
+  });
+
+  it("shows the server's words when the mail relay refuses the link, and keeps no invitation", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      refresh: vi.fn(),
+      session: {
+        user: { id: "u1", name: "Ivy", email: "ivy@example.com", is_operator: false },
+        support_email: "help@example.com",
+      },
+    } as unknown as ReturnType<typeof useAuth>);
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "POST /auth/email/confirmation": [
+        502,
+        { detail: "We couldn't send the email. Try again later, or contact help@example.com if it keeps happening." },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Email me a confirmation link" }));
+
+    expect(
+      await screen.findByText(
+        "We couldn't send the email. Try again later, or contact help@example.com if it keeps happening.",
+      ),
+    ).toBeTruthy();
+    expect(window.localStorage.getItem("switch.inviteAwaitingConfirmation")).toBeNull();
+  });
+
+  it("offers the identity provider's sign-in to an account with a password, keeping the invitation", async () => {
+    const logout = vi.fn(async () => window.sessionStorage.clear());
+    vi.mocked(useAuth).mockReturnValue({
+      refresh: vi.fn(),
+      logout,
+      session: { user: { id: "u1", name: "Ivy", email: "ivy@example.com", is_operator: false } },
+    } as unknown as ReturnType<typeof useAuth>);
+    window.sessionStorage.setItem("switch.pendingInvite", "tok");
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "GET /auth/me": [200, { id: "u1", name: "Ivy", email: "ivy@example.com", has_password: true }],
+      "GET /auth/config": [
+        200,
+        { password_login_enabled: true, oidc_enabled: true, oidc_provider_label: "WorkOS", oidc_login_options: [] },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    expect(await screen.findByText(/Usually sign in with WorkOS\?/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out and continue with WorkOS" }));
+
+    await waitFor(() => expect(logout).toHaveBeenCalled());
+    await waitFor(() => expect(window.sessionStorage.getItem("switch.pendingInvite")).toBe("tok"));
+  });
+
+  it("offers no other sign-in to an account without a password", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      refresh: vi.fn(),
+      session: { user: { id: "u1", name: "Ivy", email: "ivy@example.com", is_operator: false } },
+    } as unknown as ReturnType<typeof useAuth>);
+    answer({
+      "POST /invitations/preview": [
+        403,
+        { detail: { error: "email_unverified", message: "Confirm your email address first." } },
+      ],
+      "GET /auth/me": [200, { id: "u1", name: "Ivy", email: "ivy@example.com", has_password: false }],
+      "GET /auth/config": [
+        200,
+        { password_login_enabled: true, oidc_enabled: true, oidc_provider_label: "WorkOS", oidc_login_options: [] },
+      ],
+    });
+    render(<AcceptInvitePage token="tok" />);
+
+    await screen.findByText(/confirm that ivy@example.com is yours/);
+    // Both reads answered, and still no offer.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Usually sign in with/)).toBeNull();
   });
 
   it("shows why an invitation won't work, and offers no accept", async () => {

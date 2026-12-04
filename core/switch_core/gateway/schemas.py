@@ -2111,6 +2111,10 @@ class AuthConfigResponse(BaseModel):
     # Whether `/auth/oidc/login` can hand the sign-in back to an app listening
     # on this computer (`return_to`), so the app may use the system browser.
     oidc_browser_handoff: bool
+    # Whether `/auth/oidc/login?screen_hint=sign-up` opens the identity
+    # provider on its sign-up screen (true for WorkOS AuthKit; false for
+    # generic OIDC, which ignores `screen_hint`).
+    oidc_sign_up_screen: bool
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]

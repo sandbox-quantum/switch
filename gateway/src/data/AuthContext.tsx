@@ -21,6 +21,7 @@ import { onSessionSignal, setShownWorkspace } from "./gatewayFetch";
 import { landingAfterSwitch } from "./settingsLanding";
 import {
   clearPendingInvite,
+  forgetInviteForConfirmation,
   clearSignInMarks,
   keepSignOutNotice,
   markSignedOut,
@@ -335,6 +336,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const finishSignOut = useCallback((signedOut: SignedOut) => {
     signingOut.current = true;
     clearPendingInvite();
+    forgetInviteForConfirmation();
     forgetLinkForSignIn();
     held.current = null;
     if (signedOut.notice !== null) keepSignOutNotice(signedOut.notice);

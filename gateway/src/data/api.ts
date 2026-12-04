@@ -1994,6 +1994,9 @@ export interface AuthConfig {
   /** One sign-in button each (Google, GitHub…); empty for one labelled
    * `oidc_provider_label`. Absent from older servers. */
   oidc_login_options?: OidcLoginOption[];
+  /** Whether `/auth/oidc/login?screen_hint=sign-up` opens the identity
+   * provider on its sign-up screen (WorkOS AuthKit); absent from older servers. */
+  oidc_sign_up_screen?: boolean;
   signup_mode: SignupMode;
   /** Whether this server reports usage, so the dashboard sends it none when
    * it does not; absent from older servers, which take none. */
@@ -3020,11 +3023,17 @@ export async function fetchAuthConfig(): Promise<AuthConfig> {
 // Full-page navigation (not fetch): the IdP redirect round-trip must happen
 // at the top level so cookies and the callback redirect work. `provider` is
 // one of the configured login options, or null for the provider's own choice;
-// `next` is where on the dashboard to land.
-export function oidcLoginUrl(provider: string | null, next: string | null): string {
+// `next` is where on the dashboard to land. `screenHint` opens WorkOS AuthKit
+// on its sign-in or sign-up screen; generic OIDC ignores it.
+export function oidcLoginUrl(
+  provider: string | null,
+  next: string | null,
+  options?: { screenHint?: "sign-in" | "sign-up" },
+): string {
   const query = new URLSearchParams();
   if (provider !== null) query.set("provider", provider);
   if (next !== null) query.set("next", next);
+  if (options?.screenHint !== undefined) query.set("screen_hint", options.screenHint);
   // Where the link that brought this tab came from, for a sign-in that makes an account.
   const referral = signUpReferral();
   if (referral !== null) query.set("referral", referral);
