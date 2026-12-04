@@ -133,6 +133,7 @@ describe.skipIf(!dataDir)('agents as users of their own, under systemd', () => {
             codexTemplate: true,
           }),
         locator: {
+          chosen: () => null,
           locate: async (provider) =>
             provider === 'claude'
               ? { path: fakeClaude, version: '2.0.0', versionProblem: null }

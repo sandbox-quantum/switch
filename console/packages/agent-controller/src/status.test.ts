@@ -1170,7 +1170,9 @@ describe('PathProviderLocator', () => {
     writeFileSync(join(dir, 'claude'), 'not executable');
     const locator = new PathProviderLocator(
       () => ['/nonexistent', dir].join(delimiter),
-      join(dir, 'probe-home')
+      join(dir, 'probe-home'),
+      {},
+      silentLogger
     );
     expect(await locator.locate('cursor')).toEqual({
       path: expect.stringMatching(new RegExp(`^${escape(script)}$`, 'i')),
@@ -1184,7 +1186,7 @@ describe('PathProviderLocator', () => {
   it('finds Google’s agy for Antigravity ahead of a legacy antigravity-acp, on every OS', async () => {
     expect(providerUnsupportedReason('antigravity', 'win32')).toBeNull();
     const legacy = await writeNodeCli(dir, 'antigravity-acp', 'console.log("1.1.1")');
-    const locator = new PathProviderLocator(() => dir, join(dir, 'probe-home'));
+    const locator = new PathProviderLocator(() => dir, join(dir, 'probe-home'), {}, silentLogger);
     expect(await locator.locate('antigravity')).toEqual({
       path: expect.stringMatching(new RegExp(`^${escape(legacy)}$`, 'i')),
       version: '1.1.1',
@@ -1211,9 +1213,12 @@ describe('PathProviderLocator', () => {
     const previous = process.env.HOME;
     process.env.HOME = '/nonexistent';
     try {
-      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
-        'opencode'
-      );
+      const located = await new PathProviderLocator(
+        () => dir,
+        join(dir, 'probe-home'),
+        {},
+        silentLogger
+      ).locate('opencode');
       expect(located).toEqual({
         path: expect.stringMatching(new RegExp(`^${escape(script)}$`, 'i')),
         version: '1.18.35',
@@ -1238,9 +1243,12 @@ describe('a CLI whose version cannot be read', () => {
       'opencode',
       'console.error("EROFS: read-only file system"); process.exit(1);'
     );
-    const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
-      'opencode'
-    );
+    const located = await new PathProviderLocator(
+      () => dir,
+      join(dir, 'probe-home'),
+      {},
+      silentLogger
+    ).locate('opencode');
     expect(located).toEqual({
       path: expect.stringMatching(new RegExp(`^${escape(script)}$`, 'i')),
       version: null,
@@ -2140,5 +2148,195 @@ describe('a resting agent', () => {
       expect(report.agents[0]).toMatchObject({ process: 'running', session: 'waking' });
       expect(report.machine.sessions_running).toBe(1);
     });
+  });
+});
+
+describe('an executable chosen for a provider', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'controller-chosen-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('is what the locator finds, ahead of the CLI on PATH', async () => {
+    const onPath = join(dir, 'bin');
+    const elsewhere = join(dir, 'wrappers');
+    mkdirSync(onPath);
+    mkdirSync(elsewhere);
+    await writeNodeCli(onPath, 'claude', 'console.log("2.0.0")');
+    const wrapper = await writeNodeCli(elsewhere, 'cf-claude-code', 'console.log("2.1.0")');
+    const locator = new PathProviderLocator(
+      () => onPath,
+      join(dir, 'probe-home'),
+      { claude: wrapper },
+      silentLogger
+    );
+    expect(await locator.locate('claude')).toEqual({
+      path: wrapper,
+      version: '2.1.0',
+      versionProblem: null,
+      chosen: true,
+    });
+    expect(locator.chosen('claude')).toBe(wrapper);
+    expect(locator.chosen('codex')).toBeNull();
+  });
+
+  it('is looked up on PATH when it is a bare name', async () => {
+    const wrapper = await writeNodeCli(dir, 'cf-claude-code', 'console.log("2.1.0")');
+    await writeNodeCli(dir, 'claude', 'console.log("2.0.0")');
+    const locator = new PathProviderLocator(
+      () => dir,
+      join(dir, 'probe-home'),
+      { claude: 'cf-claude-code' },
+      silentLogger
+    );
+    expect(await locator.locate('claude')).toMatchObject({
+      path: expect.stringMatching(new RegExp(`^${escape(wrapper)}$`, 'i')),
+      chosen: true,
+    });
+  });
+
+  it('falls back to PATH, saying so, when the chosen executable is not there', async () => {
+    const claude = await writeNodeCli(dir, 'claude', 'console.log("2.0.0")');
+    const warnings: string[] = [];
+    const log: Logger = { ...silentLogger, warn: (message: string) => warnings.push(message) };
+    const locator = new PathProviderLocator(
+      () => dir,
+      join(dir, 'probe-home'),
+      { claude: join(dir, 'missing', 'cf-claude-code') },
+      log
+    );
+    expect(await locator.locate('claude')).toEqual({
+      path: expect.stringMatching(new RegExp(`^${escape(claude)}$`, 'i')),
+      version: '2.0.0',
+      versionProblem: null,
+    });
+    expect(warnings).toEqual([expect.stringContaining('cf-claude-code')]);
+  });
+
+  it('is what the readiness check, the test prompt and sessions run', async () => {
+    const onPath = join(dir, 'bin');
+    mkdirSync(onPath);
+    await writeNodeCli(onPath, 'claude', 'console.log("2.0.0")');
+    const wrapper = await writeNodeCli(dir, 'cf-claude-code', 'console.log("2.1.0")');
+    const probed: string[] = [];
+    const verified: string[] = [];
+    const statuses = new ProviderStatuses({
+      providers: ['claude'],
+      box: false,
+      locator: new PathProviderLocator(
+        () => onPath,
+        join(dir, 'probe-home'),
+        { claude: wrapper },
+        silentLogger
+      ),
+      runtime: {
+        probe: async (_provider, binaryPath) => {
+          probed.push(binaryPath);
+          return { status: 'authenticated', message: 'Signed in.', models: [] };
+        },
+      },
+      verify: async (_provider, binaryPath) => {
+        verified.push(binaryPath);
+        return { status: 'authenticated', message: 'Signed in.', models: [] };
+      },
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.check('claude', { verify: true });
+    expect(probed).toEqual([wrapper]);
+    expect(verified).toEqual([wrapper]);
+    expect(await statuses.binaryPath('claude')).toBe(wrapper);
+  });
+
+  it('is not offered a sign-in with the provider’s login command when it is a wrapper', async () => {
+    const wrapper = await writeNodeCli(dir, 'cf-claude-code', 'console.log("2.1.0")');
+    const statuses = new ProviderStatuses({
+      providers: ['claude'],
+      box: false,
+      locator: new PathProviderLocator(
+        () => '',
+        join(dir, 'probe-home'),
+        { claude: wrapper },
+        silentLogger
+      ),
+      runtime: {
+        probe: async () => ({
+          status: 'unauthenticated',
+          message: 'Sign in on the execution machine with claude auth login.',
+          models: [],
+        }),
+      },
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const status = await statuses.check('claude');
+    expect(status).toMatchObject({ auth: 'missing', login_helps: false });
+    expect(status.auth_problem).not.toContain('claude auth login');
+    expect(status.auth_problem).toContain(wrapper);
+  });
+
+  it('still offers the login command for the provider’s own CLI chosen at another path', async () => {
+    const own = join(dir, 'opt');
+    mkdirSync(own);
+    const claude = await writeNodeCli(own, 'claude', 'console.log("2.1.0")');
+    const statuses = new ProviderStatuses({
+      providers: ['claude'],
+      box: false,
+      locator: new PathProviderLocator(() => '', join(dir, 'probe-home'), { claude }, silentLogger),
+      runtime: {
+        probe: async () => ({
+          status: 'unauthenticated',
+          message: 'Sign in on the execution machine with claude auth login.',
+          models: [],
+        }),
+      },
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const status = await statuses.check('claude');
+    expect(status.login_helps).toBeUndefined();
+    expect(status.auth_problem).toContain('claude auth login');
+  });
+
+  it('is checked here rather than taken from a precheck seed', () => {
+    const locator = new FakeLocator();
+    locator.chosenPaths.set('claude', '/opt/cf-claude-code');
+    let changes = 0;
+    const statuses = new ProviderStatuses({
+      providers: ['claude'],
+      box: false,
+      locator,
+      runtime: new FakeRuntime(),
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => changes++,
+    });
+    statuses.seed([
+      {
+        status: {
+          provider: 'claude',
+          installed: true,
+          version: '2.0.0',
+          auth: 'ok',
+          auth_source: 'local',
+          checked_at: new Date(NOW).toISOString(),
+        },
+        path: '/home/someone/.local/bin/claude',
+      },
+    ]);
+    expect(statuses.snapshot()).toEqual([]);
+    expect(changes).toBe(0);
   });
 });

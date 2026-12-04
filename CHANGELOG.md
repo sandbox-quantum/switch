@@ -6185,6 +6185,11 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **This computer's agents run the executable chosen in Settings.** Console
+  now passes the executable chosen for a provider to this computer's agents
+  controller, and restarts it when the choice changes, so its agents and its
+  provider check run that executable rather than the CLI on its PATH. The note
+  under a provider's status says so.
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
@@ -9221,6 +9226,15 @@ tags; see RELEASING.md.
   OpenCode's database, which goes with it.
 
 #### Fixed
+- **The executable chosen for a provider is the one its agents run.** The
+  controller found each provider's CLI only on its own PATH, so a wrapper
+  chosen in Switch Console (one that reaches Claude through a gateway, say)
+  was not what agents or the sign-in check ran. `--provider-executable
+  <provider>=<executable>` (or `SWITCH_CONTROLLER_<PROVIDER>_EXECUTABLE` in the
+  environment or env file) now chooses it for sessions, the sign-in check and
+  the test prompt; PATH is still looked in when none is chosen, or when the
+  chosen one is not there, with a warning. For an executable that is not the
+  provider's own CLI, the provider's login command is no longer offered.
 - **An agent whose definition can no longer be applied is stopped.** One that
   was running when its definition became invalid used to keep running under
   the old one while its status read failed.

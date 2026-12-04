@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import {
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
+import { writeNodeCli } from '@switch-console/agent-providers/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ControllerDeps,
@@ -29,6 +30,7 @@ import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
 import { FakeCore } from './testing/fake-core';
@@ -469,6 +471,28 @@ describe('runController', () => {
 
     expect(pathRefreshes).toBe(1);
     expect(codexIn(core.statusReports.at(-1))).toBe(true);
+  });
+
+  it('runs the executable chosen for a provider in its agents’ sessions, not the CLI on PATH', async () => {
+    const onPath = join(dir, 'bin');
+    mkdirSync(onPath);
+    await writeNodeCli(onPath, 'claude', 'console.log("2.0.0")');
+    const wrapper = await writeNodeCli(dir, 'cf-claude-code', 'console.log("2.1.0")');
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    running = runController(
+      {
+        ...deps(),
+        locator: new PathProviderLocator(
+          () => onPath,
+          join(dir, 'probe-home'),
+          { claude: wrapper },
+          silentLogger
+        ),
+      },
+      stop.signal
+    );
+    await waitFor(() => runtime.launches('agent-1').length === 1, 'the agent started');
+    expect(runtime.launches('agent-1')[0]!.template.execution!.binaryPath).toBe(wrapper);
   });
 
   it('refuses a recheck while the controller is not running', async () => {

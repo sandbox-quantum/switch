@@ -33,6 +33,7 @@ import {
   ControllerSupervisor,
   type SpawnController,
 } from './controller-supervisor';
+import { providerExecutableArgs } from './provider-executables';
 
 export type ControllerPlatform = { os: string; arch: string; os_version: string };
 
@@ -131,6 +132,12 @@ export type EmbeddedControllerDeps = {
   movedAgents: (serverId: string) => Promise<string[]>;
   /** Provider checks made ahead of the controller, for it to take, or null when there are none. */
   providerSeed: () => string | null;
+  /**
+   * The executable chosen in Settings for each provider that has one, by
+   * provider: what the controller runs for that provider's agents and checks
+   * rather than the CLI on its PATH.
+   */
+  providerExecutables: () => Promise<Readonly<Record<string, string>>>;
 };
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -154,7 +161,12 @@ export function unsupportedPlatformReason(platform: NodeJS.Platform): string | n
     : `Managed agents run on macOS, Linux and Windows. This computer runs ${platform}.`;
 }
 
-type Runner = { supervisor: ControllerSupervisor; phase: EmbeddedControllerPhase };
+type Runner = {
+  supervisor: ControllerSupervisor;
+  phase: EmbeddedControllerPhase;
+  /** The `--provider-executable` arguments it was last started with. */
+  executables: string[] | null;
+};
 
 /** The parts of `need` the person has not said no to; null when nothing is left to ask. */
 function stillAsked(
@@ -581,6 +593,31 @@ export class EmbeddedControllerService {
     runner.supervisor.start();
   }
 
+  /**
+   * The executables chosen in Settings changed. Each controller that is
+   * running, or waiting to start again, with others is stopped and started
+   * with them, as for a new API URL: its agents' sessions end, and start
+   * again on the executable now chosen.
+   */
+  async followProviderExecutables(): Promise<void> {
+    const executables = providerExecutableArgs(await this.deps.providerExecutables());
+    await Promise.all(
+      [...this.runners.entries()].map(async ([serverId, runner]) => {
+        if (this.disposed || this.busy.has(serverId)) return;
+        if (runner.phase.kind !== 'running' && runner.phase.kind !== 'restarting') return;
+        if (runner.executables !== null && runner.executables.join('\0') === executables.join('\0'))
+          return;
+        this.deps.log.info(
+          'The executables chosen for providers changed; restarting this computer’s controller',
+          { serverId }
+        );
+        await runner.supervisor.stop(this.deps.stopTimeoutMs);
+        if (this.disposed || this.runners.get(serverId) !== runner) return;
+        runner.supervisor.start();
+      })
+    );
+  }
+
   /** Clears the "removed from Switch" notice. */
   async dismiss(serverId: string): Promise<void> {
     const record = await this.deps.records.get(serverId);
@@ -620,6 +657,7 @@ export class EmbeddedControllerService {
     if (this.disposed) return;
     const runner: Runner = {
       phase: { kind: 'off' },
+      executables: null,
       supervisor: new ControllerSupervisor({
         spawn: this.deps.spawn,
         launch: () => this.launchFor(serverId),
@@ -656,6 +694,9 @@ export class EmbeddedControllerService {
       throw new Error(
         'The credential for this computer is missing. Turn it off and on again to enroll afresh.'
       );
+    const executables = providerExecutableArgs(await this.deps.providerExecutables());
+    const runner = this.runners.get(serverId);
+    if (runner) runner.executables = executables;
     return {
       executable: this.deps.execPath,
       args: [
@@ -675,6 +716,7 @@ export class EmbeddedControllerService {
         '--device-root',
         this.deps.deviceRoot(),
         ...providerSeedArgs(this.deps.providerSeed()),
+        ...executables,
       ],
       env: {
         ...this.deps.env(),

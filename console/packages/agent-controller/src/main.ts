@@ -81,6 +81,7 @@ import {
   resolveDataDir,
   serverWorkspacesDir,
 } from './paths';
+import { providerExecutables } from './provider-executables';
 import { ProviderRechecks } from './provider-rechecks';
 import { readProviderSeed, writeProviderSeed } from './provider-seed';
 import { providersFor } from './providers';
@@ -193,7 +194,13 @@ Commands:
       turns following the release Switch names off on this machine; it
       reports why when Switch names another. --provider-seed <file> takes the
       provider checks precheck wrote, so the first report carries them.
+      --provider-executable <provider>=<executable>, repeatable, runs that
+      executable for the provider's agents and checks rather than the CLI
+      found on PATH (SWITCH_CONTROLLER_<PROVIDER>_EXECUTABLE in the
+      environment or the env file does the same; the flag wins). One that
+      is not there is passed over for PATH, with a warning.
   precheck --out <file> --probe-dir <dir> [--shared-host-bundle <path>]
+      [--provider-executable <provider>=<executable>]...
       Check every provider's installation and sign-in as run would, with no
       enrollment, writing the results to <file> as each comes back.
   set-info [--name <name>] [--description <text>] [--data-dir <dir>]
@@ -582,6 +589,7 @@ async function precheckCommand(args: string[], box: boolean): Promise<number> {
       out: { type: 'string' },
       'probe-dir': { type: 'string' },
       'shared-host-bundle': { type: 'string' },
+      'provider-executable': { type: 'string', multiple: true },
     },
     strict: true,
   });
@@ -599,7 +607,12 @@ async function precheckCommand(args: string[], box: boolean): Promise<number> {
   const providers = new ProviderStatuses({
     providers: PROVIDERS,
     box,
-    locator: new PathProviderLocator(() => process.env.PATH, join(probeDir, 'version-probe')),
+    locator: new PathProviderLocator(
+      () => process.env.PATH,
+      join(probeDir, 'version-probe'),
+      providerExecutables(values['provider-executable'] ?? [], process.env, PROVIDERS),
+      log
+    ),
     runtime: {
       probe: (provider, binaryPath, cwd) =>
         probeProvider(sharedHostBundle, provider, binaryPath, cwd, process.env),
@@ -645,6 +658,7 @@ async function runCommand(args: string[], box = false): Promise<number> {
       'updated-by-console': { type: 'boolean' },
       'no-self-update': { type: 'boolean' },
       'provider-seed': { type: 'string' },
+      'provider-executable': { type: 'string', multiple: true },
       // The data folder the device id names, where it is not `--data-dir`:
       // Switch Console's own, holding one data directory per server.
       'device-root': { type: 'string' },
@@ -683,6 +697,12 @@ async function runCommand(args: string[], box = false): Promise<number> {
   // Read again on every provider recheck, so a CLI installed since start is found.
   const refreshPath = pathRefresher(log);
   await refreshPath();
+  // Read after the env file, which may choose them too.
+  const executables = providerExecutables(
+    values['provider-executable'] ?? [],
+    process.env,
+    providersFor(box)
+  );
   const providerSeed = values['provider-seed']
     ? await readProviderSeed(resolve(values['provider-seed']), log)
     : [];
@@ -881,7 +901,12 @@ async function runCommand(args: string[], box = false): Promise<number> {
                   ...boxParts?.detached,
                 })
               )),
-        locator: new PathProviderLocator(() => process.env.PATH, join(dataDir, 'version-probe')),
+        locator: new PathProviderLocator(
+          () => process.env.PATH,
+          join(dataDir, 'version-probe'),
+          executables,
+          log
+        ),
         // Agents running as users of their own sign in as those users, which
         // a test prompt from the controller's user would not show.
         // Nor on a split box, where a provider's CLI never runs as the controller's user.
@@ -1366,7 +1391,12 @@ async function doctorCommand(args: string[]): Promise<number> {
   if (values['env-file'])
     Object.assign(process.env, await readEnvFile(resolve(values['env-file'])));
   const { dataDir, store, secrets } = await openState(values['data-dir']);
-  const locator = new PathProviderLocator(() => process.env.PATH, join(dataDir, 'version-probe'));
+  const locator = new PathProviderLocator(
+    () => process.env.PATH,
+    join(dataDir, 'version-probe'),
+    providerExecutables([], process.env, PROVIDERS),
+    createLogger({ level: 'error', write: (line) => process.stderr.write(line) })
+  );
   try {
     const separateUsers = await separateUsersConfigHere(dataDir);
     const separateRuntime = separateUsers

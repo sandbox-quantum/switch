@@ -14,6 +14,7 @@ function precheck(overrides: Partial<ProviderPrecheckDeps> = {}) {
     env: () => ({ PATH: '/usr/bin' }),
     seedFile: () => '/data/provider-precheck.json',
     probeDir: () => '/data/provider-precheck',
+    providerExecutables: async () => ({}),
     execute,
     log: { warn },
     read: async () => null,
@@ -28,6 +29,7 @@ describe('ProviderPrecheck', () => {
     const { service, execute } = precheck();
     expect(service.seedFile()).toBeNull();
     service.start();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalled());
     expect(execute).toHaveBeenCalledWith(
       '/app/electron',
       [
@@ -45,6 +47,16 @@ describe('ProviderPrecheck', () => {
     expect(service.seedFile()).toBe('/data/provider-precheck.json');
   });
 
+  it('checks the executable chosen for a provider in place of the one on PATH', async () => {
+    const { service, execute } = precheck({
+      providerExecutables: async () => ({ claude: '/opt/bin/cf-claude-code' }),
+    });
+    service.start();
+    await vi.waitFor(() => expect(execute).toHaveBeenCalled());
+    const args = (execute.mock.calls[0] as unknown as [string, string[]])[1];
+    expect(args.slice(-2)).toEqual(['--provider-executable', 'claude=/opt/bin/cf-claude-code']);
+  });
+
   it('runs once while running or fresh, and again once stale', async () => {
     const { service, execute, advance } = precheck();
     service.start();
@@ -55,7 +67,7 @@ describe('ProviderPrecheck', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     advance(10 * 60 * 1000);
     service.start();
-    expect(execute).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
   });
 
   it('says so in the log when it fails, leaving the checks to the controller', async () => {

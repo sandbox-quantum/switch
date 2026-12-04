@@ -61,6 +61,7 @@ let services: EmbeddedControllerService[];
 let apiUrl: string | null;
 /** The Console agents moved onto this computer's controller. */
 let moved: string[];
+let executables: Record<string, string>;
 
 function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedControllerService {
   const spawned = fakeSpawn();
@@ -108,6 +109,7 @@ function service(overrides: Partial<EmbeddedControllerDeps> = {}): EmbeddedContr
     stopTimeoutMs: 200,
     movedAgents: async () => moved,
     providerSeed: () => null,
+    providerExecutables: async () => executables,
     ...overrides,
   });
   services.push(created);
@@ -169,6 +171,7 @@ beforeEach(() => {
   consent = [];
   services = [];
   apiUrl = 'https://switch.example.com';
+  executables = {};
   moved = [];
   management = {
     enroll: vi.fn<ManagementPort['enroll']>(async () => ({
@@ -599,6 +602,36 @@ describe('EmbeddedControllerService', () => {
     expect(secrets.size).toBe(0);
     expect((await running.overview(SERVER, null)).enrollment).toBeNull();
   });
+  it('runs the controller with the executables chosen in Settings', async () => {
+    executables = { codex: 'codex-wrapper', claude: '/opt/bin/cf-claude-code' };
+    await enabled();
+    const args = calls[0]!.args;
+    expect(args.slice(args.indexOf('--provider-executable'))).toEqual([
+      '--provider-executable',
+      'claude=/opt/bin/cf-claude-code',
+      '--provider-executable',
+      'codex=codex-wrapper',
+    ]);
+  });
+
+  it('restarts a running controller when the executables chosen change, and only then', async () => {
+    const running = await enabled();
+    expect(calls[0]!.args).not.toContain('--provider-executable');
+    await running.followProviderExecutables();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.child.signals).toEqual([]);
+
+    executables = { claude: '/opt/bin/cf-claude-code' };
+    await running.followProviderExecutables();
+    expect(calls[0]!.child.signals).toEqual([STOP_REQUEST]);
+    await waitFor(() => calls.length === 2, 'the restart with the executable chosen');
+    expect(calls[1]!.args.slice(-2)).toEqual([
+      '--provider-executable',
+      'claude=/opt/bin/cf-claude-code',
+    ]);
+  });
+
   it('restarts a running controller at the server’s new API URL', async () => {
     const running = await enabled();
     apiUrl = 'https://moved.example.com';

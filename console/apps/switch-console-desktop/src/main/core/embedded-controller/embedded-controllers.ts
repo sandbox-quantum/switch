@@ -4,6 +4,7 @@ import { hostname, release } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { readDevicePolicy } from '@switch-console/agent-providers';
+import { pluginRegistry } from '@switch-console/plugins/agents';
 import { app } from 'electron';
 import { listManagedAgentRecords } from '@main/core/agent-migration/managed-agents-store';
 import {
@@ -11,6 +12,7 @@ import {
   resolveSharedHostBundlePath,
 } from '@main/core/agent-runtime/impl/resolve-sidecar-bundle';
 import { getAgentById } from '@main/core/agents/getAgentById';
+import { hostDependencyStore } from '@main/core/dependencies/host-dependency-store';
 import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secrets-store';
 import { getServer } from '@main/core/switch-servers/servers-store';
 import { events } from '@main/lib/events';
@@ -30,6 +32,7 @@ import {
 import { DEFAULT_BACKOFF } from './controller-supervisor';
 import { EmbeddedControllerService } from './embedded-controller-service';
 import { gatewayManagementPort } from './management-port';
+import { chosenProviderExecutables } from './provider-executables';
 import { ProviderPrecheck } from './provider-precheck';
 
 const execute = promisify(execFile);
@@ -107,6 +110,11 @@ function computerName(): string {
   return hostname();
 }
 
+/** The executables chosen in Settings, for the controllers this computer runs. */
+function providerExecutablesHere(): Promise<Record<string, string>> {
+  return chosenProviderExecutables(hostDependencyStore, pluginRegistry.ids());
+}
+
 /** Started as onboarding opens; see {@link ProviderPrecheck}. */
 export const providerPrecheck = new ProviderPrecheck({
   execPath: process.execPath,
@@ -117,6 +125,7 @@ export const providerPrecheck = new ProviderPrecheck({
   env: () => process.env,
   seedFile: () => join(base(), 'provider-precheck.json'),
   probeDir: () => join(base(), 'provider-precheck'),
+  providerExecutables: providerExecutablesHere,
   execute: async (executable, args, env) => {
     // Every provider's check allows itself well under this; it is a backstop.
     await execute(executable, args, { env, timeout: 120_000, windowsHide: true });
@@ -197,4 +206,5 @@ export const embeddedControllerService = new EmbeddedControllerService({
     return names;
   },
   providerSeed: () => providerPrecheck.seedFile(),
+  providerExecutables: providerExecutablesHere,
 });
