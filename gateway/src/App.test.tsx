@@ -370,7 +370,7 @@ describe("signing up", () => {
   /** A server under open sign-up: signed out until the account is made, in
    * no workspace until it makes one, then in it. Every other request answers
    * as an empty new workspace would. */
-  function openSignUp(flags: FeatureFlagKey[] = ["gateway_chats"]) {
+  function openSignUp(flags: FeatureFlagKey[] = []) {
     let state: "signed_out" | "no_workspace" | "ready" = "signed_out";
     let surveyAnswers: unknown = null;
     let acceptedVersion: string | null = null;
@@ -453,7 +453,7 @@ describe("signing up", () => {
   }
 
   it("asks for the license, then the organization, then about the team, where the dashboard onboards people", async () => {
-    openSignUp(["gateway_chats", "gateway_onboarding"]);
+    openSignUp(["hosted_agents"]);
     renderAt("/");
     await signUpWithOrganization({ license: true });
 
@@ -513,35 +513,27 @@ describe("the layout", () => {
     await landsOn("/overview");
   });
 
-  it("shows a member the new rail, with Rooms where the server has no Chats", async () => {
+  it("shows a member the rail, with rooms listed in Chats", async () => {
     mockFetch(signedInAs("member"));
     renderAt("/overview");
-    expect(await railLabels()).toEqual(["Home", "Agents", "Rooms", "Templates", "Resources", "Settings"]);
-  });
-
-  it("leaves Rooms off the rail where rooms are listed in Chats", async () => {
-    mockFetch(signedInAs("member", { flags: ["gateway_chats"] }));
-    renderAt("/overview");
-    expect(await railLabels()).toEqual(["Home", "Chats", "Agents", "Templates", "Resources", "Settings"]);
+    expect(await railLabels()).toEqual([
+      "Home",
+      "Chats",
+      "Agents",
+      "Templates",
+      "Connectors",
+      "Resources",
+      "Settings",
+    ]);
   });
 
   it.each([
     ["/rooms", "/chats?tab=rooms"],
     ["/rooms/groups", "/settings/room-groups"],
-  ])("sends %s, no page of its own where there are Chats, to %s", async (from, to) => {
-    mockFetch(signedInAs("member", { flags: ["gateway_chats"] }));
+  ])("sends %s, no page of its own, to %s", async (from, to) => {
+    mockFetch(signedInAs("member"));
     renderAt(from);
     await landsOn(to);
-  });
-
-  it.each([
-    ["/rooms", { name: "Rooms", level: 5 }],
-    ["/rooms/new", { name: "New room", level: 5 }],
-  ])("keeps %s a page of its own where the server has no Chats", async (path, heading) => {
-    mockFetch({ ...signedInAs("member"), "/rooms": [200, []] });
-    renderAt(path);
-    expect(await screen.findByRole("heading", heading)).toBeTruthy();
-    await landsOn(path);
   });
 
   it("shows the Settings cog without a label, and every other item with one", async () => {
@@ -552,8 +544,8 @@ describe("the layout", () => {
     expect(within(rail).getByRole("link", { name: "Home" }).textContent).toBe("Home");
   });
 
-  it("puts Connectors on the rail where connectors run, and nothing more for the operator", async () => {
-    mockFetch(signedInAs("operator", { flags: ["service_connections"] }));
+  it("puts Connectors on the rail, and nothing more for the operator", async () => {
+    mockFetch(signedInAs("operator"));
     renderAt("/overview");
     const labels = await railLabels();
     expect(labels).toContain("Connectors");
@@ -648,6 +640,7 @@ describe("the layout", () => {
       expect(await menuLabels("Settings")).toEqual([
         "General",
         "Messaging apps",
+        "Connectors",
         "Users",
         "Room groups",
         "Guardrails",
@@ -655,12 +648,8 @@ describe("the layout", () => {
       ]);
     });
 
-    it("gives a workspace admin AI providers, Devices and Connectors where they run", async () => {
-      mockFetch(
-        signedInAs("workspace_admin", {
-          flags: ["agent_management", "service_connections", "decision_routing"],
-        }),
-      );
+    it("gives a workspace admin AI providers and Devices where agents are managed", async () => {
+      mockFetch(signedInAs("workspace_admin", { flags: ["agent_management"] }));
       renderAt("/settings/general");
       expect(await menuLabels("Settings")).toEqual([
         "General",
@@ -786,6 +775,7 @@ describe("the layout", () => {
         "General",
         "Workspaces",
         "Users",
+        "Connectors",
         "Guardrails",
         "Audit log",
         "Plans & billing",
@@ -809,16 +799,6 @@ describe("the layout", () => {
       mockFetch(signedInAs("org_admin", { flags: ["agent_management"] }));
       renderAt("/settings/org/general");
       expect(await menuLabels("Organization settings")).toContain("Devices");
-    });
-
-    it("lists Connectors where the server lets organizations have them", async () => {
-      mockFetch(
-        signedInAs("org_admin", {
-          flags: ["service_connections", "organization_connector_apps"],
-        }),
-      );
-      renderAt("/settings/org/general");
-      expect(await menuLabels("Organization settings")).toContain("Connectors");
     });
 
     it("lets the operator in, to restore an organization's admin and set up connector apps, and no further", async () => {
@@ -859,10 +839,7 @@ describe("the layout", () => {
   describe("connector apps", () => {
     it("lists Connector apps, after Connectors, for an admin who may set them up", async () => {
       mockFetch({
-        ...signedInAs("org_admin", {
-          flags: ["service_connections", "organization_connector_apps"],
-          canManageConnectorApps: true,
-        }),
+        ...signedInAs("org_admin", { canManageConnectorApps: true }),
         "/connector-apps": [200, { public_url: "https://switch.example.test", apps: [] }],
       });
       renderAt("/settings/org/connector-apps");
@@ -901,7 +878,7 @@ describe("the layout", () => {
     });
 
     it("neither lists nor opens it for an admin who may not", async () => {
-      mockFetch(signedInAs("org_admin", { flags: ["service_connections"] }));
+      mockFetch(signedInAs("org_admin"));
       renderAt("/settings/org/connector-apps");
       expect(
         await screen.findByText(
@@ -910,7 +887,7 @@ describe("the layout", () => {
       ).toBeTruthy();
       cleanup();
 
-      mockFetch(signedInAs("org_admin", { flags: ["service_connections"] }));
+      mockFetch(signedInAs("org_admin"));
       renderAt("/settings/org/general");
       expect(await menuLabels("Organization settings")).not.toContain("Connector apps");
     });

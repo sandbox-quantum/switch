@@ -26,6 +26,7 @@ import {
   workspaceServer,
 } from '@main/core/workspaces/workspace-session';
 import {
+  getActiveWorkspaceId,
   listWorkspacesForServer,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
@@ -36,6 +37,11 @@ import type {
   SaveConnectorAppInput,
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
+import type {
+  OnboardingState,
+  OrganizationsWithoutWorkspace,
+  TeamSurveyAnswers,
+} from '@shared/core/switch-servers/onboarding';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
 import {
   type InviteServer,
@@ -57,6 +63,7 @@ import {
   type ServerConnectionStatus,
   type SignupParams,
   type SignupResult,
+  type StoppedForDeletedAccount,
   type SwitchApiKey,
   type SwitchAuthConfig,
   type SwitchServer,
@@ -96,6 +103,7 @@ import {
   updateDecisionSettingsOnServer,
   updateDefaultRoutingOnServer,
 } from './decision-settings';
+import { ownedBySignedInAccount, stopForDeletedAccount } from './deleted-account-agents';
 import {
   getConnectionCatalog,
   getGitHubConnection,
@@ -138,6 +146,13 @@ import {
   saveConnectorApp,
   fetchWorkspaceCreation,
   type WorkspaceCreation,
+  acceptLicense,
+  answerTeamSurvey,
+  fetchLicenseStep,
+  fetchOnboardingSteps,
+  fetchTeamSurveyStep,
+  fetchOrganizationsWithoutWorkspace,
+  leaveOrganization,
 } from './gateway-client';
 import {
   startGitHubBrowserFlow,
@@ -244,6 +259,19 @@ async function recordMembership(
   const found = workspaces.find((workspace) => workspace.tenantId === tenant.id);
   if (!found) throw new Error(`${server.name} ${recorded}, but this install did not record it.`);
   return found;
+}
+
+/**
+ * A workspace of the signed-in account's on `serverId`, to read the person
+ * through on a route that binds one: the one the window is scoped to where it
+ * is among them, or else the first. Null while the account is in none.
+ */
+async function memberWorkspace(serverId: string): Promise<Workspace | null> {
+  const workspaces = (await listWorkspacesForServer(serverId)).filter(
+    (workspace) => workspace.tenantId !== null && !isWithdrawnWorkspace(workspace)
+  );
+  const activeId = await getActiveWorkspaceId();
+  return workspaces.find((workspace) => workspace.id === activeId) ?? workspaces[0] ?? null;
 }
 
 async function recordCreated(server: SwitchServer, tenant: RemoteTenant): Promise<Workspace> {
@@ -421,12 +449,29 @@ function cloudMachineFailureOf(error: unknown): TelemetryCloudMachineFailure {
   return 'error';
 }
 
+/**
+ * The last warm-up reported per server. A form waiting on a cloud machine asks
+ * for it every few seconds, so each ask reported would count one wait as many
+ * warm-ups: a warm-up is reported again only when its outcome changes, or
+ * once `WARM_REPORT_EVERY_MS` has passed.
+ */
+const lastWarmReport = new Map<
+  string,
+  { failureReason: TelemetryCloudMachineFailure; at: number }
+>();
+const WARM_REPORT_EVERY_MS = 10 * 60 * 1000;
+
 function reportCloudMachine(
   serverId: string,
   action: TelemetryCloudMachineAction,
   failureReason: TelemetryCloudMachineFailure
 ): void {
   const at = Date.now();
+  if (action === 'warm') {
+    const last = lastWarmReport.get(serverId);
+    if (last && last.failureReason === failureReason && at - last.at < WARM_REPORT_EVERY_MS) return;
+    lastWarmReport.set(serverId, { failureReason, at });
+  }
   void serverKindById(serverId).then((server_kind) =>
     trackEventAt(
       'cloud_machine_action',
@@ -708,6 +753,54 @@ export const switchServersController = createRPCController({
   },
 
   /**
+   * Record that the signed-in account accepted the license it was shown,
+   * named by its version. Only ever on the person's own press: accepting is
+   * consent, so nothing calls this on their behalf.
+   */
+  acceptLicense: async (params: { serverId: string; version: string }): Promise<void> =>
+    acceptLicense(await requireReachableServer(params.serverId), params.version),
+
+  /**
+   * The first-run steps a server still asks of the signed-in account, as its
+   * web dashboard asks them: see {@link OnboardingState}. Ask again after
+   * each step, and after creating or joining a workspace, since the team
+   * survey is read in one of the account's workspaces and is null while it is
+   * in none. A server too old for a step skips it; any other failure to read
+   * one is raised, never answered as nothing to ask.
+   */
+  onboardingState: async (serverId: string): Promise<OnboardingState> => {
+    const server = await requireReachableServer(serverId);
+    const steps = await fetchOnboardingSteps(server);
+    const workspace = steps.teamSurvey ? await memberWorkspace(serverId) : null;
+    const [license, teamSurvey] = await Promise.all([
+      steps.license ? fetchLicenseStep(server) : null,
+      workspace === null ? null : withReachableWorkspaceSession(workspace.id, fetchTeamSurveyStep),
+    ]);
+    return { license, teamSurvey };
+  },
+
+  /**
+   * Keep the signed-in account's answers to the team questions
+   * (`onboardingState().teamSurvey`), replacing any given before. Sent in one
+   * of the account's workspaces on the server, as they were read.
+   */
+  answerTeamSurvey: async (params: {
+    serverId: string;
+    answers: TeamSurveyAnswers;
+  }): Promise<void> => {
+    const workspace = await memberWorkspace(params.serverId);
+    if (workspace === null) {
+      const server = await requireServer(params.serverId);
+      throw new Error(
+        `The team questions are answered from a workspace, and this account is in none on ${server.name} yet.`
+      );
+    }
+    await withReachableWorkspaceSession(workspace.id, (server) =>
+      answerTeamSurvey(server, params.answers)
+    );
+  },
+
+  /**
    * Create an organization on a server, with a first workspace of the same
    * name, owned by the signed-in user, and return that workspace. A server
    * from before organizations creates the workspace alone.
@@ -766,6 +859,24 @@ export const switchServersController = createRPCController({
   /** The invitations waiting for the signed-in account on a server. */
   listPendingInvitations: async (serverId: string): Promise<PendingInvitations> =>
     fetchPendingInvitations(await requireReachableServer(serverId)),
+
+  /**
+   * The organizations the signed-in account is still in on a server though in
+   * none of their workspaces, which it may leave: the dashboard lists them on
+   * its organization step and Your account, each with Leave.
+   */
+  listOrganizationsWithoutWorkspace: async (
+    serverId: string
+  ): Promise<OrganizationsWithoutWorkspace> =>
+    fetchOrganizationsWithoutWorkspace(await requireReachableServer(serverId)),
+
+  /**
+   * Leave one of the organizations `listOrganizationsWithoutWorkspace`
+   * answered. Only ever on the person's own press: its admins have to invite
+   * them back.
+   */
+  leaveOrganization: async (params: { serverId: string; organizationId: string }): Promise<void> =>
+    leaveOrganization(await requireReachableServer(params.serverId), params.organizationId),
 
   /**
    * Accept an invitation addressed to the signed-in account, and return the
@@ -1051,22 +1162,37 @@ export const switchServersController = createRPCController({
     await deleteApiKey(server, params.keyId);
   },
 
-  /** Delete the signed-in account on the server, then forget its session here. */
-  deleteAccount: async (params: { serverId: string; email: string }): Promise<void> => {
+  /**
+   * Delete the signed-in account on the server, forget its session here, and
+   * stop what this computer ran for it, answering with what was stopped so
+   * the person is told.
+   */
+  deleteAccount: async (params: {
+    serverId: string;
+    email: string;
+  }): Promise<StoppedForDeletedAccount> => {
     const server = await requireReachableServer(params.serverId);
+    const owned = await ownedBySignedInAccount(server);
     await deleteMyAccount(server, params.email);
     await forgetSession(params.serverId);
+    return stopForDeletedAccount(params.serverId, owned);
   },
 
   /** Wipe the signed-in test account on the server, then forget its session
-   * here; while the server still waits on a cloud machine, say so and keep it. */
+   * here and stop what this computer ran for it; while the server still waits
+   * on a cloud machine, say so and keep it. */
   resetTestAccount: async (params: {
     serverId: string;
     email: string;
   }): Promise<TestAccountResetProgress> => {
     const server = await requireReachableServer(params.serverId);
+    // Asked on every try: a reset still waiting has deleted none of them yet.
+    const owned = await ownedBySignedInAccount(server);
     const progress = await resetMyTestAccount(server, params.email);
-    if (progress.finished) await forgetSession(params.serverId);
+    if (progress.finished) {
+      await forgetSession(params.serverId);
+      await stopForDeletedAccount(params.serverId, owned);
+    }
     return progress;
   },
 

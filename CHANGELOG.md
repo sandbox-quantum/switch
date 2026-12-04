@@ -53,6 +53,14 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Invite people from anywhere in the dashboard, in a directory-linked
+  organization too.** A person-plus button above Settings on the rail opens the
+  invitation dialog, next to the workspace menu's "Invite people" and Workspace
+  settings › Users. Where an organization's members come from a directory, all
+  three are back for its org admins and invite to the organization by email
+  through the directory, as Organization settings › Users does; they were
+  hidden there before. Elsewhere a workspace admin invites to the workspace, as
+  before.
 - **OpenCode signs in with OpenCode Go.** OpenCode can be given an OpenCode
   Go API key (OpenCode's subscription, from opencode.ai), on Switch Cloud and
   on machines of your own. On Switch Cloud it is now OpenCode's only login:
@@ -130,6 +138,16 @@ version of their own to them without also giving them a release of their own.
   see `docs/old/salesforce-setup.md`. Sign-ins come back to the server, so it
   needs `GATEWAY_PUBLIC_URL`. Disconnecting and reconnecting revoke the
   sign-in at the org's own Salesforce host (#834).
+- **Product telemetry counts people who use agents only from a messaging
+  app.** What a person does from a chat account (a message, asking an agent, a
+  reaction, a command, an answer to an agent's request) is counted by a
+  pseudonym of that chat account, made with the deployment's key like an
+  account's, so someone with no Switch account is one person in the counts
+  rather than part of the server. When they link the chat account, their
+  account's id goes with it and Amplitude joins the two. An app's posts, and
+  an account several people post as (such as a Telegram group's anonymous
+  admins), are still nobody's. A Stop press from a messaging app is now reported as the
+  person whose chat account pressed it.
 - **Product telemetry says where each event came from, and counts people.**
   Every event carries a `source`: Switch Console, the web dashboard, an agent,
   a messaging app, another API caller, or Switch's own background work. An
@@ -317,6 +335,60 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **The license-first refusal is coded.** Creating an organization before
+  accepting the license answers 409 with `code: "license_first"` beside the
+  sentence in `detail`, so a client can show the license instead of the
+  refusal.
+- **Connectors are on by default in a workspace.** A new workspace starts
+  with every connector on, and every existing workspace is switched on too,
+  since none chose off. A connector a workspace admin switched off stays off,
+  and an organization's setting still comes first. switch-buddy now says a
+  switched-off connector was turned off on purpose.
+
+- **The "no longer an organization admin" e-mail skips whoever made the
+  change themselves.** Deleting your own account, stepping down or leaving no
+  longer e-mails you about it in the third person; the other organization
+  admins are still told.
+
+- **Dashboard polish.** The buddy's first message waits for the Free Beta
+  popup to close before it types. Chats on the rail reopens the chat you last
+  had open. Adding a messaging app goes straight on to linking your account
+  there. A room's member list in Switch chats offers Add participants again,
+  and agents show only their status dot, in Switch Console too.
+
+- **Service connections, organizations' connector apps, follow the
+  conversation, auto-route, switch-buddy, switch-buddy's chat on a messaging
+  app and the dashboard's Chats are always on.** Their feature flags
+  (`service_connections`, `organization_connector_apps`,
+  `follow_the_conversation`, `decision_routing`, `switch_buddy`,
+  `buddy_slack_handoff`, `gateway_chats`) are still accepted in
+  `FEATURE_FLAGS_ENABLED`, so a deployment that lists them keeps starting, and
+  are always reported on. Auto-route still needs a decision service
+  (`DECISION_ENDPOINT_URL`, or a workspace's own); without one, a room set to
+  Auto-route says auto-route is unavailable and follows the follow-up rules.
+  A room that has not chosen a mode, in a workspace without a default, now
+  defaults to Follow-ups on a server without `DECISION_ENDPOINT_URL`, and to
+  Auto-route only where it is set; `DECISION_DEFAULT_ROUTING` still decides
+  where it is given. On a server that had `follow_the_conversation` off,
+  people's untagged messages now reach agents by the follow-up rules (a reply
+  in an agent's thread, the next message in an exchange with it, every message
+  in a room with one agent and one person). To keep only mentions, set
+  `DECISION_DEFAULT_ROUTING=mentions_only` (Helm:
+  `switchCore.decision.defaultRouting`), or `!follow-ups off` in a room. A
+  typed answer an approval card takes is never delivered to an agent as a
+  follow-up as well. `gateway_onboarding` (getting started in the dashboard)
+  is now on exactly when `hosted_agents` is, whatever `FEATURE_FLAGS_ENABLED`
+  says about it, and no longer needs other flags listed: a server with
+  `hosted_agents` on now also offers sign-up on the web and starts a person's
+  cloud machine when they sign in. With switch-buddy always on, the
+  server no longer serves the Switch expert template (switch-buddy covers
+  it); agents already made from it keep running. Tagging the Switch app in a
+  channel, or writing to it directly, reaches the sender's switch-buddy, as
+  it already did where switch-buddy was on; a sender with no linked account
+  or no switch-buddy reaches the channel's only agent, as before. Helm:
+  `followTheConversation.windowSeconds` is always passed, and the chart no
+  longer checks flag combinations.
+
 - **Linking a chat account on the dashboard says it worked.** Once the account
   confirms (the number tapped, or the code posted), the link dialog stays open
   with a check mark, "Linked @handle to your Switch account" and a Done button,
@@ -686,6 +758,35 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **A generic OIDC callback hands Switch Console only its own sign-in.** The
+  login keeps its state in the session, and a stale callback (an older tab, a
+  second sign-in in the same browser) no longer reaches the Console waiting on
+  another one. A cloud box's start summary, and so Console's Try again, now
+  follows the box's own state, so it is offered only where a retry can start
+  it over.
+- **A Switch Console sign-in that fails in the browser now says so in
+  Console.** When Console started the sign-in, a cancel at the identity
+  provider, a refusal, an unverified e-mail or an identity conflict goes back
+  to Console's own listener with the reason, rather than to the web sign-in
+  page, so Console stops waiting and shows why. A Console sign-in also keeps
+  its way back through an AuthKit restart (an expired or evicted login
+  cookie): its hand-off travels in the sign-in's state, encrypted with the
+  server's key, for up to an hour.
+- **Retry starts a stalled cloud box over.** A box still queued or
+  provisioning two minutes after its start began can be started over by its
+  owner straight away, as the connect timeout and a Retry after it would,
+  rather than waiting for the ten-minute sweep. Refused, with nothing changed,
+  before two minutes, while the box waits for room or is still being made, and
+  for a box that is ready.
+- **The hosted sweep no longer fails every pass on a deployment with a box
+  cluster.** Its login-check upkeep wrote across every workspace with none
+  bound, which row-level security refuses for the restricted runtime role as
+  soon as a finished login check exists. It now binds each workspace with a
+  check to sweep in turn, found through a new tenant lookup
+  (`tenants_with_login_checks_to_sweep`, an expand-only migration). Each step
+  of a pass (machines, login checks, box image update) now runs on its own and
+  a failed one is logged by name, so one failing no longer skips the box image
+  update after it.
 - **A messaging app an installed app created is disconnected from its row.**
   On the dashboard's Messaging apps page, the row menu of a Slack, Discord or
   Microsoft Teams app created by installing this deployment's own app offered
@@ -693,6 +794,10 @@ version of their own to them without also giving them a release of their own.
   Disconnect…, the same confirmation and call as Disconnect under Installed
   apps. Other apps, and a Telegram app (whose chats Delete disconnects first),
   keep Delete….
+- **A linked organization's Organization page no longer says its workspace
+  has no admin.** The organization's Org Admins administer the workspace.
+  `GET /organizations/current/issues` does not report
+  `workspace_without_admin` for a linked organization.
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
   offered a browser sign-in to every machine, but a controller from before
@@ -6089,6 +6194,34 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 
+- **Sign a machine's provider in with a browser.** Giving a machine (a Switch
+  Cloud machine included) a provider login now offers "Sign in with browser"
+  first where the machine's controller can run one, so a login no longer needs
+  a setup token from a terminal or a key; the page opens in the system browser
+  without closing the dialog.
+- **First run asks what the dashboard asks.** After signing in, Console shows
+  the dashboard's own steps: the license (wherever the server asks it,
+  including for someone joining and again when it changes), "Set up your
+  organization" with the dashboard's name rules, and the team questions, then
+  switch-buddy. Each step is asked from what the server says is still missing,
+  so quitting part-way, a second computer or an organization made on the
+  dashboard asks only what is left. Creating an organization waits as long as
+  the dashboard (up to two minutes in a shared directory), "Sign in again"
+  when the directory asks for it retries the create without leaving Console,
+  and organizations someone is in without a workspace are listed with Leave.
+  The license and team-question steps report as `license` / `team_survey`
+  pages and `license_accepted` / `survey_answered` actions.
+- **Switch Cloud can be chosen in builds told where it is.** Canary and dev
+  builds offer it in first run (recommended, straight on to signing in) and in
+  Add server; stable builds keep it as coming soon, and a build whose Cloud
+  setting cannot be read says why.
+- **First run asks for the license where the server needs it first** (a server
+  whose organizations live in a shared directory), before creating the
+  workspace, and picks up where it stopped when Console is quit part-way
+  through.
+- **Sessions are renewed in the background**, on a timer, at start and on
+  waking, so a Console left asleep or closed for less than a day stays signed
+  in.
 - **Ask switch-buddy from the New agent and New room dialogs and the Create
   template menu.** A button with switch-buddy's face closes the dialog and
   opens a new chat with your switch-buddy, its first message asking for help
@@ -6252,6 +6385,32 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Browser sign-in:** a cancelled or failed sign-in comes back to Console
+  with the reason instead of waiting five minutes and timing out; the wait is
+  now an hour with Cancel on screen; leaving the form gives it up; and signing
+  out also ends the identity provider's session in the browser, so the next
+  sign-in can be someone else.
+- **Switch Cloud sign-in says it is also where you sign up**, with one
+  "Continue in your browser" button rather than the name of the identity
+  provider behind it.
+- **Cloud machines:** Try again starts a stalled machine over; the slow notice
+  is timed from the machine's own start, so leaving the page does not reset
+  it, and a box made from scratch gets longer; the new-agent form keeps
+  waiting through errors; a sleeping machine says it is asleep and offers to
+  wake it; and a cloud machine's login no longer asks you to check its key on
+  a machine you cannot reach.
+- **Canary and dev builds have their own return-link scheme**, so the link
+  after a browser sign-in opens the build that started it, not stable.
+- **A server that is no longer the Cloud stops calling itself Switch Cloud**,
+  and an unreadable Switch Cloud setting is shown rather than silently
+  dropped.
+- **Deleting the account stops this computer's agents for it**, instead of
+  each one retrying with a credential that no longer works.
+- **The workspace picker tells an unreadable organization directory apart from
+  having no invitation**, offering Retry or sign-in again rather than "ask an
+  admin".
+- **A cloud machine wait counts as one warm-up in usage data**, not one per
+  poll.
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
@@ -9418,6 +9577,11 @@ The Switch protocol client and MCP runtime
 (`console/packages/switch-agent-runtime/`). Version lives in its `package.json`.
 
 ### [Unreleased]
+
+#### Fixed
+- **An agent's stream reopens when its socket goes silent**, as after the
+  computer sleeps, instead of staying connected to nothing and missing every
+  message.
 
 #### Changed
 - **Hosted sessions are told about rooms' routing modes**: a room set to One

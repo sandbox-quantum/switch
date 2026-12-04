@@ -608,6 +608,58 @@ export class EmbeddedControllerService {
     this.phases.delete(serverId);
   }
 
+  /**
+   * Whether the account signed in to `serverId` is the one this computer is
+   * enrolled under there. The server lists a person's own machines only, so
+   * this computer's machine is theirs when it is on that list. `none` when
+   * this computer is not enrolled; `unknown`, with a warning, when the server
+   * could not be asked.
+   */
+  async enrolledBySignedInAccount(serverId: string): Promise<'none' | 'yes' | 'no' | 'unknown'> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return 'none';
+    const remote = await this.deps.management.read(record.workspaceId, record.controllerId);
+    if (remote.kind === 'ok') return remote.controller === null ? 'no' : 'yes';
+    this.deps.log.warn('Could not ask the server whose machine this computer is enrolled as', {
+      serverId,
+      controllerId: record.controllerId,
+      error: remote.kind === 'error' ? remote.message : 'agent management is turned off',
+    });
+    return 'unknown';
+  }
+
+  /**
+   * The account this computer was enrolled under was deleted on the server,
+   * which revoked the controller with it. Its agents are stopped, it is not
+   * started again, and it reads as removed from Switch, as when the server
+   * says so itself. Nothing is revoked (there is no session left to do it
+   * with), and the controller's data directory is left where it is: enrolling
+   * again replaces it. Answers whether there was a controller to stop.
+   */
+  async stopForDeletedAccount(serverId: string): Promise<boolean> {
+    const record = await this.deps.records.get(serverId);
+    if (record?.kind !== 'enrolled') return false;
+    const at = new Date(this.deps.now()).toISOString();
+    await this.exclusive(serverId, async () => {
+      await this.retire(serverId);
+      await this.deps.secrets.deleteSecret(credentialSecretKey(serverId));
+      await this.deps.records.set(serverId, {
+        kind: 'removed',
+        controllerId: record.controllerId,
+        at,
+      });
+      this.setPhase(serverId, { kind: 'removed', at });
+      this.deps.log.warn(
+        'The account was deleted; this computer no longer runs its managed agents',
+        {
+          serverId,
+          controllerId: record.controllerId,
+        }
+      );
+    });
+    return true;
+  }
+
   /** Stops every controller (SIGTERM) at quit, and with it its agents and their sessions. */
   async dispose(): Promise<void> {
     this.disposed = true;

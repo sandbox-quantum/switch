@@ -101,6 +101,7 @@ from switch_core.gateway.schemas import (
 )
 from switch_core.request_validation import describe_errors
 from switch_core.room_service import RoomService
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
@@ -1549,7 +1550,12 @@ async def verify_identity_with_session(
         details={"bridge_id": bridge_id, "user_id": caller_id, "by": "session"},
     )
     bridge = await session.get(CollaborationBridge, bridge_id)
-    with as_person(caller_id):
+    # Both ids together, so Amplitude merges what the chat account did before
+    # it was linked into the person's account.
+    with as_person(
+        caller_id,
+        chat_account=chat_account_key(bridge_id, external_user.external_user_id),
+    ):
         emit_after_commit(
             session,
             current_telemetry(),

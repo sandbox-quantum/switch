@@ -121,7 +121,6 @@ def _app(
     client = DynamicDecisionClient(
         session_factory=session_factory,
         availability=DecisionAvailability(
-            enabled=True,
             server=ServerDefault(
                 endpoint_url=server_url,
                 api_key="server-key" if server_url else None,

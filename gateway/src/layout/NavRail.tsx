@@ -1,4 +1,4 @@
-import { CircleUser, LogOut, Plus } from "lucide-react";
+import { CircleUser, LogOut, Plus, UserPlus } from "lucide-react";
 import {
   Alert,
   Box,
@@ -10,16 +10,19 @@ import {
   MenuItem,
   Snackbar,
   Stack,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import { useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router";
 import type { MouseEvent } from "react";
 import { useAuth } from "../data/AuthContext";
+import { CHATS_HOME, chatsScope, useChatsLanding } from "../data/chatsLanding";
 import CreateWorkspaceForm from "../pages/onboarding/CreateWorkspaceForm";
 import OrganizationSetupForm from "../pages/onboarding/OrganizationSetupForm";
 import { type RailItem as RailItemDefinition, railFor } from "../routes/routeTable";
 import ThemeModeToggle from "./ThemeModeToggle";
+import { useInvitePeople } from "./useInvitePeople";
 import { useWebChats } from "../pages/chats/WebChatHost";
 import { observer } from "mobx-react-lite";
 
@@ -31,13 +34,23 @@ const ICON = "clamp(20px, 2.2vh, 22px)";
 const ITEM_GAP = "clamp(4px, 1.4vh, 16px)";
 const LABEL = "clamp(0.6875rem, 1.05vh, 0.75rem)";
 
-function RailItem({ item, active, badge }: { item: RailItemDefinition; active: boolean; badge?: number }) {
+function RailItem({
+  item,
+  to,
+  active,
+  badge,
+}: {
+  item: RailItemDefinition;
+  to: string;
+  active: boolean;
+  badge?: number;
+}) {
   return (
     // A plain link: NavLink would set aria-current from its own match, which
     // misses the paths an item also stands for (`activeFor`).
     <Box
       component={RouterLink}
-      to={item.to}
+      to={to}
       aria-current={active ? "page" : undefined}
       aria-label={item.labelled ? undefined : item.label}
       sx={{
@@ -113,6 +126,39 @@ function RailItem({ item, active, badge }: { item: RailItemDefinition; active: b
   );
 }
 
+/** Invite people from the workspace: a rail button like the items, opening
+ * the invitation dialog rather than a page. */
+function InviteRailButton({ target, onClick }: { target: string; onClick: () => void }) {
+  const label = `Invite people to ${target}`;
+  return (
+    <Tooltip title={label} placement="right">
+      <Box
+        component="button"
+        onClick={onClick}
+        aria-label={label}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: TARGET,
+          height: TARGET,
+          borderRadius: "12px",
+          border: "none",
+          cursor: "pointer",
+          backgroundColor: "transparent",
+          color: "text.primary",
+          transition: "background-color 0.15s ease",
+          "&:hover": { backgroundColor: "color-mix(in srgb, var(--sw-foreground) 10%, transparent)" },
+          "&:active": { backgroundColor: "color-mix(in srgb, var(--sw-foreground) 15%, transparent)" },
+          "&:focus-visible": { outline: "2px solid var(--sw-ring)", outlineOffset: 2 },
+        }}
+      >
+        <UserPlus style={{ width: ICON, height: ICON }} />
+      </Box>
+    </Tooltip>
+  );
+}
+
 /** What the account button shows: the initials of the first and last words
  * of the person's name, or the first letter of their email when the name
  * gives none. */
@@ -131,6 +177,7 @@ const NavRailContent = observer(function NavRailContent() {
   // What the menu last failed to do: signing out.
   const [menuError, setMenuError] = useState<string | null>(null);
   const webChats = useWebChats();
+  const invite = useInvitePeople();
 
   // A sign-out that works leaves the dashboard; one that fails says so.
   const signOut = async (action: () => Promise<void>, failure: string) => {
@@ -143,6 +190,9 @@ const NavRailContent = observer(function NavRailContent() {
   };
 
   const items = railFor(capabilities);
+  // Chats reopens what was last open there.
+  const chatsLanding = useChatsLanding(chatsScope(user?.id, session?.tenant?.id));
+  const linkFor = (item: RailItemDefinition) => (item.to === CHATS_HOME ? chatsLanding : item.to);
   const isActive = (item: RailItemDefinition) =>
     item.activeFor.some((prefix) => location.pathname.startsWith(prefix));
   const initials = accountInitials(user);
@@ -189,19 +239,22 @@ const NavRailContent = observer(function NavRailContent() {
               <RailItem
                 key={item.to}
                 item={item}
+                to={linkFor(item)}
                 active={isActive(item)}
                 badge={item.label === "Chats" ? totalUnread : undefined}
               />
             ))}
         </Stack>
-        {items.some((item) => item.bottom) && (
+        {(invite.canInvite || items.some((item) => item.bottom)) && (
           <Stack sx={{ width: "100%", alignItems: "center", gap: ITEM_GAP, pt: 2 }}>
+            {invite.canInvite && <InviteRailButton target={invite.target} onClick={invite.open} />}
             {items
               .filter((item) => item.bottom)
               .map((item) => (
                 <RailItem
                   key={item.to}
                   item={item}
+                  to={linkFor(item)}
                   active={isActive(item)}
                   badge={item.label === "Chats" ? totalUnread : undefined}
                 />
@@ -302,6 +355,8 @@ const NavRailContent = observer(function NavRailContent() {
           Sign out of all devices
         </MenuItem>
       </Menu>
+
+      {invite.dialog}
 
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Create an organization</DialogTitle>

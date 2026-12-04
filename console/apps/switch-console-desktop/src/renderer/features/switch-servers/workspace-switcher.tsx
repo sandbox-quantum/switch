@@ -68,6 +68,7 @@ import {
   serverState,
   serverStatusLabel,
 } from './server-presentation';
+import { switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
 import { administersWorkspaceById } from './workspace-admin';
 
@@ -231,6 +232,7 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
               No workspace or server matches “{query.trim()}”.
             </div>
           )}
+          <CloudConfigurationProblem />
           <DropdownMenuSeparator className="mx-1 my-1.5 h-[0.5px] bg-[var(--hair)]" />
           {/* Create organization and Invite live with the server and the
               workspace they act on, so only what belongs to no server is left
@@ -250,6 +252,23 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+  );
+});
+
+/**
+ * Said where the servers are listed when this build's Switch Cloud setting
+ * cannot be read: the Cloud's server then shows as an ordinary one, with no
+ * Cloud mark, and this is the only place that says why.
+ */
+const CloudConfigurationProblem = observer(function CloudConfigurationProblem() {
+  void switchCloudStore.load();
+  const cloud = switchCloudStore.availability;
+  if (cloud.kind !== 'failed') return null;
+  return (
+    <div role="alert" className="px-[9px] py-1.5 text-xs text-[var(--fg-dim)]">
+      <span className="font-medium text-foreground">{cloud.headline}</span>
+      {cloud.detail && <span className="mt-0.5 block break-words">{cloud.detail}</span>}
     </div>
   );
 });

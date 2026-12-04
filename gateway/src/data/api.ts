@@ -17,6 +17,12 @@ import type {
   DecisionTestOutcome,
   DefaultRouting,
 } from "@switch-console/chat-ui/contracts/decision-routing";
+import type {
+  LicenseAcceptance,
+  LicenseText,
+  TeamSurvey,
+  TeamSurveyAnswers,
+} from "@switch-console/chat-ui/contracts/onboarding";
 import type { DefaultRoutingMode } from "@switch-console/chat-ui/contracts/room-settings";
 import { type FeatureFlagState, type FeatureFlags, featureFlagsFrom } from "./featureFlags";
 import { LONG_REQUEST_TIMEOUT_MS, gatewayFetch } from "./gatewayFetch";
@@ -543,45 +549,12 @@ export async function createRoom(input: CreateRoomInput): Promise<RoomDetail> {
   return jsonRequest<RoomDetail>("/rooms", "POST", input);
 }
 
-export interface FailedAttachment {
-  kind: string;
-  id: string | null;
-  error: string;
-}
-
-export interface ProvisionResult {
-  room_id: string;
-  room_name: string;
-  attached_reference_ids: string[];
-  attached_package_ids: string[];
-  created_reference_ids: string[];
-  created_document_ids: string[];
-  role_names: string[];
-  failed_attachments: FailedAttachment[];
-}
-
 export interface ExportYamlToggles {
   agents?: boolean;
   users?: boolean;
   references?: boolean;
   docs?: boolean;
   roles?: boolean;
-}
-
-export async function createRoomFromYaml(
-  yamlText: string,
-): Promise<ProvisionResult> {
-  const res = await gatewayFetch(
-    `${BASE}/rooms/from-yaml`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-yaml" },
-      body: yamlText,
-    },
-    LONG_REQUEST_TIMEOUT_MS,
-  );
-  if (!res.ok) throw await failure(res);
-  return (await res.json()) as ProvisionResult;
 }
 
 export async function exportRoomYaml(
@@ -1762,25 +1735,6 @@ export async function fetchMe(): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "GET");
 }
 
-export interface TeamSurveyAnswers {
-  company_size: string;
-  role: string;
-  use_cases: string[];
-  /** "How did you hear about Switch?", which a person may leave. */
-  heard_from: string | null;
-}
-
-/** "Tell us about your team": the choices, which the server keeps, and the
- * signed-in person's answers once given. */
-export interface TeamSurvey {
-  choices: { [K in keyof TeamSurveyAnswers]-?: string[] };
-  answers: TeamSurveyAnswers | null;
-  answered_at: string | null;
-  /** Whether the person is asked: they created an organization. Someone who
-   * joined one is not. Absent from a server from before it said. */
-  asked?: boolean;
-}
-
 export async function fetchTeamSurvey(): Promise<TeamSurvey> {
   return jsonRequest<TeamSurvey>("/auth/me/team-survey", "GET");
 }
@@ -1811,20 +1765,8 @@ export async function sendSupportRequest(
   return jsonRequest<SupportRequestSent>("/support/requests", "POST", input);
 }
 
-/** The license Switch is offered under; `version` changes with its text. */
-export interface LicenseText {
-  version: string;
-  text: string;
-}
-
 export async function fetchLicense(): Promise<LicenseText> {
   return fetchJson<LicenseText>("/license");
-}
-
-export interface LicenseAcceptance {
-  version: string;
-  accepted_version: string | null;
-  accepted_at: string | null;
 }
 
 export async function fetchLicenseAcceptance(): Promise<LicenseAcceptance> {
@@ -2082,10 +2024,6 @@ export async function fetchSession(): Promise<Session | null> {
     throw err;
   }
 }
-
-/** The most characters an organization's name may have where organizations
- * are kept in the account every Switch product shares, as it counts them. */
-export const DIRECTORY_ORGANIZATION_NAME_MAX = 64;
 
 /** Create an organization with a first workspace of the same name, and switch
  * the session into the workspace. */
@@ -4508,11 +4446,6 @@ export class ConnectorAppRefusal extends ApiError {
     this.field = field;
   }
 }
-
-/** What the operator reads when the server has no connector-apps routes:
- * they are mounted only with the `service_connections` flag. */
-export const CONNECTORS_NOT_ENABLED =
-  "Connectors aren't turned on here. An operator turns them on by adding service_connections to FEATURE_FLAGS_ENABLED.";
 
 /** Whose apps a page manages: the server's, its operator's alone, or the
  * current workspace's organization's, its org admins'. */

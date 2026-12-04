@@ -1,0 +1,82 @@
+import {
+  BuddyFrame,
+  BuddyFrameBackdrop,
+  type BuddyFrameProps,
+} from '@switch-console/chat-ui/components/buddy-frame';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import type { ReactNode } from 'react';
+import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
+
+/**
+ * The web dashboard's first-run frame (`BuddyFrame`, switch-buddy talking the
+ * person through a step) as this window draws it: filling the window, with
+ * its own title bar in place of the dashboard's wordmark and the flow's way
+ * out in place of the dashboard's sign-out.
+ *
+ * The frame is as tall as the window and grows with its card, so it scrolls
+ * inside the window rather than the window scrolling. The title bar lies over
+ * its top padding, where nothing is drawn, and is what the frameless window
+ * is moved by; the way out in it stays clickable.
+ */
+export function FirstRunFrame({
+  actions,
+  ...props
+}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'children'> & {
+  /** Buttons for the step, such as Back, above the foot of the page; null for none. */
+  actions: ReactNode;
+}) {
+  return (
+    <FirstRunWindow>
+      <BuddyFrame
+        {...props}
+        carriedLineId={null}
+        lastLineId={null}
+        cardDelay={0}
+        exit={null}
+        actions={actions}
+        leaving={false}
+        header={null}
+        footer={null}
+      />
+    </FirstRunWindow>
+  );
+}
+
+/** The frame with nothing said yet, while a step is being read from the server. */
+export function FirstRunBackdrop() {
+  return (
+    <FirstRunWindow>
+      <BuddyFrameBackdrop header={null} />
+    </FirstRunWindow>
+  );
+}
+
+function FirstRunWindow({ children }: { children: ReactNode }) {
+  const exit = useWizardExit();
+  return (
+    <div className="relative h-full">
+      <div className="h-full overflow-x-hidden overflow-y-auto">{children}</div>
+      <FirstRunTitlebar exit={exit} />
+    </div>
+  );
+}
+
+function FirstRunTitlebar({ exit }: { exit: WizardExit | null }) {
+  return (
+    <div
+      data-slot="onboarding-titlebar"
+      className="absolute inset-x-0 top-0 z-20 flex h-11 items-center justify-end px-3 [-webkit-app-region:drag]"
+    >
+      {exit && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="[-webkit-app-region:no-drag]"
+          onClick={exit.onExit}
+        >
+          {exit.label}
+        </Button>
+      )}
+    </div>
+  );
+}

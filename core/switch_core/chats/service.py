@@ -258,7 +258,6 @@ class ChatService:
         staged_upload_max_files: int,
         staged_upload_max_bytes: int,
         staged_upload_ttl: timedelta,
-        buddy_slack_handoff_enabled: bool,
         connections: AgentConnectionRegistry,
         trust_client: TrustClient,
         message_observer: ParticipantMessageObserver,
@@ -279,7 +278,6 @@ class ChatService:
         self._message_observer = message_observer
         self._telemetry = telemetry
         self._connections = connections
-        self.buddy_slack_handoff_enabled = buddy_slack_handoff_enabled
         self.listener = listener
         self.activity_listener = activity_listener
         self._activity_store = AgentSessionActivityStore()
@@ -1814,12 +1812,6 @@ class ChatService:
             except ValueError as exc:
                 raise ChatError(422, "BAD_ACCESS", str(exc)) from exc
         direct = kind != "group" and len(agent_ids) == 1 and not member_user_ids
-        if bridge_id is not None and not self.buddy_slack_handoff_enabled:
-            raise ChatError(
-                409,
-                "BUDDY_SLACK_HANDOFF_OFF",
-                "Chats on a messaging app are not turned on here.",
-            )
         if bridge_id is not None and not direct:
             raise ChatError(
                 422,

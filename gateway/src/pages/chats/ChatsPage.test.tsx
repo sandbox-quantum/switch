@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type InitialEntry, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry } from "../../data/api";
+import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../../data/chatsLanding";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
@@ -528,6 +529,66 @@ describe("ChatsPage", () => {
     const where = screen.getByTestId("where").textContent;
     expect(where).not.toContain("unsaved-chat");
     expect(where).toContain("section=settings");
+  });
+
+  describe("what the Chats rail item comes back to", () => {
+    const scope = chatsScope("me", "t1")!;
+
+    it("is the chat last opened", async () => {
+      renderAt(
+        "/chats/agents/a1",
+        storeWith([
+          chat("c1", "a1", { name: "Monday", lastMessage: sent(1, "01") }),
+          chat("c2", "a1", { name: "Tuesday", lastMessage: sent(2, "02") }),
+        ]),
+      );
+      fireEvent.click(await screen.findByLabelText("Open chat Monday"));
+      await waitFor(() => expect(rememberedChatsLocation(scope)).toBe("/chats/agents/a1?chat=c1"));
+    });
+
+    it("is the agent opened by default when nothing was open", async () => {
+      renderAt("/chats", storeWith([chat("c1", "a2", { lastMessage: sent(1, "01") })]));
+      await waitFor(() => expect(rememberedChatsLocation(scope)).toBe("/chats/agents/a2"));
+    });
+
+    it("leaves out the New room dialog and the list asked for, keeping the list itself", async () => {
+      renderAt("/chats?tab=rooms&new=room", storeWith([]));
+      await screen.findByRole("dialog");
+      expect(rememberedChatsLocation(scope)).toBe("/chats");
+      expect(localStorage.getItem("gateway.chats.tab")).toBe("rooms");
+    });
+
+    it("keeps the list that shows beside a room or agent opened from a link", async () => {
+      renderAt(
+        "/chats/rooms/team",
+        storeWith([chat("team", "a2", { name: "Team chat", channelType: "group" })]),
+      );
+      await waitFor(() => expect(screen.getByTestId("chat-panel").textContent).toBe("team"));
+      expect(localStorage.getItem("gateway.chats.tab")).toBe("rooms");
+      cleanup();
+
+      renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
+      await waitFor(() => expect(localStorage.getItem("gateway.chats.tab")).toBe("agents"));
+    });
+
+    it("opens the agent's newest chat in place of one since deleted", async () => {
+      rememberChatsLocation(scope, "/chats/agents/a1", "?chat=deleted");
+      renderAt(
+        rememberedChatsLocation(scope),
+        storeWith([
+          chat("c1", "a1", { lastMessage: sent(1, "01") }),
+          chat("c2", "a1", { lastMessage: sent(2, "02") }),
+        ]),
+      );
+      await waitFor(() => expect(screen.getByTestId("chat-panel").textContent).toBe("c2"));
+    });
+
+    it("goes back to Chats itself once the agent open there is gone", async () => {
+      rememberChatsLocation(scope, "/chats/agents/gone", "?chat=c9");
+      renderAt(rememberedChatsLocation(scope), storeWith([]));
+      await screen.findByText("There's no agent here, or you can't see it.");
+      await waitFor(() => expect(rememberedChatsLocation(scope)).toBe("/chats"));
+    });
   });
 
   describe("management of the agent on its page", () => {

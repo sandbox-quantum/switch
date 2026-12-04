@@ -494,6 +494,8 @@ async def test_an_org_admin_deleted_is_recorded_as_removed_and_their_admins_told
     }
     assert sorted(email.to for email in mailer.sent) == sorted(
         ["leaving-admin@example.test", staying_email]
+        if by_operator
+        else [staying_email]
     )
     expected = (
         "operator (operator@example.test) deleted the Switch account of "

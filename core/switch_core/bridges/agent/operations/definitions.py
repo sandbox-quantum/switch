@@ -72,7 +72,6 @@ from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
 from switch_core.db.session_scope import shared_tenant_session
 from switch_core.db.stores.template_store import TemplateStore
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
@@ -2220,7 +2219,6 @@ def _agent_templates() -> AgentTemplates:
     return AgentTemplates(
         TemplateStore(),
         max_bytes=protocol.config.template_max_bytes,
-        switch_buddy=protocol.config.feature_flags[SWITCH_BUDDY],
         telemetry=protocol.telemetry,
     )
 
@@ -2810,10 +2808,13 @@ async def update_agent_detail(
     or `permissionMode` "bypassPermissions") once the call is made. That is
     not made by this call: it is posted in the room you are
     connected to (connect to one first), with the other managed fields of the
-    same call, and waits for your owner to send `!agent-change <name>
-    confirm` there within two minutes; otherwise it lapses. Only the owner
-    can confirm it, never you or another agent, and one change per agent
-    waits at a time. Tell the person what it changes and what to send.
+    same call, and waits for your owner to press Approve on Switch's notice
+    or send `!agent-change <name> confirm` there within ten minutes;
+    otherwise it expires, and your owner can reopen it for another ten
+    minutes with the notice's Ask again button or `!agent-change <name>
+    again`. Only the owner can confirm it, never you or another agent, and
+    one change per agent waits at a time. Tell the person what it changes
+    and how to approve it.
     Turning bypass or auto mode off, any other `permissionMode`, a narrower
     `addressing`, and every other field apply at once, as does a value the
     agent already has.
@@ -2897,8 +2898,11 @@ async def update_agent_detail(
             await port.check_managed_agent_changes(
                 permitted.tenant_id, permitted.owner.id, agent_id, changes
             )
+    policy_now = (
+        await current_addressing(protocol, agent_id) if addressing is not None else None
+    )
     opens_addressing = addressing is not None and addressing_widens(
-        await current_addressing(protocol, agent_id), addressing
+        policy_now, addressing
     )
     if confirming or opens_addressing:
         held = await hold_change(
@@ -2910,6 +2914,8 @@ async def update_agent_detail(
             agent_id=agent_id,
             changes=changes if confirming else None,
             addressing=addressing if opens_addressing else None,
+            managed_now=managed_now,
+            policy_now=policy_now,
             confirming=confirming + (("addressing",) if opens_addressing else ()),
         )
     if opens_addressing:

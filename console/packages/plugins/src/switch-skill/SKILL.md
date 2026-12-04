@@ -160,8 +160,7 @@ does, and there is no polling tool to call.
   and asks you to call `connect_to_room` for that room before replying; do
   that rather than answering as if the room had none.
 
-  Where a server has "follow the conversation" switched on, a person's message
-  can reach you without naming you. Each room has one **routing mode**, which
+  A person's message can reach you without naming you. Each room has one **routing mode**, which
   decides what happens to a person's message that tags nobody:
 
   - **Follow-ups**: a reply in a thread where you spoke, or were tagged, more
@@ -195,12 +194,11 @@ does, and there is no polling tool to call.
   Follow-ups.
   Changing it is for the room's owner, a room admin or a workspace admin.
 
-  Automatic routing is a feature only some Switch servers have. On a server
-  without it, `!auto-route` answers "Unknown command" and is missing from
-  `!help`, `!routing auto` says auto-route isn't switched on, and Switch
-  Console offers no Auto-route; there, don't suggest it, and offer what the
-  server does have instead: tagging the agent, or `!routing one-agent @agent`.
-  Where the server has it:
+  Auto-route needs a decision service: the server's, or one a workspace admin
+  set up (see below). An older Switch server may not have automatic routing at
+  all: there `!auto-route` answers "Unknown command" and is missing from
+  `!help`, so don't suggest it, and offer tagging the agent or
+  `!routing one-agent @agent` instead.
 
   In an Auto-route room, a message that tags nobody and that no channel
   follow-up caught goes to a decision service, which picks the one agent best
@@ -498,8 +496,7 @@ session details; use the Switch messaging tools for explicit room replies.
   `thread_id`** so the conversation stays in its thread.
 - Threads bridge to and from Mattermost natively, and to Telegram forum
   topics. You are delivered threaded replies that address you, and the
-  follow-ups in a thread you own where the server follows the conversation
-  (see "Receiving room events"); pull the rest with `read_context`.
+  follow-ups in a thread you own (see "Receiving room events"); pull the rest with `read_context`.
 - **Mattermost and Discord — post at the root unless you were asked in a
   thread.** Mattermost shows a threaded reply as a reply count under the
   original post rather than in the channel, so the people waiting on you may
@@ -691,13 +688,17 @@ the limit. Don't retry, and don't split the work to get round it.
   has bypass on (`auto_approve`, or `permissionMode: "bypassPermissions"`)
   once the call is made. That is not made by the call:
   Switch posts it in your connected room (connect to one first), with the
-  other managed fields of the same call, and it waits for your owner to send
-  `!agent-change <name> confirm` there within two minutes (or
-  `!agent-change <name> drop`); otherwise it lapses. The response carries
+  other managed fields of the same call, and it waits for your owner to press
+  the notice's Approve or Drop button (Slack, Discord, Switch Console) or send
+  `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
+  ten minutes. Otherwise it expires and the notice says so; your owner can
+  reopen it, unchanged, for another ten minutes with the notice's Ask again
+  button or `!agent-change <name> again`, unless the agent has changed since
+  or a newer request replaced it. The response carries
   `awaiting_confirmation` (`owner`, `fields`, `confirm_with`, `message`) and
   `managed` as the agent still is. Only the owner can confirm, never you or
   another agent, and one change per agent waits at a time. Tell the person
-  what it changes and what to send, and do not report it as done. Turning
+  what it changes and what to send or press, and do not report it as done. Turning
   bypass or auto mode off, any other `permissionMode`, a narrower
   `addressing`, and every other field apply at once.
 
@@ -1185,8 +1186,8 @@ does not manage agents, so say so rather than looking for another way.
   default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
-  `!agent-change <name> confirm` there within two minutes, as for
-  `update_agent_detail` above. The result then has `status:
+  `!agent-change <name> confirm` there (or press Approve) within ten minutes,
+  as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
   `run_template` gives a Cursor agent that it does not explicitly give bypass
   approvals instead.
@@ -1283,7 +1284,8 @@ ui-avatars.com is not accepted.
   agents, and hand over your owner's access, so propose first and wait for a
   yes. `set_agent_service` grants nothing itself: it is posted in the room
   you are connected to and waits for your owner to send `!agent-change
-  <name> confirm` there within two minutes, so tell them what to send.
+  <name> confirm` there (or press Approve) within ten minutes, as for
+  `update_agent_detail` above, so tell them what to send or press.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.

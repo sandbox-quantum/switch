@@ -57,10 +57,10 @@ describe('switch skill', () => {
     );
   });
 
-  it('says auto-route is only on some servers, and not to suggest it where it is missing', () => {
+  it('says auto-route needs a decision service, and not to suggest it where it is missing', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
-    expect(text).toContain('Automatic routing is a feature only some Switch servers have.');
+    expect(text).toContain('Auto-route needs a decision service');
     expect(text).toContain('`!auto-route` answers "Unknown command"');
-    expect(text).toMatch(/don't suggest it, and offer what the server does have instead/);
+    expect(text).toMatch(/so don't suggest it, and offer tagging the agent/);
   });
 });

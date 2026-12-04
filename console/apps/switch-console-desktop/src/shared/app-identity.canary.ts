@@ -8,6 +8,8 @@ export const PRODUCT_NAME = 'Switch Console Canary';
 export const APP_NAME_LOWER = 'switch-console-canary';
 export const UPDATE_CHANNEL = 'v1-canary';
 export const ARTIFACT_PREFIX = 'switch-console-canary';
+// Mirrors OWN_DEEPLINK_SCHEME in ./app-identity.ts (keep in sync).
+export const OWN_DEEPLINK_SCHEME = 'switchdash-canary';
 
 // Keep in sync with RELEASE_REPO_* in ./app-identity.ts.
 export const RELEASE_REPO_OWNER = 'sandbox-quantum';

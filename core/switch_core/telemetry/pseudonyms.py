@@ -14,6 +14,13 @@ the deployment's own random key (`deployment_identity.pseudonym_key`):
   deployment's id and a user id together and merge the deployment's whole
   history, every background event included, onto the first person to appear.
 
+Someone who uses agents only from a messaging app has no account, so no
+`user_id`; their chat account gets a device id of its own instead
+(`chat_device_id`), and Amplitude counts it as an anonymous person. Once they
+link that chat account to a Switch account, what they do from it carries their
+`user_id` beside that same device id, and Amplitude merges what the chat
+account did before into the account: one person, counted once.
+
 A keyed hash, so it can be worked out only where the key is: it cannot be
 turned back into an account, and the same person on two deployments gets two
 unrelated ids. The key is the deployment's own and nothing else's, so
@@ -63,7 +70,25 @@ class Pseudonyms:
             ),
         )
 
-    def attributes(self, person: str) -> dict[str, str]:
-        """The record attributes that report an event as `person`'s."""
-        ids = self.of(person)
-        return {USER_ID_ATTRIBUTE: ids.user_id, DEVICE_ID_ATTRIBUTE: ids.device_id}
+    def chat_device_id(self, chat_account: str) -> str:
+        """The device id a chat account is counted under
+        (`attribution.chat_account_key`), separate from every account's."""
+        return str(
+            uuid.UUID(bytes=self._digest("chat-device", chat_account)[:16], version=4)
+        )
+
+    def attributes(
+        self, person: str | None, chat_account: str | None
+    ) -> dict[str, str]:
+        """The record attributes that report an event as a person's: their
+        account's ids, the chat account's device id when they acted from one
+        (so Amplitude ties the two together), or that device id alone for a
+        chat account no Switch account is linked to. None for neither."""
+        attributes: dict[str, str] = {}
+        if person is not None:
+            ids = self.of(person)
+            attributes[USER_ID_ATTRIBUTE] = ids.user_id
+            attributes[DEVICE_ID_ATTRIBUTE] = ids.device_id
+        if chat_account is not None:
+            attributes[DEVICE_ID_ATTRIBUTE] = self.chat_device_id(chat_account)
+        return attributes

@@ -6,7 +6,11 @@ import {
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
-import type { MachineLoginInput } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  BrowserSignInState,
+  MachineLoginInput,
+} from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -14,6 +18,7 @@ import {
   AgentManagementUnavailableError,
   deleteAgent,
   fetchAdvancedConfigSchema,
+  fetchMachineBrowserSignIn,
   fetchManagedAgents,
   fetchMachineOperation,
   fetchManagementControllers,
@@ -24,10 +29,16 @@ import {
   type ManagementController,
   managementErrorMessage,
   revokeManagementController,
+  sendMachineSignInCode,
   setManagedAgentDesiredState,
+  startMachineBrowserSignIn,
   updateManagedAgent,
   updateManagementController,
 } from '@main/core/switch-servers/gateway-client';
+import {
+  localClaudeSettingsPath,
+  localClaudeUsesVertex,
+} from '@main/core/switch-servers/local-claude-vertex';
 import {
   localGoogleCredentialsPath,
   readLocalGoogleCredentials,
@@ -351,6 +362,57 @@ export const managedAgentsController = createRPCController({
   }): Promise<MachineLoginOutcome> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       machineOperationOutcome(server, params.machineId, params.operationId, 'take the login up')
+    ),
+
+  /**
+   * Whether Claude Code on this computer runs on Google Vertex AI, so a
+   * machine is offered Vertex AI for Claude before a browser sign-in: an
+   * Anthropic sign-in is no use to someone whose company has them on Vertex.
+   */
+  localClaudeUsesVertex: (): Promise<boolean> =>
+    localClaudeUsesVertex(process.env, localClaudeSettingsPath(process.env)),
+
+  /**
+   * Has one of the owner's machines sign a provider in through a browser:
+   * the machine runs the provider's own sign-in and keeps the login it ends
+   * with, sealed to its own key, so nothing is sealed or sent from here.
+   * Answers the operation; `machineBrowserSignIn` follows it.
+   */
+  startMachineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<{ operationId: string }> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => startMachineBrowserSignIn(server, params.machineId, params.provider))
+    ),
+
+  /** Where a browser sign-in `startMachineBrowserSignIn` started stands: the page to open, or how it ended. */
+  machineBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    operationId: string;
+  }): Promise<BrowserSignInState> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      browserSignInState(
+        (await fetchMachineBrowserSignIn(server, params.machineId, params.operationId)) ??
+          undefined,
+        {
+          expired: 'The machine did not finish the sign-in in time. Start it again.',
+          cancelled: 'A newer sign-in replaced this one.',
+          failed: 'The machine could not sign in.',
+        }
+      )
+    ),
+
+  /** Sends a browser sign-in the code its page showed, once. */
+  sendMachineSignInCode: (params: {
+    serverId: string;
+    operationId: string;
+    code: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => sendMachineSignInCode(server, params.operationId, params.code))
     ),
 
   /**

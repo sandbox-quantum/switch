@@ -8,6 +8,7 @@ import {
   RunLocationLine,
 } from '@switch-console/chat-ui/components/new-agent-form';
 import { newAgentMessage } from '@switch-console/chat-ui/model/ask-buddy-messages';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
@@ -45,7 +46,6 @@ import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import { log } from '@renderer/utils/logger';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
-import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
   describeRemoteDirRefusal,
   isAbsoluteMachineDir,
@@ -56,6 +56,7 @@ import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
 import { cloudBoxesFull } from './cloud-boxes-full';
+import { cloudFailureLine, cloudWaitLine, ensurePollDelay, offlineCloudLine } from './cloud-wait';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -182,13 +183,29 @@ export const NewAgentForm = observer(function NewAgentForm({
   const management = serverMachines !== null;
   // Choosing Switch Cloud claims the owner's cloud machine and starts it. Once
   // its agent controller has enrolled and is online, the agent is placed on it
-  // like on any machine.
+  // like on any machine. A failed claim is asked again, less often each time,
+  // until the server refuses it for good (`ensurePollDelay`).
+  const ensureFailures = useRef(0);
   const cloudMachineQuery = useQuery({
     queryKey: ['cloud-machine-ensure', selectedServerId],
-    queryFn: () => rpc.switchServers.ensureCloudMachine(selectedServerId!),
+    queryFn: async () => {
+      try {
+        const claimed = await rpc.switchServers.ensureCloudMachine(selectedServerId!);
+        ensureFailures.current = 0;
+        return claimed;
+      } catch (error) {
+        ensureFailures.current += 1;
+        throw error;
+      }
+    },
     enabled: isCloudRun && !!selectedServerId,
     retry: false,
-    refetchInterval: (query) => (query.state.data ? 5000 : false),
+    refetchInterval: (query) =>
+      ensurePollDelay({
+        hasData: query.state.data !== undefined,
+        error: query.state.error,
+        failuresInARow: ensureFailures.current,
+      }),
   });
   const cloudController = isCloudRun
     ? (serverMachines?.find(
@@ -206,6 +223,16 @@ export const NewAgentForm = observer(function NewAgentForm({
     ? (serverMachines?.find((candidate) => candidate.id === machineId) ?? null)
     : null;
   const isRemoteRun = runHost !== LOCAL_RUN_LOCATION && !isCloudRun && !isMachineRun;
+  // The owner's cloud machine, chosen as a machine and gone offline (asleep, say):
+  // said as its machine card says it, rather than as a computer of theirs.
+  const offlineCloud =
+    serverMachine?.cloud && serverMachine.state !== 'online'
+      ? offlineCloudLine(
+          cloudMachines.data?.find((candidate) => candidate.controller_id === serverMachine.id) ??
+            null,
+          Date.now()
+        )
+      : null;
   // The trigger has to say the host's name, not the value behind it: the value
   // for this machine is the sentinel "local", which is not what it is called.
   const runLocationLabel = isCloudRun
@@ -432,13 +459,17 @@ export const NewAgentForm = observer(function NewAgentForm({
   const managedRun = isMachineRun || machine?.management === true;
   // A limit, not a failure: said under Switch Cloud in the neutral style, with no retry.
   const cloudFull = isCloudRun ? cloudBoxesFull(cloudMachineQuery.error) : null;
+  const cloudFailure =
+    isCloudRun && !cloudFull && cloudMachineQuery.error
+      ? cloudFailureLine(cloudMachineQuery.error)
+      : null;
   const machineReason = isCloudRun
     ? cloudFull
       ? cloudFull.line
-      : cloudMachineQuery.error
-        ? failureText(cloudMachineQuery.error, 'Your cloud machine could not be started.')
+      : cloudFailure
+        ? cloudFailure
         : cloudMachineQuery.data
-          ? cloudStartingText(cloudMachineQuery.data)
+          ? cloudWaitLine(cloudMachineQuery.data, Date.now())
           : null
     : askForMachines && machinesQuery.isPending
       ? 'Checking whether this server runs managed agents…'
@@ -448,7 +479,9 @@ export const NewAgentForm = observer(function NewAgentForm({
           ? serverMachine === null
             ? 'Choose a machine.'
             : serverMachine.state !== 'online'
-              ? `${serverMachine.name} is offline. Start its controller, or choose another machine.`
+              ? offlineCloud
+                ? offlineCloud.line
+                : `${serverMachine.name} is offline. Start its controller, or choose another machine.`
               : null
           : (machineDisabledReason({
               checking: !!workspaceId && machineQuery.isPending,
@@ -841,6 +874,16 @@ export const NewAgentForm = observer(function NewAgentForm({
               {serverMachine.state === 'online'
                 ? `Runs as a managed agent on ${serverMachine.name}.`
                 : machineReason}
+              {offlineCloud?.wake && cloudAvailable && (
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="ml-1 h-auto px-0"
+                  onClick={() => setRunHost('cloud')}
+                >
+                  Wake it
+                </Button>
+              )}
             </RunLocationLine>
           )}
           {!isCloudRun && (machineQuery.error || (askForMachines && machinesQuery.error)) && (
@@ -917,7 +960,12 @@ export const NewAgentForm = observer(function NewAgentForm({
           />
         )}
 
-        {isCloudRun && machineReason && !cloudFull && (
+        {cloudFailure && (
+          <p role="alert" className="text-xs text-destructive">
+            {cloudFailure}
+          </p>
+        )}
+        {isCloudRun && machineReason && !cloudFull && !cloudFailure && (
           <RunLocationLine icon="cloud" status>
             {machineReason}
           </RunLocationLine>
@@ -1004,14 +1052,3 @@ export const NewAgentForm = observer(function NewAgentForm({
     </ModalLayout>
   );
 });
-
-/** What the form says while the owner's cloud machine is not ready to take an agent yet. */
-function cloudStartingText(machine: CloudMachine): string {
-  if (machine.state === 'error')
-    return machine.error ?? 'Your cloud machine needs attention. Retry it from Your Agents.';
-  if (machine.desired_state === 'stopped')
-    return 'Your cloud machine is stopped. Start it from Your Agents, then add the agent.';
-  return machine.controller_id === null
-    ? 'Starting your cloud machine for this workspace. If it already runs agents in another workspace, it restarts once to join this one. This takes a few minutes…'
-    : 'Waiting for your cloud machine to come online…';
-}

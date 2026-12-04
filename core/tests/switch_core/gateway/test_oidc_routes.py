@@ -971,7 +971,7 @@ class TestTheCallbackPlacesTheUserInATenant:
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
         service, sink = recording_telemetry()
         monkeypatch.setattr(oidc_routes, "current_telemetry", lambda: service)
-        request_session: dict[str, object] = {}
+        request_session: dict[str, object] = {oidc_routes._STATE_SESSION_KEY: "st"}
         if handoff is not None:
             request_session[oidc_routes._HANDOFF_SESSION_KEY] = handoff
         if referral is not None:
@@ -980,7 +980,11 @@ class TestTheCallbackPlacesTheUserInATenant:
         async with session_factory() as session:
             with attributed("web", person=None):
                 await oidc_routes.oidc_callback(
-                    request=SimpleNamespace(session=request_session, client=None),  # type: ignore[arg-type]
+                    request=SimpleNamespace(  # type: ignore[arg-type]
+                        session=request_session,
+                        query_params={"state": "st"},
+                        client=None,
+                    ),
                     background=BackgroundTasks(),
                     config=_config(),
                     session=session,
@@ -1448,6 +1452,11 @@ def _login_request() -> SimpleNamespace:
     )
 
 
+def _came_back(request: SimpleNamespace, authorize: _FakeAuthorizeClient) -> None:
+    """The provider sends the browser back with the state the login sent it."""
+    request.query_params = {"state": authorize.calls[-1]["state"]}
+
+
 class TestLoginOptionsAndHandoff:
     async def test_auth_config_lists_the_login_options(self) -> None:
         result = await auth_config(config=_config(gateway_oidc_login_options=[_GOOGLE]))
@@ -1473,13 +1482,19 @@ class TestLoginOptionsAndHandoff:
     ) -> None:
         client = _FakeAuthorizeClient()
         monkeypatch.setattr(oidc_routes, "_client", lambda: client)
+        request = _login_request()
         await oidc_routes.oidc_login(
-            request=_login_request(),  # type: ignore[arg-type]
+            request=request,  # type: ignore[arg-type]
             config=_config(gateway_oidc_login_options=[_GOOGLE]),
             provider="google",
         )
+        # The state is the sign-in's own, kept to know its callback by.
         assert client.calls == [
-            {"redirect_uri": "https://gw/callback", "provider": "GoogleOAuth"}
+            {
+                "redirect_uri": "https://gw/callback",
+                "state": request.session[oidc_routes._STATE_SESSION_KEY],
+                "provider": "GoogleOAuth",
+            }
         ]
 
     async def test_an_unknown_option_is_refused(
@@ -1526,7 +1541,8 @@ class TestLoginOptionsAndHandoff:
     ) -> None:
         config = _config()
         request = _login_request()
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
         await oidc_routes.oidc_login(
             request=request,  # type: ignore[arg-type]
             config=config,
@@ -1534,6 +1550,7 @@ class TestLoginOptionsAndHandoff:
             state="s" * 32,
             challenge=challenge_of(_VERIFIER),
         )
+        _came_back(request, authorize)
         token = _verified_token("hand@example.com", "okta|hand")
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
         async with session_factory() as session:
@@ -1589,7 +1606,8 @@ class TestLoginOptionsAndHandoff:
         request = _login_request()
         service, _ = recording_telemetry()
         monkeypatch.setattr(gw_deps, "current_telemetry", lambda: service)
-        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeAuthorizeClient())
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
         await oidc_routes.oidc_login(
             request=request,  # type: ignore[arg-type]
             config=config,
@@ -1597,6 +1615,7 @@ class TestLoginOptionsAndHandoff:
             state="s" * 32,
             challenge=challenge_of(_VERIFIER),
         )
+        _came_back(request, authorize)
         token = _verified_token("handid@example.com", "okta|handid")
         monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(token))
         async with session_factory() as session:
@@ -1673,7 +1692,9 @@ class TestWhereAGenericSignInLands:
         async with session_factory() as session:
             response = await oidc_routes.oidc_callback(
                 request=SimpleNamespace(
-                    session={"oidc_next": "/rooms?tab=all"}, client=None
+                    session={"oidc_next": "/rooms?tab=all", "oidc_state": "st"},
+                    query_params={"state": "st"},
+                    client=None,
                 ),  # type: ignore[arg-type]
                 background=BackgroundTasks(),
                 config=_config(frontend_base_url="https://ui.example.com"),
@@ -1741,3 +1762,125 @@ class TestWhereAGenericSignInLands:
             )
         assert _sign_in_error(response) == code
         assert response.headers.get("set-cookie") is None
+
+    async def test_a_refusal_of_a_sign_in_console_started_goes_back_to_console(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Rather than to the dashboard, where Console would wait on it."""
+        config = _config()
+        request = _login_request()
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="http://127.0.0.1:5000/switch-sign-in",
+            state="s" * 32,
+            challenge=challenge_of(_VERIFIER),
+        )
+        _came_back(request, authorize)
+        monkeypatch.setattr(
+            oidc_routes, "_client", lambda: _RefusingClient("access_denied")
+        )
+        async with session_factory() as session:
+            response = await oidc_routes.oidc_callback(
+                request=request,  # type: ignore[arg-type]
+                background=BackgroundTasks(),
+                config=config,
+                session=session,
+                session_factory=session_factory,
+                user_store=UserStore(),
+                organization_directory=LocalDirectory(),
+                hosted=None,
+                client_lifecycle=_NO_LIFECYCLE,
+            )
+        location = urlsplit(response.headers["location"])
+        assert f"{location.scheme}://{location.netloc}{location.path}" == (
+            "http://127.0.0.1:5000/switch-sign-in"
+        )
+        assert parse_qs(location.query) == {"error": ["cancelled"], "state": ["s" * 32]}
+        assert response.headers.get("set-cookie") is None
+
+    async def _console_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch, config: SwitchConfig
+    ) -> tuple[SimpleNamespace, _FakeAuthorizeClient]:
+        """A sign-in Switch Console started in this browser, still in progress."""
+        request = _login_request()
+        authorize = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: authorize)
+        await oidc_routes.oidc_login(
+            request=request,  # type: ignore[arg-type]
+            config=config,
+            return_to="http://127.0.0.1:5000/switch-sign-in",
+            state="s" * 32,
+            challenge=challenge_of(_VERIFIER),
+        )
+        return request, authorize
+
+    async def _callback(
+        self,
+        request: SimpleNamespace,
+        config: SwitchConfig,
+        session: AsyncSession,
+        session_factory: async_sessionmaker[AsyncSession],
+    ) -> RedirectResponse:
+        return await oidc_routes.oidc_callback(
+            request=request,  # type: ignore[arg-type]
+            background=BackgroundTasks(),
+            config=config,
+            session=session,
+            session_factory=session_factory,
+            user_store=UserStore(),
+            organization_directory=LocalDirectory(),
+            hosted=None,
+            client_lifecycle=_NO_LIFECYCLE,
+        )
+
+    async def test_another_sign_in_failing_leaves_consoles_alone(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A callback for another sign-in in this browser (an older tab, the
+        Back button) that fails lands on the dashboard's sign-in page, and the
+        sign-in Console is waiting on goes on: its own callback still goes
+        back to it."""
+        config = _config()
+        request, authorize = await self._console_sign_in(monkeypatch, config)
+        request.query_params = {"state": "another-sign-in"}
+        monkeypatch.setattr(
+            oidc_routes, "_client", lambda: _RefusingClient("mismatching_state")
+        )
+        async with session_factory() as session:
+            other = await self._callback(request, config, session, session_factory)
+            assert _sign_in_error(other) == "expired"
+
+            _came_back(request, authorize)
+            monkeypatch.setattr(
+                oidc_routes, "_client", lambda: _FakeClient(self._TOKEN)
+            )
+            own = await self._callback(request, config, session, session_factory)
+        assert own.headers["location"].startswith(
+            "http://127.0.0.1:5000/switch-sign-in?code="
+        )
+        assert own.headers.get("set-cookie") is None
+
+    async def test_another_sign_in_finishing_is_not_handed_to_console(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One that finishes signs this browser in, as a sign-in started here
+        would, rather than handing Console a code for a sign-in it didn't
+        start; Console's own is left to finish."""
+        config = _config()
+        request, _ = await self._console_sign_in(monkeypatch, config)
+        request.query_params = {"state": "another-sign-in"}
+        monkeypatch.setattr(oidc_routes, "_client", lambda: _FakeClient(self._TOKEN))
+        async with session_factory() as session:
+            other = await self._callback(request, config, session, session_factory)
+        assert other.headers["location"] == "/"
+        assert "switch_auth=" in (other.headers.get("set-cookie") or "")
+        assert request.session[oidc_routes._HANDOFF_SESSION_KEY]["state"] == "s" * 32

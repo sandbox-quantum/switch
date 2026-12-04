@@ -492,6 +492,34 @@ class TestOrgAdminAdministers:
         assert (people.status_code, retention.status_code) == (status, status)
         assert current.json()["can_manage_data_protection"] is linked
 
+    @pytest.mark.parametrize("linked", [True, False])
+    async def test_workspaces_with_no_admin_row_are_issues_only_with_no_link(
+        self, session_factory: async_sessionmaker[AsyncSession], linked: bool
+    ) -> None:
+        app = _linked_app(session_factory)
+        org = await _organization(session_factory, app)
+        if linked:
+            await _link(session_factory, org)
+        # The superuser ignores row-level security, so an admin row anywhere counts.
+        await _set_role(session_factory, org.first, org.ada, "member")
+        await _set_role(session_factory, org.second, org.ada, "member")
+        await _set_role(session_factory, org.second, org.carol, "member")
+
+        async with _client(app, org.ada, org.first) as client:
+            issues = await client.get("/organizations/current/issues")
+
+        assert issues.status_code == 200, issues.text
+        expected = [
+            {
+                "kind": "workspace_without_admin",
+                "workspace_id": workspace_id,
+                "workspace_name": name,
+                "agents": [],
+            }
+            for workspace_id, name in ((org.first, "Acme"), (org.second, "Second"))
+        ]
+        assert issues.json() == ([] if linked else expected)
+
 
 class TestSessionState:
     @pytest.mark.parametrize("linked", [True, False])

@@ -56,6 +56,7 @@ import { clearDashboardWindowSessions } from './core/switch-servers/dashboard-wi
 import { retireDashboardFallbacks } from './core/switch-servers/server-address';
 import { loadServerDeploymentKinds } from './core/switch-servers/server-deployment-kind';
 import { bridgeSessionEndedToRenderer } from './core/switch-servers/session-ended-bridge';
+import { sessionRenewal } from './core/switch-servers/session-renewal';
 import { currentInternalFlag } from './core/telemetry/internal-account';
 import { readThisLaunch, reportLaunch } from './core/telemetry/launch-history';
 import { registerTelemetryListeners } from './core/telemetry/telemetry-listeners';
@@ -268,6 +269,11 @@ void app.whenReady().then(async () => {
   // sign-in, so a revoked session reads as signed out rather than offline.
   bridgeSessionEndedToRenderer();
 
+  // Every signed-in server's session renewed ahead of its expiry, whether or
+  // not anything calls the server, so an idle Console stays signed in. After
+  // the bridge above, which is how a session that could not be renewed shows.
+  sessionRenewal.start();
+
   // Each server's feature flags, read on a schedule so a redeploy that changes
   // them reaches the window without a restart. Started once the managed stacks
   // report themselves, for the same reason as the reconcile above.
@@ -338,6 +344,9 @@ void app.whenReady().then(async () => {
     log.info('powerMonitor: system resumed — refreshing SSH connections');
     sshConnectionManager.handleSystemResume();
     hostReachabilityService.handleSystemResume();
+    // Timers stand still while the computer sleeps, so a session may be due,
+    // or nearly expired, the moment it wakes.
+    void sessionRenewal.checkNow();
   });
 
   setupAppProtocol(join(app.getAppPath(), 'out', 'renderer'));
@@ -377,6 +386,7 @@ app.on('before-quit', (event) => {
   stopAutoMigration();
   stopResourceSampler();
   featureFlagsService.stop();
+  sessionRenewal.stop();
   localServerService.dispose();
   remoteServerService.dispose();
   updateService.dispose();

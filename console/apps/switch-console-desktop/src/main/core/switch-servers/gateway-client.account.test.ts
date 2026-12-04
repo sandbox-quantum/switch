@@ -19,6 +19,7 @@ vi.mock('./auth', () => ({
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
 const {
+  acceptLicense,
   changeMyPassword,
   createRegistrationKey,
   deleteApiKey,
@@ -153,6 +154,19 @@ describe('account', () => {
     await expect(changeMyPassword(SERVER, 'nope', 'new-password-1')).rejects.toThrow(
       'Current password is incorrect'
     );
+  });
+});
+
+describe('accepting the license', () => {
+  it('records the acceptance of the version that was shown', async () => {
+    fetchMock.mockImplementation(async () =>
+      response(200, { version: 'v2', accepted_version: 'v2', accepted_at: null })
+    );
+
+    await acceptLicense(SERVER, 'v2');
+
+    expect(lastCall()).toMatchObject({ method: 'PUT', body: { version: 'v2' } });
+    expect(lastCall().url).toMatch(/\/auth\/me\/license$/);
   });
 });
 

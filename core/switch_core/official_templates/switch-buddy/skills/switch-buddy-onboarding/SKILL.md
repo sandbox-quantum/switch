@@ -72,14 +72,15 @@ come back to this any time.", go to the next step, and never ask that step again
    say they're done, then re-check `get_my_context` so you can offer to grant it in the
    proposal. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
    plainly and note the machine's own access may cover it. If a useful connector is
-   switched off on the workspace (`workspace_enabled: false`):
+   switched off on the workspace (`workspace_enabled: false`), which a workspace admin or
+   the organization did on purpose, since connectors are on by default:
    - **When `person.workspace_admin` is true:** link straight to that connector's page
      (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
      `[Connectors](switchdash://open/connections)` if there's no web URL) — admins can
      click **Turn on** and connect right on that page, with no detour through
      Settings → Connectors.
-   - **When `person.workspace_admin` is false:** tell them plainly it's switched off for
-     the workspace and to ask a workspace admin to turn it on.
+   - **When `person.workspace_admin` is false:** tell them plainly an admin switched it off
+     for the workspace and to ask a workspace admin to turn it back on.
    Either way, invite them to say when it's connected; always re-check `get_my_context`
    before finalizing the proposal if they mention enabling or connecting a tool. Don't promise to walk through adding an
    unbridged chat channel unless you actually do it right then. None to offer: leave the

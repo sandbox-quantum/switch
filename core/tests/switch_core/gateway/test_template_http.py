@@ -590,19 +590,19 @@ async def test_an_official_template_is_listed_served_and_never_changed(
     listing = (await client.get("/templates")).json()
     (official,) = [t for t in listing if t["official"] and t["kind"] == "agent"]
     assert (official["id"], official["owner_name"], official["can_edit"]) == (
-        "official:switch-expert",
+        "official:switch-buddy",
         "Switch",
         False,
     )
-    detail = (await client.get("/templates/official:switch-expert")).json()
+    detail = (await client.get("/templates/official:switch-buddy")).json()
     assert detail["content"].startswith("version: 2")
-    content = await client.get("/templates/official:switch-expert/content")
+    content = await client.get("/templates/official:switch-buddy/content")
     assert content.status_code == 200
     patched = await client.patch(
-        "/templates/official:switch-expert", json={"description": "mine"}
+        "/templates/official:switch-buddy", json={"description": "mine"}
     )
     assert patched.status_code == 403
-    deleted = await client.delete("/templates/official:switch-expert")
+    deleted = await client.delete("/templates/official:switch-buddy")
     assert deleted.status_code == 403
     assert (await client.get("/templates/official:nope")).status_code == 404
 
@@ -651,22 +651,16 @@ class TestRunCounts:
         self, session_factory: async_sessionmaker[AsyncSession], users: dict[str, User]
     ) -> None:
         client = _client(session_factory, users["bob"])
-        (official,) = [
-            t
-            for t in (await client.get("/templates")).json()
-            if t["official"] and t["kind"] == "agent"
-        ]
+        template_id = "official:incident-war-room"
+        listing = {t["id"]: t for t in (await client.get("/templates")).json()}
+        official = listing[template_id]
         assert (official["run_count"], official["run_blocked_reason"]) == (0, None)
 
-        recorded = await client.post(f"/templates/{official['id']}/runs")
+        recorded = await client.post(f"/templates/{template_id}/runs")
         assert recorded.status_code == 201, recorded.text
 
-        (official,) = [
-            t
-            for t in (await client.get("/templates")).json()
-            if t["official"] and t["kind"] == "agent"
-        ]
-        assert official["run_count"] == 1
+        listing = {t["id"]: t for t in (await client.get("/templates")).json()}
+        assert listing[template_id]["run_count"] == 1
 
     async def test_a_template_the_caller_cannot_see_is_not_counted(
         self, session_factory: async_sessionmaker[AsyncSession], users: dict[str, User]
@@ -717,7 +711,7 @@ async def test_an_admin_removes_an_official_room_template_from_their_workspace_o
     assert listed[template_id]["can_manage"] is False
     admin_view = {t["id"]: t for t in (await as_admin.get("/templates")).json()}
     assert admin_view[template_id]["can_manage"] is True
-    assert admin_view["official:switch-expert"]["can_manage"] is False
+    assert admin_view["official:switch-buddy"]["can_manage"] is False
 
     refused = await as_alice.delete(f"/templates/{template_id}")
     assert refused.status_code == 403
@@ -737,13 +731,13 @@ async def test_an_admin_removes_an_official_room_template_from_their_workspace_o
     async with session_factory() as session:
         with pytest.raises(HTTPException) as gone:
             await readable_template(
-                template_id, session, TemplateStore(), users["alice"], False, _config()
+                template_id, session, TemplateStore(), users["alice"], False
             )
     assert gone.value.status_code == 404
 
     # The built-in assistant stays, even for an admin.
     assert (
-        await as_admin.delete("/templates/official:switch-expert")
+        await as_admin.delete("/templates/official:switch-buddy")
     ).status_code == 403
     assert (await as_admin.delete("/templates/official:nope")).status_code == 404
 
@@ -821,7 +815,7 @@ class TestUseCase:
         listing = {t["id"]: t for t in (await client.get("/templates")).json()}
         assert listing["official:incident-war-room"]["use_case"] == "engineering"
         assert listing["official:deal-room"]["use_case"] == "sales"
-        assert listing["official:switch-expert"]["use_case"] == "support"
+        assert listing["official:switch-buddy"]["use_case"] == "personal"
         assert all(t["use_case"] for t in listing.values() if t["official"])
         detail = await client.get("/templates/official:user-research-lab")
         assert detail.json()["use_case"] == "research"
@@ -916,8 +910,8 @@ class TestCounts:
             for t in listing.values()
             if t["official"] and t["kind"] == "room"
         )
-        expert = listing["official:switch-expert"]
-        assert (expert["agent_count"], expert["room_count"]) == (1, 1)
+        buddy = listing["official:switch-buddy"]
+        assert (buddy["agent_count"], buddy["room_count"]) == (1, 0)
 
 
 class TestLastRun:
@@ -929,7 +923,7 @@ class TestLastRun:
         assert created["last_run_at"] is None
         listing = {t["id"]: t for t in (await client.get("/templates")).json()}
         assert listing[created["id"]]["last_run_at"] is None
-        assert listing["official:switch-expert"]["last_run_at"] is None
+        assert listing["official:switch-buddy"]["last_run_at"] is None
 
     async def test_the_last_run_is_the_latest_reported_in_this_workspace(
         self, session_factory: async_sessionmaker[AsyncSession], users: dict[str, User]
@@ -941,7 +935,7 @@ class TestLastRun:
         created = await _upload(client, name="busy")
         before = datetime.now(UTC)
         await client.post(f"/templates/{created['id']}/runs")
-        await client.post("/templates/official:switch-expert/runs")
+        await client.post("/templates/official:switch-buddy/runs")
         # Someone else's: alice's own again would be a repeat report.
         second = await _client(session_factory, users["bob"]).post(
             f"/templates/{created['id']}/runs"
@@ -954,12 +948,12 @@ class TestLastRun:
         # this process's; the order of the runs is the database's alone.
         skew = timedelta(seconds=5)
         assert before - skew <= last <= datetime.now(UTC) + skew
-        official_last = listing["official:switch-expert"]["last_run_at"]
+        official_last = listing["official:switch-buddy"]["last_run_at"]
         assert before - skew <= datetime.fromisoformat(official_last) <= last
         detail = (await client.get(f"/templates/{created['id']}")).json()
         assert detail["last_run_at"] == listing[created["id"]]["last_run_at"]
 
         with tenant_scope("other-workspace"):
             elsewhere = {t["id"]: t for t in (await client.get("/templates")).json()}
-        assert elsewhere["official:switch-expert"]["last_run_at"] is None
-        assert elsewhere["official:switch-expert"]["run_count"] == 0
+        assert elsewhere["official:switch-buddy"]["last_run_at"] is None
+        assert elsewhere["official:switch-buddy"]["run_count"] == 0

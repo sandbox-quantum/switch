@@ -47,6 +47,8 @@ from switch_core.gateway.collaborations import (
     issue_identity_link_code,
 )
 from switch_core.gateway.schemas import ClaimIdentityRequest, IssueLinkCodeRequest
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
@@ -411,9 +413,14 @@ class TestTappingAPrompt:
         assert linked["method"] == "prompt"
         # The chat account was first seen moments ago, when it was claimed.
         assert 0 <= linked["hours_since_first_seen"] < 0.1
-        assert world.sink.sent[0].identity["user_id"] == (
-            world.telemetry.person_ids(world.ada.id).user_id  # type: ignore[union-attr]
-        )
+        # Her account with the chat account's device, so Amplitude merges
+        # what that chat account did before it was hers into her account.
+        assert world.sink.sent[0].identity == {
+            "user_id": world.telemetry.person_ids(world.ada.id).user_id,  # type: ignore[union-attr]
+            "switch_trust.client_id": Pseudonyms(bytes(32)).chat_device_id(
+                chat_account_key(world.bridge_id, "U-ada")
+            ),
+        }
         [(ref, text)] = adapter.settled
         assert ref == "D-U-ada:1"
         assert "Linked this Acme Slack account" in text

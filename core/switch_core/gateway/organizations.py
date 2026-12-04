@@ -114,6 +114,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.directory_errors import (
     NOTHING_CHANGED,
+    LicenseFirst,
     directory_failed,
     directory_sign_in_required,
 )
@@ -487,7 +488,9 @@ async def _leaving_refusal(
     return None, organization
 
 
-@router.post("/organizations", status_code=201)
+@router.post(
+    "/organizations", status_code=201, response_model=OrganizationCreateResponse
+)
 async def create_organization(
     req: OrganizationCreateRequest,
     request: Request,
@@ -507,7 +510,7 @@ async def create_organization(
     creator_token: Annotated[CreatorToken, Depends(signed_in_creator_token)],
     background: BackgroundTasks,
     hosted: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
-) -> OrganizationCreateResponse:
+) -> OrganizationCreateResponse | JSONResponse:
     """Create an organization with its first workspace. The caller becomes the
     organization's `org_admin` and the workspace's `admin`, and their session
     switches into the workspace. Where the organization is created in the
@@ -527,21 +530,24 @@ async def create_organization(
     the dashboard asks for the license before the organization, when there is
     no workspace yet to start it in.
     """
-    created = await create_organization_for(
-        response,
-        caller,
-        session,
-        session_factory,
-        user_store,
-        organization_store,
-        organization_directory,
-        client_lifecycle,
-        config,
-        creator_token,
-        name=req.name,
-        workspace_name=req.workspace_name or req.name,
-        signed_in=session_signed_in(request),
-    )
+    try:
+        created = await create_organization_for(
+            response,
+            caller,
+            session,
+            session_factory,
+            user_store,
+            organization_store,
+            organization_directory,
+            client_lifecycle,
+            config,
+            creator_token,
+            name=req.name,
+            workspace_name=req.workspace_name or req.name,
+            signed_in=session_signed_in(request),
+        )
+    except LicenseFirst as refusal:
+        return refusal.response()
     user = await user_store.get(session, caller.id)
     if user is not None and user.license_accepted_version is not None:
         background.add_task(
@@ -909,6 +915,9 @@ async def list_organization_issues(
     ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
+    organization_directory: Annotated[
+        OrganizationDirectory, Depends(get_organization_directory)
+    ],
     user: Annotated[User, Depends(get_current_user)],
 ) -> list[OrganizationIssueDetail]:
     """What in the organization needs an admin's attention now
@@ -919,6 +928,9 @@ async def list_organization_issues(
         session, user_store, organization_store, user, operator_restores=True
     )
     issues, admins = await organization_wide_issues(session, access.organization_id)
+    linked = await in_linked_organization(
+        session, organization_directory, access.organization_id
+    )
     # Let go of the request's connection while each workspace is read on a
     # session of its own.
     await session.commit()
@@ -933,6 +945,7 @@ async def list_organization_issues(
             access.organization_id,
             is_operator=access.platform_access,
         ),
+        linked=linked,
     )
     return [
         OrganizationIssueDetail(

@@ -31,6 +31,7 @@ from switch_core.box_cluster import require_box_cluster_here
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.operations.agent_management import (
     enable_agent_management,
+    management_port,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.controller_presence import ControllerPresence
@@ -113,6 +114,7 @@ class Management:
             self.authenticator.workspace_allowed,
             self.authenticator.workspace_restricted,
         )
+        protocol.management_port = management_port
 
     async def agent_removed(self, tenant_id: str, agent_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:

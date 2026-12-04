@@ -1,3 +1,4 @@
+import type { OnboardingTelemetry } from "@switch-console/chat-ui/model/first-run";
 import { useEffect, useRef } from "react";
 import type {
   BuddyAction,
@@ -34,6 +35,15 @@ export function reportDone(action: OnboardingAction): void {
 export function reportFailed(action: OnboardingAction, reason: FailureReason): void {
   report("onboarding_action", { action, outcome: "failure", failure_reason: reason });
 }
+
+/** Where the shared first-run steps report what happens on them: as the
+ * `onboarding_page` and `onboarding_action` events above. */
+export const ONBOARDING_TELEMETRY: OnboardingTelemetry = {
+  pageShown: (page) => report("onboarding_page", { page, path: "none" }),
+  done: reportDone,
+  failed: (action, error) => reportFailed(action, failureReason(error)),
+  refused: (action) => reportFailed(action, "invalid_input"),
+};
 
 /** A provider id as `buddy_step` names it, or `none` for one it has no name
  * for (or no provider yet). */

@@ -94,6 +94,7 @@ const Harness = observer(function Harness({
   return (
     <ServerSignInFields
       signIn={signIn}
+      cloud={false}
       idPrefix="test"
       onSignedIn={onSignedIn}
       passwordSubmit={

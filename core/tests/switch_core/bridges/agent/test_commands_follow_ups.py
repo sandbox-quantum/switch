@@ -67,7 +67,6 @@ def _host(
     room_id: str,
     *,
     default_routing: RoutingMode = RoutingMode.FOLLOW_UPS,
-    decisions_enabled: bool = True,
     server_url: str | None = "http://decision.test/decide",
 ) -> tuple[SimpleNamespace, list[str]]:
     posted: list[str] = []
@@ -89,9 +88,7 @@ def _host(
         _external_user_store=ExternalUserStore(),
         client_store=ClientStore(),
         _connections=SimpleNamespace(live_connection_ids=lambda: set()),
-        _follow_the_conversation_enabled=True,
         _decision_availability=DecisionAvailability(
-            enabled=decisions_enabled,
             server=ServerDefault(
                 endpoint_url=server_url,
                 api_key=None,
@@ -259,17 +256,6 @@ class TestRoutingCommand:
         async with session_factory() as session:
             assert await RoomStore().routing_choice(session, room_id) is None
 
-    async def test_auto_is_refused_without_decision_routing(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id, decisions_enabled=False)
-
-        await _routing(host, "auto", "@someone:test")
-
-        assert "Auto-route isn't switched on here" in posted[-1]
-        assert posted[-1].endswith("Nothing was changed.")
-
     @pytest.mark.parametrize(
         "args", ["maybe", "follow-ups now", "default please", "one-agent"]
     )
@@ -282,18 +268,6 @@ class TestRoutingCommand:
         await _routing(host, args, "@someone:test")
 
         assert posted[-1].startswith(("Usage: `!routing`", "Name the agent"))
-        assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
-
-    async def test_nothing_while_following_the_conversation_is_off(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id)
-        host._follow_the_conversation_enabled = False
-
-        await _routing(host, "mentions", "@someone:test")
-
-        assert "isn't switched on in Switch" in posted[-1]
         assert await _metadata(session_factory, room_id) == {"created_by_kind": "user"}
 
 

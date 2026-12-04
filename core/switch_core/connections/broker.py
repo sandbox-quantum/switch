@@ -706,10 +706,9 @@ class ServiceBroker:
             for slug, entry in catalog.items()
             if entry.definition.adapter == "github" and entry.definition.auth.paste
         }
-        # Organizations' own apps, with `organization_connector_apps` on.
+        # Organizations' own apps. Without them, organizations' service
+        # settings do not count either.
         self._organization_apps = organization_apps
-        # Organizations' service settings count with the same flag as their
-        # apps (`organization_connector_apps`): a phase ships whole.
         self._organization_settings = organization_apps is not None
         # Switched off here, by service, with the reason people are shown.
         self._disabled = {
@@ -718,8 +717,8 @@ class ServiceBroker:
         self._store = store
         self._token_retention = token_retention
         self._workspace_services = workspace_services
-        # Whether a workspace admin's switch applies: on with the
-        # `service_connections` flag, so with it off GitHub works as before.
+        # Whether a workspace admin's switch applies. The server always has it
+        # on; a test's broker may leave it off.
         self._workspace_gate = workspace_gate
         # `GATEWAY_PUBLIC_URL`, which decides whether GitHub's App can work here.
         self._public_url = public_url

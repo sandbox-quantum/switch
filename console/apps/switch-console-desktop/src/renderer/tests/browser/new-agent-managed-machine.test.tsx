@@ -42,6 +42,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       giveMachineLogin,
       machineLoginOutcome,
       machineSealingKey,
+      localClaudeUsesVertex: async () => false,
     },
     featureFlags: {
       get: async (serverId: string) => ({
@@ -348,6 +349,7 @@ describe('the directory a new managed agent runs in', () => {
 
 const BOX: OwnedMachine = {
   acceptsLogins: false,
+  browserSignIn: false,
   cloud: false,
   id: 'controller-7',
   name: 'build-box',

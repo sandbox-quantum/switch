@@ -5,9 +5,8 @@ A workspace whose organization saved an app for a service
 that app; one whose organization saved none goes through the server's, as
 `connections/app_credentials.py` resolves it. That covers GitHub's App,
 whose sign-in routes ask here too (`gateway/github_connections.py`), and
-every static OAuth client. All of this is behind the
-`organization_connector_apps` flag: with it off the broker holds no
-`OrganizationApps`, and no workspace looks past the server's apps.
+every static OAuth client. A broker built with no `OrganizationApps` (a
+test's) has no workspace look past the server's apps.
 
 An organization's adapter is built the first time one of its workspaces
 needs it, and kept. The process that changes an organization's app forgets

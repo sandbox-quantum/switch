@@ -107,6 +107,7 @@ const {
   deleteBridge,
   deleteRoom,
   CloudBoxesFullError,
+  CloudMachineRefusedError,
   ensureCloudMachine,
   fetchAuthConfig,
   probeGateway,
@@ -132,6 +133,9 @@ const {
   giveMachineLogin,
   recheckMachineProvider,
   fetchMachineOperation,
+  startMachineBrowserSignIn,
+  fetchMachineBrowserSignIn,
+  sendMachineSignInCode,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -2777,6 +2781,63 @@ describe('sign-up support', () => {
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
   });
 
+  describe('Try again on a box slow to start', () => {
+    const starting = {
+      machine_id: 'm-1',
+      state: 'provisioning',
+      desired_state: 'running',
+      stop_reason: null,
+      stopped_by_admin: false,
+      sleeping: false,
+      revision: 4,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: [],
+      controller_id: null,
+    };
+    const actionsSent = () => fetchMock.mock.calls.map((call) => bodyOf(call).action);
+
+    it('sends Start to a server from before Retry could start a slow start over', async () => {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Only a machine in error can be retried.' }))
+      );
+      fetchMock.mockResolvedValueOnce(jsonResponse({ machine: { ...starting, revision: 5 } }));
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'retry', 4)).resolves.toMatchObject({
+        revision: 5,
+      });
+      expect(actionsSent()).toEqual(['retry', 'start']);
+      expect(fetchMock.mock.calls.map((call) => bodyOf(call).revision)).toEqual([4, 4]);
+    });
+
+    it('keeps a current server’s refusal of Retry as it came', async () => {
+      const detail = 'Your cloud box started less than 2 minutes ago. Give it a moment longer.';
+      fetchMock.mockResolvedValueOnce(errorResponse(409, JSON.stringify({ detail })));
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'retry', 4)).rejects.toMatchObject({
+        status: 409,
+        detail,
+      });
+      expect(actionsSent()).toEqual(['retry']);
+    });
+
+    it('does not turn a refused Start into anything else', async () => {
+      fetchMock.mockResolvedValueOnce(
+        errorResponse(409, JSON.stringify({ detail: 'Only a machine in error can be retried.' }))
+      );
+
+      await expect(cloudMachineLifecycle(SERVER, 'm-1', 'start', 4)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(actionsSent()).toEqual(['start']);
+    });
+  });
+
   it('reads no cloud machines where the server says this workspace cannot claim one', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ available: false, machines: [] }));
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
@@ -2788,9 +2849,17 @@ describe('sign-up support', () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(503, JSON.stringify({ detail: 'Cloud machines are not offered here.' }))
     );
-    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
-      new Error('Cloud machines are not offered here.')
-    );
+    const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(CloudMachineRefusedError);
+    expect(refusal).toMatchObject({ message: 'Cloud machines are not offered here.', status: 503 });
+  });
+
+  it('keeps a failure without the server’s explanation as it came, for the form to retry', async () => {
+    fetchMock.mockResolvedValueOnce(errorResponse(504, '<html>Gateway Timeout</html>'));
+    await expect(ensureCloudMachine(SERVER)).rejects.toMatchObject({
+      name: 'GatewayError',
+      status: 504,
+    });
   });
 
   it('raises the per-person cloud box limit as its own refusal, with the server’s number', async () => {
@@ -2819,7 +2888,9 @@ describe('sign-up support', () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(409, JSON.stringify({ detail: 'In use.', code: 'box_one_workspace' }))
     );
-    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(new Error('In use.'));
+    await expect(ensureCloudMachine(SERVER)).rejects.toThrow(
+      new CloudMachineRefusedError('In use.', 409)
+    );
   });
 
   it('raises any other coded refusal as the server’s explanation, as before', async () => {
@@ -2828,7 +2899,7 @@ describe('sign-up support', () => {
     );
     const refusal = await ensureCloudMachine(SERVER).catch((error: unknown) => error);
     expect(refusal).not.toBeInstanceOf(CloudBoxesFullError);
-    expect(refusal).toEqual(new Error('None free.'));
+    expect(refusal).toEqual(new CloudMachineRefusedError('None free.', 409));
   });
 });
 
@@ -3432,6 +3503,26 @@ describe('organizations', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('carries the code of a refusal for the license beside its sentence', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        409,
+        JSON.stringify({
+          detail: 'Accept the Switch license before setting up your organization.',
+          code: 'license_first',
+          retryable: false,
+        })
+      ) as never
+    );
+
+    await expect(createOrganization(SERVER, 'Acme')).rejects.toMatchObject({
+      status: 409,
+      code: 'license_first',
+      detail: 'Accept the Switch license before setting up your organization.',
+      retryable: false,
+    });
+  });
+
   it('adds a workspace to the selected workspace’s organization', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ...WORKSPACE_JSON, id: 't3' }) as never);
 
@@ -3991,6 +4082,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: true,
       oneWorkspacePerOrganization: false,
       organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4004,6 +4097,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: true,
       organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
 
     // Older servers refused nothing up front, so nothing is hidden on them, and
@@ -4014,6 +4109,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4021,6 +4118,8 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4028,6 +4127,36 @@ describe('workspace invitations', () => {
       canAddWorkspace: false,
       oneWorkspacePerOrganization: false,
       organizations: false,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
+    });
+  });
+
+  it('says when the shared directory could not be read, or follows another organization', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        organizations_unreadable: true,
+        in_unfollowed_organization: false,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      canCreate: false,
+      organizationsUnreadable: true,
+      inUnfollowedOrganization: false,
+    });
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: false,
+        can_add_workspace: false,
+        organizations_unreadable: false,
+        in_unfollowed_organization: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: true,
     });
   });
 
@@ -4411,6 +4540,97 @@ describe('agent management calls', () => {
       kind: 'provider.recheck',
       params: { provider: 'codex' },
     });
+  });
+
+  it('reads whether a machine signs in through a browser, and not knowing from a server that does not say', async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', browser_sign_in: true },
+        { ...base, id: 'old-box', name: 'old-box', browser_sign_in: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.browserSignIn])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', null],
+    ]);
+  });
+
+  it('starts a browser sign-in on a machine, follows it, and sends it the code', async () => {
+    const PAGE = 'https://claude.ai/oauth/authorize?code=true';
+    fetchMock.mockImplementation(async () =>
+      respond(200, {
+        operation: {
+          id: 'op-b',
+          kind: 'provider.login',
+          params: { provider: 'claude', method: 'browser' },
+          state: 'pending',
+          progress: null,
+          result: null,
+        },
+      })
+    );
+    expect(await startMachineBrowserSignIn(SERVER, 'controller-1', 'claude')).toEqual({
+      operationId: 'op-b',
+    });
+    let [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/claude/browser'
+    );
+    expect(init.method).toBe('POST');
+
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { id: 'op-a', state: 'succeeded', progress: null, result: { outcome: 'succeeded' } },
+        {
+          id: 'op-b',
+          state: 'claimed',
+          progress: { sign_in: { url: PAGE, needs_code: true } },
+          result: null,
+        },
+        {
+          id: 'op-c',
+          state: 'claimed',
+          progress: {
+            sign_in: {
+              url: 'https://auth.example.com/device',
+              user_code: 'AB-12',
+              needs_code: false,
+            },
+          },
+          result: null,
+        },
+      ])
+    );
+    expect(await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-b')).toEqual({
+      state: 'claimed',
+      progress: { sign_in: { url: PAGE, needs_code: true } },
+      result: null,
+    });
+    expect(
+      (await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-c'))?.progress?.sign_in
+    ).toEqual({ url: 'https://auth.example.com/device', user_code: 'AB-12', needs_code: false });
+    expect(await fetchMachineBrowserSignIn(SERVER, 'controller-1', 'op-z')).toBeNull();
+    [url] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/operations?controller_id=controller-1'
+    );
+
+    fetchMock.mockImplementation(async () => respond(200, { ok: true }));
+    await sendMachineSignInCode(SERVER, 'op-b', 'abc#def');
+    [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/management/operations/op-b/sign-in-code');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ code: 'abc#def' });
   });
 
   it("reads each machine's providers from its last status report, and invents none", async () => {

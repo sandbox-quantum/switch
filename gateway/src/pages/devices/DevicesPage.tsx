@@ -111,7 +111,6 @@ function Devices({
     userId: user.id,
     devices: data.devices,
     label,
-    capabilities,
     showOwner,
     setNotice,
     refresh,

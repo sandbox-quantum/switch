@@ -63,9 +63,9 @@ from switch_core.gateway.directory_errors import (
     NOT_IN_IT_ANY_MORE,
     NOTHING_CHANGED,
     OPERATOR_CANNOT_CREATE,
+    LicenseFirst,
     directory_failed,
     directory_sign_in_required,
-    license_first,
 )
 from switch_core.gateway.license_acceptance import current_license
 from switch_core.gateway.schemas import (
@@ -318,7 +318,7 @@ async def create_organization_for(
             config.organizations_created_in_directory
             and user.license_accepted_version != current_license().version
         ):
-            raise HTTPException(status_code=409, detail=license_first(config))
+            raise LicenseFirst(config)
     subject = (
         await _creator_subject(session, user_store, organization_directory, user)
         if config.organizations_created_in_directory

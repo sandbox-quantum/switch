@@ -238,9 +238,9 @@ async def test_deleting_an_org_admin_emails_after_the_response_holding_nothing(
     session_factory: async_sessionmaker[AsyncSession],
     pool_checkouts: PoolCheckouts,
 ) -> None:
-    """The organization's admins and the person are e-mailed once the
-    account is gone and the response has been sent, with no connection held
-    while the relay is talked to."""
+    """The organization's other admins are e-mailed once the account is gone
+    and the response has been sent, with no connection held while the relay
+    is talked to. The person who deleted their own account is not."""
     leaving = await _make_member(
         session_factory, name="leaving-admin", tenant_id=TENANT_ZERO_ID, role="member"
     )
@@ -267,10 +267,7 @@ async def test_deleting_an_org_admin_emails_after_the_response_holding_nothing(
         )
 
     assert deleted.status_code == 200, deleted.text
-    assert sorted(mailer.seen) == [
-        ("leaving-admin@example.invalid", True, 0),
-        ("staying-admin@example.invalid", True, 0),
-    ]
+    assert sorted(mailer.seen) == [("staying-admin@example.invalid", True, 0)]
     async with session_factory() as session:
         assert await session.get(User, leaving) is None
 

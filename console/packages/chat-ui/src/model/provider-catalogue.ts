@@ -96,7 +96,7 @@ const CLOUD_BROWSER_SIGN_IN = new Set(['claude', 'codex', 'cursor', 'antigravity
 /** What a browser sign-in asks of the person, by provider, once the machine shows its page. */
 const BROWSER_HINTS: Record<string, string> = {
   claude:
-    'Sign in with your Claude account on a page that opens in a new tab, then paste back the code it shows.',
+    'Sign in with your Claude account on the page that opens. Claude then shows a code: paste it here.',
   codex:
     'Sign in with your ChatGPT account on a page that opens in a new tab, and type in the code shown here.',
   opencode:
@@ -112,6 +112,31 @@ export function browserCodePrompt(provider: string): string {
   return provider === 'antigravity'
     ? 'Once you have signed in, paste the code the page shows, or the full address of the page you landed on:'
     : 'Paste the code the page shows once you have signed in:';
+}
+
+/**
+ * Another login to point to from a browser sign-in, for the people its page
+ * turns away: Claude's sign-in is Anthropic's, which refuses someone whose
+ * company has them on Claude through Google Cloud.
+ */
+const BROWSER_ALTERNATIVES: Record<
+  string,
+  { question: string; kind: LoginKind; action: string } | undefined
+> = {
+  claude: {
+    question: 'Use Claude through Vertex AI or your company’s Google Cloud?',
+    kind: 'vertex',
+    action: 'Use Vertex AI instead',
+  },
+};
+
+/** The login a browser sign-in for `provider` points to instead, where `kinds` offers it; else null. */
+export function browserAlternative(
+  provider: string,
+  kinds: readonly LoginKindOption[]
+): { question: string; kind: LoginKind; action: string } | null {
+  const alternative = BROWSER_ALTERNATIVES[provider];
+  return alternative && kinds.some((each) => each.value === alternative.kind) ? alternative : null;
 }
 
 /** Signing in through a browser, offered first where a machine can: null where it can't. */

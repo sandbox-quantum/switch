@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.pseudonyms import (
     DEVICE_ID_ATTRIBUTE,
     USER_ID_ATTRIBUTE,
@@ -53,10 +54,53 @@ def test_the_ids_are_what_the_relay_accepts() -> None:
 def test_the_attributes_name_both() -> None:
     ids = Pseudonyms(_KEY).of("user-1")
 
-    assert Pseudonyms(_KEY).attributes("user-1") == {
+    assert Pseudonyms(_KEY).attributes("user-1", None) == {
         USER_ID_ATTRIBUTE: ids.user_id,
         DEVICE_ID_ATTRIBUTE: ids.device_id,
     }
+
+
+def test_a_chat_account_is_a_device_of_its_own() -> None:
+    """Stable, a UUID the relay accepts, and unrelated to any account's ids,
+    the platform's id for it, or the same account on another deployment."""
+    pseudonyms = Pseudonyms(_KEY)
+    chat = chat_account_key("bridge-1", "U024BE7LH")
+    device = pseudonyms.chat_device_id(chat)
+
+    assert device == Pseudonyms(_KEY).chat_device_id(chat)
+    assert uuid.UUID(device).version == 4
+    assert str(uuid.UUID(device)) == device
+    assert "U024BE7LH" not in device
+    assert device != pseudonyms.of(chat).device_id
+    assert device != pseudonyms.chat_device_id(
+        chat_account_key("bridge-2", "U024BE7LH")
+    )
+    assert device != Pseudonyms(bytes(reversed(range(32)))).chat_device_id(chat)
+
+
+def test_a_chat_account_with_no_switch_account_has_only_its_device() -> None:
+    """An anonymous person to Amplitude: no user id."""
+    chat = chat_account_key("bridge-1", "U024BE7LH")
+
+    assert Pseudonyms(_KEY).attributes(None, chat) == {
+        DEVICE_ID_ATTRIBUTE: Pseudonyms(_KEY).chat_device_id(chat)
+    }
+
+
+def test_a_linked_chat_account_carries_the_account_and_its_device() -> None:
+    """Seen together once, Amplitude merges what the chat account did before
+    the link into the person's account."""
+    chat = chat_account_key("bridge-1", "U024BE7LH")
+    pseudonyms = Pseudonyms(_KEY)
+
+    assert pseudonyms.attributes("user-1", chat) == {
+        USER_ID_ATTRIBUTE: pseudonyms.of("user-1").user_id,
+        DEVICE_ID_ATTRIBUTE: pseudonyms.chat_device_id(chat),
+    }
+
+
+def test_neither_is_no_one() -> None:
+    assert Pseudonyms(_KEY).attributes(None, None) == {}
 
 
 def test_a_short_key_is_refused() -> None:

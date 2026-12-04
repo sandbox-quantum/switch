@@ -224,7 +224,7 @@ def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
         _adapter=adapter,
         _is_registered_agent=no,
         ensure_external_user=AsyncMock(side_effect=reached),
-        _handle_lobby_message=AsyncMock(),
+        _buddy_dm_room=AsyncMock(),
     )
     bridge._remember_lobby_sender = partial(
         CollaborationCore._remember_lobby_sender, bridge
@@ -252,7 +252,7 @@ async def test_a_new_persons_direct_message_past_the_people_limit_is_answered() 
     bridge._adapter.admin_message.assert_awaited_once_with(
         "D1", "🚫 at the people limit", "post-9"
     )
-    bridge._handle_lobby_message.assert_not_awaited()
+    bridge._buddy_dm_room.assert_not_awaited()
 
 
 async def test_a_new_persons_direct_command_past_the_people_limit_is_answered() -> None:

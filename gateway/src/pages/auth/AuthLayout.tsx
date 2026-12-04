@@ -1,13 +1,8 @@
 import "@switch-console/chat-ui/theme.css";
+import { FIRST_RUN_BACKGROUND } from "@switch-console/chat-ui/components/first-run";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ReactNode } from "react";
 
-/** The full-width black button that moves a sign-in or sign-up card on. */
-export const PRIMARY_BUTTON =
-  "h-10 w-full border-transparent bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200";
-/** A full-width secondary button on the card, such as a sign-in provider's. */
-export const OUTLINE_BUTTON =
-  "h-10 w-full gap-2 border-black/10 bg-white/90 text-neutral-900 hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-white dark:hover:bg-white/10";
 // 16px on phones: iOS zooms into any field with smaller text when it is tapped.
 export const CARD_INPUT = "h-10 bg-white/90 px-3 text-base md:text-sm dark:bg-black/30";
 export const CARD_LABEL = "font-medium text-foreground";
@@ -15,10 +10,6 @@ export const TEXT_LINK =
   "cursor-pointer text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-300";
 
 const WIDTH = { md: "max-w-[420px]", lg: "max-w-[640px]", xl: "max-w-[920px]" } as const;
-
-/** The page behind every first-run step, from sign-in to buddy's chat. */
-export const FIRST_RUN_BACKGROUND =
-  "bg-[linear-gradient(180deg,#b9d6e5_0%,#cfdfe8_32%,#e6e9ea_64%,#f3ddd3_100%)] dark:bg-[linear-gradient(180deg,#0e3946_0%,#16313b_35%,#22292f_65%,#3a2826_100%)]";
 
 /** Switch AI's wordmark, where every first-run page has it. */
 export function FirstRunHeader() {
@@ -70,49 +61,6 @@ export default function AuthLayout({
           {footer}
         </footer>
       )}
-    </div>
-  );
-}
-
-const SIGN_UP_STEPS = ["Account", "License", "Organization", "Team"];
-
-/** Where a new person is in signing up: account, license, organization, team. */
-export function SignUpSteps({ active }: { active: number }) {
-  return (
-    <ol className="mb-6 flex items-center gap-2 text-xs" aria-label="Sign-up steps">
-      {SIGN_UP_STEPS.map((label, index) => (
-        <li
-          key={label}
-          aria-current={index === active ? "step" : undefined}
-          className="flex min-w-0 flex-1 flex-col items-center gap-1.5 text-center"
-        >
-          <span
-            className={`h-1 w-full rounded-full ${
-              index <= active ? "bg-neutral-900 dark:bg-white" : "bg-black/10 dark:bg-white/15"
-            }`}
-          />
-          <span
-            className={
-              index === active
-                ? "font-medium text-foreground"
-                : "text-neutral-600 dark:text-neutral-400"
-            }
-          >
-            {label}
-          </span>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-/** "OR" between the email form and the sign-in providers. */
-export function OrDivider() {
-  return (
-    <div className="flex items-center gap-4 text-xs uppercase text-neutral-500 dark:text-neutral-400">
-      <span className="h-px flex-1 bg-black/10 dark:bg-white/15" />
-      or
-      <span className="h-px flex-1 bg-black/10 dark:bg-white/15" />
     </div>
   );
 }

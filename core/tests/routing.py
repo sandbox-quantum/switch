@@ -253,9 +253,8 @@ def router_on(
             settings=conversation
             if conversation is not None
             else ConversationSettings(
-                enabled=False,
                 window_seconds=300,
-                default_routing=RoutingMode.FOLLOW_UPS,
+                default_routing=RoutingMode.MENTIONS_ONLY,
             ),
             message_store=MessageStore(),
             room_store=RoomStore(),

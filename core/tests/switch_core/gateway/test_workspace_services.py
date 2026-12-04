@@ -241,8 +241,7 @@ class TestResults:
     async def test_untouched_services_take_the_workspaces_default_with_nobody_named(
         self, harness: Harness, on_by_default: bool
     ) -> None:
-        if on_by_default:
-            await services_on_by_default(harness.session_factory)
+        await services_on_by_default(harness.session_factory, on_by_default)
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         listed = await _get(harness, admin)
         services = _by_slug(listed)

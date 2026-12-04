@@ -41,6 +41,8 @@ vi.mock('@main/lib/logger', () => ({ log: { warn: logWarn, error: vi.fn(), info:
 const {
   callbackHostHop,
   cancelOidcLogin,
+  OIDC_BROWSER_LINGER_MS,
+  OIDC_BROWSER_LOGIN_TIMEOUT_MS,
   oidcLogin,
   passwordLogin,
   reauthenticateManagedServer,
@@ -49,6 +51,7 @@ const {
   signup,
 } = await import('./auth');
 const electron = await import('electron');
+const { signInErrorMessage } = await import('@switch-console/chat-ui/model/sign-in-options');
 
 const REMOTE = {
   id: 'srv-remote',
@@ -201,6 +204,7 @@ describe('refreshSession', () => {
       'X-Switch-Console-Id': 'console-1',
       'X-Switch-Console-Name': 'alice@laptop',
     });
+    getSessionCookie.mockResolvedValueOnce('old-jwt');
     fetchMock.mockResolvedValue({
       ok: true,
       headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
@@ -223,6 +227,17 @@ describe('refreshSession', () => {
       ok: false,
       status: 401,
       headers: { get: () => null, getSetCookie: () => [] },
+    });
+
+    expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
+    expect(setSessionCookie).not.toHaveBeenCalled();
+  });
+
+  it('drops a renewal that finishes after the session was signed out', async () => {
+    getSessionCookie.mockResolvedValueOnce(null);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
     });
 
     expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
@@ -813,6 +828,154 @@ describe('oidcLogin in the system browser', () => {
       OLDER,
       'https://switch-gateway.example.com'
     );
+  });
+
+  /** Starts a sign-in and answers where the browser was sent. */
+  async function started(server: { id: string }) {
+    const result = oidcLogin(server as never, null, true);
+    await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
+    const page = new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
+    return {
+      result,
+      state: page.searchParams.get('state')!,
+      returnTo: page.searchParams.get('return_to')!,
+    };
+  }
+
+  /** The browser coming back to the listener with `query`. */
+  async function comeBack(
+    returnTo: string,
+    query: Record<string, string>
+  ): Promise<{ status: number; body: string }> {
+    const back = new URL(returnTo);
+    back.search = new URLSearchParams(query).toString();
+    return new Promise((resolve, reject) =>
+      get(back, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      }).on('error', reject)
+    );
+  }
+
+  it('stops waiting when the server sends a sign-in back that did not finish, and says why', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = await comeBack(returnTo, { error: 'account_conflict', state });
+
+    const message = signInErrorMessage('account_conflict');
+    expect(await result).toEqual({ success: false, error: { kind: 'failed', message } });
+    expect(page.status).toBe(400);
+    expect(page.body).toContain('linked to this sign-in yet');
+    expect(page.body).toContain('Go back to Switch Console to try again.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('takes a sign-in cancelled at the identity provider as cancelled', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    await comeBack(returnTo, { error: 'cancelled', state });
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('keeps waiting through an answer that is not its own', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    expect((await comeBack(returnTo, { error: 'refused', state: 'someone-else' })).status).toBe(
+      400
+    );
+    expect((await comeBack(returnTo, { error: '<b>', state })).status).toBe(400);
+    let done = false;
+    void result.then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('tells a browser that comes back after it was cancelled to start again, and trades nothing', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+
+    const late = await comeBack(returnTo, { code: 'c', state });
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps no session for a sign-in cancelled while its code was being traded, and ends it on the server', async () => {
+    let answerExchange!: (response: Response) => void;
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/auth/oidc/exchange')
+        ? new Promise<Response>((resolve) => (answerExchange = resolve))
+        : new Response('{"ok":true}', { status: 200 })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(answerExchange).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    answerExchange(
+      new Response('{"user_id":"u-1"}', {
+        status: 200,
+        headers: { 'set-cookie': 'switch_auth=late-jwt; Path=/' },
+      })
+    );
+
+    const late = await page;
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(setSessionCookie).not.toHaveBeenCalled();
+    expect(keepServerUserIdFrom).not.toHaveBeenCalled();
+    const [logoutUrl, logout] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(logoutUrl).toBe('https://switch-api.example.com/gateway/auth/logout');
+    expect(logout.method).toBe('POST');
+    expect((logout.headers as Record<string, string>).Cookie).toBe('switch_auth=late-jwt');
+  });
+
+  it('finishes a sign-in whose session is already being kept when it is cancelled', async () => {
+    let saved!: () => void;
+    setSessionCookie.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = resolve))
+    );
+    fetchMock.mockResolvedValue(
+      new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(saved).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    saved();
+
+    expect(await result).toEqual({ success: true, data: true });
+    expect((await page).status).toBe(200);
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'jwt');
+  });
+
+  it('waits long enough for a new account’s sign-up, then gives up and says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { result, state, returnTo } = await started(EXTERNAL);
+      let done = false;
+      void result.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LOGIN_TIMEOUT_MS - 20 * 60_000);
+      expect(await result).toMatchObject({
+        success: false,
+        error: { kind: 'failed', message: expect.stringMatching(/after an hour/) },
+      });
+      const late = await comeBack(returnTo, { code: 'c', state });
+      expect(late.body).toContain('stopped waiting for this sign-in after an hour');
+
+      // Then the listener goes.
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LINGER_MS);
+      await expect(comeBack(returnTo, { code: 'c', state })).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts on the server’s own address when it cannot ask where sign-in returns', async () => {

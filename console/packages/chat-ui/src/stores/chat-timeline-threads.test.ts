@@ -26,6 +26,8 @@ const makeMessage = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
   threadReplyCount: 0,
   threadLastReplySeq: null,
   kickoff: null,
+  agentChange: null,
+  agentChangeSettled: null,
   ...overrides,
 });
 

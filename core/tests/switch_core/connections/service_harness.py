@@ -94,15 +94,14 @@ def build_service_harness(
 
 
 async def services_on_by_default(
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: async_sessionmaker[AsyncSession], on: bool
 ) -> None:
-    """Make the workspace one that had members before services started off,
-    where a service no admin has switched is on."""
+    """Set whether a service no admin has switched is on in the workspace."""
     async with session_factory() as session:
         await session.execute(
             update(Tenant)
             .where(Tenant.id == TENANT_ZERO_ID)
-            .values(services_on_by_default=True)
+            .values(services_on_by_default=on)
         )
         await session.commit()
 

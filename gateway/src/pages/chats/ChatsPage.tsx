@@ -17,7 +17,6 @@ import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/c
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
-import { buddySetupCardsEnabled } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
@@ -61,6 +60,7 @@ import {
 } from "../../data/api";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
+import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
@@ -538,7 +538,6 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const [params, setParams] = useSearchParams();
   const { user, capabilities } = useAuth();
   const userId = user?.id ?? null;
-  const setupCards = buddySetupCardsEnabled(capabilities.features);
   const agentId = agent.id;
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
@@ -659,18 +658,16 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "settings" })
               }
             />
-            {capabilities.features.service_connections && (
-              <ProfileButton
-                label="Connectors"
-                icon={Plug}
-                pressed={section === "connectors"}
-                onClick={() =>
-                  section === "connectors"
-                    ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
-                    : setParams({ section: "connectors" })
-                }
-              />
-            )}
+            <ProfileButton
+              label="Connectors"
+              icon={Plug}
+              pressed={section === "connectors"}
+              onClick={() =>
+                section === "connectors"
+                  ? setParams(chosen ? { chat: chosen } : shownRoom ? { room: shownRoom } : {})
+                  : setParams({ section: "connectors" })
+              }
+            />
             {managementError && (
               <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
                 Could not read agent management status: {managementError.message}
@@ -777,7 +774,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                 serverId={serverId}
                 roomId={roomId}
                 afterMessages={
-                  setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                  isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                     <WebBuddySetupCards
                       serverId={serverId}
                       roomId={roomId}
@@ -794,7 +791,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               serverId={serverId}
               roomId={roomId}
               afterMessages={
-                setupCards && isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
+                isBuddy(agent) && isWelcomeChat(chats.chat(roomId)) ? (
                   <WebBuddySetupCards
                     serverId={serverId}
                     roomId={roomId}
@@ -930,7 +927,9 @@ const Chats = observer(function Chats() {
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
   const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
   const { chats } = useChatHost();
-  const userId = useAuth().user?.id ?? null;
+  const { user, session } = useAuth();
+  const userId = user?.id ?? null;
+  const scope = chatsScope(user?.id, session?.tenant?.id);
   const rooms = useListedRooms(chats);
   const [tab, setTab] = useState<Tab>(() => {
     const urlTab = params.get("tab");
@@ -955,7 +954,17 @@ const Chats = observer(function Chats() {
       setTab("agents");
     }
   }, [shownRoom, agentId, params]);
+  useEffect(() => {
+    localStorage.setItem(TAB_KEY, tab);
+  }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  // The Chats rail item comes back here, unless the agent here is gone.
+  const agentGone = agentId !== undefined && agents.data !== undefined && agent === null;
+  useEffect(() => {
+    if (scope === null) return;
+    if (agentGone) forgetChatsLocation(scope);
+    else rememberChatsLocation(scope, location.pathname, location.search);
+  }, [scope, agentGone, location.pathname, location.search]);
   // With nothing open, the Agents list opens its first agent, which opens its latest chat.
   const firstAgentId =
     tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
@@ -1016,10 +1025,7 @@ const Chats = observer(function Chats() {
         <div className="flex items-center justify-between px-[9px] pt-4 pb-1.5">
           <SegmentedControl
             value={tab}
-            onChange={(next) => {
-              setTab(next);
-              localStorage.setItem(TAB_KEY, next);
-            }}
+            onChange={setTab}
             options={[
               { value: "agents", label: "Agents" },
               { value: "rooms", label: "Rooms", dot: roomsUnread && tab !== "rooms" },
