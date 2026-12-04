@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serializeRpcError } from '@shared/lib/ipc/rpc-error';
 
 const getSessionCookie = vi.hoisted(() => vi.fn());
 
@@ -18,9 +19,11 @@ vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) 
 const {
   answerTeamSurvey,
   createOrganization,
+  DirectorySignInRequiredError,
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
+  GatewayError,
   gatewayFetch,
 } = await import('./gateway-client');
 
@@ -319,6 +322,59 @@ describe('creating an organization', () => {
 
     expect(timeout).toHaveBeenCalledTimes(1);
     expect(timeout).toHaveBeenCalledWith(120_000);
+  });
+
+  const SIGN_IN_AGAIN = (organizationId: string | null) => () =>
+    response(403, {
+      detail: {
+        error: 'directory_sign_in_required',
+        message: 'Sign in again to set up your organization. Nothing was changed.',
+        access_ended: false,
+        organization_id: organizationId,
+      },
+    });
+
+  it('raises a refusal that waits on signing in again as its own kind', async () => {
+    serve({ '/organizations': SIGN_IN_AGAIN(null) });
+
+    const refused = await createOrganization(SERVER, 'Acme').catch((cause: unknown) => cause);
+
+    expect(refused).toBeInstanceOf(DirectorySignInRequiredError);
+    expect(refused).toBeInstanceOf(GatewayError);
+    expect(refused).toMatchObject({
+      message: 'Sign in again to set up your organization. Nothing was changed.',
+      status: 403,
+      code: 'directory_sign_in_required',
+      organizationId: null,
+    });
+    // A refusal, not a server from before organizations: nothing else is asked.
+    expect(requestedPaths()).toEqual(['/organizations']);
+    // What the renderer branches on.
+    expect(serializeRpcError(refused)).toMatchObject({
+      code: 'DirectorySignInRequiredError',
+      data: { status: 403, code: 'directory_sign_in_required', organizationId: null },
+    });
+  });
+
+  it('carries the organization the sign-in is to, when the server names one', async () => {
+    serve({ '/organizations': SIGN_IN_AGAIN('org_01EXAMPLE') });
+
+    await expect(createOrganization(SERVER, 'Acme')).rejects.toMatchObject({
+      name: 'DirectorySignInRequiredError',
+      organizationId: 'org_01EXAMPLE',
+    });
+  });
+
+  it('leaves any other refusal as the server sent it', async () => {
+    serve({
+      '/organizations': () =>
+        response(409, { detail: 'Accept the license first.', code: 'license_first' }),
+    });
+
+    const refused = await createOrganization(SERVER, 'Acme').catch((cause: unknown) => cause);
+
+    expect(refused).not.toBeInstanceOf(DirectorySignInRequiredError);
+    expect(refused).toMatchObject({ name: 'GatewayError', status: 409, code: 'license_first' });
   });
 
   it('leaves every other call on the usual wait', async () => {

@@ -291,6 +291,47 @@ export class GatewayError extends Error {
 }
 
 /**
+ * The server's refusal to go on until the person signs in again
+ * (`directory_sign_in_required`, 403): where organizations are kept in the
+ * account every Switch product shares, creating one needs a sign-in there
+ * fresh enough to act with. Signing in again through the server's own sign-in
+ * (`oidcLogin`) and retrying gets past it. The message is the server's
+ * sentence, and the refusal reaches the renderer as an `RpcError` whose
+ * `code` is `DirectorySignInRequiredError`.
+ */
+export class DirectorySignInRequiredError extends GatewayError {
+  constructor(
+    cause: GatewayError,
+    /** The organization in that account the sign-in is to, when the server
+     * names one: `organization_id` on `/auth/oidc/login`. Creating an
+     * organization names none. */
+    readonly organizationId: string | null
+  ) {
+    super(
+      cause.kind,
+      cause.detail ?? cause.message,
+      cause.status,
+      cause.detail,
+      cause.code,
+      cause.body,
+      cause.retryable
+    );
+    this.name = 'DirectorySignInRequiredError';
+  }
+}
+
+/** `cause` as a {@link DirectorySignInRequiredError} when it is that refusal; null otherwise. */
+function directorySignInRequired(cause: unknown): DirectorySignInRequiredError | null {
+  if (!(cause instanceof GatewayError) || cause.code !== 'directory_sign_in_required') return null;
+  // The code was read out of this body, so it is JSON.
+  const parsed = (cause.body === undefined ? {} : JSON.parse(cause.body)) as {
+    detail?: { organization_id?: unknown };
+  };
+  const named = parsed.detail?.organization_id;
+  return new DirectorySignInRequiredError(cause, typeof named === 'string' ? named : null);
+}
+
+/**
  * Unwrap FastAPI's `{"detail": "…"}` error envelope, or the `message` of a
  * structured one, `{"detail": {"error": …, "message": "…"}}`. Returns undefined
  * for any other body shape (an HTML error page, a 422 validation array, empty),
@@ -1028,7 +1069,9 @@ export async function fetchOrganizationNames(server: SwitchServer): Promise<Map<
  * Creating it in the account every Switch product shares can take the server
  * up to 90 seconds, so this waits as long as the dashboard does: giving up
  * sooner reports a failure for an organization still being made, and trying
- * again is then refused for the name it already has.
+ * again is then refused for the name it already has. There it may also need
+ * the person to sign in again first, raised as
+ * {@link DirectorySignInRequiredError}.
  */
 export async function createOrganization(
   server: SwitchServer,
@@ -1043,6 +1086,8 @@ export async function createOrganization(
       long: true,
     });
   } catch (cause) {
+    const signInAgain = directorySignInRequired(cause);
+    if (signInAgain !== null) throw signInAgain;
     if (!(cause instanceof GatewayError && cause.status === 404)) throw cause;
     const legacy = await gatewayFetch(server, '/tenants', {
       authenticated: true,

@@ -103,11 +103,13 @@ export function describeFailure(error: unknown, fallback: string): FailureDescri
       case 'NoManagementApiError':
       case 'RedirectedAddressError':
       case 'PasswordChangedSessionNotSavedError':
+      case 'DirectorySignInRequiredError':
         // Already a modeled, actionable sentence: the server and the page to
         // fix it on, who is changing the server and when to try again, which
         // agents to bring back first, which address to enter instead (a
-        // redirect included), or that a
-        // password changed but its new session could not be kept.
+        // redirect included), that a
+        // password changed but its new session could not be kept, or the
+        // server's own word that signing in again comes first.
         return { headline: error.message, detail: null };
       case 'ChatApiError':
         // A coded refusal from `/chats`: the server wrote its message for the
