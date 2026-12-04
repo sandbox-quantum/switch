@@ -318,7 +318,7 @@ describe("GetStartedPage", () => {
     expect(screen.queryByText(/Waiting for Switch Cloud to start…/)).toBeNull();
   });
 
-  it("offers a browser sign-in on Switch Cloud for every provider it carries", async () => {
+  it("offers a browser sign-in on Switch Cloud for every provider it carries but OpenCode", async () => {
     device.snapshot = snapshot({ controller: reporting(["codex", "opencode", "cursor", "antigravity"]) });
     renderPage();
     await screen.findByText(PROVIDER_ASK);
@@ -327,10 +327,11 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("button", { name: "Start with Codex" })).toBeTruthy();
     expect(screen.getByLabelText("API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
-    // OpenCode also takes its sign-in file; Cursor and Antigravity only their browser sign-in.
+    // OpenCode takes only an OpenCode Go key; Cursor and Antigravity only their browser sign-in.
     fireEvent.click(await screen.findByRole("button", { name: /OpenCode/, pressed: false }));
-    expect(screen.getByLabelText("Sign in with browser").getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByLabelText("Sign-in file")).toBeTruthy();
+    expect(screen.queryByLabelText("Sign in with browser")).toBeNull();
+    expect(screen.queryByLabelText("Sign-in file")).toBeNull();
+    expect(screen.getByLabelText("OpenCode Go API key")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     for (const [name, hint] of [
       [/Cursor CLI/, /Sign in with your Cursor account/],
@@ -821,7 +822,7 @@ describe("GetStartedPage", () => {
     expect(screen.getByRole("button", { name: "Start with Antigravity" })).toBeTruthy();
   });
 
-  it("gives OpenCode its sign-in file, and offers Antigravity only its browser sign-in on Switch Cloud", async () => {
+  it("gives OpenCode an OpenCode Go key, and offers Antigravity only its browser sign-in on Switch Cloud", async () => {
     onboarding.giveMachineLogin.mockResolvedValue("op1");
     onboarding.loginOutcome.mockResolvedValue({ state: "pending" });
     device.snapshot = snapshot({ controller: reporting(["opencode", "antigravity"]) });
@@ -833,19 +834,17 @@ describe("GetStartedPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "All providers" }));
     fireEvent.click(screen.getByRole("button", { name: /OpenCode/, pressed: false }));
-    fireEvent.click(screen.getByRole("button", { name: "Sign-in file" }));
-    expect(screen.getByText(/opencode\/auth\.json/)).toBeTruthy();
-    const auth = '{"opencode":{"type":"api","key":"placeholder"}}';
-    fireEvent.change(screen.getByLabelText("OpenCode sign-in file"), {
-      target: { files: [new File([auth], "auth.json", { type: "application/json" })] },
+    expect(screen.queryByRole("button", { name: "Sign-in file" })).toBeNull();
+    expect(screen.getByText(/OpenCode Go subscription/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("OpenCode Go API key"), {
+      target: { value: " oc_sk_placeholder " },
     });
-    await screen.findByText("auth.json");
     fireEvent.click(screen.getByRole("button", { name: "Start with OpenCode" }));
     await waitFor(() =>
       expect(onboarding.giveMachineLogin).toHaveBeenCalledWith(
         expect.objectContaining({ id: "c1" }),
         "opencode",
-        { kind: "auth-json", credential: auth },
+        { kind: "api-key", credential: "oc_sk_placeholder" },
       ),
     );
   });

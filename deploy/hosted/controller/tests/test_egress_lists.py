@@ -136,7 +136,8 @@ def test_a_split_box_moves_the_provider_hosts_to_the_controllers_login_only():
     ]
     assert "aiplatform.googleapis.com" in files["ada.ctl.list"]
     # A Codex ChatGPT sign-in: the gateway calls its backend and renews it at OpenAI's sign-in, on its own login.
-    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com"):
+    # OpenCode Go: the gateway calls opencode.ai with the key, so the agents never reach it.
+    for host in ("chatgpt.com", "auth.openai.com", "platform.claude.com", "opencode.ai"):
         assert host in files["ada.ctl.list"].split()
         assert host not in files["ada.list"].split()
 

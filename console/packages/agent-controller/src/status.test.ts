@@ -539,7 +539,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
     credential: string,
     revision = 1,
     kind: 'setup-token' | 'vertex' | 'auth-json' | 'api-key' = 'setup-token',
-    provider: 'claude' | 'codex' = 'claude'
+    provider: 'claude' | 'codex' | 'opencode' = 'claude'
   ): SealedLoginResponse {
     return {
       provider,
@@ -701,7 +701,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
         /add an OpenAI API key/
       );
       expect(unusableLoginMessage({ provider: 'opencode', kind: 'auth-json' })).toMatch(
-        /holds a ChatGPT sign-in\. Sign OpenCode in with the browser/
+        /holds a ChatGPT sign-in\. Give OpenCode an OpenCode Go API key instead/
       );
       // On v2 the product is Switch Cloud: "cloud machine" means a v1 machine.
       for (const kind of ['auth-json', 'vertex', 'setup-token'] as const)
@@ -848,6 +848,33 @@ describe('ProviderStatuses with logins given to the machine', () => {
       credential: vertexCredentialFixture(),
     });
     expect(runtime.loginProbes.map((login) => login.kind)).toEqual(['vertex']);
+  });
+
+  describe('a given OpenCode Go key is checked with OpenCode Go', () => {
+    it.each([
+      [
+        'rejected',
+        "OpenCode Go didn't accept this key. Check it's copied in full and still active.",
+      ],
+      [
+        'unsubscribed',
+        'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.',
+      ],
+    ] as const)('reports a %s key in its own fixed words', async (verdict, message) => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('oc_sk_test-key-0001', 6, 'api-key', 'opencode');
+      const statuses = buildBox(runtime, async () => verdict);
+      const status = await statuses.check('opencode', { verify: true });
+      expect(status).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+        auth_problem: message,
+      });
+      expect(statuses.loginProblem('opencode')).toEqual({ code: 'login_rejected', message });
+      expect(JSON.stringify(status)).not.toContain('oc_sk_test-key-0001');
+    });
   });
 
   describe('a given Vertex AI login is checked with Google', () => {

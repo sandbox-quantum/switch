@@ -521,6 +521,96 @@ describe('Codex on a ChatGPT sign-in', () => {
   });
 });
 
+describe('OpenCode on an OpenCode Go key', () => {
+  const GO = 'https://opencode.ai';
+  const KEY = 'oc_sk_REAL-KEY-OF-AGENT-G';
+  const goRoute: GatewayRoute = {
+    provider: 'opencode-go',
+    upstream: GO,
+    credential: async () => ({ header: 'authorization', value: KEY }),
+  };
+
+  it.each([
+    ['/chat/completions', 'authorization', 'POST', '/inference/go/openai/v1/chat/completions'],
+    ['/responses', 'authorization', 'POST', '/inference/go/openai/v1/responses'],
+    ['/messages', 'x-api-key', 'POST', '/inference/go/anthropic/v1/messages'],
+    [
+      '/models/gemini-x:streamGenerateContent?alt=sse&key=other',
+      'x-goog-api-key',
+      'POST',
+      '/inference/go/google/v1beta/models/gemini-x:streamGenerateContent?alt=sse',
+    ],
+    ['/models', 'authorization', 'GET', '/inference/go/v1/models'],
+  ] as const)(
+    'sends %s, with the token in %s, on to its own path on opencode.ai with the real key there',
+    async (path, keyIn, method, upstreamPath) => {
+      const token = gateway.mint('agent-g', goRoute);
+      const answer = await call(gateway.endpoint, path, {
+        method,
+        headers: {
+          [keyIn]: keyIn === 'authorization' ? `Bearer ${token}` : token,
+          'user-agent': 'opencode/1.19.6',
+          'x-opencode-session': 'ses_1',
+          'x-opencode-project': 'prj_1',
+          'anthropic-version': '2023-06-01',
+          'anthropic-beta': 'interleaved-thinking-2025-05-14',
+          // Nothing the agent sets reaches the provider beyond what OpenCode needs.
+          'x-session-affinity': 'other',
+          cookie: 'c=1',
+        },
+      });
+      expect(answer.status).toBe(200);
+      expect(chosen.map(String)).toEqual([`${GO}${upstreamPath}`]);
+      const seen = upstream.seen[0]!;
+      expect(seen.headers[keyIn]).toBe(keyIn === 'authorization' ? `Bearer ${KEY}` : KEY);
+      // The key goes only in the header its route's SDK uses.
+      for (const other of ['authorization', 'x-api-key', 'x-goog-api-key'])
+        if (other !== keyIn) expect(seen.headers[other]).toBeUndefined();
+      expect(seen.headers).toMatchObject({
+        'user-agent': 'opencode/1.19.6',
+        'x-opencode-session': 'ses_1',
+        'x-opencode-project': 'prj_1',
+        'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'interleaved-thinking-2025-05-14',
+      });
+      expect(seen.headers['x-session-affinity']).toBeUndefined();
+      expect(seen.headers.cookie).toBeUndefined();
+      expect(JSON.stringify(seen.headers)).not.toContain(token);
+    }
+  );
+
+  it('refuses every other path, and its own paths on opencode.ai called directly', async () => {
+    const token = gateway.mint('agent-g', goRoute);
+    for (const path of [
+      '/v1/usage',
+      '/inference/go/openai/v1/chat/completions',
+      '/zen/v1/chat/completions',
+      '/v1/messages',
+      '/models/gemini-x:countTokens',
+      '/models/a/b:streamGenerateContent',
+      '/chat/completions/x',
+    ])
+      expect(
+        (await call(gateway.endpoint, path, { headers: { authorization: `Bearer ${token}` } }))
+          .status
+      ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+
+  it('keeps one agent’s token to its own login', async () => {
+    gateway.mint('agent-g', goRoute);
+    const other = gateway.mint('agent-a', anthropicKey(REAL_A));
+    expect(
+      (
+        await call(gateway.endpoint, '/chat/completions', {
+          headers: { authorization: `Bearer ${other}` },
+        })
+      ).status
+    ).toBe(403);
+    expect(upstream.seen).toEqual([]);
+  });
+});
+
 describe('a token in the base URL', () => {
   it('serves a CLI that sends no credential (Vertex with its own auth skipped), stripping the token', async () => {
     const token = gateway.mint('agent-v', vertexRoute());
