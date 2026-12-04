@@ -17,8 +17,12 @@ export type OrganizationSetupFormProps = {
   onCreated: () => Promise<void> | void;
   /** Whether `error`, thrown by `createOrganization`, asks the person to sign in again first. */
   needsSignInAgain: (error: unknown) => boolean;
-  /** The "Sign in again" button the form offers when `needsSignInAgain` says so. */
-  onSignInAgain: () => void;
+  /** The "Sign in again" button the form offers when `needsSignInAgain` says so.
+   * An app that signs in without leaving the page resolves true once signed
+   * in, and the form creates the organization again under the same name;
+   * false (the sign-in did not happen) leaves the refusal on screen, and a
+   * throw is shown in its place. */
+  onSignInAgain: () => Promise<boolean> | void;
   telemetry: OnboardingTelemetry;
 };
 
@@ -37,11 +41,11 @@ export function OrganizationSetupForm({
   // The account asked for a fresh sign-in before it creates anything.
   const [signInAgain, setSignInAgain] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   // Show no problem until the person types a name.
   const problem = name === '' ? null : orgNameProblem(name);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const create = async () => {
     setSubmitting(true);
     setError(null);
     setSignInAgain(false);
@@ -57,14 +61,37 @@ export function OrganizationSetupForm({
     }
   };
 
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void create();
+  };
+
+  const signInThenRetry = async () => {
+    setSigningIn(true);
+    try {
+      if ((await onSignInAgain()) === true) await create();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
   return (
-    <form onSubmit={(e) => void submit(e)} className="space-y-4">
+    <form onSubmit={submit} className="space-y-4">
       {error && (
         <Alert variant="destructive">
           <div className="space-y-2">
             <p>{error}</p>
             {signInAgain && (
-              <Button type="button" variant="outline" size="sm" onClick={onSignInAgain}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={signingIn || submitting}
+                onClick={() => void signInThenRetry()}
+              >
+                {signingIn && <Spinner className="size-3.5" />}
                 Sign in again
               </Button>
             )}
@@ -81,13 +108,13 @@ export function OrganizationSetupForm({
           placeholder="e.g. your company or team"
           aria-invalid={problem !== null}
           aria-describedby="org-name-help"
-          disabled={submitting}
+          disabled={submitting || signingIn}
           required
           autoFocus
         />
         <p
           id="org-name-help"
-          className={`mt-1 text-xs ${problem !== null ? 'text-destructive' : 'text-muted-foreground'}`}
+          className={`mt-1 text-xs ${problem !== null ? 'text-destructive' : 'text-foreground-muted'}`}
         >
           {problem ?? 'You can change it later.'}
         </p>
@@ -95,13 +122,13 @@ export function OrganizationSetupForm({
       <Button
         type="submit"
         className={FIRST_RUN_PRIMARY_BUTTON}
-        disabled={submitting || name === '' || problem !== null}
+        disabled={submitting || signingIn || name === '' || problem !== null}
       >
         {submitting && <Spinner className="size-4" />}
         Create organization
       </Button>
       {submitting && (
-        <p role="status" className="text-muted-foreground text-sm">
+        <p role="status" className="text-sm text-foreground-muted">
           Setting up your organization. This can take up to a minute.
         </p>
       )}

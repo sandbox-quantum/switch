@@ -9,9 +9,9 @@ function telemetry() {
 function renderForm({
   createOrganization = vi.fn(async (_name: string) => {}),
   needsSignInAgain = vi.fn((_error: unknown) => false),
+  onSignInAgain = vi.fn((): Promise<boolean> | void => {}),
 } = {}) {
   const onCreated = vi.fn();
-  const onSignInAgain = vi.fn();
   const reports = telemetry();
   render(
     <OrganizationSetupForm
@@ -92,5 +92,47 @@ describe('OrganizationSetupForm', () => {
     fireEvent.click(create());
     expect(await screen.findByText('Refused.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Sign in again' })).toBeNull();
+  });
+
+  it('creates it again under the same name once the app has signed the person in again', async () => {
+    const refusal = new Error('Sign in again to create an organization.');
+    const createOrganization = vi
+      .fn(async (_name: string) => {})
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce(undefined);
+    const { onCreated } = renderForm({
+      createOrganization,
+      needsSignInAgain: vi.fn((error: unknown) => error === refusal),
+      onSignInAgain: vi.fn(async () => true),
+    });
+    fireEvent.change(field(), { target: { value: 'Acme' } });
+    fireEvent.click(create());
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(createOrganization).toHaveBeenCalledTimes(2);
+    expect(createOrganization).toHaveBeenLastCalledWith('Acme');
+    expect(screen.queryByText(refusal.message)).toBeNull();
+  });
+
+  it('keeps the refusal on screen when the sign-in did not happen', async () => {
+    const refusal = new Error('Sign in again to create an organization.');
+    const createOrganization = vi.fn(async (_name: string) => Promise.reject(refusal));
+    const onSignInAgain = vi.fn(async () => false);
+    renderForm({
+      createOrganization,
+      needsSignInAgain: vi.fn((error: unknown) => error === refusal),
+      onSignInAgain,
+    });
+    fireEvent.change(field(), { target: { value: 'Acme' } });
+    fireEvent.click(create());
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
+
+    await waitFor(() => expect(onSignInAgain).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Sign in again' })).toBeEnabled()
+    );
+    expect(createOrganization).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(refusal.message)).toBeInTheDocument();
   });
 });
