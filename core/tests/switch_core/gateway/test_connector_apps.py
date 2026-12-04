@@ -530,6 +530,7 @@ class TestOnlyTheOperator:
             "amplitude",
             "atlassian",
             "bitbucket",
+            "cloudflare",
             "linear",
             "notion",
             "sentry",

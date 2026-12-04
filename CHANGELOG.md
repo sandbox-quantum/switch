@@ -79,6 +79,15 @@ version of their own to them without also giving them a release of their own.
   only for Bitbucket scopes, `read:bitbucket:agent-interface` and, for write,
   `write:bitbucket:agent-interface`. The workspace must be linked to an
   Atlassian organization. Tokens last 8 hours, as Atlassian's do (#818).
+- **The Cloudflare connection.** A person connects Cloudflare from Switch
+  Console, read-only or read-write, and a granted agent inspects zones, DNS
+  records, Workers, their routes and Workers logs, and with write access
+  changes them, as that person, through Cloudflare's API MCP server. Nothing
+  is set up on the server: Core registers its own client, and sign-ins come
+  back to Switch Console. The account comes from the server's read-only
+  `whoami` tool, as Cloudflare's API refuses the server's tokens.
+  Disconnecting revokes the sign-in at Cloudflare, which also ends the
+  access agents were given (#828).
 - **The Salesforce connection.** A person connects Salesforce from Switch
   Console, and a granted agent reads, queries, creates and updates records, as
   that person, through Salesforce's hosted SObject Mutations MCP server, which
