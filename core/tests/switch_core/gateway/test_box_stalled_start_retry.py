@@ -389,5 +389,7 @@ async def test_a_starting_v1_machine_is_not_retried(harness: Harness) -> None:
         revision = await _starting(harness, box, STALLED_START + timedelta(minutes=1))
         refused = await _retry(hosted, box, revision)
         assert refused.status_code == 409, refused.text
-        assert "slow to start" in refused.json()["detail"]
+        assert refused.json()["detail"] == (
+            "This machine isn't in error, so there is nothing to retry."
+        )
         assert (await _state(harness, box)).revision == revision

@@ -733,7 +733,9 @@ async def _refuse_unless_stalled(
             "retry",
             "not_in_error",
             409,
-            "Only a machine in error, or a cloud box that is slow to start, can be retried.",
+            "Only a cloud box that is in error or slow to start can be retried."
+            if machine.backend == "box"
+            else "This machine isn't in error, so there is nothing to retry.",
         )
     if waiting_for_room(machine):
         raise refusal("retry", "waiting_for_room", 409, WAITING_FOR_ROOM)
