@@ -44,6 +44,7 @@ const BOX: OwnedMachine = {
   os: null,
   lastSeenAt: null,
   local: null,
+  browserSignIn: true,
 };
 
 const OWN: OwnedMachine = {

@@ -143,6 +143,8 @@ export type OwnedMachine = ManagedMachine & {
   /** When it last reported its status; null when it never has. */
   lastSeenAt: string | null;
   local: MachineLocal;
+  /** Whether the controller supports browser sign-in. */
+  browserSignIn: boolean;
 };
 
 /** A provider on a machine with its version and when the machine last checked it. */
@@ -190,6 +192,8 @@ export type MachineDetail = Omit<OwnedMachine, 'providers'> & {
   updatedBy: 'self' | 'console' | null;
   /** Why it does not run the release Switch names yet; null when it does or has not said. */
   update: { target: string; state: string; problem: string | null } | null;
+  /** Whether the controller supports browser sign-in. */
+  browserSignIn: boolean;
   /** The machine's resources as last reported; null before it has. */
   resources: {
     diskFreeBytes: number;

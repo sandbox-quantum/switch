@@ -53,6 +53,7 @@ const MACHINE: OwnedMachine = {
   os: null,
   lastSeenAt: null,
   local: null,
+  browserSignIn: false,
 };
 
 let container: HTMLDivElement | null = null;

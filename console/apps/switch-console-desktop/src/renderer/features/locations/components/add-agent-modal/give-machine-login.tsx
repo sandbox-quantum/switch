@@ -1,5 +1,9 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
-import { providerLoginKinds } from '@switch-console/chat-ui/model/provider-catalogue';
+import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
+import {
+  browserSignInOffer,
+  providerLoginKinds,
+} from '@switch-console/chat-ui/model/provider-catalogue';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -150,6 +154,24 @@ export function GiveMachineLogin({
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
 
+  const browserOffer = browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
+  const browser: BrowserSignInHost | null = browserOffer.kind
+    ? {
+        start: async () =>
+          (
+            await rpc.managedAgents.startBrowserSignIn({
+              serverId,
+              machineId: machine.id,
+              provider,
+            })
+          ).operationId,
+        read: (operationId: string) =>
+          rpc.managedAgents.readBrowserSignIn({ serverId, machineId: machine.id, operationId }),
+        sendCode: (operationId: string, code: string) =>
+          rpc.managedAgents.sendSignInCode({ serverId, machineId: machine.id, operationId, code }),
+      }
+    : null;
+
   return (
     <GiveLogin
       machineName={machine.name}
@@ -157,8 +179,8 @@ export function GiveMachineLogin({
       providerName={providerDisplayName(provider) ?? provider}
       kinds={providerLoginKinds(provider, true, machine.cloud)}
       thisComputer
-      browser={null}
-      browserNote={null}
+      browser={browser}
+      browserNote={browserOffer.note}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);

@@ -5170,6 +5170,14 @@ async function managementFetch(
 
 export type ControllerPlatform = { os: string; arch: string; os_version: string };
 
+/** An operation as far as browser sign-in reads it. */
+export type BrowserSignInOperation = {
+  id: string;
+  state: 'pending' | 'claimed' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+  progress?: { sign_in?: { url: string; user_code?: string; needs_code: boolean } } | null;
+  result: Record<string, unknown> | null;
+};
+
 /** A controller as the owner's list shows it. */
 export type ManagementController = {
   id: string;
@@ -5206,6 +5214,8 @@ export type ManagementController = {
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
   createdAt: string | null;
+  /** Whether the controller supports browser sign-in. */
+  browserSignIn: boolean;
 };
 
 export type ControllerConnection = {
@@ -5320,6 +5330,7 @@ type ManagementControllerJson = {
   } | null;
   release?: { wanted: string; running: string | null; current: boolean } | null;
   created_at?: string;
+  browser_sign_in?: boolean;
 };
 
 type ManagedAgentJson = {
@@ -5462,6 +5473,7 @@ export async function fetchManagementControllers(
     release: json.release ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
+    browserSignIn: json.browser_sign_in ?? false,
   }));
 }
 
@@ -5501,6 +5513,61 @@ export async function withdrawMachineLogin(
     `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}`,
     { method: 'DELETE', authenticated: true }
   );
+}
+
+/**
+ * Starts signing `provider` in on the machine through a browser
+ * (`POST /controllers/{id}/provider-logins/{provider}/browser`).
+ * Answers the operation id it runs as.
+ */
+export async function startBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  provider: string
+): Promise<{ operationId: string }> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
+    { method: 'POST', authenticated: true }
+  );
+  const body = (await res.json()) as { operation: { id: string } };
+  return { operationId: body.operation.id };
+}
+
+/**
+ * Reads an operation by id (`GET /operations/{id}`).
+ * Answers the operation or null if not found.
+ */
+export async function fetchMachineOperation(
+  server: SwitchServer,
+  operationId: string
+): Promise<BrowserSignInOperation | null> {
+  try {
+    const res = await managementFetch(server, `/operations/${encodeURIComponent(operationId)}`, {
+      authenticated: true,
+    });
+    const operation = (await res.json()) as BrowserSignInOperation;
+    return operation;
+  } catch (error) {
+    if (error instanceof GatewayError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * Sends a browser sign-in the code its page showed
+ * (`POST /operations/{id}/sign-in-code`).
+ */
+export async function sendSignInCode(
+  server: SwitchServer,
+  operationId: string,
+  code: string
+): Promise<void> {
+  await managementFetch(server, `/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
+    method: 'POST',
+    authenticated: true,
+    body: { code },
+  });
 }
 
 /**

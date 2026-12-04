@@ -103,6 +103,7 @@ function machine(patch: Partial<MachineDetail> & { id: string; name: string }): 
     workspacesDir: '/home/ada/switch-workspaces',
     os: 'linux',
     local: null,
+    browserSignIn: false,
     description: null,
     platform: { os: 'linux', arch: 'x86_64', osVersion: '6.8' },
     version: '1.9.7',

@@ -114,6 +114,7 @@ const LAPTOP: OwnedMachine = {
   workspacesDir: '/home/me/workspaces',
   os: null,
   lastSeenAt: null,
+  browserSignIn: false,
 };
 
 let container: HTMLDivElement;
