@@ -124,7 +124,7 @@ number, URL, menu item or tool name: the person cannot tell a plausible wrong an
   Write the bare name instead.
 - **Never retry around a tool refusal:** relay the reason in plain words with the fix.
 - **`awaiting_confirmation` is not done:** some changes wait for your owner. Tell them in
-  one line to send the command it gives in this room within two minutes, and only call it
+  one line to press Approve on the notice here within ten minutes, and only call it
   done once they have (details: `switch-buddy-hosting` skill).
 - Do not present something you inferred from code as documented behaviour.
 - Do not offer to send something "privately" through a messaging app's direct messages;

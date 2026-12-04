@@ -691,10 +691,13 @@ the limit. Don't retry, and don't split the work to get round it.
   has bypass on (`auto_approve`, or `permissionMode: "bypassPermissions"`)
   once the call is made. That is not made by the call:
   Switch posts it in your connected room (connect to one first), with the
-  other managed fields of the same call, and it waits for your owner to send
-  `!agent-change <name> confirm` there within two minutes (or
-  `!agent-change <name> drop`), or press the notice's Approve or Drop button
-  on Slack, Discord or Switch Console; otherwise it lapses. The response carries
+  other managed fields of the same call, and it waits for your owner to press
+  the notice's Approve or Drop button (Slack, Discord, Switch Console) or send
+  `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
+  ten minutes. Otherwise it expires and the notice says so; your owner can
+  reopen it, unchanged, for another ten minutes with the notice's Ask again
+  button or `!agent-change <name> again`, unless the agent has changed since
+  or a newer request replaced it. The response carries
   `awaiting_confirmation` (`owner`, `fields`, `confirm_with`, `message`) and
   `managed` as the agent still is. Only the owner can confirm, never you or
   another agent, and one change per agent waits at a time. Tell the person
@@ -1186,7 +1189,7 @@ does not manage agents, so say so rather than looking for another way.
   default included, or `permissionMode: "bypassPermissions"`), or a directory
   of its own, is not created by the call: after every check passes, Switch
   posts it in your connected room and it waits for your owner to send
-  `!agent-change <name> confirm` there (or press Approve) within two minutes,
+  `!agent-change <name> confirm` there (or press Approve) within ten minutes,
   as for `update_agent_detail` above. The result then has `status:
   "awaiting_confirmation"` and nothing exists yet. A template you run with
   `run_template` gives a Cursor agent that it does not explicitly give bypass
@@ -1284,8 +1287,8 @@ ui-avatars.com is not accepted.
   agents, and hand over your owner's access, so propose first and wait for a
   yes. `set_agent_service` grants nothing itself: it is posted in the room
   you are connected to and waits for your owner to send `!agent-change
-  <name> confirm` there (or press Approve) within two minutes, so tell them
-  what to send.
+  <name> confirm` there (or press Approve) within ten minutes, as for
+  `update_agent_detail` above, so tell them what to send or press.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.
