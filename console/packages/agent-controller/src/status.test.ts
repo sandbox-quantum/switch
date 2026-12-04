@@ -603,6 +603,38 @@ describe('ProviderStatuses with logins given to the machine', () => {
     refusal = null;
   });
 
+  describe('a login kept on the box (Cursor, Antigravity)', () => {
+    it.each(['cursor', 'antigravity'] as const)(
+      'reports what %s’s own check said, not that no login was given',
+      async (provider) => {
+        const runtime = new FakeRuntime();
+        runtime.readiness = { status: 'unknown', message: 'Could not verify.', models: [] };
+        const statuses = buildBox(runtime);
+        expect(await statuses.check(provider, { verify: true })).toMatchObject({
+          auth: 'unknown',
+          auth_source: null,
+          auth_problem: 'Could not verify.',
+        });
+        expect(statuses.loginProblem(provider)).toBeNull();
+      }
+    );
+
+    it('still says no login was given for a provider the box fronts, and off a box', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      const notGiven = (provider: string) => ({
+        code: 'provider_login_missing',
+        message: `No ${provider} login has been given to this machine.`,
+      });
+      const box = buildBox(runtime);
+      await box.check('claude');
+      expect(box.loginProblem('claude')).toEqual(notGiven('claude'));
+      const desktop = build(runtime);
+      await desktop.check('cursor');
+      expect(desktop.loginProblem('cursor')).toEqual(notGiven('cursor'));
+    });
+  });
+
   describe('a login this machine cannot use (the provider gateway cannot front it)', () => {
     // As the box controller wires it with the gateway on: only gateway-backed logins.
     const gatewayOnly = (login: GivenLogin) =>

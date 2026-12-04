@@ -53,7 +53,7 @@ import {
   type LoginCaches,
   VertexTokenCache,
 } from './gateway-logins';
-import { heldGatewayProxy } from './gateway-proxy';
+import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
 import { isKeptLoginProvider, writeKeptLogin } from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
@@ -537,9 +537,8 @@ export class BoxController {
     env: Record<string, string>;
     keepLogin: (provider: string, files: Record<string, string>) => Promise<void>;
   } {
-    const proxy = heldGatewayProxy();
     return {
-      env: proxy ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {},
+      env: signInProxyEnv(heldGatewayProxy()),
       keepLogin: async (provider, files) => {
         if (!isKeptLoginProvider(provider))
           throw new Error(`Switch Cloud keeps no ${provider} login on the box.`);

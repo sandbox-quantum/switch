@@ -8,6 +8,7 @@ import {
 } from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ControllerApiError } from './api';
+import { signInProxyEnv } from './box/gateway-proxy';
 import { type BrowserLoginDeps, signInWithBrowser } from './browser-login';
 import { silentLogger } from './log';
 import type { OperationProgress, ProviderStatus } from './schemas';
@@ -172,7 +173,19 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
         path,
         [
           '#!/bin/sh',
-          '[ "$HTTPS_PROXY" = http://ctl@proxy:3128 ] || { echo "no proxy"; exit 2; }',
+          // Every spelling carries the controller's login; NO_PROXY is left as the box sets it.
+          ...[
+            'HTTPS_PROXY',
+            'https_proxy',
+            'HTTP_PROXY',
+            'http_proxy',
+            'ALL_PROXY',
+            'all_proxy',
+          ].map(
+            (name) =>
+              `[ "$${name}" = http://ctl@proxy:3128 ] || { echo "${name} has no login"; exit 2; }`
+          ),
+          '[ "$NO_PROXY" = localhost,127.0.0.1 ] || { echo "NO_PROXY changed"; exit 2; }',
           'echo "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"',
           'mkdir -p "$HOME/.config/cursor"',
           'printf \'{"accessToken":"at"}\' > "$HOME/.config/cursor/auth.json"',
@@ -184,17 +197,62 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       const { deps, kept, takenUp } = harness({
         binaryPath: async () => path,
         box: {
-          env: { HTTPS_PROXY: 'http://ctl@proxy:3128' },
+          env: signInProxyEnv('http://ctl@proxy:3128'),
           keepLogin: async (provider, files) => void placed.push([provider, files]),
         },
       });
-      expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
-        outcome: 'succeeded',
-        output: { provider: signedIn },
-      });
+      // A split box's controller: the plain proxy URL, which squid refuses, in every spelling.
+      const boxEnv: Record<string, string> = { NO_PROXY: 'localhost,127.0.0.1' };
+      for (const name of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'])
+        boxEnv[name] = 'http://proxy:3128';
+      const saved = Object.keys(boxEnv).map((name) => [name, process.env[name]] as const);
+      Object.assign(process.env, boxEnv);
+      try {
+        expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
+          outcome: 'succeeded',
+          output: { provider: signedIn },
+        });
+      } finally {
+        for (const [name, value] of saved)
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+      }
       expect(placed).toEqual([['cursor', { '.config/cursor/auth.json': '{"accessToken":"at"}' }]]);
       expect(kept).toEqual([]);
       expect(takenUp).toEqual(['cursor']);
+    }
+  );
+
+  it.runIf(unix)(
+    'fails with what the provider’s own check said when a kept login does not sign in',
+    async () => {
+      const path = join(dir, 'agent');
+      await writeFile(
+        path,
+        '#!/bin/sh\necho "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"\nmkdir -p "$HOME/.config/cursor"\necho "{}" > "$HOME/.config/cursor/auth.json"\n'
+      );
+      await chmod(path, 0o755);
+      const { deps } = harness({
+        binaryPath: async () => path,
+        box: { env: {}, keepLogin: async () => {} },
+        takeUpLogin: async () => ({
+          status: {
+            ...signedIn,
+            provider: 'cursor',
+            auth: 'unknown',
+            auth_source: null,
+            auth_problem: 'Could not verify authentication. Check provider setup and try again.',
+          },
+          problem: null,
+        }),
+      });
+      expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
+        outcome: 'failed',
+        error: {
+          code: 'provider_login_missing',
+          message: 'Could not verify authentication. Check provider setup and try again.',
+        },
+      });
     }
   );
 

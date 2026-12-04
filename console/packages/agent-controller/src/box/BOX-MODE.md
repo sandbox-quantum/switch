@@ -47,8 +47,9 @@ Each item below is gated on box mode, with a test for box on and one showing box
   (`providersFor` in `providers.ts`). Every other provider stays registered, for desktop and self-installed machines.
 - A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries
   (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
-  controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) as its `HTTPS_PROXY`, as the plain proxy URL lets
-  nothing out. That CLI runs as the controller's user, which holds that login already.
+  controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
+  `HTTP_PROXY` and `ALL_PROXY`, upper and lower case), as the plain proxy URL lets nothing out and each CLI reads
+  another spelling. That CLI runs as the controller's user, which holds that login already.
   - Claude Code, Codex and OpenCode: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through
     the provider gateway like a pasted one.
   - Cursor and Antigravity: their CLIs read a login only from their own files, so the gateway can't front it. The
@@ -58,7 +59,8 @@ Each item below is gated on box mode, with a test for box on and one showing box
     unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
     the box's data volume, so the login outlives a restart and an automatic image update (which changes only the
     box's images, never its volumes). Switch holds nothing of it, so it is not a given login:
-    the provider's check reads it like a login made on the machine (`auth_source: local`). **These two deliberately
+    the provider's check reads it like a login made on the machine (`auth_source: local`), and when it reads none
+    the status says what that check said, never that no login was given. **These two deliberately
     relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
     take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
     nothing to withdraw; a new sign-in replaces it.
