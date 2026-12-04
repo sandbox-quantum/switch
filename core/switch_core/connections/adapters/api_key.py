@@ -13,6 +13,12 @@ revoke it. For the same reason it is never handed to an agent: whatever ran
 beside the agent could keep it for good, and neither a removed grant nor a
 disconnect would end it. The catalog says so (`token.max_lifetime: null`),
 and the broker refuses before it gets here.
+
+An entry that mints (`auth.api_key.mint`) is the exception: the person pastes
+a client credential (a client ID and secret), which Core keeps and exchanges
+for a token that lasts an hour or less at each issue. Only that token, as the
+`access_token` field beside the public ones, reaches a session host, so the
+credential never leaves Core and what was handed out ends within the hour.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -32,12 +39,15 @@ from switch_core.connections.adapters import (
     ConnectionSecret,
     IssuedToken,
     IssueRequest,
+    ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
 )
 from switch_core.connections.loader import (
+    MINTED_FIELD,
     AccessLevel,
     ApiKeyField,
+    ApiKeyMint,
     ApiKeySignIn,
     ConnectionDefinition,
     fits_placement,
@@ -49,10 +59,27 @@ from switch_core.connections.loader import (
 # single header value or argument; longer than this is not a key.
 FIELD_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,1024}$")
 MAX_IDENTITY_BYTES = 256 * 1024
+# A vendor that hands back the token it already minted (Marketo does, with
+# what is left of its hour) may have little of it left. Less than this is not
+# handed out: the agent asks again once the vendor mints a new one.
+MIN_MINTED_LIFETIME = timedelta(minutes=2)
 
 
 class InvalidKeyError(ServiceAdapterError):
     """The fields are malformed, or the vendor refused the key."""
+
+
+class MintRefusedError(InvalidKeyError):
+    """The vendor would not mint a token with the pasted credential."""
+
+
+@dataclass(frozen=True)
+class Minted:
+    """A token the vendor minted, and its answer, for whose it is."""
+
+    token: str
+    expires_in: int
+    answer: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -126,6 +153,46 @@ def secret_digest(values: list[str]) -> str:
     return hashlib.sha256("\0".join(values).encode()).hexdigest()
 
 
+def _oauth_error(response: httpx.Response) -> str | None:
+    """The `error` code of an OAuth error answer, where it is one."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, str) else None
+
+
+async def _first_message(response: httpx.Response) -> Any:
+    """The first JSON-RPC message of an MCP answer, as JSON or the first
+    `data:` line of an event stream; None where there is none to read. The
+    stream may stay open after it, so no more is read, and at most
+    `MAX_IDENTITY_BYTES` in all."""
+    kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    read = 0
+    if kind == "application/json":
+        body = b""
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_IDENTITY_BYTES:
+                return None
+        try:
+            return json.loads(body)
+        except ValueError:
+            return None
+    if kind == "text/event-stream":
+        async for line in response.aiter_lines():
+            read += len(line) + 1
+            if read > MAX_IDENTITY_BYTES:
+                return None
+            if line.startswith("data:"):
+                try:
+                    return json.loads(line.removeprefix("data:").strip())
+                except ValueError:
+                    return None
+    return None
+
+
 def _path_value(document: Any, path: str) -> Any:
     value = document
     for part in path.split("."):
@@ -136,7 +203,6 @@ def _path_value(document: Any, path: str) -> Any:
 
 
 class ApiKeyAdapter:
-    can_issue = False
     read_only = False
 
     def __init__(self, definition: ConnectionDefinition, http: httpx.AsyncClient):
@@ -146,9 +212,16 @@ class ApiKeyAdapter:
         self._name = definition.name
         self._sign_in = sign_in
         self._http = http
+        # Only what is minted is handed to an agent; a key never is.
+        self.can_issue = sign_in.mint is not None
+        self._mcp_server = None if definition.mcp is None else definition.mcp.servers[0]
         # Where each pattern field lands in the entry's URLs.
         self._placements: dict[str, set[str]] = {}
-        urls = [sign_in.identity.url]
+        urls = [
+            sign_in.identity.url if sign_in.identity is not None else "",
+            sign_in.mint.url if sign_in.mint is not None else "",
+        ]
+        urls = [url for url in urls if url]
         if definition.mcp is not None:
             urls += [server.url for server in definition.mcp.servers]
         for url in urls:
@@ -168,9 +241,15 @@ class ApiKeyAdapter:
         """Check the key with the vendor and say whose it is.
 
         The answer is read only for the account's id and label; a refusal is
-        the person's to fix, so it says which fields to check.
+        the person's to fix, so it says which fields to check. An entry that
+        mints is checked by minting a token and trying it at its first MCP
+        server (`_identify_minted`).
         """
+        if self._sign_in.mint is not None:
+            return await self._identify_minted(self._sign_in.mint, values)
         identity = self._sign_in.identity
+        # The loader holds an entry that does not mint to an identity call.
+        assert identity is not None
         request = self._http.build_request(
             identity.method,
             render(identity.url, values),
@@ -211,6 +290,7 @@ class ApiKeyAdapter:
         self, response: httpx.Response, values: dict[str, str]
     ) -> tuple[str, str]:
         identity = self._sign_in.identity
+        assert identity is not None
         body: Any = None
         if identity.account_id is not None or identity.label is not None:
             if len(response.content) > MAX_IDENTITY_BYTES:
@@ -240,6 +320,190 @@ class ApiKeyAdapter:
             label = " · ".join([f"{self._name} key", *choices])
         return account_id, label
 
+    # ── Minting ──────────────────────────────────────────────────────────────
+
+    def _credential_words(self) -> str:
+        labels = [field.label for field in self._sign_in.fields if field.secret]
+        return " and ".join(labels)
+
+    async def _mint(self, mint: ApiKeyMint, values: Mapping[str, str]) -> Minted:
+        """A token from the vendor for the pasted credential: a POST of the
+        entry's form to its token URL, redirects not followed. A refusal is
+        `MintRefusedError`."""
+        request = self._http.build_request(
+            "POST",
+            render(mint.url, values),
+            data={name: render(value, values) for name, value in mint.form.items()},
+            headers={"Accept": "application/json"},
+        )
+        try:
+            response = await self._http.send(request, follow_redirects=False)
+        except httpx.HTTPError:
+            raise ServiceUnavailableError(
+                f"{self._name} could not be reached. Please try again."
+            ) from None
+        status = response.status_code
+        if status == 429 or status >= 500:
+            raise ServiceUnavailableError(
+                f"{self._name} is unavailable (HTTP {status}). Please try again."
+            )
+        if status in (401, 403) or (
+            status == 400 and _oauth_error(response) == "invalid_client"
+        ):
+            raise MintRefusedError(
+                f"{self._name} refused the {self._credential_words()} "
+                f"(HTTP {status}). Check that they are right and still active, "
+                "and that the other fields are the account's."
+            )
+        if status != 200:
+            # Not a refusal of the credential: the call itself is not what the
+            # vendor takes, so nothing is marked for pasting again.
+            raise ServiceAdapterError(
+                f"{self._name} would not make a token (HTTP {status})."
+            )
+        if len(response.content) > MAX_IDENTITY_BYTES:
+            raise ServiceAdapterError(f"{self._name}'s token answer is too large.")
+        try:
+            answer = response.json()
+        except ValueError:
+            answer = None
+        token = answer.get("access_token") if isinstance(answer, dict) else None
+        expires_in = answer.get("expires_in") if isinstance(answer, dict) else None
+        if (
+            not isinstance(token, str)
+            or not FIELD_VALUE_RE.fullmatch(token)
+            or type(expires_in) is not int
+            or expires_in <= 0
+        ):
+            raise ServiceAdapterError(
+                f"{self._name} answered with no usable token and lifetime."
+            )
+        assert isinstance(answer, dict)
+        return Minted(token, expires_in, answer)
+
+    def _minted_headers(self, minted: str, public: Mapping[str, str]) -> dict[str, str]:
+        assert self._mcp_server is not None and self._mcp_server.headers is not None
+        fields = {**public, MINTED_FIELD: minted}
+        return {
+            name: render(value, fields)
+            for name, value in self._mcp_server.headers.items()
+        }
+
+    async def _identify_minted(
+        self, mint: ApiKeyMint, values: dict[str, str]
+    ) -> KeyIdentity:
+        """Mint a token, then make an MCP `initialize` with it at the entry's
+        first server: a vendor may mint for a credential its MCP server does
+        not take. Named by the token answer (`mint.account_id`, `mint.label`),
+        after the public fields, which pick the vendor's tenant."""
+        minted = await self._mint(mint, values)
+        public = self.choices(values)
+        assert self._mcp_server is not None
+        request = self._http.build_request(
+            "POST",
+            render(self._mcp_server.url, public),
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "switch", "version": "1.0.0"},
+                },
+            },
+            headers={
+                **self._minted_headers(minted.token, public),
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        unreachable = ServiceUnavailableError(
+            f"{self._name}'s MCP server could not be reached. Please try again."
+        )
+        try:
+            response = await self._http.send(
+                request, follow_redirects=False, stream=True
+            )
+        except httpx.HTTPError:
+            raise unreachable from None
+        try:
+            status = response.status_code
+            if status == 429 or status >= 500:
+                raise ServiceUnavailableError(
+                    f"{self._name}'s MCP server is unavailable (HTTP {status}). "
+                    "Please try again."
+                )
+            if status in (401, 403):
+                explained = next(
+                    (text for code, text in mint.refusals.items() if code == status),
+                    None,
+                )
+                raise InvalidKeyError(
+                    explained
+                    or f"{self._name}'s MCP server refused the token {self._name} "
+                    f"made with the {self._credential_words()} (HTTP {status})."
+                )
+            if status != 200:
+                raise ServiceAdapterError(
+                    f"{self._name}'s MCP server answered the check with HTTP "
+                    f"{status}, so nothing was saved."
+                )
+            try:
+                message = await _first_message(response)
+            except httpx.HTTPError:
+                raise unreachable from None
+        finally:
+            await response.aclose()
+        if not isinstance(message, dict) or not isinstance(message.get("result"), dict):
+            # Some servers refuse a credential with a JSON-RPC error and a 200.
+            raise InvalidKeyError(
+                f"{self._name}'s MCP server did not start a session with the token "
+                f"{self._name} made with the {self._credential_words()}."
+            )
+        found = (
+            None
+            if mint.account_id is None
+            else _path_value(minted.answer, mint.account_id)
+        )
+        if type(found) is int:
+            found = str(found)
+        if mint.account_id is not None and (not isinstance(found, str) or not found):
+            raise InvalidKeyError(
+                f"{self._name} did not name the credential's account."
+            )
+        account = (
+            found
+            if isinstance(found, str)
+            else secret_digest(
+                [values[f.name] for f in self._sign_in.fields if f.secret]
+            )
+        )
+        label: Any = (
+            None if mint.label is None else _path_value(minted.answer, mint.label)
+        )
+        if not isinstance(label, str) or not label:
+            label = f"{self._name} API user"
+        return KeyIdentity(
+            ":".join([*public.values(), account]), " · ".join([label, *public.values()])
+        )
+
+    def _stored(self, token: str) -> dict[str, str]:
+        """The fields a connection's token holds, secret and public."""
+        try:
+            parsed = json.loads(token)
+            values = {**parsed["secret"], **parsed["public"]}
+        except (ValueError, KeyError, TypeError):
+            values = None
+        if (
+            not isinstance(values, dict)
+            or set(values) != self._sign_in.field_names()
+            or not all(isinstance(value, str) for value in values.values())
+        ):
+            raise ReauthorizationRequiredError(
+                f"The {self._name} connector no longer holds what Switch asks for."
+            )
+        return values
+
     def secret(self, values: dict[str, str]) -> ConnectionSecret:
         """What the connection stores: the token a session host is handed."""
         return ConnectionSecret({"access_token": key_token(self._sign_in, values)})
@@ -264,8 +528,32 @@ class ApiKeyAdapter:
         return {}
 
     async def issue(self, access: AccessToken, request: IssueRequest) -> IssuedToken:
-        raise ServiceAdapterError(
-            f"A {self._name} key does not expire, so it is never handed to an agent."
+        """A token minted with the connection's credential, and the public
+        fields beside it: never the credential itself. A credential the
+        vendor now refuses must be pasted again."""
+        mint = self._sign_in.mint
+        if mint is None:
+            raise ServiceAdapterError(
+                f"A {self._name} key does not expire, so it is never handed to an "
+                "agent."
+            )
+        values = self._stored(access.token)
+        try:
+            minted = await self._mint(mint, values)
+        except MintRefusedError as error:
+            raise ReauthorizationRequiredError(str(error)) from None
+        lifetime = timedelta(seconds=minted.expires_in)
+        if lifetime < MIN_MINTED_LIFETIME:
+            raise ServiceUnavailableError(
+                f"{self._name}'s current token is about to expire. Please try "
+                "again in a few minutes."
+            )
+        public = self.choices(values)
+        return IssuedToken(
+            token=credential_token({MINTED_FIELD: minted.token}, public),
+            expires_at=datetime.now(UTC) + lifetime,
+            resources={},
+            revocable=False,
         )
 
     async def revoke_issued(self, token: str) -> None:
@@ -274,6 +562,14 @@ class ApiKeyAdapter:
         )
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
+        if self._sign_in.mint is not None:
+            words = self._credential_words()
+            raise ConnectionNotRevocable(
+                f"Switch has forgotten the {self._name} {words} but cannot revoke "
+                f"them. Tokens already handed to agents work until they expire, "
+                f"within the hour. Revoke the {words} in {self._name} if they "
+                "should stop working."
+            )
         raise ConnectionNotRevocable(
             f"Switch has forgotten the {self._name} key but cannot revoke it. "
             f"Revoke it in {self._name} if it should stop working."
@@ -282,4 +578,9 @@ class ApiKeyAdapter:
     def summary(
         self, agent_name: str, access: AccessLevel, resources: dict[str, Any]
     ) -> str:
+        if self._sign_in.mint is not None:
+            return (
+                f"{agent_name} uses {self._name} as the account your credentials "
+                "belong to, as far as that account is allowed."
+            )
         return f"{agent_name} uses {self._name} with your key, as far as it allows."

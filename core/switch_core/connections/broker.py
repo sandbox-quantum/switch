@@ -1197,7 +1197,11 @@ class ServiceBroker:
             issued = await adapter.issue(access, request)
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
-                decision.owner_id, service, error, reader="agent"
+                decision.owner_id,
+                service,
+                error,
+                reader="agent",
+                pasted=decision.pasted,
             ) from None
         except ServiceUnavailableError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
@@ -1212,7 +1216,11 @@ class ServiceBroker:
         max_lifetime = timedelta(seconds=policy.max_lifetime)
         # The owner's own credential, handed out as it is: a pass-through
         # entry's token, or one the owner pasted for a minting entry (GitHub).
-        owners_own = policy.kind == "pass_through" or decision.pasted
+        # A client credential pasted for an api_key entry that mints is not:
+        # only what it mints is handed out.
+        owners_own = policy.kind == "pass_through" or (
+            decision.pasted and definition.adapter != "api_key"
+        )
         if owners_own and (
             issued.token != access.token or issued.expires_at != access.expires_at
         ):
@@ -1664,10 +1672,18 @@ class ServiceBroker:
         )
 
     async def _needs_reauthorization(
-        self, owner_id: str, service: str, error: Exception, *, reader: Reader
+        self,
+        owner_id: str,
+        service: str,
+        error: Exception,
+        *,
+        reader: Reader,
+        pasted: bool,
     ) -> ServiceError:
-        """Record that the vendor refused the owner's sign-in; the refusal to
-        raise, worded for `reader`.
+        """Record that the vendor refused the owner's sign-in, or the
+        credential they pasted (`pasted`: a client credential an api_key
+        entry mints with, which must be pasted again); the refusal to raise,
+        worded for `reader`.
 
         In a transaction of its own: the vendor's answer stands whatever the
         caller's transaction does next.
@@ -1677,7 +1693,10 @@ class ServiceBroker:
         async def mark() -> None:
             async with tenant_session(self._session_factory, tenant_id) as session:
                 await self._store.mark_needs_reauthorization(
-                    session, owner_id, service, "sign_in_refused"
+                    session,
+                    owner_id,
+                    service,
+                    TOKEN_REFUSED if pasted else "sign_in_refused",
                 )
                 await session.commit()
 
@@ -2318,7 +2337,7 @@ class ServiceBroker:
             )
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
-                owner_id, service, error, reader="owner"
+                owner_id, service, error, reader="owner", pasted=False
             ) from None
         except ServiceUnavailableError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
@@ -2358,7 +2377,7 @@ class ServiceBroker:
             )
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
-                owner_id, service, error, reader="owner"
+                owner_id, service, error, reader="owner", pasted=False
             ) from None
         except ServiceUnavailableError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
@@ -2416,7 +2435,7 @@ class ServiceBroker:
             checked = await adapter.check_grant(owner_token.token, request)
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
-                actor_id, service, error, reader="owner"
+                actor_id, service, error, reader="owner", pasted=False
             ) from None
         except ServiceUnavailableError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=True) from None

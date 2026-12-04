@@ -621,7 +621,8 @@ can revoke it, so whatever ran beside the agent could keep it for good, past a
 removed grant or a disconnect. The broker refuses to issue one (403
 `forbidden`), the services list marks it `key_never_expires`, and it can be
 neither connected nor granted; one already connected can be disconnected.
-What follows describes the connection as it was built, which stays in place
+An entry that mints with the key, and hands agents only what it mints, is the
+exception (below). What follows describes the connection as it was built, which stays in place
 for a later server-side use of the key.
 
 - **Connecting.** Switch Console shows the entry's fields (the services list
@@ -650,6 +651,73 @@ API key and an application key in headers named with underscores
 with every key, it now signs in instead (see [Datadog](#datadog)), and no
 shipped entry is connected with a key; the key tests run against an entry of
 their own.
+
+### Minting from a pasted client credential
+
+A vendor whose MCP server takes a short-lived token minted from a client
+credential (a client ID and secret that belong to an API-only user, not to a
+person) is an `api_key` entry with `mint` in place of `identity`:
+
+```yaml
+adapter: api_key
+auth:
+  type: api_key
+  refresh: none
+  api_key:
+    fields:
+      - { name: tenant, label: Tenant ID, secret: false, pattern: "[0-9]{3}-[A-Z]{3}" }
+      - { name: client_id, label: Client ID, secret: true }
+      - { name: client_secret, label: Client secret, secret: true }
+    mint:                       # OAuth's client credentials grant
+      url: "https://{tenant}.example.com/oauth/token"
+      form: { grant_type: client_credentials, client_id: "{client_id}",
+              client_secret: "{client_secret}" }
+      account_id: scope         # optional: dotted paths in the token answer
+      label: scope
+      refusals:                 # optional: what a 401 or 403 from the first
+        403: MCP is not on for this tenant.   # MCP server means, in words
+token: { kind: minted, max_lifetime: 3600 }
+mcp:
+  servers:
+    - name: example
+      url: https://mcp.example.com/mcp
+      headers: { Authorization: "Bearer {access_token}", X-Tenant: "{tenant}" }
+```
+
+The credential is a key (it does not expire, and only the vendor can revoke
+it), so it stays in Core. What reaches an agent is only what Core mints with
+it, which ends within the hour:
+
+- **Connecting** is the key form (`PUT /gateway/service-connections/{service}/key`).
+  Core holds the fields to the entry, POSTs `form`, URL-encoded, to `url`
+  (never the credential in a URL, and no redirect followed), then makes an
+  MCP `initialize` at the entry's first server with the token it got, and
+  reads its first message (JSON or an event stream): a JSON-RPC error under
+  HTTP 200 is a refusal too. Only when both answer is the credential stored,
+  encrypted. A 400, 401 or 403
+  from the token URL names the secret fields to check; a 401 or 403 from the
+  MCP server says what `refusals` gives for it. The account is the token
+  answer's `account_id` (else the credential's SHA-256), after the public
+  fields, as a vendor's ids are unique only within one of its tenants.
+- **Issuing** mints again and hands out
+  `{"secret": {"access_token": ...}, "public": {...}}`: the minted token and
+  the public fields, never a pasted secret. The loader refuses an MCP header
+  that names a secret field, or none that names `{access_token}`, and a
+  pasted field named `access_token`; the session host renders and redacts
+  the token as any key's. The token must expire within `max_lifetime` (an
+  hour at most); one the vendor hands back with less than two minutes left
+  is not handed out (a retryable 503), so a vendor that hands back its
+  current token until it expires leaves agents waiting up to two minutes an
+  hour. A credential the vendor now refuses (401, 403, or a 400
+  `invalid_client`) marks the connection `needs_reauthorization` with
+  `token_refused`, which asks the owner to paste it again; any other answer
+  marks nothing.
+- **Grants** are on or off, as for a key: the agent reaches what the API-only
+  user is allowed, and acts as that user, not as its owner.
+- **Disconnecting** forgets the credential and says that only the vendor can
+  revoke it, and that tokens already handed out work until they expire.
+- There is no command-line tool for such an entry yet: its tools are its MCP
+  servers.
 
 ## Adding a connector
 

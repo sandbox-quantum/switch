@@ -108,6 +108,10 @@ TEMPLATE_FIELD_RE = re.compile(r"\{([^{}]*)\}")
 # What a session host puts in a template for a token that is not made of
 # fields: the whole token, as an OAuth entry's servers take it.
 TOKEN_PLACEHOLDER = "token"
+# What an api_key entry that mints (`auth.api_key.mint`) calls the token it
+# mints, in its MCP servers' headers: the one secret field of the token a
+# session host is handed. No pasted field may take the name.
+MINTED_FIELD = "access_token"
 
 
 def template_fields(template: str) -> list[str]:
@@ -169,8 +173,8 @@ class ApiKeyField(BaseModel):
 
     @model_validator(mode="after")
     def _secret_choice_or_pattern(self) -> "ApiKeyField":
-        if self.name == TOKEN_PLACEHOLDER:
-            raise ValueError(f"a field may not be named {TOKEN_PLACEHOLDER}")
+        if self.name in (TOKEN_PLACEHOLDER, MINTED_FIELD):
+            raise ValueError(f"a field may not be named {self.name}")
         if [self.secret, self.choices is not None, self.pattern is not None].count(
             True
         ) != 1:
@@ -502,13 +506,47 @@ class ApiKeyIdentity(BaseModel):
         return self
 
 
+class ApiKeyMint(BaseModel):
+    """How Core exchanges a pasted client credential for a token that lasts
+    an hour or less (OAuth's client credentials grant, RFC 6749 section 4.4):
+    a POST of `form`, URL-encoded, to `url`, each a template of the fields.
+    Only the token it mints leaves Core; the credential stays in it.
+
+    The answer is an OAuth token response, `access_token` and `expires_in`.
+    `account_id` and `label` are dotted paths in it; without `account_id`
+    the account is the credential itself (its SHA-256). Either way the
+    account is named with the choices before it, as one vendor's account ids
+    are unique only within one of its tenants.
+
+    `refusals` says, for a 401 or 403 from the entry's first MCP server when
+    a minted token is first tried there, what the person should check: a
+    vendor may refuse a good credential for a reason of its own (MCP not
+    turned on for the account)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    url: str = Field(pattern=HTTPS_URL_PATTERN)
+    form: dict[Annotated[str, Field(pattern=FIELD_NAME_PATTERN)], str] = Field(
+        min_length=1
+    )
+    account_id: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
+    label: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
+    refusals: dict[
+        Literal[401, 403],
+        Annotated[str, Field(min_length=1, max_length=300, pattern=r"^[^\n]+$")],
+    ] = Field(default_factory=dict)
+
+
 class ApiKeySignIn(BaseModel):
     """How a person connects with a key: the fields they paste or pick, the
-    call that checks them, and where they make the key (`help_url`)."""
+    call that checks them, and where they make the key (`help_url`).
+
+    An entry that mints (`mint`) checks the fields by minting a token with
+    them, in place of an `identity` call, and hands agents only that token."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
-    identity: ApiKeyIdentity
+    identity: ApiKeyIdentity | None = None
+    mint: ApiKeyMint | None = None
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
 
     @model_validator(mode="after")
@@ -518,14 +556,29 @@ class ApiKeySignIn(BaseModel):
             raise ValueError("two fields share a name")
         if not any(field.secret for field in self.fields):
             raise ValueError("an api_key sign-in has at least one secret field")
-        check_templates(
-            fields=self.field_names(),
-            choices=self.choice_names(),
-            patterns=self.pattern_names(),
-            urls=[self.identity.url],
-            values=list(self.identity.headers.values()),
-            where="the identity call",
-        )
+        if (self.identity is None) == (self.mint is None):
+            raise ValueError(
+                "an api_key sign-in is checked by its identity call, or by "
+                "minting a token: one of the two"
+            )
+        if self.identity is not None:
+            check_templates(
+                fields=self.field_names(),
+                choices=self.choice_names(),
+                patterns=self.pattern_names(),
+                urls=[self.identity.url],
+                values=list(self.identity.headers.values()),
+                where="the identity call",
+            )
+        if self.mint is not None:
+            check_templates(
+                fields=self.field_names(),
+                choices=self.choice_names(),
+                patterns=self.pattern_names(),
+                urls=[self.mint.url],
+                values=list(self.mint.form.values()),
+                where="the mint call",
+            )
         return self
 
     def field_names(self) -> set[str]:
@@ -1152,7 +1205,19 @@ class ConnectionDefinition(BaseModel):
             )
         if self.enabled and (self.auth.api_key is None or not (self.mcp or self.cli)):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
-        if self.token is not None and (
+        mints = self.auth.api_key is not None and self.auth.api_key.mint is not None
+        if mints:
+            if self.token is not None and self.token.kind != "minted":
+                raise ValueError(
+                    "an api_key entry that mints hands out only what it mints: "
+                    "token is { kind: minted, max_lifetime: 3600 or less }"
+                )
+            if self.cli is not None:
+                raise ValueError(
+                    "an api_key entry that mints reaches its tools through MCP "
+                    "servers, not a command-line tool"
+                )
+        elif self.token is not None and (
             self.token.kind != "pass_through" or self.token.max_lifetime is not None
         ):
             raise ValueError(
@@ -1173,13 +1238,31 @@ class ConnectionDefinition(BaseModel):
                         f"MCP server {server.name} names the headers the key goes in"
                     )
                 check_templates(
-                    fields=sign_in.field_names(),
+                    # What it mints goes to the server, and only that: never
+                    # a secret field, which stays in Core.
+                    fields=(
+                        {
+                            *sign_in.choice_names(),
+                            *sign_in.pattern_names(),
+                            MINTED_FIELD,
+                        }
+                        if mints
+                        else sign_in.field_names()
+                    ),
                     choices=sign_in.choice_names(),
                     patterns=sign_in.pattern_names(),
                     urls=[server.url],
                     values=list(server.headers.values()),
                     where=f"MCP server {server.name}",
                 )
+                if mints and not any(
+                    MINTED_FIELD in template_fields(value)
+                    for value in server.headers.values()
+                ):
+                    raise ValueError(
+                        f"MCP server {server.name} names the header the minted "
+                        f"token goes in, as {{{MINTED_FIELD}}}"
+                    )
         if self.cli is not None:
             if self.cli.env is None:
                 raise ValueError("an api_key entry's tool names env templates")
