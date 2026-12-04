@@ -71,6 +71,11 @@ _ALLOWED_MODULES = {
     # claim its requests under its own policy, the same shape as room
     # schedules above.
     "switch_core.bridges.agent.agent_change_requests",
+    # The hosted sweep's login-check upkeep expires stale checks and cuts the
+    # sealed login from finished ones on every controller: enumerate the
+    # tenants with one to sweep, then bind each and work under its own
+    # policy, the same shape as agent changes above.
+    "switch_core.management.service",
     # Service-token upkeep revokes tokens whose grant or owner is gone and
     # prunes issuance records past retention, in every tenant: enumerate,
     # then bind each tenant and work under its own policy, the same shape as

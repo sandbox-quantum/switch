@@ -1,4 +1,4 @@
-"""The whole exemption from row-level security, written out as twenty-five functions.
+"""The whole exemption from row-level security, written out as twenty-six functions.
 
 Row-level security is enforced by `require_tenant_id()` (`db/rls_ddl.py`),
 which raises when no tenant is bound. That is the property everything else
@@ -250,6 +250,13 @@ the sweep has not yet claimed. It discloses which workspaces have such a
 request at that moment, which says that an agent there asked its owner for a
 change; the sweep is its only caller.
 
+**`tenants_with_login_checks_to_sweep` is the twenty-sixth**, for the hosted
+sweep's login-check upkeep (`management/service.py`'s `sweep_login_checks`):
+a login check (`agent_controller_operations` of the kind passed) still open
+and created before the time the caller passes, or finished and still carrying
+its sealed login. It discloses which workspaces have a controller that was
+asked to check a provider login lately; the sweep is its only caller.
+
 Why not the obvious alternatives is argued in
 `docs/old/multi-tenancy-phase1-db.md`, "The bootstrap problem"; the short
 version is that returning rows instead of tenant ids would put a second copy
@@ -346,7 +353,7 @@ class TenantLookup:
         return f"{self.name}({', '.join('text' for _ in self.arguments)})"
 
 
-# The twenty-five of them. Ordered as the three shapes above: enumeration, then
+# The twenty-six of them. Ordered as the three shapes above: enumeration, then
 # credential resolution, then deriving a tenant from an identifier in hand.
 TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
     TenantLookup(
@@ -663,6 +670,22 @@ TENANT_LOOKUPS: tuple[TenantLookup, ...] = (
         ),
     ),
     TenantLookup(
+        name="tenants_with_login_checks_to_sweep",
+        arguments=("kind", "created_before"),
+        query=(
+            "SELECT DISTINCT tenant_id FROM agent_controller_operations "
+            "WHERE kind = p_kind AND ("
+            "(state IN ('pending', 'claimed') AND created_at < p_created_before::timestamptz) "
+            "OR (state NOT IN ('pending', 'claimed') AND params ? 'sealed')"
+            ") ORDER BY tenant_id"
+        ),
+        purpose=(
+            "The workspaces with a login check to expire or a finished one "
+            "still carrying its sealed login, so the hosted sweep binds only "
+            "those."
+        ),
+    ),
+    TenantLookup(
         name="tenant_of_messaging_install",
         arguments=("platform", "external_workspace_id"),
         query=(
@@ -735,12 +758,12 @@ def attach_tenant_lookups(metadata: MetaData) -> None:
 # ── Calling them ──────────────────────────────────────────────────────────────
 
 # One `text()` per lookup, written out rather than assembled from `lookup.name`
-# at call time: the twenty-five names are fixed and known here, so there is nothing
+# at call time: the twenty-six names are fixed and known here, so there is nothing
 # for a call site to build. Each bind is named after the lookup's own argument,
 # which is what lets `_call` zip them positionally against the dataclass and
 # fail loudly on a mismatch rather than binding the workspace to the platform.
 # The assertion below is what keeps this dict from quietly falling behind
-# `TENANT_LOOKUPS`: a twenty-sixth lookup with no entry here fails at import, not
+# `TENANT_LOOKUPS`: a twenty-seventh lookup with no entry here fails at import, not
 # with a `KeyError` on whatever request reaches it first.
 _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     "all_tenant_ids": text("SELECT tenant_id FROM all_tenant_ids() AS tenant_id"),
@@ -818,6 +841,9 @@ _LOOKUP_STATEMENTS: dict[str, TextClause] = {
     ),
     "tenants_with_agent_changes_lapsed": text(
         "SELECT tenant_id FROM tenants_with_agent_changes_lapsed(:now) AS tenant_id"
+    ),
+    "tenants_with_login_checks_to_sweep": text(
+        "SELECT tenant_id FROM tenants_with_login_checks_to_sweep(:kind, :created_before) AS tenant_id"
     ),
 }
 
@@ -948,6 +974,19 @@ async def tenants_with_agent_changes_lapsed(
         session_factory,
         TENANT_LOOKUPS_BY_NAME["tenants_with_agent_changes_lapsed"],
         _instant(now),
+    )
+
+
+async def tenants_with_login_checks_to_sweep(
+    session_factory: async_sessionmaker[AsyncSession],
+    kind: str,
+    created_before: datetime,
+) -> list[str]:
+    return await _call(
+        session_factory,
+        TENANT_LOOKUPS_BY_NAME["tenants_with_login_checks_to_sweep"],
+        kind,
+        _instant(created_before),
     )
 
 
