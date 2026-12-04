@@ -122,15 +122,24 @@ export async function readStagedAttachment(
   root: string,
   attachment: Attachment
 ): Promise<{ data: Uint8Array; sha256: string } | null> {
-  if (!attachment.name || basename(attachment.name) !== attachment.name) return null;
-  const path = join(
-    root,
-    'attachments',
-    createHash('sha256').update(attachment.attachmentId).digest('hex'),
-    attachment.name
-  );
+  if (
+    !attachment.name ||
+    basename(attachment.name) !== attachment.name ||
+    /[\\\x00-\x1f]/.test(attachment.name) ||
+    attachment.name === '.' ||
+    attachment.name === '..'
+  )
+    return null;
+  const hash = createHash('sha256').update(attachment.attachmentId).digest('hex');
+  const directory = join(root, 'attachments', hash);
+  const path = join(directory, attachment.name);
   let data: Buffer;
   try {
+    if (
+      (await lstat(directory)).isSymbolicLink() ||
+      (await realpath(directory)) !== join(await realpath(root), 'attachments', hash)
+    )
+      throw new Error('Attachment directory must not contain symbolic links.');
     if ((await lstat(path)).isSymbolicLink())
       throw new Error('Attachment file must not be a symbolic link.');
     data = await readFile(path);
