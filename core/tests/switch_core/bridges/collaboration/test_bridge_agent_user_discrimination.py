@@ -67,7 +67,7 @@ def _fake_bridge(*, agents: set[str]) -> SimpleNamespace:
     async def _handle_agent_joined_channel(join: InboundAgentJoin) -> None:
         agent_joins.append(join)
 
-    async def _maybe_guide_self_mention(msg: InboundMessage, room_id: str) -> None:
+    async def _self_mention_to_buddy(msg: InboundMessage, room_id: str) -> None:
         return None
 
     return SimpleNamespace(
@@ -77,7 +77,7 @@ def _fake_bridge(*, agents: set[str]) -> SimpleNamespace:
         _already_handed_in=_not_handed_in,
         _ensure_human_in_room=_ensure_human_in_room,
         _handle_agent_joined_channel=_handle_agent_joined_channel,
-        _maybe_guide_self_mention=_maybe_guide_self_mention,
+        _self_mention_to_buddy=_self_mention_to_buddy,
         _channel_to_room={"chan-1": ("room-uuid", "!matrix:switch.local")},
         _channel_locks={},
         ensure_calls=ensure_calls,

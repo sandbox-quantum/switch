@@ -544,13 +544,9 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 registration=registration,
             )
             await connector_apps.load()
-            organization_apps = (
-                OrganizationApps(
-                    apps=connector_apps,
-                    store=OrganizationAppCredentialStore(config.keyring),
-                )
-                if config.organization_connector_apps_enabled
-                else None
+            organization_apps = OrganizationApps(
+                apps=connector_apps,
+                store=OrganizationAppCredentialStore(config.keyring),
             )
             purge = OrganizationPurge(
                 session_factory=session_factory,

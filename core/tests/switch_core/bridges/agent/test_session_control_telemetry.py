@@ -23,6 +23,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.events import CommandEvent
 from switch_core.telemetry import TelemetryService
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.tenant_context import current_tenant_id
 from tests.telemetry_records import RecordingSink, recording_telemetry
@@ -62,9 +63,9 @@ async def _member(session_factory: async_sessionmaker[AsyncSession]) -> tuple[st
 
 async def _platform_person(
     session_factory: async_sessionmaker[AsyncSession], *, linked: bool
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, str]:
     """A person on a messaging app: (their mxid, the account that claimed
-    them, if one did)."""
+    them, if one did, their chat account's telemetry key)."""
     suffix = uuid.uuid4().hex[:8]
     async with session_factory() as db, db.begin():
         bridge_client = Client(
@@ -97,7 +98,11 @@ async def _platform_person(
         if linked:
             user_id = await _user(db)
             db.add(ExternalUserClaim(external_user_id=account.id, user_id=user_id))
-    return person.transport_user_id, user_id
+    return (
+        person.transport_user_id,
+        user_id,
+        chat_account_key(bridge.id, account.external_user_id),
+    )
 
 
 def _recipient(
@@ -200,7 +205,7 @@ async def test_a_console_chat_control_is_the_chats_and_its_senders(
 async def test_a_room_control_is_the_linked_persons_and_says_it_was_for_everyone(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    mxid, user_id = await _platform_person(session_factory, linked=True)
+    mxid, user_id, chat = await _platform_person(session_factory, linked=True)
     assert user_id is not None
 
     sink = await _run(session_factory, "reset-all-agents", mxid)
@@ -208,20 +213,28 @@ async def test_a_room_control_is_the_linked_persons_and_says_it_was_for_everyone
     assert sink.events("session_control") == [
         {"action": "reset", "via": "room", "all_agents": True}
     ]
-    assert _person(sink) == Pseudonyms(bytes(32)).of(user_id).user_id
+    (record,) = [r for r in sink.sent if r.name == "switch_core.session_control"]
+    pseudonyms = Pseudonyms(bytes(32))
+    assert record.identity == {
+        "user_id": pseudonyms.of(user_id).user_id,
+        "switch_trust.client_id": pseudonyms.chat_device_id(chat),
+    }
 
 
-async def test_an_unlinked_person_s_control_is_counted_with_no_person(
+async def test_an_unlinked_person_s_control_is_counted_by_their_chat_account(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    mxid, _ = await _platform_person(session_factory, linked=False)
+    mxid, _, chat = await _platform_person(session_factory, linked=False)
 
     sink = await _run(session_factory, "reset", mxid)
 
     assert sink.events("session_control") == [
         {"action": "reset", "via": "room", "all_agents": False}
     ]
-    assert _person(sink) is None
+    (record,) = [r for r in sink.sent if r.name == "switch_core.session_control"]
+    assert record.identity == {
+        "switch_trust.client_id": Pseudonyms(bytes(32)).chat_device_id(chat)
+    }
 
 
 async def test_a_control_that_reached_no_session_is_not_counted(

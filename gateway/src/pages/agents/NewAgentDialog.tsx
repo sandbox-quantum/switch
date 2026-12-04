@@ -17,7 +17,6 @@ import AgentIconPicker from "../../components/AgentIconPicker";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { AGENT_NAME_PATTERN, slugifyAgentName } from "../../data/agentNames";
 import { agentPath } from "../../data/agentPaths";
-import { useAuth } from "../../data/AuthContext";
 import {
   fetchAvatarSettings,
   loadAgents,
@@ -163,7 +162,6 @@ function NewAgent({
   onAddDevice: () => void;
 }) {
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
   const devices = useOwnDevices();
   // The person's Switch Cloud machine, claimed when they have none; null where the server offers none.
   const hosted = useQuery({
@@ -284,7 +282,7 @@ function NewAgent({
       await updateAgentAddressingPolicy(agentId, addressingPolicy);
       if (canManageAgents) await updateAgentCanManageAgents(agentId, true);
     },
-    openAgent: (agentId) => navigate(agentPath(agentId, capabilities)),
+    openAgent: (agentId) => navigate(agentPath(agentId)),
     startFromTemplate: () => navigate("/templates"),
     addDevice: () => {
       onClose();

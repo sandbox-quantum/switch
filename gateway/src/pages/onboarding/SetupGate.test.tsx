@@ -26,7 +26,7 @@ vi.mock("../../data/api", async (importOriginal) => ({
 }));
 
 const auth = vi.hoisted(() => ({
-  capabilities: { features: { gateway_onboarding: true } as Record<string, boolean> },
+  capabilities: { features: { hosted_agents: true } as Record<string, boolean> },
   user: { id: "u1", email: "ada@example.com" },
   session: { organizations_in_directory: false },
   logout: vi.fn(),
@@ -80,13 +80,13 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   window.sessionStorage.clear();
-  auth.capabilities.features.gateway_onboarding = true;
+  auth.capabilities.features.hosted_agents = true;
   auth.session.organizations_in_directory = false;
 });
 
 describe("SetupGate", () => {
   it("shows the dashboard as it is, asking nothing, where the dashboard neither onboards people nor keeps organizations in WorkOS", () => {
-    auth.capabilities.features.gateway_onboarding = false;
+    auth.capabilities.features.hosted_agents = false;
     server({ answered: false, accepted: null });
     renderGate();
     expect(screen.getByText("The dashboard")).toBeTruthy();
@@ -95,7 +95,7 @@ describe("SetupGate", () => {
   });
 
   it("asks for the license where the dashboard keeps organizations in WorkOS but does not onboard people, then shows the dashboard", async () => {
-    auth.capabilities.features.gateway_onboarding = false;
+    auth.capabilities.features.hosted_agents = false;
     auth.session.organizations_in_directory = true;
     server({ answered: false, accepted: null });
     renderGate();
@@ -107,7 +107,7 @@ describe("SetupGate", () => {
   });
 
   it("asks nothing about the team where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
-    auth.capabilities.features.gateway_onboarding = false;
+    auth.capabilities.features.hosted_agents = false;
     auth.session.organizations_in_directory = true;
     server({ answered: false, accepted: "v2" });
     renderGate();
@@ -117,7 +117,7 @@ describe("SetupGate", () => {
   });
 
   it("tells someone who accepted an older license that it has changed, where the dashboard keeps organizations in WorkOS but does not onboard people", async () => {
-    auth.capabilities.features.gateway_onboarding = false;
+    auth.capabilities.features.hosted_agents = false;
     auth.session.organizations_in_directory = true;
     server({ answered: false, accepted: "v1" });
     renderGate();

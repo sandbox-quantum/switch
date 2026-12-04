@@ -12,7 +12,7 @@ import { Button } from "@switch-console/chat-ui/primitives/button";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { fetchLicenseAcceptance, fetchTeamSurvey } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { GATEWAY_ONBOARDING } from "../../data/featureFlags";
+import { HOSTED_AGENTS } from "../../data/featureFlags";
 import CenteredCard from "./CenteredCard";
 import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
@@ -33,7 +33,7 @@ interface Steps {
  * shows the dashboard as it is. */
 export default function SetupGate({ children }: { children: ReactNode }) {
   const { capabilities, session } = useAuth();
-  const onboarding = capabilities.features[GATEWAY_ONBOARDING] === true;
+  const onboarding = capabilities.features[HOSTED_AGENTS] === true;
   if (!onboarding && session?.organizations_in_directory !== true) return <>{children}</>;
   return <FirstRunSteps onboarding={onboarding}>{children}</FirstRunSteps>;
 }

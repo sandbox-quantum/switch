@@ -122,7 +122,6 @@ class TestUploadAndFetch:
                 _USER_STORE,
                 owner,
                 await _is_admin(session, owner),
-                config=_config(),
             )
             assert fetched.content == _AWKWARD_DOCUMENT
 
@@ -132,7 +131,6 @@ class TestUploadAndFetch:
                 _TEMPLATE_STORE,
                 owner,
                 await _is_admin(session, owner),
-                config=_config(),
             )
             assert raw.body.decode("utf-8") == _AWKWARD_DOCUMENT
             assert raw.media_type == "application/x-yaml"
@@ -185,7 +183,6 @@ class TestUploadAndFetch:
                     _USER_STORE,
                     owner,
                     await _is_admin(session, owner),
-                    config=_config(),
                 )
             assert exc.value.status_code == 404
 
@@ -269,7 +266,6 @@ class TestCatalogue:
                     _USER_STORE,
                     caller,
                     await _is_admin(session, caller),
-                    config=_config(),
                 )
                 assert {t.name for t in listed} == {"alice-room", "bob-room"}
                 assert {t.owner_name for t in listed} == {"alice", "bob"}
@@ -288,7 +284,6 @@ class TestCatalogue:
                 _USER_STORE,
                 owner,
                 await _is_admin(session, owner),
-                config=_config(),
             )
             assert not hasattr(listed[0], "content")
             assert listed[0].size_bytes == len(_AWKWARD_DOCUMENT.encode("utf-8"))
@@ -310,7 +305,6 @@ class TestCatalogue:
                 owner,
                 await _is_admin(session, owner),
                 q="deploy",
-                config=_config(),
             )
             assert {t.name for t in hits} == {"deploy-room", "other"}
 
@@ -330,7 +324,6 @@ class TestCatalogue:
                 owner,
                 await _is_admin(session, owner),
                 kind="group",
-                config=_config(),
             )
             assert {t.name for t in hits} == {"b"}
 
@@ -352,7 +345,6 @@ class TestOwnership:
                     _TEMPLATE_STORE,
                     bob,
                     await _is_admin(session, bob),
-                    _config(),
                 )
             assert exc.value.status_code == 403
             assert await _TEMPLATE_STORE.get(session, created.id) is not None  # type: ignore[attr-defined]
@@ -398,7 +390,6 @@ class TestOwnership:
                 _USER_STORE,
                 bob,
                 await _is_admin(session, bob),
-                config=_config(),
             )
             assert fetched.content == _AWKWARD_DOCUMENT
 
@@ -416,7 +407,6 @@ class TestOwnership:
                 _TEMPLATE_STORE,
                 alice,
                 await _is_admin(session, alice),
-                _config(),
             )
             assert result.deleted_id == created.id  # type: ignore[attr-defined]
             assert await _TEMPLATE_STORE.get(session, created.id) is None  # type: ignore[attr-defined]
@@ -436,7 +426,6 @@ class TestOwnership:
                 _TEMPLATE_STORE,
                 admin,
                 await _is_admin(session, admin),
-                _config(),
             )
             assert await _TEMPLATE_STORE.get(session, created.id) is None  # type: ignore[attr-defined]
 
@@ -477,7 +466,6 @@ class TestOwnership:
                     _TEMPLATE_STORE,
                     alice,
                     await _is_admin(session, alice),
-                    _config(),
                 )
             assert exc.value.status_code == 404
 
@@ -597,7 +585,6 @@ class TestVisibility:
                     _USER_STORE,
                     who,
                     await _is_admin(session, who),
-                    config=_config(),
                 )
                 assert {t.name for t in listed} == expected
             with pytest.raises(HTTPException) as exc:
@@ -608,7 +595,6 @@ class TestVisibility:
                     _USER_STORE,
                     bob,
                     await _is_admin(session, bob),
-                    config=_config(),
                 )
             assert exc.value.status_code == 404
 
@@ -721,7 +707,6 @@ class TestVisibility:
                 _USER_STORE,
                 bob,
                 await _is_admin(session, bob),
-                config=_config(),
             )
             assert (row.can_edit, row.can_manage) == (True, False)
             (own,) = await _listed(
@@ -730,7 +715,6 @@ class TestVisibility:
                 _USER_STORE,
                 alice,
                 await _is_admin(session, alice),
-                config=_config(),
             )
             assert (own.can_edit, own.can_manage) == (True, True)
 
@@ -777,7 +761,6 @@ class TestPatternBounds:
                 _USER_STORE,
                 alice,
                 await _is_admin(session, alice),
-                config=_config(),
             )
             assert row.name == "old"
             assert row.room_count == 1
@@ -788,7 +771,6 @@ class TestPatternBounds:
                 _USER_STORE,
                 alice,
                 await _is_admin(session, alice),
-                config=_config(),
             )
             assert fetched.content == _long_pattern_document()
         params = yaml.safe_load(_long_pattern_document())["params"]

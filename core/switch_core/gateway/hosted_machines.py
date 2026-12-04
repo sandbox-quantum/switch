@@ -434,13 +434,13 @@ async def warm_after_sign_in(
     settings: HostedControllerSettings | None,
 ) -> None:
     """Starts the person's cloud machine in the workspace a sign-in lands in,
-    where getting started on the web is on, so it is warming before the
+    where cloud machines are offered, so it is warming before the
     dashboard first loads. A sign-in with no workspace yet, or a workspace
     that may have none, starts nothing; one that cannot be had is logged and
     never fails the sign-in, and the dashboard says why when it asks again.
     With a warm pool, a sign-in starts nothing, as a sign-up doesn't: a pool
     box goes to a person at their first start."""
-    if not config.gateway_onboarding_enabled or settings is None or tenant_id is None:
+    if not config.hosted_agents_enabled or settings is None or tenant_id is None:
         return
     if box_cluster_on() and config.hosted_pool_size > 0:
         return

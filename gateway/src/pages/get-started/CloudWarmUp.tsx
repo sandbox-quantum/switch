@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { AGENT_MANAGEMENT, GATEWAY_ONBOARDING, SWITCH_BUDDY } from "../../data/featureFlags";
+import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { type CloudMachine, fetchManagedAgents } from "../../data/management";
 import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";
@@ -60,16 +60,14 @@ export function forgetGetStartedVisit(userId: string, tenantId: string): void {
  * nothing says the person was sent there already.
  */
 export function FirstVisitGate({ children }: { children: ReactNode }) {
-  const { user, session, capabilities } = useAuth();
+  const { user, session } = useAuth();
   const navigate = useNavigate();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
-  // Get started ends on meeting switch-buddy, so a server without it is not sent there.
-  const buddyOffered = capabilities.features[SWITCH_BUDDY] === true;
   const [decided, setDecided] = useState(false);
 
   useEffect(() => {
-    if (!buddyOffered || userId === null || tenantId === null) {
+    if (userId === null || tenantId === null) {
       setDecided(true);
       return;
     }
@@ -85,7 +83,7 @@ export function FirstVisitGate({ children }: { children: ReactNode }) {
     return () => {
       live = false;
     };
-  }, [buddyOffered, userId, tenantId, navigate]);
+  }, [userId, tenantId, navigate]);
 
   return decided ? <>{children}</> : null;
 }
@@ -98,7 +96,7 @@ export function FirstVisitGate({ children }: { children: ReactNode }) {
 export default function CloudWarmUp() {
   const { user, session, capabilities } = useAuth();
   const on =
-    capabilities.features[GATEWAY_ONBOARDING] === true &&
+    capabilities.features[HOSTED_AGENTS] === true &&
     capabilities.features[AGENT_MANAGEMENT] === true;
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;

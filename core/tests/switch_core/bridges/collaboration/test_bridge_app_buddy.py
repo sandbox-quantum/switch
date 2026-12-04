@@ -1,6 +1,6 @@
-"""The Switch app as the way to someone's switch-buddy (`SWITCH_BUDDY`): a direct
-message to the app becomes a direct room with the sender's buddy, and tagging
-the app in a channel brings the sender's buddy into that room."""
+"""The Switch app as the way to someone's switch-buddy: a direct message to
+the app becomes a direct room with the sender's buddy, and tagging the app in
+a channel brings the sender's buddy into that room."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from switch_core.bridges.collaboration.collaboration_core import (
     CollaborationCore,
     _buddy_unavailable_notice,
 )
 from switch_core.bridges.collaboration.models import InboundMessage
-from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.telemetry.buddies import PersonsBuddy
 
 BUDDY = PersonsBuddy(agent_id="agent-buddy", name="switch-buddy-alice")
@@ -51,7 +52,6 @@ def _adapter() -> SimpleNamespace:
         admin_message=admin_message,
         answer_thread=answer_thread,
         notices=notices,
-        feature_flags={SWITCH_BUDDY: True},
         gateway_public_url="https://switch.example.com",
         slash_invite_hint=lambda: (
             "`/invite-agent @agent-name` — the Slack slash command"
@@ -127,13 +127,6 @@ def _bridge(
         **k,
     )
     return bridge
-
-
-def test_the_flag_is_read_from_the_adapter() -> None:
-    adapter = _adapter()
-    assert CollaborationCore._buddies_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
-    adapter.feature_flags = {SWITCH_BUDDY: False}
-    assert not CollaborationCore._buddies_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
 
 
 async def test_a_direct_message_from_someone_with_a_buddy_becomes_their_room() -> None:
@@ -236,11 +229,33 @@ async def test_naming_an_agent_too_reaches_that_agent() -> None:
     assert bridge._adapter.notices == []
 
 
+@pytest.mark.parametrize("sender", [("user-alice", None), (None, None)])
+async def test_someone_without_a_buddy_reaches_the_rooms_only_agent(
+    sender: tuple[str | None, None],
+) -> None:
+    bridge = _bridge(
+        _adapter(),
+        sender,
+        room_agents=[("agent-rel", "release-bot", "Cuts releases")],
+    )
+
+    target = await CollaborationCore._self_mention_to_buddy(  # type: ignore[arg-type]
+        bridge, _msg("channel_public", "<@UAPP> hi"), "room-1"
+    )
+
+    assert target == "release-bot"
+    assert bridge.added == []
+    assert bridge._adapter.notices == []
+
+
 async def test_someone_without_a_buddy_is_told_which_agents_are_here() -> None:
     bridge = _bridge(
         _adapter(),
         ("user-alice", None),
-        room_agents=[("agent-rel", "release-bot", "Cuts releases")],
+        room_agents=[
+            ("agent-rel", "release-bot", "Cuts releases"),
+            ("agent-doc", "doc-bot", "Writes docs"),
+        ],
     )
 
     target = await CollaborationCore._self_mention_to_buddy(  # type: ignore[arg-type]

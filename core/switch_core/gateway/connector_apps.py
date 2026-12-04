@@ -7,10 +7,7 @@ that organization's `org_admin`s, re-checked on every request so they lose
 it once a second organization exists. A workspace admin keeps the switch per
 service (`gateway/workspace_services.py`) and nothing more. The operator of a
 deployment with several organizations may use `switch-connector-apps` where
-switch-core runs (`connector_apps_admin.py`) instead. Mounted only with the
-`service_connections` flag, with the rest of service connections, so a
-server without the feature shows none of it; an app saved earlier still
-loads at boot and serves GitHub's own sign-in.
+switch-core runs (`connector_apps_admin.py`) instead.
 
 Where an app comes from, and why configuration wins over a saved one, is
 `connections/app_credentials.py`. A save is checked with the vendor first
@@ -245,9 +242,8 @@ async def usages_in(
 
 
 def organization_apps_on(request: Request) -> bool:
-    """Whether workspaces may go through their organization's own apps
-    (`organization_connector_apps`), so the server's apps serve only the
-    rest."""
+    """Whether workspaces may go through their organization's own apps, so
+    the server's apps serve only the rest."""
     return getattr(request.app.state, "organization_apps", None) is not None
 
 

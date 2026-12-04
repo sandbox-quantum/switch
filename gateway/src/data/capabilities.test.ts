@@ -7,7 +7,6 @@ import {
   connectorAppManagers,
   everyone,
   organizationAdmins,
-  serviceConnections,
   workspaceAdmins,
 } from "./capabilities";
 import { ALL_OFF, featureFlagsFrom } from "./featureFlags";
@@ -48,19 +47,12 @@ describe("featureFlagsFrom", () => {
   it("keeps the flags the dashboard knows, and treats any it was not sent as off", () => {
     const flags = featureFlagsFrom([
       { key: "agent_management", enabled: true },
-      { key: "service_connections", enabled: false },
+      { key: "hosted_agents", enabled: false },
       { key: "something_newer", enabled: true },
     ]);
     expect(flags).toEqual({
       agent_management: true,
-      service_connections: false,
-      organization_connector_apps: false,
-      switch_buddy: false,
-      gateway_chats: false,
-      gateway_onboarding: false,
       hosted_agents: false,
-      buddy_slack_handoff: false,
-      decision_routing: false,
       switch_cloud: false,
     });
   });
@@ -170,9 +162,9 @@ describe("rules", () => {
   });
 
   it("answers with the first refusal when several rules apply", () => {
-    const rule = allOf(serviceConnections, workspaceAdmins);
-    expect(rule(member)).toMatchObject({ reason: "not_enabled", flag: "service_connections" });
-    const on = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, service_connections: true });
+    const rule = allOf(agentManagement, workspaceAdmins);
+    expect(rule(member)).toMatchObject({ reason: "not_enabled", flag: "agent_management" });
+    const on = capabilitiesOf(session(), tenant(false), { ...ALL_OFF, agent_management: true });
     expect(rule(on)).toMatchObject({ reason: "not_permitted" });
   });
 });

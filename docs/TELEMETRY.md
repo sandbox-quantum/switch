@@ -476,6 +476,12 @@ rather than as one install, one browser and one server.
   id in the shape the server makes (letters, digits, `-` and `_`, 5 to 64
   characters); anything else a server returned is dropped, not sent.
 
+The server also counts people who use agents only from a messaging app and
+have no Switch account, by the same kind of keyed hash of their chat account
+(never the platform's id for it). That is the server's own telemetry, not the
+Console's; [`old/telemetry-events.md`](old/telemetry-events.md#people)
+describes it.
+
 **What it is, honestly.** It is a stable pseudonym. Amplitude links an
 installation's rotating install ids (§5) to the person whenever an event
 carries both, so a person's Console usage can be followed across install ids

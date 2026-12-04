@@ -34,7 +34,6 @@ from switch_core.gateway.agents import get_agent_detail, list_agents
 from switch_core.gateway.ecosystem import get_ecosystem_graph
 from switch_core.gateway.schemas import AgentDetail, AgentSessionDetail
 from tests.switch_core.gateway.agent_route_harness import (
-    SERVICES_ON,
     add_agent,
     add_user,
 )
@@ -98,7 +97,6 @@ async def _detail(
         _protocol(),  # type: ignore[arg-type]
         user,
         admin,
-        SERVICES_ON,  # type: ignore[arg-type]
     )
 
 

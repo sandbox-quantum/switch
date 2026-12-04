@@ -22,6 +22,7 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import TelemetryService, emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
@@ -191,7 +192,12 @@ async def record_confirmed_link(
         target_id=account.id,
         details={"bridge_id": account.bridge_id, "user_id": user_id, "by": by},
     )
-    with as_person(user_id):
+    # Both ids together, so Amplitude merges what the chat account did before
+    # it was linked into the person's account.
+    with as_person(
+        user_id,
+        chat_account=chat_account_key(account.bridge_id, account.external_user_id),
+    ):
         emit_after_commit(
             session,
             telemetry,

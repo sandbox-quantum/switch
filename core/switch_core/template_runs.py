@@ -221,7 +221,7 @@ def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:
     A folder other than the machine's own workspace, which `create_agent`
     also holds, is not refused here: the machine runs an agent in one only
     once the person using it allows that, so a folder the person chose (the
-    one switch-buddy passes when it runs switch-expert, say) still works.
+    one switch-buddy passes when it runs a template for them, say) still works.
     Nor is an agent opened only to the rooms the run itself makes."""
     problems = []
     for plan in plans:

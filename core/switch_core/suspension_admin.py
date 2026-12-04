@@ -256,9 +256,7 @@ async def _suspend(
             OrganizationApps(
                 apps=connector_apps,
                 store=OrganizationAppCredentialStore(config.keyring),
-            )
-            if config.organization_connector_apps_enabled
-            else None,
+            ),
             session_factory=factory,
             http=http,
             registration=registration,

@@ -331,7 +331,7 @@ function AgentList({
           </div>
         }
         actions={actionsFor(agent)}
-        onOpen={() => navigate(agentPath(agent.id, capabilities))}
+        onOpen={() => navigate(agentPath(agent.id))}
       />
     );
   };

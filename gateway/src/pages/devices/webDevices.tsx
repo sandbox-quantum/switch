@@ -16,7 +16,6 @@ import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import { agentPath } from "../../data/agentPaths";
 import { fetchAvatarSettings } from "../../data/api";
-import type { Capabilities } from "../../data/capabilities";
 import {
   type CloudMachine,
   type Controller,
@@ -341,7 +340,6 @@ export function useWebDevicesHost({
   userId,
   devices,
   label,
-  capabilities,
   showOwner,
   setNotice,
   refresh,
@@ -350,7 +348,6 @@ export function useWebDevicesHost({
   userId: string;
   devices: WebDevice[] | undefined;
   label: (provider: string) => string;
-  capabilities: Capabilities;
   showOwner: boolean;
   setNotice: (notice: Notice) => void;
   refresh: () => Promise<void>;
@@ -404,7 +401,7 @@ export function useWebDevicesHost({
     },
     openDevice: (machine) => navigate(devicePath(machine.id)),
     ownerOf: showOwner ? (machine) => find(machine)?.owner ?? null : null,
-    openAgent: (agent) => navigate(agentPath(agent.agentId, capabilities)),
+    openAgent: (agent) => navigate(agentPath(agent.agentId)),
     moveAgent: null,
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
