@@ -727,6 +727,15 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **The hosted sweep no longer fails every pass on a deployment with a box
+  cluster.** Its login-check upkeep wrote across every workspace with none
+  bound, which row-level security refuses for the restricted runtime role as
+  soon as a finished login check exists. It now binds each workspace with a
+  check to sweep in turn, found through a new tenant lookup
+  (`tenants_with_login_checks_to_sweep`, an expand-only migration). Each step
+  of a pass (machines, login checks, box image update) now runs on its own and
+  a failed one is logged by name, so one failing no longer skips the box image
+  update after it.
 - **A messaging app an installed app created is disconnected from its row.**
   On the dashboard's Messaging apps page, the row menu of a Slack, Discord or
   Microsoft Teams app created by installing this deployment's own app offered
