@@ -111,6 +111,7 @@ describe('a provider added as a plugin and a runtime', () => {
           { provider: 'dummy', ready: true, problem: null, detail: null, loginHelps: true },
         ],
         acceptsLogins: false,
+        browserSignIn: false,
         cloud: false,
         workspacesDir: null,
         os: null,

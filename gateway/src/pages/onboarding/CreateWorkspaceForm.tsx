@@ -1,4 +1,5 @@
 import "@switch-console/chat-ui/theme.css";
+import { FIRST_RUN_PRIMARY_BUTTON } from "@switch-console/chat-ui/components/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Field } from "@switch-console/chat-ui/primitives/field";
@@ -11,7 +12,6 @@ import { useAuth } from "../../data/AuthContext";
 import { createTenant } from "../../data/api";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed } from "../../telemetry/onboarding";
-import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 
 export default function CreateWorkspaceForm({
   landing,
@@ -72,7 +72,7 @@ export default function CreateWorkspaceForm({
       <div className="flex gap-2">
         <Button
           type="submit"
-          className={`${PRIMARY_BUTTON} flex-1`}
+          className={`${FIRST_RUN_PRIMARY_BUTTON} flex-1`}
           disabled={submitting || name.trim() === ""}
         >
           {submitting && <Spinner className="size-4" />}

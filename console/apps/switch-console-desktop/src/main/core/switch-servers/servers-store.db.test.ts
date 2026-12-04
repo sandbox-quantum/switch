@@ -50,6 +50,7 @@ const {
   findServerByUrl,
   findServerByWebAddress,
   getServer,
+  listServers,
   removeServer,
   renameServer,
   serverKindOf,
@@ -721,6 +722,49 @@ describe('servers-store: one address per server', () => {
         'https://switch.example.com is already the address of “Company server”.'
       );
       expect(await fixture.db.select().from(switchServers)).toHaveLength(1);
+    });
+  });
+
+  describe('a Switch Cloud row after the Cloud has moved', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('is shown with its address, while the stored name waits for the Cloud to return', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      expect((await getServer('old'))?.name).toBe('Switch Cloud (old-cloud.example.com)');
+      const [stored] = await fixture.db.select().from(switchServers);
+      expect(stored?.name).toBe('Switch Cloud');
+
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://old-cloud.example.com/');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+    });
+
+    it('no longer shares its name with the row adding the Cloud again makes', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      await addServer({ name: 'Switch Cloud', url: 'https://cloud.example.com' });
+
+      const names = (await listServers()).map((server) => server.name).sort();
+      expect(names).toEqual(['Switch Cloud', 'Switch Cloud (old-cloud.example.com)']);
+    });
+
+    it('keeps its name in a build that names no Cloud, or cannot read which', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      vi.stubEnv('SWITCH_CLOUD_URL', 'not a url');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      await listServers();
+
+      // Said once, not on every row read.
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Switch Cloud setting cannot be read'),
+        { error: 'SWITCH_CLOUD_URL is not a URL: not a url' }
+      );
+      warn.mockRestore();
     });
   });
 

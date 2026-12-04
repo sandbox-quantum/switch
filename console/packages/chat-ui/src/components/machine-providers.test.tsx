@@ -252,6 +252,20 @@ describe('GiveMachineLogin', () => {
     expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
   });
 
+  it('leaves a failed attempt behind when another way to sign in is picked', async () => {
+    const props = form({
+      outcome: async () => ({ state: 'failed', message: 'The key was refused.' }),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'bad');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('The key was refused.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText('Vertex AI'));
+
+    expect(screen.queryByText('The key was refused.')).toBeNull();
+  });
+
   it('gives Codex the sign-in file picked, and refuses a file that is not one', async () => {
     const props = form({
       provider: 'codex',
@@ -314,6 +328,7 @@ describe('GiveMachineLogin', () => {
       const browser = {
         start: vi.fn(async () => 'op-browser'),
         read: vi.fn(async () => states.shift() ?? after),
+        openPage: null,
         sendCode: vi.fn(async () => {
           after = { state: 'succeeded' };
         }),
@@ -354,6 +369,7 @@ describe('GiveMachineLogin', () => {
             needsCode: false,
           })
           .mockResolvedValue({ state: 'failed', message: 'The device code expired.' }),
+        openPage: null,
         sendCode: vi.fn(async () => {}),
       };
       renderWith(
@@ -386,6 +402,7 @@ describe('GiveMachineLogin', () => {
       const cursor = {
         start: vi.fn(async () => 'op-cursor'),
         read: vi.fn(async () => open('https://cursor.com/loginDeepControl?uuid=u', false)),
+        openPage: null,
         sendCode: vi.fn(async () => {}),
       };
       const only = [{ value: 'browser' as const, label: 'Sign in with browser' }];
@@ -404,6 +421,7 @@ describe('GiveMachineLogin', () => {
       const agy = {
         start: vi.fn(async () => 'op-agy'),
         read: vi.fn(async () => open('https://accounts.google.com/o/oauth2/auth?x=1', true)),
+        openPage: null,
         sendCode: vi.fn(async () => {}),
       };
       renderWith(
@@ -429,12 +447,80 @@ describe('GiveMachineLogin', () => {
       );
     });
 
+    it('opens the page by itself, once, where the app opens it, and shows no sealing key', async () => {
+      const openPage = vi.fn();
+      const browser = {
+        start: vi.fn(async () => 'op-browser'),
+        read: vi.fn(async (): Promise<BrowserSignInState> => ({
+          state: 'open',
+          url: URL,
+          userCode: null,
+          needsCode: true,
+        })),
+        sendCode: vi.fn(async () => {}),
+        openPage,
+      };
+      renderWith(
+        <GiveMachineLogin
+          {...form({
+            kinds: browserKinds,
+            browser,
+            sealing: { note: <p>Sealed to the machine’s key</p>, ready: true },
+          })}
+        />
+      );
+      expect(screen.queryByText('Sealed to the machine’s key')).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
+      const again = await screen.findByRole(
+        'link',
+        { name: /Open the page again/ },
+        { timeout: 5000 }
+      );
+      expect(screen.getByText('The sign-in page opened in your browser.')).toBeInTheDocument();
+      expect(openPage).toHaveBeenCalledExactlyOnceWith(URL);
+      // Read again while the page stays open: it is not opened a second time.
+      await waitFor(() => expect(browser.read).toHaveBeenCalledTimes(2), { timeout: 4000 });
+      expect(openPage).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(again);
+      expect(openPage).toHaveBeenCalledTimes(2);
+      expect(openPage).toHaveBeenLastCalledWith(URL);
+
+      await userEvent.click(screen.getByLabelText('Setup token'));
+      expect(screen.getByText('Sealed to the machine’s key')).toBeInTheDocument();
+    });
+
+    it('points a Claude sign-in to Vertex AI, one click away, where the machine takes it', async () => {
+      const browser = {
+        start: vi.fn(async () => 'op-browser'),
+        read: vi.fn(),
+        sendCode: vi.fn(),
+        openPage: null,
+      };
+      const withVertex = [...browserKinds, { value: 'vertex' as const, label: 'Vertex AI' }];
+      renderWith(<GiveMachineLogin {...form({ kinds: withVertex, browser })} />);
+      expect(screen.getByText(/Claude then shows a code: paste it here/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Use Claude through Vertex AI or your company’s Google Cloud\?/)
+      ).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Use Vertex AI instead' }));
+      expect(screen.getByLabelText('Google Cloud project')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Use Vertex AI instead' })).toBeNull();
+      expect(browser.start).not.toHaveBeenCalled();
+      cleanup();
+
+      renderWith(<GiveMachineLogin {...form({ kinds: browserKinds, browser })} />);
+      expect(screen.queryByRole('button', { name: 'Use Vertex AI instead' })).toBeNull();
+    });
+
     it('says why it could not be started', async () => {
       const browser = {
         start: vi.fn(async () => {
           throw new Error('This device has no key to keep a login with yet.');
         }),
         read: vi.fn(),
+        openPage: null,
         sendCode: vi.fn(),
       };
       renderWith(<GiveMachineLogin {...form({ kinds: browserKinds, browser })} />);

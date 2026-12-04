@@ -22,7 +22,14 @@ vi.hoisted(() => {
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
-  rpc: { managedAgents: { giveMachineLogin, machineLoginOutcome, machineSealingKey } },
+  rpc: {
+    managedAgents: {
+      giveMachineLogin,
+      machineLoginOutcome,
+      machineSealingKey,
+      localClaudeUsesVertex: async () => false,
+    },
+  },
   events: { on: () => () => {}, emit: () => {} },
 }));
 
@@ -45,6 +52,7 @@ const MACHINE: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: true,
   cloud: true,
   workspacesDir: null,
   os: null,

@@ -5,7 +5,7 @@ import { Label } from '@switch-console/chat-ui/primitives/label';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
 import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -83,6 +83,8 @@ export type ServerSignIn = {
   signInWithOidc: (provider: string | null) => Promise<boolean>;
   /** The sign-in option waiting on the browser, or null; `undefined` for none. */
   oidcWaiting: string | null | undefined;
+  /** Gives up the sign-in this form is waiting on in the browser, if it is
+   * waiting on one. Leaving the form does it too. */
   cancelOidc: () => void;
   /** The email form's action for the current mode; null when not signed in. */
   submitForm: () => Promise<SignedIn | null>;
@@ -133,10 +135,25 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcWaiting, setOidcWaiting] = useState<string | null | undefined>(undefined);
+  // Read when the form goes, where state would be the first render's.
+  const waitingOnBrowser = useRef(false);
 
   useEffect(() => {
     void switchServersStore.ensureAuthConfig(serverId);
   }, [serverId]);
+
+  const cancelOidc = () => {
+    if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+  };
+  // A form left behind (Back, the dialog closed, another page) gives up its
+  // sign-in, which would otherwise finish in the browser with nothing here to
+  // move on, and close the listener the browser comes back to.
+  useEffect(
+    () => () => {
+      if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+    },
+    [serverId]
+  );
 
   const attempt = async (run: () => Promise<boolean>): Promise<boolean> => {
     setSubmitting(true);
@@ -198,14 +215,16 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     signInWithPassword,
     signInWithOidc: async (provider) => {
       setOidcWaiting(provider);
+      waitingOnBrowser.current = true;
       try {
         return await attempt(() => switchServersStore.oidcLogin(serverId, provider));
       } finally {
+        waitingOnBrowser.current = false;
         setOidcWaiting(undefined);
       }
     },
     oidcWaiting,
-    cancelOidc: () => switchServersStore.cancelOidcLogin(serverId),
+    cancelOidc,
     submitForm: async () => {
       if (mode === 'signUp') {
         const machine = await signUp();
@@ -245,12 +264,20 @@ function FieldError({ id, message }: { id: string; message: string | undefined }
  */
 export const ServerSignInFields = observer(function ServerSignInFields({
   signIn,
+  cloud,
   idPrefix,
   serverUrl,
   passwordSubmit,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  /**
+   * Whether this is Switch Cloud, where a person new to Switch signs up as
+   * well as signs in, in the browser. Its one button then says where it goes
+   * rather than naming the identity provider behind it, which means nothing
+   * to someone who has never heard of it.
+   */
+  cloud: boolean;
   /** Distinguishes the label/input pairs when two of these are ever on screen. */
   idPrefix: string;
   /** Shown under the password as the address being signed in to. Omit where
@@ -276,6 +303,7 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     config?.oidcLoginOptions ?? [],
     config?.oidcProviderLabel ?? null
   );
+  const cloudBrowserButton = cloud && oidcButtons.length === 1 && oidcButtons[0].id === null;
 
   if (!config) {
     return (
@@ -314,9 +342,14 @@ export const ServerSignInFields = observer(function ServerSignInFields({
               ) : (
                 <SignInProviderLogo id={option.id} label={option.label} />
               )}
-              Continue with {option.label}
+              {cloudBrowserButton ? 'Continue in your browser' : `Continue with ${option.label}`}
             </Button>
           ))}
+          {cloudBrowserButton && signIn.oidcWaiting === undefined && (
+            <p className="text-xs text-foreground-muted">
+              New to Switch Cloud? You create your account there too.
+            </p>
+          )}
           {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
             <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
               <span>Finish signing in in your browser. This page moves on once you're done.</span>

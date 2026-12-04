@@ -26,10 +26,19 @@ export type BrowserSignInState =
   | { state: 'succeeded' }
   | { state: 'failed'; message: string };
 
-/** What an app does for a browser sign-in on a machine: start it, read it, send it the code. */
+/**
+ * What an app does for a browser sign-in on a machine: start it, read it,
+ * send it the code, and open its page.
+ */
 export type BrowserSignInHost = {
   /** Starts it; answers the operation the machine runs it as. */
   start: () => Promise<string>;
   read: (operationId: string) => Promise<BrowserSignInState>;
   sendCode: (operationId: string, code: string) => Promise<void>;
+  /**
+   * Opens the sign-in page outside the app, for one whose window opens no
+   * tabs of its own (Console); null where following the link opens it in a
+   * new tab, as in a browser.
+   */
+  openPage: ((url: string) => void) | null;
 };

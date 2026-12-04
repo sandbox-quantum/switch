@@ -134,6 +134,7 @@ describe('shownDirectory', () => {
     ...AGENT.machine!,
     providers: [],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     local: null,
     workspacesDir: '/srv/workspaces/',

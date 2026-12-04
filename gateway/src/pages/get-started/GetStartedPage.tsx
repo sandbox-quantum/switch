@@ -1623,6 +1623,7 @@ function SettingUpPage({
                   providerName={name}
                   state={signInState}
                   sendCode={(code) => sendSignInCode(signInId, code)}
+                  openPage={null}
                   failureText={failureText}
                   centered
                 />

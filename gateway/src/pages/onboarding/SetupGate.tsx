@@ -1,20 +1,23 @@
+import { firstRunShown } from "@switch-console/chat-ui/components/buddy-frame";
+import { FIRST_RUN_PRIMARY_BUTTON } from "@switch-console/chat-ui/components/first-run";
+import type { LicenseAcceptance, TeamSurvey } from "@switch-console/chat-ui/contracts/onboarding";
+import {
+  TEAM_SURVEY_LINES,
+  clearPendingAccept,
+  greeting,
+  licenseLines,
+} from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import {
-  type LicenseAcceptance,
-  type TeamSurvey,
-  fetchLicenseAcceptance,
-  fetchTeamSurvey,
-} from "../../data/api";
+import { fetchLicenseAcceptance, fetchTeamSurvey } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
-import { PRIMARY_BUTTON } from "../auth/AuthLayout";
 import CenteredCard from "./CenteredCard";
-import BuddyFrame, { BuddyFrameBackdrop, firstRunShown, greeting } from "./BuddyFrame";
+import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { LicenseStep, clearPendingAccept, licenseLines } from "./License";
-import TeamSurveyStep, { TEAM_SURVEY_LINES } from "./TeamSurveyStep";
+import { LicenseStep } from "./License";
+import TeamSurveyStep from "./TeamSurveyStep";
 
 interface Steps {
   survey: TeamSurvey | null;
@@ -63,7 +66,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
       <CenteredCard title="Something went wrong" subtitle="Switch couldn't check whether your account is set up.">
         <div className="flex flex-col gap-5">
           <Alert variant="destructive">{error}</Alert>
-          <Button className={PRIMARY_BUTTON} onClick={load}>
+          <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={load}>
             Try again
           </Button>
         </div>

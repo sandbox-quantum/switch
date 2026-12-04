@@ -15,8 +15,17 @@ vi.hoisted(() => {
   };
 });
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@renderer/utils/logger', () => ({ log: { warn, info: vi.fn() } }));
+
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
-import { onboardingStore, type OnboardingPage } from './onboarding-store';
+import type { Workspace } from '@shared/core/workspaces/workspaces';
+import {
+  OnboardingStore,
+  onboardingStore,
+  parseResumePoint,
+  type OnboardingPage,
+} from './onboarding-store';
 
 describe('the first-run intro', () => {
   it('plays on a fresh install, then not again until the pages are replayed', () => {
@@ -181,7 +190,7 @@ describe('going back through the first-run pages', () => {
     backToTheStart();
 
     expect(onboardingStore.back()).toBe('welcome');
-    expect(onboardingStore.server).toBeNull();
+    expect(onboardingStore.serverId).toBeNull();
     expect(onboardingStore.signInSkipped).toBe(false);
   });
 
@@ -189,5 +198,144 @@ describe('going back through the first-run pages', () => {
     onboardingStore.reset();
     expect(onboardingStore.back()).toBe('welcome');
     expect(onboardingStore.inProgress).toBe(false);
+  });
+});
+
+const RESUME_KEY = 'onboarding.resume';
+
+/** The store as the next launch of the app makes it, from what this one saved. */
+function relaunch(): OnboardingStore {
+  return new OnboardingStore();
+}
+
+describe('picking the first run up at the next launch', () => {
+  it('carries on at the page it stopped on, on the server it added', () => {
+    onboardingStore.reset();
+    onboardingStore.goTo('howToRun');
+    onboardingStore.goTo('connect');
+    onboardingStore.connected(SERVER, 'external', false);
+
+    let next = relaunch();
+    expect(next.page).toBe('signIn');
+    expect(next.serverId).toBe('srv-1');
+    expect(next.inProgress).toBe(true);
+    expect(next.resumed).toBe(true);
+    // Back from it still goes the way the flow came.
+    expect(next.previousPage).toBe('connect');
+
+    onboardingStore.goTo('pickWorkspace');
+    next = relaunch();
+    expect(next.page).toBe('pickWorkspace');
+
+    onboardingStore.goTo('meetBuddy');
+    expect(relaunch().page).toBe('meetBuddy');
+  });
+
+  it('asks the picker again rather than reopening the create form', () => {
+    // The picker goes on to the form itself when the account is in nothing,
+    // and opens a workspace made before the app closed instead of offering to
+    // make it a second time.
+    onboardingStore.reset();
+    onboardingStore.goTo('howToRun');
+    onboardingStore.startedLocally(SERVER);
+    onboardingStore.goTo('createWorkspace');
+
+    const next = relaunch();
+    expect(next.page).toBe('pickWorkspace');
+    expect(next.via).toBe('local');
+    expect(next.previousPage).toBe('howToRun');
+  });
+
+  it('keeps whether the sign-in was skipped, so Back goes where it went', () => {
+    onboardingStore.reset();
+    onboardingStore.goTo('howToRun');
+    onboardingStore.connected(SERVER, 'cloud', true);
+
+    const next = relaunch();
+    expect(next.page).toBe('pickWorkspace');
+    expect(next.previousPage).toBe('howToRun');
+  });
+
+  it('forgets the flow once it is finished, left or walked back to its start', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', false);
+    onboardingStore.reset();
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    expect(relaunch().inProgress).toBe(false);
+
+    onboardingStore.connected(SERVER, 'external', false);
+    onboardingStore.goTo('welcome');
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+  });
+
+  it('saves nothing before there is a server to come back to', () => {
+    onboardingStore.reset();
+    onboardingStore.goTo('howToRun');
+    onboardingStore.goTo('connect');
+
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    expect(relaunch().inProgress).toBe(false);
+  });
+
+  it('does not reopen a rehearsal: the install has its app already', () => {
+    onboardingStore.rehearse();
+    onboardingStore.goTo('howToRun');
+    onboardingStore.connected(SERVER, 'external', true);
+
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    onboardingStore.reset();
+  });
+
+  it('starts as a fresh launch, and says so, when what was saved cannot be read', () => {
+    localStorage.setItem(RESUME_KEY, '{"serverId":"srv-1","page":"nowhere"}');
+
+    const next = relaunch();
+
+    expect(next.inProgress).toBe(false);
+    expect(next.serverId).toBeNull();
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('reads only what it saved', () => {
+    const saved = { serverId: 'srv-1', via: 'cloud', page: 'signIn', signInSkipped: false };
+    expect(parseResumePoint(JSON.stringify(saved))).toEqual(saved);
+    expect(parseResumePoint('not json')).toBeNull();
+    expect(parseResumePoint(JSON.stringify({ ...saved, via: 'carrier-pigeon' }))).toBeNull();
+    expect(parseResumePoint(JSON.stringify({ ...saved, page: 'welcome' }))).toBeNull();
+    expect(parseResumePoint(JSON.stringify({ ...saved, serverId: '' }))).toBeNull();
+    expect(parseResumePoint(JSON.stringify({ ...saved, signInSkipped: 'no' }))).toBeNull();
+  });
+});
+
+describe('a workspace created but not entered', () => {
+  const CREATED = { id: 'ws-9', serverId: 'srv-1', name: 'Acme' } as Workspace;
+
+  it('outlives the page that made it, for that server only', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', false);
+    onboardingStore.goTo('createWorkspace');
+    onboardingStore.rememberCreated(CREATED);
+    onboardingStore.goTo('pickWorkspace');
+    onboardingStore.goTo('createWorkspace');
+
+    expect(onboardingStore.createdOn('srv-1')).toEqual(CREATED);
+    expect(onboardingStore.createdOn('srv-2')).toBeNull();
+  });
+
+  it('is let go once entered, or when the flow moves to another server or ends', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', false);
+    onboardingStore.rememberCreated(CREATED);
+    onboardingStore.rememberCreated(null);
+    expect(onboardingStore.createdOn('srv-1')).toBeNull();
+
+    onboardingStore.rememberCreated(CREATED);
+    onboardingStore.connected({ ...SERVER, id: 'srv-2' }, 'external', false);
+    expect(onboardingStore.createdOn('srv-1')).toBeNull();
+
+    onboardingStore.rememberCreated(CREATED);
+    onboardingStore.reset();
+    expect(onboardingStore.createdWorkspace).toBeNull();
   });
 });

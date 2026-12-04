@@ -122,7 +122,13 @@ describe('DeleteAccountModal', () => {
   });
 
   it('offers to start over once the account is gone', async () => {
-    deleteAccount.mockResolvedValueOnce(undefined);
+    deleteAccount.mockResolvedValueOnce({
+      stopped: [],
+      failed: [],
+      unconfirmed: [],
+      machine: false,
+      machineLeftRunning: null,
+    });
     const onClose = await render();
     await type('ada@example.test');
     await act(async () => button('Delete my account').click());
@@ -132,6 +138,77 @@ describe('DeleteAccountModal', () => {
     expect(onClose).toHaveBeenCalled();
     expect(rehearse).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith('noServer');
+  });
+});
+
+describe('what deleting the account stopped on this computer', () => {
+  it('names the agents stopped and the ones that could not be, and says they are kept', async () => {
+    deleteAccount.mockResolvedValueOnce({
+      stopped: ['scout', 'reviewer'],
+      failed: [{ name: 'builder', error: 'The host build-box is unreachable.' }],
+      unconfirmed: [],
+      machine: true,
+      machineLeftRunning: null,
+    });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('scout, reviewer');
+    expect(text).toContain('until you remove them');
+    expect(text).toContain('no longer runs managed agents for Switch Cloud');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'builder: The host build-box is unreachable.'
+    );
+  });
+
+  it('names the agents and machine left running because Switch could not be asked', async () => {
+    deleteAccount.mockResolvedValueOnce({
+      stopped: [],
+      failed: [],
+      unconfirmed: ['scout', 'reviewer'],
+      machine: false,
+      machineLeftRunning: 'unconfirmed',
+    });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    const status = document.querySelector('[role="status"]')?.textContent ?? '';
+    expect(status).toContain('could not be asked whether they were yours');
+    expect(status).toContain('scout, reviewer');
+    expect(status).toContain('turn it off in Settings → Devices');
+  });
+
+  it('says this computer still runs managed agents another account added it for', async () => {
+    deleteAccount.mockResolvedValueOnce({
+      stopped: [],
+      failed: [],
+      unconfirmed: [],
+      machine: false,
+      machineLeftRunning: 'another_account',
+    });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    expect(document.body.textContent).toContain('another account added it as a device');
+  });
+
+  it('says nothing more when nothing here ran for the account', async () => {
+    deleteAccount.mockResolvedValueOnce({
+      stopped: [],
+      failed: [],
+      unconfirmed: [],
+      machine: false,
+      machineLeftRunning: null,
+    });
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    expect(document.body.textContent).not.toContain('Stopped on this computer');
   });
 });
 

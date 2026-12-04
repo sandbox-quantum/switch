@@ -1,67 +1,43 @@
 import "@switch-console/chat-ui/theme.css";
+import {
+  FIRST_RUN_PRIMARY_BUTTON,
+  OrDivider,
+  SignUpSteps,
+} from "@switch-console/chat-ui/components/first-run";
+import { JoinWithInvite as SharedJoinWithInvite } from "@switch-console/chat-ui/components/join-with-invite";
+import type { LicenseAcceptance } from "@switch-console/chat-ui/contracts/onboarding";
+import { greeting, licenseLines } from "@switch-console/chat-ui/model/first-run";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
-import { Field } from "@switch-console/chat-ui/primitives/field";
-import { Input } from "@switch-console/chat-ui/primitives/input";
-import { Label } from "@switch-console/chat-ui/primitives/label";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { pickSubtitle } from "@switch-console/chat-ui/model/workspace-offers";
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
-import { type LicenseAcceptance, fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
+import { fetchLicenseAcceptance, oidcLoginUrl } from "../../data/api";
 import OrganizationsWithoutWorkspace from "../account/OrganizationsWithoutWorkspace";
-import { inviteTokenFrom, storePendingInvite } from "../../data/sessionState";
-import { OUTLINE_BUTTON, OrDivider, PRIMARY_BUTTON, SignUpSteps } from "../auth/AuthLayout";
-import BuddyFrame, { BuddyFrameBackdrop, greeting } from "./BuddyFrame";
+import { storePendingInvite } from "../../data/sessionState";
+import BuddyFrame, { BuddyFrameBackdrop } from "./BuddyFrame";
 import CenteredCard from "./CenteredCard";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { GET_STARTED } from "../get-started/paths";
 import CreateWorkspaceForm from "./CreateWorkspaceForm";
-import { LicenseStep, licenseLines } from "./License";
+import { LicenseStep } from "./License";
 import OrganizationSetupForm from "./OrganizationSetupForm";
 import { WorkspaceOfferRows, useWorkspaceOffers } from "./WorkspaceOffers";
-import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
+import { ONBOARDING_TELEMETRY, useOnboardingPage } from "../../telemetry/onboarding";
 
-/** Joining a workspace with the link from an invitation. */
+/** Joining a workspace with the link from an invitation: the token is kept
+ * for this tab, and the session read again goes on to accepting it. */
 function JoinWithInvite() {
   const { refresh } = useAuth();
-  const [invite, setInvite] = useState("");
-  const [inviteError, setInviteError] = useState<string | null>(null);
-
-  const joinWithInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const token = inviteTokenFrom(invite);
-    if (token === null) {
-      reportFailed("invite_link_entered", "invalid_input");
-      setInviteError("That doesn't look like an invite link.");
-      return;
-    }
-    reportDone("invite_link_entered");
-    storePendingInvite(token);
-    await refresh();
-  };
-
   return (
-    <form onSubmit={joinWithInvite} className="space-y-4">
-      <h3 className="text-base font-semibold">Have an invite link?</h3>
-      {inviteError && <Alert variant="destructive">{inviteError}</Alert>}
-      <Field>
-        <Label htmlFor="invite-link">Invite link</Label>
-        <Input
-          id="invite-link"
-          className="h-10 bg-white"
-          placeholder="Paste the link you were sent"
-          value={invite}
-          onChange={(e) => {
-            setInvite(e.target.value);
-            setInviteError(null);
-          }}
-        />
-      </Field>
-      <Button type="submit" variant="outline" disabled={invite.trim() === ""} className={OUTLINE_BUTTON}>
-        Join with invite
-      </Button>
-    </form>
+    <SharedJoinWithInvite
+      onJoin={async (token) => {
+        storePendingInvite(token);
+        await refresh();
+      }}
+      telemetry={ONBOARDING_TELEMETRY}
+    />
   );
 }
 
@@ -120,7 +96,7 @@ function LicenseThenOrganization({
       >
         <div className="flex flex-col gap-5">
           <Alert variant="destructive">{error}</Alert>
-          <Button className={PRIMARY_BUTTON} onClick={load}>
+          <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={load}>
             Try again
           </Button>
         </div>
@@ -162,7 +138,7 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
         title="Couldn't check your organizations"
         subtitle="Switch couldn't reach your organization's account to see which organizations you're in. Try again in a moment."
       >
-        <Button className={PRIMARY_BUTTON} onClick={() => void refresh()}>
+        <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={() => void refresh()}>
           Try again
         </Button>
       </CenteredCard>
@@ -184,7 +160,7 @@ function DirectoryOnboarding({ landing, onboarding }: { landing: string; onboard
         <div className="space-y-6">
           <OrganizationsWithoutWorkspace />
           <Button
-            className={PRIMARY_BUTTON}
+            className={FIRST_RUN_PRIMARY_BUTTON}
             onClick={() => window.location.assign(oidcLoginUrl(null, "/"))}
           >
             Sign in again

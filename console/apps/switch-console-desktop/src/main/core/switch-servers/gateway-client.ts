@@ -28,6 +28,7 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
   bridgeConfigFields,
@@ -91,6 +92,13 @@ import {
   gitHubFlowSchema,
 } from '@shared/core/switch-servers/github-connection';
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
+import type {
+  OnboardingLicense,
+  OrganizationsWithoutWorkspace,
+  OrganizationWithoutWorkspace,
+  TeamSurveyAnswers,
+  TeamSurveyChoices,
+} from '@shared/core/switch-servers/onboarding';
 import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
@@ -177,6 +185,7 @@ import { extractAuthCookie, reauthenticateManagedServer, refreshSession } from '
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { asDeploymentKind } from './deployment-kinds';
+import { unverifiedJwtPayload } from './jwt-payload';
 import { describeNetworkFailure } from './network-failure';
 import { NoManagementApiError, RedirectedAddressError } from './server-address';
 import { getSessionCookie, setSessionCookie } from './servers-store';
@@ -199,16 +208,8 @@ const SESSION_REFRESH_LEEWAY_MS = 60 * 60 * 1000;
  * through to the normal 401 path.
  */
 function decodeJwtExpMs(jwt: string): number | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      exp?: unknown;
-    };
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
-  } catch {
-    return null;
-  }
+  const exp = unverifiedJwtPayload(jwt)?.exp;
+  return typeof exp === 'number' ? exp * 1000 : null;
 }
 
 /**
@@ -223,16 +224,8 @@ function decodeJwtExpMs(jwt: string): number | null {
  * addressed, or whether a switch has to happen first.
  */
 export function decodeJwtTenantId(jwt: string): string | null {
-  const parts = jwt.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      tenant_id?: unknown;
-    };
-    return typeof payload.tenant_id === 'string' ? payload.tenant_id : null;
-  } catch {
-    return null;
-  }
+  const tenantId = unverifiedJwtPayload(jwt)?.tenant_id;
+  return typeof tenantId === 'string' ? tenantId : null;
 }
 
 /** Dedupe concurrent renewals per server so a burst of authenticated calls
@@ -250,13 +243,22 @@ async function renewIfExpiring(server: SwitchServer, jwt: string): Promise<strin
   if (expMs === null || expMs - Date.now() > SESSION_REFRESH_LEEWAY_MS) {
     return jwt;
   }
+  const renewed = await renewSession(server, jwt);
+  return renewed ?? jwt;
+}
+
+/**
+ * Exchange the session for a fresh one now (`refreshSession`), sharing a
+ * renewal already under way for the server. The new cookie is stored; null
+ * when the renewal did not happen.
+ */
+export function renewSession(server: SwitchServer, jwt: string): Promise<string | null> {
   let pending = inflightRefresh.get(server.id);
   if (!pending) {
     pending = refreshSession(server, jwt).finally(() => inflightRefresh.delete(server.id));
     inflightRefresh.set(server.id, pending);
   }
-  const renewed = await pending;
-  return renewed ?? jwt;
+  return pending;
 }
 
 export type GatewayErrorKind = 'unauthorized' | 'http' | 'network';
@@ -288,6 +290,47 @@ export class GatewayError extends Error {
     super(message);
     this.name = 'GatewayError';
   }
+}
+
+/**
+ * The server's refusal to go on until the person signs in again
+ * (`directory_sign_in_required`, 403): where organizations are kept in the
+ * account every Switch product shares, creating one needs a sign-in there
+ * fresh enough to act with. Signing in again through the server's own sign-in
+ * (`oidcLogin`) and retrying gets past it. The message is the server's
+ * sentence, and the refusal reaches the renderer as an `RpcError` whose
+ * `code` is `DirectorySignInRequiredError`.
+ */
+export class DirectorySignInRequiredError extends GatewayError {
+  constructor(
+    cause: GatewayError,
+    /** The organization in that account the sign-in is to, when the server
+     * names one: `organization_id` on `/auth/oidc/login`. Creating an
+     * organization names none. */
+    readonly organizationId: string | null
+  ) {
+    super(
+      cause.kind,
+      cause.detail ?? cause.message,
+      cause.status,
+      cause.detail,
+      cause.code,
+      cause.body,
+      cause.retryable
+    );
+    this.name = 'DirectorySignInRequiredError';
+  }
+}
+
+/** `cause` as a {@link DirectorySignInRequiredError} when it is that refusal; null otherwise. */
+function directorySignInRequired(cause: unknown): DirectorySignInRequiredError | null {
+  if (!(cause instanceof GatewayError) || cause.code !== 'directory_sign_in_required') return null;
+  // The code was read out of this body, so it is JSON.
+  const parsed = (cause.body === undefined ? {} : JSON.parse(cause.body)) as {
+    detail?: { organization_id?: unknown };
+  };
+  const named = parsed.detail?.organization_id;
+  return new DirectorySignInRequiredError(cause, typeof named === 'string' ? named : null);
 }
 
 /**
@@ -527,14 +570,21 @@ function parseErrorRetryable(body: string): boolean | undefined {
   }
 }
 
+/** How long a gateway call waits for its answer. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a call known to take longer waits, as the dashboard waits for one
+ * (`LONG_REQUEST_TIMEOUT_MS` in `gateway/src/data/gatewayFetch.ts`). */
+const LONG_REQUEST_TIMEOUT_MS = 120_000;
+
 export async function gatewayFetch(
   server: SwitchServer,
   path: string,
-  options: FetchOptions
+  options: FetchOptions & { long?: true }
 ): Promise<Response> {
+  const { long, ...request } = options;
   const response = await gatewayRequest(server, path, {
-    ...options,
-    signal: AbortSignal.timeout(30_000),
+    ...request,
+    signal: AbortSignal.timeout(long ? LONG_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
@@ -1017,6 +1067,13 @@ export async function fetchOrganizationNames(server: SwitchServer): Promise<Map<
  * The gateway derives the slug from the name and refuses a name whose slug is
  * already taken, so the caller shows that refusal rather than retrying under a
  * name the user did not choose.
+ *
+ * Creating it in the account every Switch product shares can take the server
+ * up to 90 seconds, so this waits as long as the dashboard does: giving up
+ * sooner reports a failure for an organization still being made, and trying
+ * again is then refused for the name it already has. There it may also need
+ * the person to sign in again first, raised as
+ * {@link DirectorySignInRequiredError}.
  */
 export async function createOrganization(
   server: SwitchServer,
@@ -1028,8 +1085,11 @@ export async function createOrganization(
       authenticated: true,
       method: 'POST',
       body: { name },
+      long: true,
     });
   } catch (cause) {
+    const signInAgain = directorySignInRequired(cause);
+    if (signInAgain !== null) throw signInAgain;
     if (!(cause instanceof GatewayError && cause.status === 404)) throw cause;
     const legacy = await gatewayFetch(server, '/tenants', {
       authenticated: true,
@@ -1040,6 +1100,57 @@ export async function createOrganization(
   }
   const json = (await res.json()) as { workspace: TenantJson };
   return mapTenant(json.workspace);
+}
+
+/**
+ * The organizations the signed-in account may leave, being in none of their
+ * workspaces (see {@link OrganizationsWithoutWorkspace}). Like
+ * `GET /organizations` it needs no workspace selected. A server older than the
+ * route answers `unsupported`; every other refusal is raised.
+ */
+export async function fetchOrganizationsWithoutWorkspace(
+  server: SwitchServer
+): Promise<OrganizationsWithoutWorkspace> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/without-workspace', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const json = (await res.json()) as unknown;
+  if (
+    !Array.isArray(json) ||
+    !json.every(
+      (each: { id?: unknown; name?: unknown }) =>
+        typeof each?.id === 'string' && typeof each.name === 'string'
+    )
+  ) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent a list of organizations Switch Console can't read.`
+    );
+  }
+  return {
+    kind: 'listed',
+    organizations: (json as OrganizationWithoutWorkspace[]).map(({ id, name }) => ({ id, name })),
+  };
+}
+
+/**
+ * Leave an organization the signed-in account is in none of the workspaces
+ * of. The server refuses with its reason, 409, while the account is in any of
+ * its workspaces, is its `org_admin`, or a directory keeps its members; and
+ * with 404 when the account is not its member.
+ */
+export async function leaveOrganization(
+  server: SwitchServer,
+  organizationId: string
+): Promise<void> {
+  await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
+    authenticated: true,
+    method: 'POST',
+  });
 }
 
 /**
@@ -1466,12 +1577,21 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  *   server older than the answer, which refused none up front.
  * - `organizations`: whether the server has organizations at all, which is
  *   what `canCreate` creates.
+ * - `organizationsUnreadable`: where organizations live in the account every
+ *   Switch product shares, the server could not ask it which ones the account
+ *   is in, so a `canCreate` of false is a failure to retry, not an answer.
+ * - `inUnfollowedOrganization`: there, the account is in an organization this
+ *   server does not follow, so it may create none and has nothing to open.
+ *
+ * The last two are false on a server older than them, which said neither.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
   canAddWorkspace: boolean;
   oneWorkspacePerOrganization: boolean;
   organizations: boolean;
+  organizationsUnreadable: boolean;
+  inUnfollowedOrganization: boolean;
 };
 
 /**
@@ -1492,6 +1612,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
         canAddWorkspace: false,
         oneWorkspacePerOrganization: false,
         organizations: false,
+        organizationsUnreadable: false,
+        inUnfollowedOrganization: false,
       };
     }
     throw cause;
@@ -1500,6 +1622,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     can_create_workspace?: unknown;
     can_add_workspace?: unknown;
     one_workspace_per_organization?: unknown;
+    organizations_unreadable?: unknown;
+    in_unfollowed_organization?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
@@ -1512,6 +1636,8 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     ),
     // Answered by the same release that added organizations.
     organizations: json.can_add_workspace !== undefined,
+    organizationsUnreadable: optionalFlag(server, json, 'organizations_unreadable', false),
+    inUnfollowedOrganization: optionalFlag(server, json, 'in_unfollowed_organization', false),
   };
 }
 
@@ -1543,6 +1669,165 @@ export async function fetchConnectorAppManagement(
     canManage: optionalFlag(server, json, 'can_manage_connector_apps', null),
     inDashboard: optionalFlag(server, json, 'connector_apps_in_dashboard', null),
   };
+}
+
+/**
+ * Record that the signed-in account accepted the license it was shown, named
+ * by its version. The server refuses a version that is no longer current with
+ * 409, and the license has to be read again.
+ */
+export async function acceptLicense(server: SwitchServer, version: string): Promise<void> {
+  await gatewayFetch(server, '/auth/me/license', {
+    authenticated: true,
+    method: 'PUT',
+    body: { version },
+  });
+}
+
+/** Whether `cause` is a 404: a server older than the route that was asked. */
+function isNotFound(cause: unknown): boolean {
+  return cause instanceof GatewayError && cause.status === 404;
+}
+
+/**
+ * Which first-run steps this server asks of people, as its dashboard decides
+ * them (`SetupGate`): the license where it onboards people
+ * (`gateway_onboarding`) or keeps organizations in the account every Switch
+ * product shares (`organizations_in_directory`), and the team survey where it
+ * onboards people.
+ *
+ * A server older than the flags route onboards nobody, and one older than the
+ * session route or its field keeps no organizations in that account.
+ */
+export async function fetchOnboardingSteps(
+  server: SwitchServer
+): Promise<{ license: boolean; teamSurvey: boolean }> {
+  const [flags, session] = await Promise.all([
+    fetchFeatureFlags(server).catch((cause: unknown) => {
+      if (isNotFound(cause)) return [];
+      throw cause;
+    }),
+    gatewayFetch(server, '/auth/session', { authenticated: true }).then(
+      async (res) => (await res.json()) as Record<string, unknown>,
+      (cause: unknown) => {
+        if (isNotFound(cause)) return {};
+        throw cause;
+      }
+    ),
+  ]);
+  const onboarding = flags.some((flag) => flag.key === 'gateway_onboarding' && flag.enabled);
+  const inDirectory = optionalFlag(server, session, 'organizations_in_directory', false);
+  return { license: onboarding || inDirectory, teamSurvey: onboarding };
+}
+
+/**
+ * The license the signed-in person has still to accept, with the text to
+ * show: null once they accepted the current version, and on a server older
+ * than the acceptance route, which asks for none.
+ *
+ * The text is read after the acceptance and carries its own version, which is
+ * what an accept names: a license that changed in between is the one shown.
+ */
+export async function fetchLicenseStep(server: SwitchServer): Promise<OnboardingLicense | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/me/license', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const acceptance = (await res.json()) as { version?: unknown; accepted_version?: unknown };
+  if (typeof acceptance.version !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an unreadable license version: ${String(acceptance.version)}`
+    );
+  }
+  if (acceptance.accepted_version === acceptance.version) return null;
+  const accepted = acceptance.accepted_version ?? null;
+  if (accepted !== null && typeof accepted !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an unreadable accepted license version: ${String(accepted)}`
+    );
+  }
+  const license = (await (
+    await gatewayFetch(server, '/license', { authenticated: false })
+  ).json()) as { version?: unknown; text?: unknown };
+  if (typeof license.version !== 'string' || typeof license.text !== 'string') {
+    throw new GatewayError('http', `${server.name} sent a license Switch Console can't read.`);
+  }
+  return {
+    version: license.version,
+    text: license.text,
+    reason: accepted === null ? 'first' : 'changed',
+  };
+}
+
+/** A list of choices the server sent for a question, or null when it sent none. */
+function surveyChoices(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.every((choice) => typeof choice === 'string')) return null;
+  return value;
+}
+
+/**
+ * The "Tell us about your team" questions, when the signed-in person is still
+ * to answer them; null once they have, where they are not asked (they joined
+ * an organization rather than created one), and on a server older than the
+ * route.
+ *
+ * The route reads the person through the workspace the session selects, so
+ * call it through the workspace session seam: with none selected the server
+ * refuses it.
+ */
+export async function fetchTeamSurveyStep(
+  server: SwitchServer
+): Promise<{ choices: TeamSurveyChoices } | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/me/team-survey', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const survey = (await res.json()) as {
+    choices?: Record<string, unknown>;
+    answers?: unknown;
+    asked?: unknown;
+  };
+  // A server from before `asked` asked everyone it showed the survey to.
+  if (survey.answers !== null || survey.asked === false) return null;
+  const choices = survey.choices ?? {};
+  const companySize = surveyChoices(choices.company_size);
+  const role = surveyChoices(choices.role);
+  const useCases = surveyChoices(choices.use_cases);
+  // Absent from a server older than the question.
+  const heardFrom = choices.heard_from === undefined ? [] : surveyChoices(choices.heard_from);
+  if (companySize === null || role === null || useCases === null || heardFrom === null) {
+    throw new GatewayError('http', `${server.name} sent team questions Switch Console can't read.`);
+  }
+  return { choices: { companySize, role, useCases, heardFrom } };
+}
+
+/**
+ * Keep the signed-in person's answers to the team questions, replacing any
+ * given before. The server refuses, 422, an answer that is not one of its
+ * choices. Like reading them, it goes through the workspace session seam.
+ */
+export async function answerTeamSurvey(
+  server: SwitchServer,
+  answers: TeamSurveyAnswers
+): Promise<void> {
+  await gatewayFetch(server, '/auth/me/team-survey', {
+    authenticated: true,
+    method: 'PUT',
+    body: {
+      company_size: answers.companySize,
+      role: answers.role,
+      use_cases: answers.useCases,
+      heard_from: answers.heardFrom,
+    },
+  });
 }
 
 function optionalFlag<Absent extends boolean | null>(
@@ -4470,7 +4755,38 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
   return listed.available === false ? null : listed.machines;
 }
 
+/**
+ * How a server from before a slow start could be started over refuses Retry
+ * on a box that is not in error. The refusal carries no code, so its words are
+ * what tell it apart.
+ */
+const RETRY_ONLY_IN_ERROR = 'Only a machine in error can be retried.';
+
+/**
+ * Stop, start or retry a cloud machine. Retry on a box still starting starts
+ * that start over; a server from before that refuses it, and is sent Start
+ * instead, which is what Try again sent to it.
+ */
 export async function cloudMachineLifecycle(
+  server: SwitchServer,
+  machineId: string,
+  action: 'stop' | 'start' | 'retry',
+  revision: number
+) {
+  try {
+    return await postMachineLifecycle(server, machineId, action, revision);
+  } catch (error) {
+    const olderServerRefusedRetry =
+      action === 'retry' &&
+      error instanceof GatewayError &&
+      error.status === 409 &&
+      error.detail === RETRY_ONLY_IN_ERROR;
+    if (!olderServerRefusedRetry) throw error;
+    return postMachineLifecycle(server, machineId, 'start', revision);
+  }
+}
+
+async function postMachineLifecycle(
   server: SwitchServer,
   machineId: string,
   action: 'stop' | 'start' | 'retry',
@@ -4502,6 +4818,21 @@ export class CloudBoxesFullError extends Error {
   }
 }
 
+/**
+ * The server answered a claim with its own explanation (`message`): `status`
+ * 503 when it offers this account no cloud machines, 409 when none can be had
+ * now (all in use, the previous one still being removed, paused, and so on).
+ */
+export class CloudMachineRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null
+  ) {
+    super(message);
+    this.name = 'CloudMachineRefusedError';
+  }
+}
+
 /** The `max` beside a `person_boxes_full` refusal, or null without a usable one. */
 function boxesMax(body: string | undefined): number | null {
   if (!body) return null;
@@ -4518,8 +4849,9 @@ function boxesMax(body: string | undefined): number | null {
 /**
  * Claim and start the signed-in user's cloud machine so it is warm before an
  * agent needs it. Idempotent on the server. A refusal (409 none free, 503 not
- * offered) is raised with the server's own explanation; one because the person
- * already has a box in as many workspaces as they may as {@link CloudBoxesFullError}.
+ * offered) is raised with the server's own explanation as
+ * {@link CloudMachineRefusedError}; one because the person already has a box in
+ * as many workspaces as they may as {@link CloudBoxesFullError}.
  */
 export async function ensureCloudMachine(server: SwitchServer) {
   let response: Response;
@@ -4535,7 +4867,8 @@ export async function ensureCloudMachine(server: SwitchServer) {
         boxesMax(error.body)
       );
     }
-    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
+    if (error instanceof GatewayError && error.kind === 'http' && error.detail)
+      throw new CloudMachineRefusedError(error.detail, error.status ?? null);
     throw error;
   }
   return cloudMachineSchema.parse(await response.json());
@@ -5198,6 +5531,11 @@ export type ManagementController = {
   platform: { os: string; arch: string; osVersion: string } | null;
   /** The controller version it last reported; null before it has. */
   version: string | null;
+  /**
+   * Its controller signs a provider in through a browser on the machine (the
+   * server's `browser_sign_in`); null from a server too old to say.
+   */
+  browserSignIn: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -5313,6 +5651,7 @@ type ManagementControllerJson = {
   platform?: { os: string; arch?: string; os_version?: string } | null;
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
+  browser_sign_in?: boolean;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;
@@ -5452,6 +5791,7 @@ export async function fetchManagementControllers(
         }
       : null,
     version: json.version ?? null,
+    browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -5545,6 +5885,89 @@ export async function fetchMachineOperation(
   ).find((operation) => operation.id === operationId);
   if (!found) return null;
   return { state: found.state, error: found.result?.error ?? null };
+}
+
+/**
+ * Has a machine sign `provider` in through a browser
+ * (`POST /controllers/{id}/provider-logins/{provider}/browser`). Answers the
+ * `provider.login` operation it runs as, whose progress names the page to
+ * open; a sign-in already running for the provider there is replaced.
+ */
+export async function startMachineBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  provider: string
+): Promise<{ operationId: string }> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
+    { method: 'POST', authenticated: true }
+  );
+  const body = z.object({ operation: z.object({ id: z.string() }) }).parse(await res.json());
+  return { operationId: body.operation.id };
+}
+
+const signInOperationSchema = z.object({
+  state: z.enum(['pending', 'claimed', 'succeeded', 'failed', 'cancelled', 'expired']),
+  progress: z
+    .object({
+      sign_in: z
+        .object({
+          url: z.string(),
+          user_code: z
+            .string()
+            .nullish()
+            .transform((code) => code ?? undefined),
+          needs_code: z.boolean(),
+        })
+        .optional(),
+    })
+    .nullish(),
+  result: z.record(z.string(), z.unknown()).nullish(),
+});
+
+/**
+ * A machine's browser sign-in as its owner sees it, by the operation id
+ * `startMachineBrowserSignIn` answered; null when the server lists none by it.
+ */
+export async function fetchMachineBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<SignInOperation | null> {
+  const res = await managementFetch(
+    server,
+    `/operations?controller_id=${encodeURIComponent(controllerId)}`,
+    { authenticated: true }
+  );
+  const listed = (await res.json()) as unknown;
+  if (!Array.isArray(listed))
+    throw new Error("The server's list of the machine's operations is not a list.");
+  const found = (listed as { id?: unknown }[]).find((operation) => operation.id === operationId);
+  if (!found) return null;
+  const operation = signInOperationSchema.parse(found);
+  return {
+    state: operation.state,
+    progress: operation.progress ?? null,
+    result: operation.result ?? null,
+  };
+}
+
+/**
+ * Sends a machine's browser sign-in the code its page showed
+ * (`POST /operations/{id}/sign-in-code`). The server takes one code per
+ * sign-in, and only while it waits for one.
+ */
+export async function sendMachineSignInCode(
+  server: SwitchServer,
+  operationId: string,
+  code: string
+): Promise<void> {
+  await managementFetch(server, `/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
+    method: 'POST',
+    authenticated: true,
+    body: { code },
+  });
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> | null {

@@ -254,6 +254,9 @@ class TestCreating:
             created = await client.post("/organizations", json={"name": "Acme"})
 
         assert refused.status_code == 409, refused.text
+        assert refused.json()["code"] == "license_first"
+        assert refused.json()["retryable"] is False
+        # A string, as a client from before the code reads it.
         assert refused.json()["detail"].startswith("Accept the Switch license")
         assert (
             "Open https://rooms.example.test to read and accept it."

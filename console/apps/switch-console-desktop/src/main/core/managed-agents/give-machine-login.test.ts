@@ -18,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   fetchManagementControllers: vi.fn(),
   giveMachineLogin: vi.fn(),
   fetchMachineOperation: vi.fn(),
+  startMachineBrowserSignIn: vi.fn(),
+  fetchMachineBrowserSignIn: vi.fn(),
+  sendMachineSignInCode: vi.fn(),
+  managementErrorMessage: vi.fn(),
   readLocalProviderSignIn: vi.fn(),
   pins: new Map<string, string>(),
   thisComputer: null as string | null,
@@ -59,20 +63,35 @@ vi.mock('@main/core/switch-servers/local-provider-sign-in', () => ({
 }));
 vi.mock('@main/core/switch-servers/gateway-client', () => ({
   AgentManagementUnavailableError: class extends Error {},
-  GatewayError: class extends Error {},
+  GatewayError: class extends Error {
+    constructor(
+      readonly kind: string,
+      message: string,
+      readonly status?: number,
+      readonly detail?: string,
+      readonly code?: string,
+      readonly body?: string
+    ) {
+      super(message);
+    }
+  },
   deleteAgent: vi.fn(),
   deleteManagedAgent: vi.fn(),
   fetchAdvancedConfigSchema: vi.fn(),
   fetchManagedAgents: vi.fn(),
-  managementErrorMessage: vi.fn(),
+  managementErrorMessage: mocks.managementErrorMessage,
   setManagedAgentDesiredState: vi.fn(),
   updateManagedAgent: vi.fn(),
   fetchManagementControllers: mocks.fetchManagementControllers,
   giveMachineLogin: mocks.giveMachineLogin,
   fetchMachineOperation: mocks.fetchMachineOperation,
+  startMachineBrowserSignIn: mocks.startMachineBrowserSignIn,
+  fetchMachineBrowserSignIn: mocks.fetchMachineBrowserSignIn,
+  sendMachineSignInCode: mocks.sendMachineSignInCode,
 }));
 
 const { managedAgentsController } = await import('./controller');
+const { GatewayError } = await import('@main/core/switch-servers/gateway-client');
 
 const keys = generateSealingKeyPair();
 const FINGERPRINT = sealingKeyFingerprint(keys.publicKey);
@@ -402,5 +421,139 @@ describe('giving a machine a provider login', () => {
       code: 'provider_login_expired',
       message: 'It does not sign in.',
     });
+  });
+});
+
+describe('signing a machine in through a browser', () => {
+  const PAGE = 'https://claude.ai/oauth/authorize?code=true';
+  const read = () =>
+    managedAgentsController.machineBrowserSignIn({
+      serverId: 'server-1',
+      machineId: 'controller-1',
+      operationId: 'op-b',
+    });
+
+  it('starts it on the machine, with nothing sealed or sent from here', async () => {
+    mocks.startMachineBrowserSignIn.mockResolvedValue({ operationId: 'op-b' });
+    expect(
+      await managedAgentsController.startMachineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider: 'claude',
+      })
+    ).toEqual({ operationId: 'op-b' });
+    expect(mocks.startMachineBrowserSignIn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'server-1' }),
+      'controller-1',
+      'claude'
+    );
+    expect(mocks.fetchManagementControllers).not.toHaveBeenCalled();
+    expect(mocks.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
+  it("says why Switch refused to start it, in Switch's words", async () => {
+    const body = JSON.stringify({
+      error: { code: 'validation_error', message: 'This machine is still starting.' },
+    });
+    mocks.startMachineBrowserSignIn.mockRejectedValue(
+      new GatewayError('http', 'Gateway request failed (409)', 409, undefined, undefined, body)
+    );
+    mocks.managementErrorMessage.mockReturnValue('This machine is still starting.');
+    await expect(
+      managedAgentsController.startMachineBrowserSignIn({
+        serverId: 'server-1',
+        machineId: 'controller-1',
+        provider: 'claude',
+      })
+    ).rejects.toThrow('This machine is still starting.');
+  });
+
+  it('reads the page to open, then how it ended', async () => {
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue(null);
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'pending',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'claimed',
+      progress: { sign_in: { url: PAGE, needs_code: true } },
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'open', url: PAGE, userCode: null, needsCode: true });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'claimed',
+      progress: { sign_in: { url: 'http://claude.ai/oauth', needs_code: true } },
+      result: null,
+    });
+    expect(await read()).toEqual({ state: 'starting' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'succeeded',
+      progress: null,
+      result: { outcome: 'succeeded' },
+    });
+    expect(await read()).toEqual({ state: 'succeeded' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'failed',
+      progress: null,
+      result: { error: { code: 'login_rejected', message: 'Claude refused the code.' } },
+    });
+    expect(await read()).toEqual({ state: 'failed', message: 'Claude refused the code.' });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'expired',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({
+      state: 'failed',
+      message: 'The machine did not finish the sign-in in time. Start it again.',
+    });
+    mocks.fetchMachineBrowserSignIn.mockResolvedValue({
+      state: 'cancelled',
+      progress: null,
+      result: null,
+    });
+    expect(await read()).toEqual({
+      state: 'failed',
+      message: 'A newer sign-in replaced this one.',
+    });
+  });
+
+  it('sends the code the page showed', async () => {
+    mocks.sendMachineSignInCode.mockResolvedValue(undefined);
+    await managedAgentsController.sendMachineSignInCode({
+      serverId: 'server-1',
+      operationId: 'op-b',
+      code: 'abc#def',
+    });
+    expect(mocks.sendMachineSignInCode).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'server-1' }),
+      'op-b',
+      'abc#def'
+    );
+  });
+});
+
+describe('whether this computer uses Claude through Vertex AI', () => {
+  it("reads this computer's environment and Claude Code's settings", async () => {
+    const config = mkdtempSync(join(tmpdir(), 'claude-config-'));
+    try {
+      vi.stubEnv('CLAUDE_CONFIG_DIR', config);
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', '');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(false);
+      writeFileSync(
+        join(config, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_USE_VERTEX: '1' } })
+      );
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+      rmSync(join(config, 'settings.json'));
+      vi.stubEnv('CLAUDE_CODE_USE_VERTEX', 'true');
+      expect(await managedAgentsController.localClaudeUsesVertex()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(config, { recursive: true, force: true });
+    }
   });
 });

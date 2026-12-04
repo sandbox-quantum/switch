@@ -530,6 +530,85 @@ describe('a server restart', () => {
   });
 });
 
+describe('a socket that goes silent', () => {
+  /** Attached, with the ping interval a current server names. */
+  const attachEvery10s: Script = (socket) => {
+    socket.open();
+    socket.frame('connection_state', {
+      connection_id: 'conn-1',
+      generation: 4,
+      heartbeat_interval_seconds: 10,
+    });
+  };
+
+  it('is reopened, as the same incarnation, once three pings go unheard', async () => {
+    // A laptop that slept leaves the socket half-open: no close ever arrives,
+    // and this client only writes in answer to a ping, so nothing fails.
+    vi.useFakeTimers();
+    serve(attachEvery10s);
+    const { abort, log } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.sockets).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(server.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    expect(server.sockets[0]!.closedByClient).toBe(1000);
+    expect(server.sockets[1]!.params.get('expected_generation')).toBe('4');
+    expect(log.warn).toHaveBeenCalledWith(
+      'SwitchEventStream: heard nothing from Switch — reopening',
+      expect.objectContaining({ event: 'switch_stream_silent', silentMs: 30_000 })
+    );
+    abort.abort();
+  });
+
+  it('stays open for as long as the server keeps pinging', async () => {
+    vi.useFakeTimers();
+    serve(attachEvery10s);
+    const { abort } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (let beat = 0; beat < 12; beat += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      server.sockets[0]!.ping();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(server.sockets).toHaveLength(1);
+    expect(server.sockets[0]!.sent).toHaveLength(12);
+    abort.abort();
+  });
+
+  it('waits longer before the server has named its interval', async () => {
+    // An older server's pings may be 25 s apart; three of them is the budget.
+    vi.useFakeTimers();
+    const { abort } = makeStream({ rooms: [] });
+    await vi.advanceTimersByTimeAsync(74_000);
+    expect(server.sockets).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    abort.abort();
+  });
+
+  it('gives up on a handshake that never answers', async () => {
+    vi.useFakeTimers();
+    serve((socket, index) => {
+      if (index > 0) attach(socket, index);
+    });
+    const { abort } = makeStream({ rooms: [] });
+
+    await vi.advanceTimersByTimeAsync(75_000 + 1_500);
+
+    expect(server.sockets).toHaveLength(2);
+    expect(server.sockets[0]!.closedByClient).toBe(1000);
+    abort.abort();
+  });
+});
+
 describe('a busy server', () => {
   it('opens again when the server says, not on its own backoff', async () => {
     vi.useFakeTimers();

@@ -174,23 +174,6 @@ export function nextAfterSignIn(path: string, search: string): string | null {
   return dashboardLocation(`${path}${search}`);
 }
 
-/** The token in an invite link's fragment (`#token=…`), or null. */
-export function inviteTokenFromHash(hash: string): string | null {
-  return new URLSearchParams(hash.replace(/^#/, "")).get("token");
-}
-
-/** An invite token from whatever someone pasted: the full link, or the bare
- * token. Null when there is nothing token-like in it. */
-export function inviteTokenFrom(input: string): string | null {
-  const trimmed = input.trim();
-  if (trimmed === "") return null;
-  try {
-    return inviteTokenFromHash(new URL(trimmed).hash);
-  } catch {
-    return /\s/.test(trimmed) ? null : trimmed;
-  }
-}
-
 /** The token rides in the fragment, which the browser never sends, so it
  * stays out of proxy and access logs — the same reason the accept call takes
  * it in the request body. */

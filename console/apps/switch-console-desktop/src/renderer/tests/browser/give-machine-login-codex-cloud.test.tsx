@@ -39,6 +39,7 @@ const BOX: OwnedMachine = {
   state: 'online',
   providers: [],
   acceptsLogins: true,
+  browserSignIn: false,
   cloud: true,
   workspacesDir: null,
   os: null,

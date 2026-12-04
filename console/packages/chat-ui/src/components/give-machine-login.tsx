@@ -6,7 +6,12 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '../contracts/machine-logins';
-import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
+import {
+  browserAlternative,
+  type LoginKind,
+  type LoginKindOption,
+  loginHint,
+} from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION } from '../model/vertex-login';
 import { Button } from '../primitives/button';
@@ -35,7 +40,8 @@ const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
  * the machine took it up (`outcome`); the app keeps its machines under
  * `[...queryKey, 'machines']`, read again once the provider signs in.
  * An app that checks which key the login is sealed to says so in `sealing`,
- * and holds the login back until it has a key it trusts.
+ * and holds the login back until it has a key it trusts. A browser sign-in
+ * is sealed by the machine itself, so `sealing` has no say over it.
  */
 export function GiveMachineLogin({
   machineName,
@@ -85,6 +91,7 @@ export function GiveMachineLogin({
   const announced = useRef<string | null>(null);
   const [signInId, setSignInId] = useState<string | null>(null);
   const name = providerName;
+  const alternative = browserAlternative(provider, kinds);
   if (kinds.some((each) => each.value === 'browser') && !browser)
     throw new Error('A browser sign-in is offered without a way to run it.');
 
@@ -154,6 +161,17 @@ export function GiveMachineLogin({
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== ''));
 
+  const chooseKind = (next: LoginKind) => {
+    setKind(next);
+    setCredential('');
+    setPickedFile(null);
+    setPickError(null);
+    giving.reset();
+    setOperationId(null);
+    starting.reset();
+    setSignInId(null);
+  };
+
   const pickKey = async (file: File | undefined) => {
     if (!file) return;
     setPickError(null);
@@ -187,15 +205,7 @@ export function GiveMachineLogin({
       {kinds.length > 1 && (
         <SegmentedControl
           value={kind}
-          onChange={(next) => {
-            setKind(next);
-            setCredential('');
-            setPickedFile(null);
-            setPickError(null);
-            giving.reset();
-            starting.reset();
-            setSignInId(null);
-          }}
+          onChange={chooseKind}
           options={kinds}
           ariaLabel={`${name} login`}
         />
@@ -222,6 +232,18 @@ export function GiveMachineLogin({
       <p className="text-xs text-foreground-muted">
         {loginHint(provider, name, kind, vertexSource)}
       </p>
+      {kind === 'browser' && alternative && !succeeded && (
+        <p className="text-xs text-foreground-muted">
+          {alternative.question}{' '}
+          <button
+            type="button"
+            className="cursor-pointer text-foreground underline underline-offset-2"
+            onClick={() => chooseKind(alternative.kind)}
+          >
+            {alternative.action}
+          </button>
+        </p>
+      )}
       {kind === 'vertex' && vertexSource === 'this-computer' && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
@@ -325,6 +347,7 @@ export function GiveMachineLogin({
           providerName={name}
           state={signInState}
           sendCode={(code) => browser!.sendCode(signInId!, code)}
+          openPage={browser!.openPage}
           failureText={failureText}
           centered={false}
         />
@@ -348,7 +371,7 @@ export function GiveMachineLogin({
             disabled={waiting}
           />
         )}
-      {sealing?.note}
+      {kind !== 'browser' && sealing?.note}
       {waiting && operationId !== null && (
         <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
           <Spinner className="size-3.5" />

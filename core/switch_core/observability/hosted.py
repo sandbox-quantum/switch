@@ -1278,6 +1278,10 @@ ROUTE_REFUSALS = (
     "admin_stopped",
     "migrating",
     "not_in_error",
+    # Retry on a box still starting (`hosted_machines._refuse_unless_stalled`).
+    "not_stalled",
+    "waiting_for_room",
+    "being_made",
     "unavailable",
     "conflict",
     "not_found",

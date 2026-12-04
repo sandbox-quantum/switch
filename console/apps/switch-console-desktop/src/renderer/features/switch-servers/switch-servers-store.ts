@@ -16,6 +16,7 @@ import type {
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
+  StoppedForDeletedAccount,
   TestAccountResetProgress,
 } from '@shared/core/switch-servers/switch-servers';
 import { gatewaySessionEndedChannel } from '@shared/events/switchServerEvents';
@@ -816,9 +817,10 @@ export class SwitchServersStore {
    * Delete the signed-in account on `serverId`, confirmed by its email. Throws
    * with the server's reason when it refuses, for the dialog that asked to say.
    */
-  async deleteAccount(serverId: string, email: string): Promise<void> {
-    await rpc.switchServers.deleteAccount({ serverId, email });
+  async deleteAccount(serverId: string, email: string): Promise<StoppedForDeletedAccount> {
+    const stopped = await rpc.switchServers.deleteAccount({ serverId, email });
     await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    return stopped;
   }
 
   /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does;

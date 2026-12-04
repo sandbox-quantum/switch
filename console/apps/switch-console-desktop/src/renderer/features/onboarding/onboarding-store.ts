@@ -1,4 +1,5 @@
-import { makeAutoObservable } from 'mobx';
+import { comparer, makeAutoObservable, reaction } from 'mobx';
+import { log } from '@renderer/utils/logger';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 
@@ -24,23 +25,96 @@ export type OnboardingPage =
  * signed in to it. Without somewhere to say "still going", adding the server
  * would throw the user out of the flow that added it.
  *
- * Only the page and the server survive being unmounted. What is half typed into
- * a form does not: the fields belong to the page drawing them, so a stray ⌘,
- * on the connect page costs the two addresses.
+ * Only the page, the server and a workspace already created survive being
+ * unmounted. What is half typed into a form does not: the fields belong to the
+ * page drawing them, so a stray ⌘, on the connect page costs the two addresses.
+ *
+ * Once the flow has a server, where it is also outlives the app
+ * ({@link RESUME_KEY}): the server is in the list from the moment it is added,
+ * so a launch that read only the list would open the app on a server never
+ * signed in to, or with no workspace, and the rest of the flow would be lost.
  */
 /** Where this install remembers the first-run intro has played. */
 const INTRO_PLAYED_KEY = 'onboarding.introPlayed';
 
-class OnboardingStore {
+/** Where this install remembers a first run that has a server and has not finished. */
+const RESUME_KEY = 'onboarding.resume';
+
+/** The pages a first run is picked up at, on the next launch, if it stopped on one. */
+const RESUMABLE_PAGES = ['signIn', 'pickWorkspace', 'createWorkspace', 'meetBuddy'] as const;
+type ResumablePage = (typeof RESUMABLE_PAGES)[number];
+
+type Via = 'external' | 'cloud' | 'local';
+const VIAS: readonly string[] = ['external', 'cloud', 'local'] satisfies Via[];
+
+/** What a launch needs to carry on a first run from where the last one stopped. */
+export type ResumePoint = {
+  serverId: string;
+  via: Via;
+  page: ResumablePage;
+  signInSkipped: boolean;
+};
+
+function isResumable(page: string): page is ResumablePage {
+  return (RESUMABLE_PAGES as readonly string[]).includes(page);
+}
+
+/** The saved first run, or null for one this build can't read. */
+export function parseResumePoint(raw: string): ResumePoint | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null) return null;
+  const { serverId, via, page, signInSkipped } = value as Record<string, unknown>;
+  if (typeof serverId !== 'string' || serverId === '') return null;
+  if (typeof via !== 'string' || !VIAS.includes(via)) return null;
+  if (typeof page !== 'string' || !isResumable(page)) return null;
+  if (typeof signInSkipped !== 'boolean') return null;
+  return { serverId, via: via as Via, page, signInSkipped };
+}
+
+function readResumePoint(): ResumePoint | null {
+  const raw = localStorage.getItem(RESUME_KEY);
+  if (raw === null) return null;
+  const point = parseResumePoint(raw);
+  if (point === null) {
+    log.warn('onboarding: the saved first run could not be read; not resuming it', { raw });
+    localStorage.removeItem(RESUME_KEY);
+  }
+  return point;
+}
+
+export class OnboardingStore {
   page: OnboardingPage = 'welcome';
-  /** The server the connect page added, and the subject of the pages after it. */
-  server: SwitchServer | null = null;
+  /**
+   * The server the connect page added, and the subject of the pages after it.
+   * By id: the flow draws the server as the list has it, which is also what
+   * tells it the server has been removed.
+   */
+  serverId: string | null = null;
   /**
    * How that server was reached: typed in on the connect page, chosen as
    * Switch Cloud, or started on this computer. Decides where Back from
    * sign-in goes and which path the pages after it are reported under.
    */
-  via: 'external' | 'cloud' | 'local' = 'external';
+  via: Via = 'external';
+  /**
+   * The workspace the create page made on that server, kept until the window
+   * is in it. Entering it can fail after the server has made it, and a create
+   * page drawn afresh — after Settings, or the picker — would otherwise offer
+   * to make it again, which the server refuses for the name or answers with a
+   * second workspace.
+   */
+  createdWorkspace: Workspace | null = null;
+  /**
+   * This flow was picked up at launch from where the last one stopped, so its
+   * server may have been removed in between; if it has, there is nothing left
+   * to set up.
+   */
+  resumed = false;
   /** The workspaces that server said the account is in, once it has been asked. */
   serverWorkspaces: Workspace[] | null = null;
   /**
@@ -92,7 +166,44 @@ class OnboardingStore {
   introPending = !this.introSeen;
 
   constructor() {
+    const saved = readResumePoint();
+    if (saved !== null) {
+      this.serverId = saved.serverId;
+      this.via = saved.via;
+      this.signInSkipped = saved.signInSkipped;
+      // The picker asks the server again, and goes on to the form itself when
+      // the account is in nothing; a workspace made before the app closed is
+      // then one it opens, not one the form makes a second time. What the
+      // server still asks around it (the license, the team questions) is its
+      // answer on this launch, not something saved here.
+      this.page = saved.page === 'createWorkspace' ? 'pickWorkspace' : saved.page;
+      this.begun = true;
+      this.resumed = true;
+    }
     makeAutoObservable(this);
+    reaction(
+      () => this.resumePoint,
+      (point) => {
+        if (point === null) localStorage.removeItem(RESUME_KEY);
+        else localStorage.setItem(RESUME_KEY, JSON.stringify(point));
+      },
+      { equals: comparer.structural }
+    );
+  }
+
+  /**
+   * Where the next launch should pick this flow up, or null for nowhere: a
+   * flow with no server yet has nothing a launch would skip, and a rehearsal
+   * runs on an install that has its app already.
+   */
+  get resumePoint(): ResumePoint | null {
+    if (this.rehearsal || this.serverId === null || !isResumable(this.page)) return null;
+    return {
+      serverId: this.serverId,
+      via: this.via,
+      page: this.page,
+      signInSkipped: this.signInSkipped,
+    };
   }
 
   /**
@@ -165,8 +276,10 @@ class OnboardingStore {
     // again the moment one exists — and nothing short of a restart would clear
     // it.
     if (page === 'welcome') {
-      this.server = null;
+      this.serverId = null;
       this.via = 'external';
+      this.createdWorkspace = null;
+      this.resumed = false;
       this.serverWorkspaces = null;
       this.joinOfferCount = 0;
       this.registeredOn = null;
@@ -202,8 +315,10 @@ class OnboardingStore {
    * knows — when the workspace is.
    */
   connected(server: SwitchServer, via: 'external' | 'cloud', signedIn: boolean): void {
-    this.server = server;
+    this.serverId = server.id;
     this.via = via;
+    this.createdWorkspace = null;
+    this.resumed = false;
     this.signInSkipped = signedIn;
     this.begun = true;
     this.page = signedIn ? 'pickWorkspace' : 'signIn';
@@ -214,8 +329,10 @@ class OnboardingStore {
    * admin: there is no sign-in page, so the workspace is next.
    */
   startedLocally(server: SwitchServer): void {
-    this.server = server;
+    this.serverId = server.id;
     this.via = 'local';
+    this.createdWorkspace = null;
+    this.resumed = false;
     this.signInSkipped = false;
     this.begun = true;
     this.page = 'pickWorkspace';
@@ -233,6 +350,16 @@ class OnboardingStore {
     this.joinOfferCount = joinOfferCount;
   }
 
+  /** The create page made `workspace`; with null, the window is in it now. */
+  rememberCreated(workspace: Workspace | null): void {
+    this.createdWorkspace = workspace;
+  }
+
+  /** The workspace the create page made on `serverId` that the window is not in yet, if any. */
+  createdOn(serverId: string): Workspace | null {
+    return this.createdWorkspace?.serverId === serverId ? this.createdWorkspace : null;
+  }
+
   /** Whether Pick a workspace had anything to offer: a membership, an invitation or an open workspace. */
   get pickerHasChoices(): boolean {
     return (this.serverWorkspaces?.length ?? 0) > 0 || this.joinOfferCount > 0;
@@ -240,8 +367,10 @@ class OnboardingStore {
 
   reset(): void {
     this.page = 'welcome';
-    this.server = null;
+    this.serverId = null;
     this.via = 'external';
+    this.createdWorkspace = null;
+    this.resumed = false;
     this.serverWorkspaces = null;
     this.joinOfferCount = 0;
     this.registeredOn = null;
