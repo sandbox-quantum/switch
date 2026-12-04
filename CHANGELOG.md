@@ -6116,6 +6116,18 @@ version of their own to them without also giving them a release of their own.
   first where the machine's controller can run one, so a login no longer needs
   a setup token from a terminal or a key; the page opens in the system browser
   without closing the dialog.
+- **First run asks what the dashboard asks.** After signing in, Console shows
+  the dashboard's own steps: the license (wherever the server asks it,
+  including for someone joining and again when it changes), "Set up your
+  organization" with the dashboard's name rules, and the team questions, then
+  switch-buddy. Each step is asked from what the server says is still missing,
+  so quitting part-way, a second computer or an organization made on the
+  dashboard asks only what is left. Creating an organization waits as long as
+  the dashboard (up to two minutes in a shared directory), "Sign in again"
+  when the directory asks for it retries the create without leaving Console,
+  and organizations someone is in without a workspace are listed with Leave.
+  The license and team-question steps report as `license` / `team_survey`
+  pages and `license_accepted` / `survey_answered` actions.
 - **Switch Cloud can be chosen in builds told where it is.** Canary and dev
   builds offer it in first run (recommended, straight on to signing in) and in
   Add server; stable builds keep it as coming soon, and a build whose Cloud
