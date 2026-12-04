@@ -29,7 +29,6 @@ PLACEHOLDERS = {
     "hubspot",
     "intercom",
     "launchdarkly",
-    "marketo",
     "microsoft-365",
     "miro",
     "monday",
@@ -64,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "sentry",
         "linear",
+        "marketo",
         "salesforce",
         "trello",
     }
@@ -80,6 +80,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "marketo",
         "notion",
         "pendo",
         "salesforce",

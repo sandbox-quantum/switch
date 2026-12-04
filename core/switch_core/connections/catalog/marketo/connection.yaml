@@ -1,7 +1,70 @@
 slug: marketo
 name: Marketo
 category: Marketing
-description: Read Marketo leads, programs and campaigns.
-enabled: false
+description: Read and update Marketo leads, programs and campaigns.
+enabled: true
+publisher: Adobe
+links:
+  documentation: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/mcp-server
+  support: https://experienceleague.adobe.com/en/docs/marketo/using/home
+  privacy: https://www.adobe.com/privacy/policy.html
+# Marketo has no sign-in for a person. Its MCP server takes the client ID and
+# secret of a LaunchPoint custom service, which belongs to an API-only user
+# the Marketo admin makes, with the instance's Munchkin ID. That credential
+# does not expire and only Marketo can revoke it, so Core keeps it and mints
+# with it: at each issue it asks the instance's identity endpoint for an
+# access token (an hour long; Marketo hands back the current one, with what
+# is left of its hour, until it expires), and agents get only that token.
+# Agents act as the API-only user, not as the person, and reach what that
+# user's role allows: Switch cannot narrow it.
+#
+# Not yet measured on a real instance: Adobe documents the three headers
+# (X-Marketo-Client-Id, X-Marketo-Client-Secret, X-Marketo-Munchkin-Id) and
+# says the server also takes a bearer token; whether it takes an access token
+# from the identity endpoint is unconfirmed. Adobe documents the identity
+# call as a GET with the credential in the query; a POST of the same form is
+# used here so the secret stays out of URLs.
+adapter: api_key
 auth:
-  type: oauth
+  type: api_key
+  refresh: none
+  api_key:
+    fields:
+      - name: munchkin_id
+        label: Munchkin ID
+        secret: false
+        pattern: "[0-9]{3}-[A-Z]{3}-[0-9]{3}"
+        help: In Marketo, Admin > Integration > Munchkin. For example 123-ABC-456.
+      - name: client_id
+        label: Client ID
+        secret: true
+        help: In Marketo, Admin > Integration > LaunchPoint, View Details on the API-only user's service.
+      - name: client_secret
+        label: Client secret
+        secret: true
+    mint:
+      url: "https://{munchkin_id}.mktorest.com/identity/oauth/token"
+      form:
+        grant_type: client_credentials
+        client_id: "{client_id}"
+        client_secret: "{client_secret}"
+      # The API-only user's email, which owns the custom service.
+      account_id: scope
+      label: scope
+      refusals:
+        401: >-
+          Adobe's Marketo MCP server did not take the token Marketo made with
+          this client ID and secret.
+        403: >-
+          The client ID and secret are right, but Adobe has not turned on MCP
+          for this Munchkin ID. Ask your Marketo admin or Adobe to turn it on.
+    help_url: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/custom-services
+token: { kind: minted, max_lifetime: 3600 }
+mcp:
+  servers:
+    - name: marketo
+      url: https://marketo-mcp.adobe.io/mcp
+      headers:
+        Authorization: "Bearer {access_token}"
+        X-Marketo-Munchkin-Id: "{munchkin_id}"
+tools: { mode: pass_through }

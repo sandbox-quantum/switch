@@ -218,10 +218,8 @@ class ApiKeyAdapter:
         # Where each pattern field lands in the entry's URLs.
         self._placements: dict[str, set[str]] = {}
         urls = [
-            sign_in.identity.url if sign_in.identity is not None else "",
-            sign_in.mint.url if sign_in.mint is not None else "",
+            call.url for call in (sign_in.identity, sign_in.mint) if call is not None
         ]
-        urls = [url for url in urls if url]
         if definition.mcp is not None:
             urls += [server.url for server in definition.mcp.servers]
         for url in urls:

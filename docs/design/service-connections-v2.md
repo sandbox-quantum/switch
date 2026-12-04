@@ -1631,6 +1631,35 @@ To connect: Settings, Connections in Switch Console, then Salesforce. To roll
 back, add `salesforce` to `DISABLED_SERVICES`, set the entry's `enabled: false`,
 or remove its app.
 
+## Marketo
+
+Adobe's Marketo MCP server is one host for every instance,
+`https://marketo-mcp.adobe.io/mcp`, and picks the instance by the
+`X-Marketo-Munchkin-Id` header. Adobe documents three headers: a LaunchPoint
+custom service's client ID and secret, which belong to an API-only user the
+Marketo admin makes, and the Munchkin ID. It answers 401 for missing or bad
+credentials and 403 for an instance Adobe has not enabled for MCP (MCP is
+turned on per Munchkin ID, in a closed beta).
+
+The entry mints (see "Minting from a pasted client credential"): the person
+pastes the Munchkin ID (`123-ABC-456`, held to its pattern and placed as a
+whole host label) and the client ID and secret; Core mints at
+`https://{munchkin}.mktorest.com/identity/oauth/token` and hands agents only
+that token as a bearer, with the Munchkin ID. Marketo's tokens last an hour,
+and the identity endpoint hands back the current one, with what is left of
+its hour, until it expires. The token answer's `scope` is the API-only user's
+email, which names the connection. Agents act as that user: Marketo's audit
+trail does not show who asked, and Switch cannot narrow what the user's role
+allows.
+
+Not yet measured on a real instance: whether the MCP server takes a Marketo
+access token as a bearer in place of the client ID and secret (Adobe's page
+says it takes a bearer token, an IMS one), and whether the identity endpoint
+takes the credential as a POSTed form (Adobe documents a GET with it in the
+query). If the server refuses minted tokens, the fallback is to send the
+three documented headers, which hands the credential to the session host, so
+it would be offered only with `ALLOW_NON_EXPIRING_KEYS`.
+
 ## Not yet
 
 - Shared workspace connections, and a per-workspace OAuth client: every
