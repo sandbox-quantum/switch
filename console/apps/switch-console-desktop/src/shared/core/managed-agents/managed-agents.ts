@@ -143,6 +143,8 @@ export type OwnedMachine = ManagedMachine & {
   /** When it last reported its status; null when it never has. */
   lastSeenAt: string | null;
   local: MachineLocal;
+  /** Its controller signs a provider in through a browser: false for one too old to. */
+  browserSignIn: boolean;
 };
 
 /** A provider on a machine with its version and when the machine last checked it. */

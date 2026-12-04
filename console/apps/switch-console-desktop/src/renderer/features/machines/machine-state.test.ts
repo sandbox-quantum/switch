@@ -34,6 +34,7 @@ function machine(patch: Partial<MachineDetail> & { id: string }): MachineDetail 
     workspacesDir: null,
     os: null,
     local: null,
+    browserSignIn: false,
     description: null,
     platform: null,
     version: null,
@@ -394,6 +395,7 @@ describe('namesakeLabel', () => {
     os: 'macos',
     lastSeenAt: null,
     local: null,
+    browserSignIn: false,
     ...patch,
   });
 

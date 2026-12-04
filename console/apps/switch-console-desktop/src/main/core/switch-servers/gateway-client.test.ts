@@ -132,6 +132,9 @@ const {
   giveMachineLogin,
   recheckMachineProvider,
   fetchMachineOperation,
+  startBrowserSignIn,
+  fetchBrowserSignInOperation,
+  sendSignInCode,
   fetchAgentManagementAccess,
   updateCanManageAgents,
   updateManagedAgent,
@@ -4394,6 +4397,51 @@ describe('agent management calls', () => {
     await expect(fetchMachineOperation(SERVER, 'controller-1', 'op-1')).rejects.toThrow(
       /not a list/
     );
+  });
+
+  it('runs a browser sign-in on a machine: started, followed and sent its code', async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { id: 'controller-1', name: 'box', state: 'online', browser_sign_in: true },
+        { id: 'controller-2', name: 'old', state: 'online' },
+      ])
+    );
+    const [able, old] = await fetchManagementControllers(SERVER);
+    expect(able?.browserSignIn).toBe(true);
+    expect(old?.browserSignIn).toBe(false);
+
+    fetchMock.mockImplementation(async () =>
+      respond(200, { operation: { id: 'op-7', kind: 'provider.login', state: 'pending' } })
+    );
+    expect(await startBrowserSignIn(SERVER, 'controller-1', 'codex')).toEqual({
+      operationId: 'op-7',
+    });
+    let [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/controllers/controller-1/provider-logins/codex/browser'
+    );
+    expect(init.method).toBe('POST');
+
+    const progress = { sign_in: { url: 'https://auth.example.com/device', needs_code: true } };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [{ id: 'op-7', state: 'claimed', progress, result: null }])
+    );
+    expect(await fetchBrowserSignInOperation(SERVER, 'controller-1', 'op-7')).toMatchObject({
+      state: 'claimed',
+      progress,
+    });
+    expect(await fetchBrowserSignInOperation(SERVER, 'controller-1', 'op-9')).toBeUndefined();
+    [url] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://switch.example.com/gateway/management/operations?controller_id=controller-1'
+    );
+
+    fetchMock.mockImplementation(async () => respond(200, { ok: true }));
+    await sendSignInCode(SERVER, 'op-7', 'abc#def');
+    [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/management/operations/op-7/sign-in-code');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ code: 'abc#def' });
   });
 
   it('asks a machine to recheck one provider as a provider.recheck operation', async () => {

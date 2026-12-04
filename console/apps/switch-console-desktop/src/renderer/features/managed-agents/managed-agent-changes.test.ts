@@ -136,6 +136,7 @@ describe('shownDirectory', () => {
     acceptsLogins: false,
     cloud: false,
     local: null,
+    browserSignIn: false,
     workspacesDir: '/srv/workspaces/',
     os: null,
     lastSeenAt: null,

@@ -6,7 +6,11 @@ import {
   VERTEX_PROVIDERS_ONLY,
   vertexLoginCredential,
 } from '@switch-console/agent-providers';
-import type { MachineLoginInput } from '@switch-console/chat-ui/contracts/machine-logins';
+import type {
+  BrowserSignInState,
+  MachineLoginInput,
+} from '@switch-console/chat-ui/contracts/machine-logins';
+import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -15,12 +19,15 @@ import {
   deleteAgent,
   fetchAdvancedConfigSchema,
   fetchManagedAgents,
+  fetchBrowserSignInOperation,
   fetchMachineOperation,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
   issueMachineEnrollment,
   recheckMachineProvider,
+  sendSignInCode,
+  startBrowserSignIn,
   type ManagementController,
   managementErrorMessage,
   revokeManagementController,
@@ -351,6 +358,43 @@ export const managedAgentsController = createRPCController({
   }): Promise<MachineLoginOutcome> =>
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       machineOperationOutcome(server, params.machineId, params.operationId, 'take the login up')
+    ),
+
+  /** Starts signing a provider in on a machine through a browser; answers the operation it runs as. */
+  startBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    provider: AgentProviderId;
+  }): Promise<{ operationId: string }> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      startBrowserSignIn(server, params.machineId, params.provider)
+    ),
+
+  /** Where a browser sign-in on a machine stands, by its operation id. */
+  readBrowserSignIn: (params: {
+    serverId: string;
+    machineId: string;
+    operationId: string;
+  }): Promise<BrowserSignInState> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      browserSignInState(
+        await fetchBrowserSignInOperation(server, params.machineId, params.operationId),
+        {
+          expired: 'The machine did not finish the sign-in in time. Start it again.',
+          cancelled: 'A newer sign-in replaced this one.',
+          failed: 'The machine could not sign in.',
+        }
+      )
+    ),
+
+  /** Sends a browser sign-in on a machine the code its page showed. */
+  sendSignInCode: (params: {
+    serverId: string;
+    operationId: string;
+    code: string;
+  }): Promise<void> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      sendSignInCode(server, params.operationId, params.code)
     ),
 
   /**

@@ -1,5 +1,6 @@
 import { MachineProviderPicker as SharedMachineProviderPicker } from '@switch-console/chat-ui/components/new-agent-form';
 import {
+  browserSignInKind,
   type MachineProviderOption,
   machineProviderOptions as optionsOnMachine,
   providerLoginKinds,
@@ -65,7 +66,10 @@ export function MachineProviderPicker({
       autoSelect={autoSelect}
       icon={(id) => <AgentIcon id={id} size={22} />}
       acceptsLogins={machine.acceptsLogins}
-      loginOffered={(id) => providerLoginKinds(id, true, machine.cloud).length > 0}
+      loginOffered={(id) =>
+        browserSignInKind(id, machine.cloud) !== null ||
+        providerLoginKinds(id, true, machine.cloud).length > 0
+      }
       loginInCard={false}
       giveLogin={(provider, onClose) => (
         <GiveMachineLogin

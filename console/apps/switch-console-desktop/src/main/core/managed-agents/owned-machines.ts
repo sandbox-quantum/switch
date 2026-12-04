@@ -65,6 +65,7 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
     os: controller.os,
     lastSeenAt: controller.lastSeenAt,
     local: where,
+    browserSignIn: controller.browserSignIn,
   };
 }
 

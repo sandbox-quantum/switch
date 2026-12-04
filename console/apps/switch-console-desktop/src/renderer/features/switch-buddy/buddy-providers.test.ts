@@ -23,6 +23,7 @@ function machine(providers: OwnedMachine['providers']): OwnedMachine {
     os: 'linux',
     lastSeenAt: null,
     local: { kind: 'this-computer' },
+    browserSignIn: false,
   };
 }
 

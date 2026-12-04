@@ -28,6 +28,7 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
   bridgeConfigFields,
@@ -5206,6 +5207,8 @@ export type ManagementController = {
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
   createdAt: string | null;
+  /** It signs a provider in through a browser: false for one too old to, or that has not said. */
+  browserSignIn: boolean;
 };
 
 export type ControllerConnection = {
@@ -5320,6 +5323,7 @@ type ManagementControllerJson = {
   } | null;
   release?: { wanted: string; running: string | null; current: boolean } | null;
   created_at?: string;
+  browser_sign_in?: boolean;
 };
 
 type ManagedAgentJson = {
@@ -5462,6 +5466,7 @@ export async function fetchManagementControllers(
     release: json.release ?? null,
     report: controllerReport(json.status),
     createdAt: json.created_at ?? null,
+    browserSignIn: json.browser_sign_in ?? false,
   }));
 }
 
@@ -5504,6 +5509,56 @@ export async function withdrawMachineLogin(
 }
 
 /**
+ * Starts signing `provider` in on the machine through a browser
+ * (`POST /controllers/{id}/provider-logins/{provider}/browser`).
+ * Answers the operation id it runs as.
+ */
+export async function startBrowserSignIn(
+  server: SwitchServer,
+  controllerId: string,
+  provider: string
+): Promise<{ operationId: string }> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins/${encodeURIComponent(provider)}/browser`,
+    { method: 'POST', authenticated: true }
+  );
+  const body = (await res.json()) as { operation: { id: string } };
+  return { operationId: body.operation.id };
+}
+
+/**
+ * A browser sign-in's `provider.login` operation, by its id, among the
+ * machine's (`GET /operations?controller_id=`, the list carries its
+ * `progress`); undefined while it is not listed.
+ */
+export async function fetchBrowserSignInOperation(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<SignInOperation | undefined> {
+  return (await listedMachineOperation(server, controllerId, operationId)) as
+    | SignInOperation
+    | undefined;
+}
+
+/**
+ * Sends a browser sign-in the code its page showed
+ * (`POST /operations/{id}/sign-in-code`).
+ */
+export async function sendSignInCode(
+  server: SwitchServer,
+  operationId: string,
+  code: string
+): Promise<void> {
+  await managementFetch(server, `/operations/${encodeURIComponent(operationId)}/sign-in-code`, {
+    method: 'POST',
+    authenticated: true,
+    body: { code },
+  });
+}
+
+/**
  * Has a machine check one provider's install and sign-in again
  * (`POST /operations`, kind `provider.recheck`). Answers the operation; the
  * machine's next status report carries what it found.
@@ -5528,6 +5583,19 @@ export async function fetchMachineOperation(
   controllerId: string,
   operationId: string
 ): Promise<{ state: string; error: { code: string; message: string } | null } | null> {
+  const found = (await listedMachineOperation(server, controllerId, operationId)) as
+    | { state: string; result?: { error?: { code: string; message: string } } | null }
+    | undefined;
+  if (!found) return null;
+  return { state: found.state, error: found.result?.error ?? null };
+}
+
+/** One of the machine's operations as the server lists it, by its id; undefined when not listed. */
+async function listedMachineOperation(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<unknown> {
   const res = await managementFetch(
     server,
     `/operations?controller_id=${encodeURIComponent(controllerId)}`,
@@ -5536,15 +5604,7 @@ export async function fetchMachineOperation(
   const listed = (await res.json()) as unknown;
   if (!Array.isArray(listed))
     throw new Error("The server's list of the machine's operations is not a list.");
-  const found = (
-    listed as {
-      id: string;
-      state: string;
-      result?: { outcome?: string; error?: { code: string; message: string } } | null;
-    }[]
-  ).find((operation) => operation.id === operationId);
-  if (!found) return null;
-  return { state: found.state, error: found.result?.error ?? null };
+  return (listed as { id: string }[]).find((operation) => operation.id === operationId);
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> | null {

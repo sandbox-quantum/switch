@@ -348,7 +348,7 @@ export function GiveMachineLogin({
             disabled={waiting}
           />
         )}
-      {sealing?.note}
+      {kind !== 'browser' && sealing?.note}
       {waiting && operationId !== null && (
         <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
           <Spinner className="size-3.5" />
