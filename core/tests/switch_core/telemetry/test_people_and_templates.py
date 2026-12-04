@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -202,13 +202,15 @@ def _bridge(
     session_factory: async_sessionmaker[AsyncSession], bridge_id: str
 ) -> object:
     telemetry, _ = recording_telemetry()
-    return SimpleNamespace(
+    core = SimpleNamespace(
         _telemetry=telemetry,
         _linked_people={},
         _session_factory=session_factory,
         _bridge_tenant_id=TENANT_ZERO_ID,
         _bridge_id=bridge_id,
     )
+    core._read_linked_person = MethodType(CollaborationCore._read_linked_person, core)
+    return core
 
 
 @pytest.mark.parametrize(
