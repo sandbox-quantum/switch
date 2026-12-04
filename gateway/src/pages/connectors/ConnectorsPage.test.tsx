@@ -264,6 +264,8 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByText("Atlassian")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect Atlassian" })).toBeNull();
+    // The card says where it connects, rather than leaving the plus missing.
+    expect(screen.getAllByText("Connect in Switch Console.")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Connect Datadog" }));
     expect(within(await screen.findByRole("dialog")).getByLabelText("API key")).toBeTruthy();
   });

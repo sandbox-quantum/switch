@@ -120,6 +120,9 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
 export const CONSOLE_SIGN_IN_NOTE =
   "To sign in with your account instead, connect it from Switch Console on your computer.";
 
+/** On the card of a connector whose sign-in can only finish in Switch Console. */
+export const CONSOLE_CONNECT_CARD = "Connect in Switch Console.";
+
 export const CONSOLE_CONNECT_NOTE =
   "Its sign-in can only finish in Switch Console on your computer: open its Connectors, and connect it there.";
 
@@ -339,5 +342,6 @@ export function connectorCardView(
     return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
   if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
   const way = connectWay(connection);
+  if (way === "console") return { ...base, badge: null, detail: CONSOLE_CONNECT_CARD, quick: null };
   return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }
