@@ -1529,6 +1529,7 @@ export async function main(argv: string[], inBox: boolean = insideBox()): Promis
       const boxRun = await import('./box/run-box');
       // Before anything is started: no child may inherit the gateway's proxy password.
       boxRun.takeBoxGatewayProxy(process.env);
+      boxRun.useEnvProxyForChildren(process.env);
       // The agents container's pid 1 on boxes where the controller runs as its own user.
       if (command === 'launcher')
         return await boxRun.runBoxLauncher(rest, {

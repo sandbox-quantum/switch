@@ -129,6 +129,20 @@ export function takeBoxGatewayProxy(env: NodeJS.ProcessEnv): void {
 }
 
 /**
+ * Has every Node process this one starts send its own `fetch` through the
+ * box's egress proxy. A box has no DNS and no other way out, and Node's
+ * `fetch` ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY` is set, which is
+ * read only when a process starts. The agents container's session hosts make
+ * such calls themselves (a vendor CLI's download, a vendor's MCP server), so
+ * without it they fail with a bare "fetch failed". Agent CLIs get a filtered
+ * environment and are unaffected. Leaves an explicit setting alone.
+ */
+export function useEnvProxyForChildren(env: NodeJS.ProcessEnv): void {
+  if (env.NODE_USE_ENV_PROXY !== undefined) return;
+  if (env.HTTPS_PROXY || env.https_proxy) env.NODE_USE_ENV_PROXY = '1';
+}
+
+/**
  * What is wrong with a box `run`'s flags, before anything opens: the split
  * box's flags together, and the gateway's proxy on a split box only. Throws
  * `UsageError`.

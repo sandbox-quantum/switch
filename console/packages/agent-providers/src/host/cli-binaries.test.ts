@@ -101,6 +101,17 @@ describe.skipIf(process.platform === 'win32')('pinnedBinary', () => {
     const wrongPath = tool({ 'linux-x64': { url: URL_, sha256, path: 'excli' } });
     await expect(resolver(serving(archive))(wrongPath)).rejects.toThrow('has no excli');
   });
+
+  it('names the host and the network cause when the download cannot connect', async () => {
+    const pinned = tool({ 'linux-x64': { url: URL_, sha256, path: 'bin/excli' } });
+    const cause = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
+    const unreachable = vi.fn(async () => {
+      throw new TypeError('fetch failed', { cause });
+    }) as unknown as typeof fetch;
+    await expect(resolver(unreachable)(pinned)).rejects.toThrow(
+      `from ${new URL(URL_).host} failed: fetch failed (EAI_AGAIN: getaddrinfo EAI_AGAIN)`
+    );
+  });
 });
 
 describe('readCliToolStatuses', () => {

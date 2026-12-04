@@ -81,6 +81,17 @@ export async function readCliToolStatuses(
 }
 
 /** The archive at `url`, saved to `path` only if its SHA-256 is `sha256`. */
+/** A failed fetch's message with its cause, which undici keeps apart (`fetch failed` alone says nothing). */
+function fetchFailure(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause;
+  if (cause instanceof Error) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    return `${error.message} (${code ? `${code}: ` : ''}${cause.message})`;
+  }
+  return error.message;
+}
+
 async function download(
   url: string,
   path: string,
@@ -88,10 +99,17 @@ async function download(
   binary: string,
   fetchImpl: typeof fetch
 ): Promise<void> {
-  const response = await fetchImpl(url, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new Error(
+      `The download of \`${binary}\` from ${new URL(url).host} failed: ${fetchFailure(error)}`
+    );
+  }
   if (response.url && !response.url.startsWith('https://')) {
     await response.body?.cancel();
     throw new Error(`The download of \`${binary}\` was sent somewhere other than HTTPS.`);
