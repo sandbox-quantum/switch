@@ -1,8 +1,9 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import { useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatsScope, rememberChatsLocation } from "../data/chatsLanding";
 import { useWebChats } from "../pages/chats/WebChatHost";
 import PageShell from "./PageShell";
 
@@ -98,6 +99,7 @@ describe("NavRail in the page shell", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it("badges Chats with the unread count of the chats it reads", async () => {
@@ -130,5 +132,24 @@ describe("NavRail in the page shell", () => {
     renderShell("/rooms/r1/manage");
     expect(await railLink("Rooms")).toBeNull();
     expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
+  });
+
+  it("takes Chats back to the chat last open there", async () => {
+    rememberChatsLocation(chatsScope("user-1", "tenant-1")!, "/chats/agents/a1", "?chat=c1&new=room");
+    renderShell("/agents");
+    expect(await railLink("Chats")).toEqual({ href: "/chats/agents/a1?chat=c1", current: false });
+  });
+
+  it("does not take Chats to a chat last open in another workspace", async () => {
+    rememberChatsLocation(chatsScope("user-1", "tenant-2")!, "/chats/agents/a1", "?chat=c1");
+    renderShell("/agents");
+    expect(await railLink("Chats")).toEqual({ href: "/chats", current: false });
+  });
+
+  it("follows the chat opened while in Chats", async () => {
+    renderShell("/chats");
+    expect(await railLink("Chats")).toEqual({ href: "/chats", current: true });
+    act(() => rememberChatsLocation(chatsScope("user-1", "tenant-1")!, "/chats/rooms/r1", ""));
+    expect(await railLink("Chats")).toEqual({ href: "/chats/rooms/r1", current: true });
   });
 });

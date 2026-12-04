@@ -113,7 +113,8 @@ async def get_my_context() -> dict[str, Any]:
         can't be used), "not_set_up", "not_fully_set_up" or
         "key_never_expires" (it connects with a key that never expires,
         which Switch does not hand to agents).
-        `workspace_enabled` is false where the workspace has it switched off,
+        Connectors are on by default in a workspace: `workspace_enabled` is
+        false where a workspace admin or the organization switched it off,
         which a workspace admin changes under Settings → Connectors in Switch
         Console; until then nobody in it can connect it or give it to agents.
         `connection` is your owner's: "not_connected", "active",

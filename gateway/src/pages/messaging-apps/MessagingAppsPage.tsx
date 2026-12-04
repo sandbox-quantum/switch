@@ -11,8 +11,9 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
+import type { ConnectedMessagingApp } from "@switch-console/chat-ui/components/connect-messaging-app";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
@@ -23,6 +24,7 @@ import {
   type BridgeUpdateInput,
   type InstalledApp,
   beginAppInstall,
+  fetchBridges,
   fetchUnconfirmedLinks,
   requireLinkConfirmation,
   type UnconfirmedLink,
@@ -43,7 +45,7 @@ import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
 import { useMyAccounts } from "./useMyAccounts";
-import YourAccountsSection from "./YourAccountsSection";
+import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
 type AppRow = BridgeDetail & { id: string };
 
@@ -55,6 +57,11 @@ type Notice = { severity: "success" | "error"; text: string };
 /** How often the page re-reads your accounts while one waits to be confirmed
  * from the account, slower than the dialog's own watch. */
 const WAITING_POLL_MS = 10_000;
+
+/** How many times, and how far apart, the page reads the apps for one just
+ * added to show as running before it offers to link an account there. */
+export const NEW_APP_READS = 5;
+export const NEW_APP_READ_GAP_MS = 2000;
 
 const PINNED = ["actions"];
 const NO_INSTALLS: InstalledApp[] = [];
@@ -114,6 +121,15 @@ export default function MessagingAppsPage() {
   }, [accounts.pending, accounts.linked]);
   const logos = useAppLogos();
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [linkOffer, setLinkOffer] = useState<LinkOffer | null>(null);
+  const [linkProblem, setLinkProblem] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const appsFailed = loadError !== null && bridges === null;
   // Both stable, so the table's columns, which depend on this, are not
@@ -124,6 +140,48 @@ export default function MessagingAppsPage() {
     refreshAccounts();
     refetchInstalls();
   }, [refetch, refreshAccounts, refetchInstalls]);
+
+  // Adding an app goes straight on to linking your own account there, as in
+  // Console: an admin back from installing it would not know that is still
+  // to do. Not where the app has no directory to search, since nobody has
+  // written to a connection made a moment ago and there is nobody to find.
+  const connected = useCallback(
+    async (added: ConnectedMessagingApp) => {
+      const askedAt = Date.now();
+      refreshAll();
+      setLinkProblem(null);
+      if (!added.directorySearchSupported) return;
+      let app: BridgeDetail | undefined;
+      let reads = 0;
+      try {
+        while (reads < NEW_APP_READS && app?.status !== "active") {
+          if (reads > 0) await new Promise((resolve) => setTimeout(resolve, NEW_APP_READ_GAP_MS));
+          if (!alive.current) return;
+          app = ((await fetchBridges()) ?? []).find((b) => b.bridge_id === added.bridgeId);
+          reads += 1;
+        }
+      } catch (e) {
+        if (alive.current) {
+          setLinkProblem(
+            `Couldn't check that ${added.displayName} is running, so linking your account there didn't start (${e instanceof Error ? e.message : String(e)}). Link it below.`,
+          );
+        }
+        return;
+      }
+      if (!alive.current) return;
+      if (app?.status !== "active") {
+        setLinkProblem(
+          `${added.displayName} isn't running yet, so linking your account there didn't start. Link it below once it is.`,
+        );
+        return;
+      }
+      // The list read when the app was added showed it not running yet.
+      if (reads > 1) refetch();
+      setLinkOffer({ app, askedAt });
+    },
+    [refreshAll, refetch],
+  );
+  const offerSettled = useCallback(() => setLinkOffer(null), []);
 
   return (
     <Box>
@@ -158,6 +216,11 @@ export default function MessagingAppsPage() {
       )}
 
       <Box mt={isAdmin ? 5 : 0}>
+        {linkProblem !== null && (
+          <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setLinkProblem(null)}>
+            {linkProblem}
+          </Alert>
+        )}
         <YourAccountsSection
           apps={bridges}
           appsFailed={appsFailed}
@@ -166,6 +229,8 @@ export default function MessagingAppsPage() {
           currentUserId={user?.id ?? null}
           standsHere={standsHere}
           showHeading={isAdmin}
+          linkOffer={linkOffer}
+          onLinkOfferSettled={offerSettled}
         />
       </Box>
 
@@ -173,7 +238,7 @@ export default function MessagingAppsPage() {
         open={registerOpen}
         initialType=""
         onClose={() => setRegisterOpen(false)}
-        onSuccess={refreshAll}
+        onSuccess={(app) => void connected(app)}
       />
     </Box>
   );

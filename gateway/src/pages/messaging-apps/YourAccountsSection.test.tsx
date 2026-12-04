@@ -4,7 +4,7 @@ import * as api from "../../data/api";
 import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/api";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { MyAccounts } from "./useMyAccounts";
-import YourAccountsSection from "./YourAccountsSection";
+import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
 vi.mock("../../data/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../data/api")>()),
@@ -20,18 +20,29 @@ function accounts(linked: LinkedIdentity[] | null, pending: PendingIdentity[] | 
   return { linked, pending, linkedReadAt: 1, pendingReadAt: 1, linkedAskedAt: 1, error: null, refresh: vi.fn() };
 }
 
-function section(apps: BridgeDetail[] | null, mine: MyAccounts, showHeading = true, standsHere = true) {
-  render(
+function section(
+  apps: BridgeDetail[] | null,
+  mine: MyAccounts,
+  showHeading = true,
+  standsHere = true,
+  linkOffer: LinkOffer | null = null,
+  onLinkOfferSettled = vi.fn(),
+) {
+  const element = (accountsNow: MyAccounts) => (
     <YourAccountsSection
       apps={apps}
       appsFailed={false}
-      accounts={mine}
+      accounts={accountsNow}
       logos={new Map()}
       currentUserId="u-ada"
       standsHere={standsHere}
       showHeading={showHeading}
-    />,
+      linkOffer={linkOffer}
+      onLinkOfferSettled={onLinkOfferSettled}
+    />
   );
+  const { rerender } = render(element(mine));
+  return { rerenderWith: (accountsNow: MyAccounts) => rerender(element(accountsNow)) };
 }
 
 const slack = bridgeDetail({ bridge_id: "b1", bridge_type: "slack", display_name: "Acme Slack" });
@@ -207,5 +218,51 @@ describe("YourAccountsSection", () => {
 
     expect(screen.queryByText(/no link to this account waiting/)).toBeNull();
     expect(mine.refresh).toHaveBeenCalled();
+  });
+
+  describe("an app just added", () => {
+    it("opens linking an account there by itself", () => {
+      const settled = vi.fn();
+      section([slack], accounts([], []), true, true, { app: slack, askedAt: 1 }, settled);
+
+      expect(screen.getByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits for accounts read since it was added", () => {
+      const settled = vi.fn();
+      const { rerenderWith } = section([slack], accounts([], []), true, true, { app: slack, askedAt: 5 }, settled);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(settled).not.toHaveBeenCalled();
+
+      rerenderWith({ ...accounts([], []), linkedAskedAt: 5, pendingReadAt: 5 });
+
+      expect(screen.getByRole("dialog", { name: "Link your Slack account" })).toBeTruthy();
+      expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves linking closed where you already hold or await an account there", () => {
+      const settled = vi.fn();
+      section(
+        [slack],
+        accounts([], [pendingIdentity({ id: "a3", bridge_id: "b1" })]),
+        true,
+        true,
+        { app: slack, askedAt: 1 },
+        settled,
+      );
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers the platform operator no linking", () => {
+      const settled = vi.fn();
+      section([slack], accounts([], []), true, false, { app: slack, askedAt: 1 }, settled);
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(settled).toHaveBeenCalledTimes(1);
+    });
   });
 });

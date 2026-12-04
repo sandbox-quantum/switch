@@ -27,6 +27,13 @@ const NOT_CONFIRMED_HELP =
 const WAITING_HELP =
   "This account isn't linked until it confirms the link: by tapping the number in a message from Switch, where Switch can send one, or by posting a one-time code. Until then your agents don't recognise you here.";
 
+/** An app just added and seen running, on which to open linking an account
+ * once accounts asked for at `askedAt` or later have been read. */
+export interface LinkOffer {
+  app: BridgeDetail;
+  askedAt: number;
+}
+
 /**
  * Who you are in each messaging app connected to the workspace: every role
  * sees this, since linking is something each person does for themselves.
@@ -45,6 +52,8 @@ export default function YourAccountsSection({
   currentUserId,
   standsHere,
   showHeading,
+  linkOffer,
+  onLinkOfferSettled,
 }: {
   /** The workspace's messaging apps, null until they have loaded. */
   apps: BridgeDetail[] | null;
@@ -59,6 +68,10 @@ export default function YourAccountsSection({
   /** The heading tells this section apart from the admin's table; on a page
    *  holding only this list it is left out. */
   showHeading: boolean;
+  /** Linking to open by itself, unless you already hold or await an account
+   *  in that app; settled once opened or passed over. */
+  linkOffer: LinkOffer | null;
+  onLinkOfferSettled: () => void;
 }) {
   const [dialog, setDialog] = useState<LinkDialogOpen | null>(null);
   const [toUnlink, setToUnlink] = useState<{ app: BridgeDetail; line: AccountLine; others: string[] } | null>(
@@ -72,6 +85,27 @@ export default function YourAccountsSection({
   // top of the page.
   const [focusApp, setFocusApp] = useState<string | null>(null);
   const { linked, pending, refresh } = accounts;
+
+  useEffect(() => {
+    if (linkOffer === null) return;
+    if (!standsHere) {
+      onLinkOfferSettled();
+      return;
+    }
+    // Read before the app was added, the lists cannot speak for it.
+    if (
+      linked === null ||
+      pending === null ||
+      accounts.linkedAskedAt < linkOffer.askedAt ||
+      accounts.pendingReadAt < linkOffer.askedAt
+    ) {
+      return;
+    }
+    const id = linkOffer.app.bridge_id;
+    const holds = linked.some((i) => i.bridge_id === id) || pending.some((p) => p.bridge_id === id);
+    if (!holds) setDialog((open) => open ?? { app: linkOffer.app, confirm: null });
+    onLinkOfferSettled();
+  }, [linkOffer, standsHere, linked, pending, accounts.linkedAskedAt, accounts.pendingReadAt, onLinkOfferSettled]);
 
   const cancel = async (app: BridgeDetail, line: AccountLine) => {
     setCancelling(line.id);
