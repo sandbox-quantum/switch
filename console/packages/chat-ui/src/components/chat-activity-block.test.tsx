@@ -1,0 +1,183 @@
+import { act, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatActivityItem } from '../contracts/activity';
+import { groupTurns, type TurnActivity } from '../model/activity-join';
+import type { AgentActivity } from '../stores/chat-activity-store';
+import { withChatHost } from '../testing';
+import { ChatActivityBlock } from './chat-activity-block';
+
+const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+const NOW = Date.parse(at(30));
+
+function row(
+  itemId: string,
+  status: string,
+  { title = '', from = 0, to = from }: { title?: string; from?: number; to?: number } = {}
+): ChatActivityItem {
+  return {
+    agentId: 'agent-a',
+    sessionId: 's1',
+    turnId: 't1',
+    itemId,
+    kind: itemId === 'turn' ? 'turn' : 'tool-activity',
+    revision: 1,
+    status,
+    title,
+    text: '',
+    commandId: null,
+    roomId: 'room-1',
+    threadId: null,
+    messageId: 'm1',
+    occurredAt: at(to),
+    createdAt: at(from),
+    updatedAt: at(to),
+  };
+}
+
+const activity = { reasoning: new Map(), toolDetails: new Map() } as unknown as AgentActivity;
+
+function turnOf(items: ChatActivityItem[]): TurnActivity {
+  return groupTurns(items, [])[0];
+}
+
+function show(turn: TurnActivity) {
+  return render(
+    withChatHost(
+      <ChatActivityBlock
+        activity={activity}
+        turn={turn}
+        withReasoning
+        agent={{ id: 'agent-1', name: 'helper', uniqueName: null, iconUrl: null }}
+        asker={{ name: 'helper', ownerName: null, ownedByViewer: true }}
+        head={false}
+        endReason={null}
+        serverId="server"
+      />
+    )
+  );
+}
+
+const rows = (el: HTMLElement) => [...el.querySelectorAll('[data-slot="work-log-row"]')];
+const rowWith = (el: HTMLElement, text: string) =>
+  rows(el).find((each) => each.textContent?.includes(text))!;
+const has = (el: Element, slot: string) => el.querySelector(`[data-slot="${slot}"]`) !== null;
+
+beforeEach(() => vi.useFakeTimers({ now: NOW }));
+afterEach(() => vi.useRealTimers());
+
+describe('thinking', () => {
+  it('breathes and counts the seconds since the turn started', () => {
+    const { container } = show(turnOf([row('turn', 'running', { from: 18 })]));
+    const thinking = rowWith(container, 'Thinking…');
+    expect(has(thinking, 'thinking-pulse')).toBe(true);
+    expect(thinking.textContent).toBe('Thinking…12s');
+    act(() => vi.advanceTimersByTime(3000));
+    expect(rowWith(container, 'Thinking…').textContent).toBe('Thinking…15s');
+  });
+
+  it('counts from the latest finished tool call, not the turn start', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'running', { from: 0 }),
+        row('tool1', 'completed', { title: 'Bash ls', from: 2, to: 25 }),
+      ])
+    );
+    expect(rowWith(container, 'Thinking…').textContent).toBe('Thinking…5s');
+  });
+
+  it('holds still while the turn is only queued', () => {
+    const { container } = show(turnOf([row('turn', 'queued', { from: 0 })]));
+    const queued = rowWith(container, 'Queued…');
+    expect(has(queued, 'thinking-pulse')).toBe(false);
+    expect(has(queued, 'live-elapsed')).toBe(false);
+  });
+});
+
+describe('a tool call', () => {
+  it('spins and counts while it runs', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'running', { from: 0 }),
+        row('tool1', 'in-progress', { title: 'Bash sleep 2 && echo step 3 done', from: 26 }),
+      ])
+    );
+    const tool = rowWith(container, 'sleep 2');
+    expect(has(tool, 'running-icon')).toBe(true);
+    expect(has(tool, 'done-mark')).toBe(false);
+    expect(tool.querySelector('.text-shimmer')).not.toBeNull();
+    expect(tool.querySelector('[data-slot="live-elapsed"]')?.textContent).toBe('4s');
+    expect(container.textContent).not.toContain('Thinking…');
+  });
+
+  it('carries a check and how long it took once done', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        row('tool1', 'completed', { title: 'Bash sleep 2 && echo step 3 done', from: 3, to: 6 }),
+      ])
+    );
+    const tool = rowWith(container, 'sleep 2');
+    expect(has(tool, 'running-icon')).toBe(false);
+    expect(tool.querySelector('.text-shimmer')).toBeNull();
+    expect(tool.querySelector('[data-slot="done-mark"]')?.textContent).toBe('3s');
+  });
+
+  it('stays red and says it failed, with no check', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        row('tool1', 'failed', { title: 'Bash git push', from: 3, to: 6 }),
+      ])
+    );
+    const tool = rowWith(container, 'git push');
+    expect(tool.textContent).toContain('Failed');
+    expect(has(tool, 'done-mark')).toBe(false);
+    expect(has(tool, 'running-icon')).toBe(false);
+  });
+});
+
+describe('the folded tool calls', () => {
+  it('says when one of its calls still runs', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'running', { from: 0 }),
+        row('tool1', 'in-progress', { title: 'Bash npm test', from: 1 }),
+        row('tool2', 'completed', { title: 'Bash ls', from: 2, to: 3 }),
+        row('tool3', 'in-progress', { title: 'Bash sleep 5', from: 4 }),
+      ])
+    );
+    const group = rowWith(container, 'tool calls');
+    expect(group.textContent).toContain('2 tool calls');
+    expect(group.textContent).toContain('1 running');
+    expect(has(group, 'running-icon')).toBe(true);
+    expect(has(group, 'done-mark')).toBe(false);
+  });
+
+  it('carries a check once every call is done', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        row('tool1', 'completed', { title: 'Bash ls', from: 1, to: 2 }),
+        row('tool2', 'completed', { title: 'Bash pwd', from: 2, to: 3 }),
+        row('tool3', 'completed', { title: 'Bash echo done', from: 3, to: 4 }),
+      ])
+    );
+    const group = rowWith(container, 'tool calls');
+    expect(group.textContent).not.toContain('running');
+    expect(has(group, 'running-icon')).toBe(false);
+    expect(has(group, 'done-mark')).toBe(true);
+  });
+
+  it('keeps the check off when a call in it failed', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'completed', { from: 0 }),
+        row('tool1', 'failed', { title: 'Bash git push', from: 1, to: 2 }),
+        row('tool2', 'completed', { title: 'Bash ls', from: 2, to: 3 }),
+      ])
+    );
+    const group = rowWith(container, 'tool call');
+    expect(has(group, 'done-mark')).toBe(false);
+    expect(group.textContent).not.toContain('Failed');
+  });
+});

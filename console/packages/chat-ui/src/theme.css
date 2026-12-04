@@ -157,3 +157,44 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
 }
+
+/* A label naming work still in progress (`Shimmer`, the work log), a light
+ * sweeping across it. Console's copy is in its renderer's index.css. */
+@layer components {
+  .text-shimmer {
+    background: linear-gradient(
+      90deg,
+      var(--sw-foreground-tertiary) 0%,
+      var(--sw-foreground-tertiary) 30%,
+      var(--sw-foreground) 50%,
+      var(--sw-foreground-tertiary) 70%,
+      var(--sw-foreground-tertiary) 100%
+    );
+    background-size: 200% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: text-shimmer-move 2s linear infinite;
+  }
+
+  /* Code set on its own background would hide the sweep and its own text with it. */
+  .text-shimmer code {
+    -webkit-text-fill-color: currentColor;
+  }
+
+  @keyframes text-shimmer-move {
+    0% {
+      background-position: 200% 0;
+    }
+    100% {
+      background-position: -200% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .text-shimmer {
+      animation: none;
+    }
+  }
+}

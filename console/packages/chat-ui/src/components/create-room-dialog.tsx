@@ -1,6 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { RemoteBridge } from '../contracts/switch-servers';
+import { newRoomMessage } from '../model/ask-buddy-messages';
 import { chatFailure, failureText } from '../model/failures';
 import {
   bridgePersonParticipant,
@@ -30,6 +31,7 @@ import { DialogContentArea, DialogFooter, DialogHeader, DialogTitle } from '../p
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
 import { Textarea } from '../primitives/textarea';
+import { AskBuddyButton } from './ask-buddy-button';
 import { CreateRoomOptions, type CreateRoomQuery, RoomChannelField } from './create-room-options';
 import { type MessagingAppSelectorProps, NO_MESSAGING_APP } from './messaging-app-selector';
 import {
@@ -614,6 +616,19 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
           disabled={switchingApp || isSubmitting}
         />
         <div className="ml-auto flex items-center gap-2">
+          <AskBuddyButton
+            serverId={serverId}
+            message={() =>
+              newRoomMessage({
+                name,
+                participants: shownPicked.map((each) => each.name),
+                description,
+                instructions,
+              })
+            }
+            onAsk={onClose}
+            disabled={isSubmitting}
+          />
           <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Button>

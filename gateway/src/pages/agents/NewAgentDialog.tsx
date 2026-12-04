@@ -49,6 +49,7 @@ import {
 } from "../get-started/onboarding";
 import { ConsoleHint } from "../get-started/ConsoleHint";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+import { WEB_SERVER_ID } from "../chats/webServer";
 import AddMachineDialog from "../machines/AddMachineDialog";
 import { useAddressingChoices } from "./addressingChoices";
 
@@ -198,6 +199,7 @@ function NewAgent({
   const providerName = (id: string) => providers.data?.find((each) => each.id === id)?.label ?? id;
 
   const host: NewAgentHost = {
+    serverId: WEB_SERVER_ID,
     cloudOnly,
     cloudNote: <CloudNote onAddDevice={onAddDevice} />,
     devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map(deviceOf) : undefined,

@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
+import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -21,6 +21,7 @@ import RowActionsMenu, { type RowAction } from "../../components/RowActionsMenu"
 import {
   type BridgeDetail,
   type BridgeUpdateInput,
+  type InstalledApp,
   beginAppInstall,
   fetchUnconfirmedLinks,
   requireLinkConfirmation,
@@ -30,12 +31,13 @@ import {
 import { openChannelLink } from "../../data/channelLinks";
 import { useAuth } from "../../data/AuthContext";
 import { openInstallTab, whenBack } from "../../data/installTab";
-import { useBridges, useInstallablePlatforms } from "../../data/hooks";
+import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
 import AttentionBanner from "../collaborations/AttentionBanner";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
-import { deleteConnection, mayHoldChats } from "../collaborations/deleteConnection";
+import { deleteConnection, installsBacking, mayHoldChats } from "../collaborations/deleteConnection";
+import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
 import InstalledAppsSection from "../collaborations/InstalledAppsSection";
 import RegisterMessagingAppDialog from "../collaborations/RegisterMessagingAppDialog";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
@@ -56,6 +58,7 @@ type Notice = { severity: "success" | "error"; text: string };
 const WAITING_POLL_MS = 10_000;
 
 const PINNED = ["actions"];
+const NO_INSTALLS: InstalledApp[] = [];
 const BUSIEST_FIRST = { field: "room_count", sort: "desc" } as const;
 
 const SEARCH = {
@@ -99,6 +102,7 @@ export default function MessagingAppsPage() {
   // may be in one they entered without belonging to it.
   const standsHere = session?.tenants.some((t) => t.id === session.tenant?.id) ?? false;
   const { data: bridges, loading, error: loadError, refetch } = useBridges();
+  const { data: installs, refetch: refetchInstalls } = useInstalledApps();
   // Read again now and then while a link waits to be confirmed: the number
   // is often tapped on a phone after the dialog is closed, and the row should
   // not go on saying it waits.
@@ -112,7 +116,8 @@ export default function MessagingAppsPage() {
   const logos = useAppLogos();
   const [registerOpen, setRegisterOpen] = useState(false);
   // Bumped to reload the chats and installs below after something that
-  // changes them: deleting an app disconnects its chats.
+  // changes them: deleting an app disconnects its chats, and disconnecting
+  // an app from its row ends its install.
   const [installsVersion, setInstallsVersion] = useState(0);
 
   const appsFailed = loadError !== null && bridges === null;
@@ -122,7 +127,8 @@ export default function MessagingAppsPage() {
   const refreshAll = useCallback(() => {
     refetch();
     refreshAccounts();
-  }, [refetch, refreshAccounts]);
+    refetchInstalls();
+  }, [refetch, refreshAccounts, refetchInstalls]);
 
   return (
     <Box>
@@ -147,12 +153,13 @@ export default function MessagingAppsPage() {
         <ConnectedApps
           workspaceName={workspaceName}
           bridges={bridges}
+          installs={installs ?? NO_INSTALLS}
           loading={loading && bridges === null}
           failed={appsFailed}
           staleError={bridges !== null ? loadError : null}
           logos={logos}
           onChanged={refreshAll}
-          onChatsChanged={() => setInstallsVersion((v) => v + 1)}
+          onInstallsChanged={() => setInstallsVersion((v) => v + 1)}
         />
       )}
 
@@ -185,22 +192,26 @@ export default function MessagingAppsPage() {
 function ConnectedApps({
   workspaceName,
   bridges,
+  installs,
   loading,
   failed,
   staleError,
   logos,
   onChanged,
-  onChatsChanged,
+  onInstallsChanged,
 }: {
   workspaceName: string;
   bridges: BridgeDetail[] | null;
+  /** The live and ended installs of this deployment's own apps, which decide
+   * whether an app is disconnected or deleted. */
+  installs: InstalledApp[];
   loading: boolean;
   failed: boolean;
   /** A re-read that failed after the list loaded, which still shows. */
   staleError: string | null;
   logos: ReadonlyMap<string, string>;
   onChanged: () => void;
-  onChatsChanged: () => void;
+  onInstallsChanged: () => void;
 }) {
   const { data: installablePlatforms } = useInstallablePlatforms();
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -209,6 +220,7 @@ function ConnectedApps({
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
   const [olderLinks, setOlderLinks] = useState<OlderLinks>({});
 
@@ -367,7 +379,19 @@ function ConnectedApps({
           });
         }
       }
-      if (row.can_delete) {
+      const backing = installsBacking(row, installs);
+      if (backing.length > 0) {
+        for (const install of backing) {
+          if (!install.can_disconnect) continue;
+          actions.push({
+            label:
+              backing.length === 1 ? "Disconnect…" : `Disconnect ${install.name ?? install.external_workspace_id}…`,
+            icon: <Unplug size={18} />,
+            destructive: true,
+            onClick: () => setDisconnectTarget(install),
+          });
+        }
+      } else if (row.can_delete) {
         actions.push({
           label: "Delete…",
           icon: <Trash2 size={18} />,
@@ -377,7 +401,7 @@ function ConnectedApps({
       }
       return actions;
     },
-    [olderLinks],
+    [olderLinks, installs],
   );
 
   const columns = useMemo<TableColumn<AppRow>[]>(
@@ -537,10 +561,20 @@ function ConnectedApps({
           } finally {
             onChanged();
             // Its chats were disconnected on the way, however far it got.
-            if (mayHoldChats(deleteTarget)) onChatsChanged();
+            if (mayHoldChats(deleteTarget)) onInstallsChanged();
           }
         }}
         onClose={() => setDeleteTarget(null)}
+      />
+
+      <DisconnectAppDialog
+        install={disconnectTarget}
+        onClose={() => setDisconnectTarget(null)}
+        onDisconnected={() => {
+          setDisconnectTarget(null);
+          onChanged();
+          onInstallsChanged();
+        }}
       />
 
       <ConfirmDialog

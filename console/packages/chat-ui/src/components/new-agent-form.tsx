@@ -28,6 +28,7 @@ import {
 import { Textarea } from '../primitives/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../primitives/tooltip';
 import { PERMISSION_COPY, PermissionToggle, autoModeDescription } from './agent-permissions';
+import { AskBuddyButton } from './ask-buddy-button';
 
 /** The New agent dialog's title. */
 export function NewAgentHeader({ closable }: { closable: boolean }) {
@@ -39,10 +40,12 @@ export function NewAgentHeader({ closable }: { closable: boolean }) {
 }
 
 /**
- * The other ways to add an agent on the left, then Cancel, and Add agent with
- * why it cannot be pressed yet on hover.
+ * The other ways to add an agent on the left (asking switch-buddy, a
+ * template), then Cancel, and Add agent with why it cannot be pressed yet on
+ * hover.
  */
 export function NewAgentFooter({
+  askBuddy,
   startFromTemplate,
   waitingFor,
   onBack,
@@ -54,6 +57,11 @@ export function NewAgentFooter({
   onCreate,
   ConfirmButton,
 }: {
+  /**
+   * Closes the dialog (as Cancel does) and asks switch-buddy to make the agent
+   * instead, in a new chat opened with `message`; null where it is not offered.
+   */
+  askBuddy: { serverId: string; message: () => string } | null;
   /** Leaves for the templates; null where there are none to offer. */
   startFromTemplate: (() => void) | null;
   /** A machine the form is waiting to hear from, said beside the buttons. */
@@ -77,8 +85,16 @@ export function NewAgentFooter({
   ];
   return (
     <DialogFooter>
-      {(otherWays.length > 0 || waitingFor !== null) && (
+      {(askBuddy !== null || otherWays.length > 0 || waitingFor !== null) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:mr-auto">
+          {askBuddy && (
+            <AskBuddyButton
+              serverId={askBuddy.serverId}
+              message={askBuddy.message}
+              onAsk={onCancel}
+              disabled={!idle}
+            />
+          )}
           {otherWays.map((way) => (
             <button
               key={way.label}
