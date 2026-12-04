@@ -1,12 +1,29 @@
-import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+import { type ChannelAppScheme, webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
+
+const APP_PROTOCOLS: ReadonlySet<string> = new Set<`${ChannelAppScheme}:`>([
+  "slack:",
+  "discord:",
+  "msteams:",
+  "tg:",
+  "mattermost:",
+]);
+
+function isAppLink(href: string): boolean {
+  try {
+    return APP_PROTOCOLS.has(new URL(href).protocol);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Attributes for a link to `href`: a web page opens in a new tab, while a
  * desktop app's own link stays in this one, which the app takes without
  * leaving the page (a new tab would be left behind empty).
  */
-export function linkTargetFor(href: string): { href: string; target?: "_blank"; rel?: string } {
-  return /^https?:\/\//i.test(href) ? { href, target: "_blank", rel: "noopener noreferrer" } : { href };
+export function linkTargetFor(href: string): { href?: string; target?: "_blank"; rel?: string } {
+  if (/^https?:\/\//i.test(href)) return { href, target: "_blank", rel: "noopener noreferrer" };
+  return isAppLink(href) ? { href } : {};
 }
 
 /**
@@ -16,6 +33,7 @@ export function linkTargetFor(href: string): { href: string; target?: "_blank"; 
  */
 export function openChannelLink(link: string): void {
   const { href, target } = linkTargetFor(webPageChannelLinks(link).primary);
+  if (!href) return;
   if (target) window.open(href, target, "noopener,noreferrer");
   else window.location.assign(href);
 }
