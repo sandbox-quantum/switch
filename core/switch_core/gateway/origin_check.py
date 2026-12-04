@@ -8,15 +8,9 @@ carries the cookie passes only if:
 
 1. `Origin` is present and is one of the server's own origins (`null` never
    is);
-2. or there's no `Origin`, and `Referer`'s origin is one of them;
-3. or there's neither, and no `Sec-Fetch-Site` either. Every current browser
-   sends `Sec-Fetch-Site` on every request and `Origin` on every change, so a
-   request with none of the three isn't a browser's, and a forged request
-   needs the browser to carry the cookie. That's how Switch Console's main
-   process keeps working: Node's fetch sends the cookie with only
-   `sec-fetch-mode: cors`. Temporary, until Console sends `Origin` itself.
-   A WebSocket handshake follows the same three rules, as Console's change
-   socket (`/changes/ws`) is opened the same way.
+2. or there's no `Origin`, and `Referer`'s origin is one of them.
+
+A WebSocket handshake that carries the cookie follows the same two rules.
 
 A cookie request is checked whatever else it carries, an `Authorization`
 header included, so a bad or empty bearer can never carry it past the check.
@@ -27,8 +21,8 @@ cross-origin request without a preflight, which fails with no CORS.
 **Sign-in is checked even with no cookie**
 (`SIGN_IN_PATHS`: password sign-in, sign-up, the OIDC exchange, and the
 browser sign-in Switch Console hands over, its peek included), under the
-same three rules, so a foreign page can't sign a browser into another
-account. Rule 3 still lets Console's main process sign in. Sign-out and
+same two rules, so a foreign page can't sign a browser into another
+account. Sign-out and
 refresh carry the cookie, so they were already checked.
 
 Anything else is a 403 with one fixed message and one WARN that names the
@@ -207,16 +201,9 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     referer = headers.get("referer")
     if referer is not None:
         return None if ok(normalise_origin(referer)) else "referer"
-    if "sec-fetch-site" in headers:
-        # A browser: it sends Origin on every change and on every WebSocket
-        # handshake, so one without is refused.
-        if scope["type"] == "websocket":
-            return "websocket_no_origin"
-        return "browser_no_origin"
-    # Rule 3, for a WebSocket too: Switch Console's main process opens the
-    # change socket (`/changes/ws`) with Node's WebSocket, which sends the
-    # cookie with no Origin, Referer or Sec-Fetch-Site.
-    return None
+    if scope["type"] == "websocket":
+        return "websocket_no_origin"
+    return "browser_no_origin"
 
 
 def _matcher(

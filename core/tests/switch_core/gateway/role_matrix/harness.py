@@ -334,7 +334,9 @@ def _management(
 
 
 def config() -> SwitchConfig:
-    return SURFACE._config(frozenset(KNOWN_FEATURE_FLAGS))  # type: ignore[no-any-return]
+    cfg = SURFACE._config(frozenset(KNOWN_FEATURE_FLAGS))
+    cfg.gateway_public_url = "http://switch.test"
+    return cfg  # type: ignore[no-any-return]
 
 
 async def _trust_connection_check(**_: Any) -> Any:
@@ -526,7 +528,10 @@ class People:
             session_id=secrets.token_urlsafe(16),
             identity_session=None,
         )
-        return {"cookie": f"switch_auth={token}"}
+        return {
+            "cookie": f"switch_auth={token}",
+            "origin": "http://switch.test",
+        }
 
 
 async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> People:
@@ -595,6 +600,7 @@ def client(gateway: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=root, raise_app_exceptions=False),
         base_url="http://switch.test",
+        headers={"origin": "http://switch.test"},
     )
 
 
