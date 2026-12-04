@@ -94,6 +94,8 @@ import {
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
 import type {
   OnboardingLicense,
+  OrganizationsWithoutWorkspace,
+  OrganizationWithoutWorkspace,
   TeamSurveyAnswers,
   TeamSurveyChoices,
 } from '@shared/core/switch-servers/onboarding';
@@ -1098,6 +1100,57 @@ export async function createOrganization(
   }
   const json = (await res.json()) as { workspace: TenantJson };
   return mapTenant(json.workspace);
+}
+
+/**
+ * The organizations the signed-in account may leave, being in none of their
+ * workspaces (see {@link OrganizationsWithoutWorkspace}). Like
+ * `GET /organizations` it needs no workspace selected. A server older than the
+ * route answers `unsupported`; every other refusal is raised.
+ */
+export async function fetchOrganizationsWithoutWorkspace(
+  server: SwitchServer
+): Promise<OrganizationsWithoutWorkspace> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/without-workspace', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const json = (await res.json()) as unknown;
+  if (
+    !Array.isArray(json) ||
+    !json.every(
+      (each: { id?: unknown; name?: unknown }) =>
+        typeof each?.id === 'string' && typeof each.name === 'string'
+    )
+  ) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent a list of organizations Switch Console can't read.`
+    );
+  }
+  return {
+    kind: 'listed',
+    organizations: (json as OrganizationWithoutWorkspace[]).map(({ id, name }) => ({ id, name })),
+  };
+}
+
+/**
+ * Leave an organization the signed-in account is in none of the workspaces
+ * of. The server refuses with its reason, 409, while the account is in any of
+ * its workspaces, is its `org_admin`, or a directory keeps its members; and
+ * with 404 when the account is not its member.
+ */
+export async function leaveOrganization(
+  server: SwitchServer,
+  organizationId: string
+): Promise<void> {
+  await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
+    authenticated: true,
+    method: 'POST',
+  });
 }
 
 /**

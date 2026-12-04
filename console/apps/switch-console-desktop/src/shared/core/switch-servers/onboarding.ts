@@ -61,3 +61,22 @@ export type OnboardingState = {
   license: OnboardingLicense | null;
   teamSurvey: { choices: TeamSurveyChoices } | null;
 };
+
+/**
+ * An organization the signed-in person is still a member of, though in none
+ * of its workspaces, as being removed from their last one leaves them. They
+ * may leave it (`leaveOrganization`); its admins can invite them back.
+ */
+export type OrganizationWithoutWorkspace = { id: string; name: string };
+
+/**
+ * The organizations the signed-in person may leave, being in none of their
+ * workspaces. The server leaves out any whose members a directory keeps,
+ * since leaving those happens there, and any the person is `org_admin` of.
+ *
+ * `unsupported` is a server older than the route, kept apart from an empty
+ * list for the reason `PendingInvitations` gives.
+ */
+export type OrganizationsWithoutWorkspace =
+  | { kind: 'listed'; organizations: OrganizationWithoutWorkspace[] }
+  | { kind: 'unsupported' };

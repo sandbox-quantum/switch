@@ -37,7 +37,11 @@ import type {
   SaveConnectorAppInput,
   SaveConnectorAppResult,
 } from '@shared/core/switch-servers/connector-apps';
-import type { OnboardingState, TeamSurveyAnswers } from '@shared/core/switch-servers/onboarding';
+import type {
+  OnboardingState,
+  OrganizationsWithoutWorkspace,
+  TeamSurveyAnswers,
+} from '@shared/core/switch-servers/onboarding';
 import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
 import {
   type InviteServer,
@@ -149,6 +153,8 @@ import {
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
+  fetchOrganizationsWithoutWorkspace,
+  leaveOrganization,
 } from './gateway-client';
 import {
   startGitHubBrowserFlow,
@@ -863,6 +869,24 @@ export const switchServersController = createRPCController({
   /** The invitations waiting for the signed-in account on a server. */
   listPendingInvitations: async (serverId: string): Promise<PendingInvitations> =>
     fetchPendingInvitations(await requireReachableServer(serverId)),
+
+  /**
+   * The organizations the signed-in account is still in on a server though in
+   * none of their workspaces, which it may leave: the dashboard lists them on
+   * its organization step and Your account, each with Leave.
+   */
+  listOrganizationsWithoutWorkspace: async (
+    serverId: string
+  ): Promise<OrganizationsWithoutWorkspace> =>
+    fetchOrganizationsWithoutWorkspace(await requireReachableServer(serverId)),
+
+  /**
+   * Leave one of the organizations `listOrganizationsWithoutWorkspace`
+   * answered. Only ever on the person's own press: its admins have to invite
+   * them back.
+   */
+  leaveOrganization: async (params: { serverId: string; organizationId: string }): Promise<void> =>
+    leaveOrganization(await requireReachableServer(params.serverId), params.organizationId),
 
   /**
    * Accept an invitation addressed to the signed-in account, and return the

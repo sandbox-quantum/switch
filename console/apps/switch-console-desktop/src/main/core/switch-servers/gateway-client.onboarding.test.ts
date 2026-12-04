@@ -22,9 +22,11 @@ const {
   DirectorySignInRequiredError,
   fetchLicenseStep,
   fetchOnboardingSteps,
+  fetchOrganizationsWithoutWorkspace,
   fetchTeamSurveyStep,
   GatewayError,
   gatewayFetch,
+  leaveOrganization,
 } = await import('./gateway-client');
 
 const SERVER = {
@@ -307,6 +309,67 @@ describe('the team survey step', () => {
       role: 'Other',
       use_cases: ['Internal tools', 'Other'],
       heard_from: null,
+    });
+  });
+});
+
+describe('organizations without a workspace', () => {
+  it('lists the organizations the account may leave', async () => {
+    serve({
+      '/organizations/without-workspace': () =>
+        response(200, [
+          { id: 'o1', name: 'Acme' },
+          { id: 'o2', name: 'Globex' },
+        ]),
+    });
+    await expect(fetchOrganizationsWithoutWorkspace(SERVER)).resolves.toEqual({
+      kind: 'listed',
+      organizations: [
+        { id: 'o1', name: 'Acme' },
+        { id: 'o2', name: 'Globex' },
+      ],
+    });
+  });
+
+  it('keeps a server older than the route apart from one with none', async () => {
+    serve({ '/organizations/without-workspace': NOT_FOUND });
+    await expect(fetchOrganizationsWithoutWorkspace(SERVER)).resolves.toEqual({
+      kind: 'unsupported',
+    });
+
+    serve({ '/organizations/without-workspace': () => response(200, []) });
+    await expect(fetchOrganizationsWithoutWorkspace(SERVER)).resolves.toEqual({
+      kind: 'listed',
+      organizations: [],
+    });
+  });
+
+  it('fails rather than answering none when the list cannot be read', async () => {
+    serve({ '/organizations/without-workspace': () => response(503, { detail: 'down' }) });
+    await expect(fetchOrganizationsWithoutWorkspace(SERVER)).rejects.toMatchObject({
+      status: 503,
+    });
+
+    serve({ '/organizations/without-workspace': () => response(200, [{ id: 'o1' }]) });
+    await expect(fetchOrganizationsWithoutWorkspace(SERVER)).rejects.toThrow(
+      "organizations Switch Console can't read"
+    );
+  });
+
+  it('leaves one by id, and raises the server’s refusal', async () => {
+    serve({ '/organizations/o%201/leave': () => response(200, { left: true }) });
+    await leaveOrganization(SERVER, 'o 1');
+    const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+    expect(url).toMatch(/\/gateway\/organizations\/o%201\/leave$/);
+    expect(init.method).toBe('POST');
+
+    serve({
+      '/organizations/o1/leave': () =>
+        response(409, { detail: 'You’re still in its workspaces: Acme. Ask an admin.' }),
+    });
+    await expect(leaveOrganization(SERVER, 'o1')).rejects.toMatchObject({
+      status: 409,
+      detail: 'You’re still in its workspaces: Acme. Ask an admin.',
     });
   });
 });
