@@ -51,6 +51,15 @@ import {
   usesService,
 } from './grant-agents';
 
+/** What turning one agent off last said: a warning, or why it failed. */
+interface Removal {
+  agentId: string | null;
+  error: string | null;
+  warning: string | null;
+}
+
+const NO_REMOVAL: Removal = { agentId: null, error: null, warning: null };
+
 /**
  * The agents using the connector, drawn as a room's participants are: a
  * heading with the count, a card per agent, and an "Add agent" that opens a
@@ -91,23 +100,31 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
   const canAdd = connected && offersAddAgent(connection) && agents.data != null;
   const reload = useReloadConnectors(workspaceId);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [removal, setRemoval] = useState<{ error: string | null; warning: string | null }>({
-    error: null,
-    warning: null,
-  });
+  const [removal, setRemoval] = useState<Removal>(NO_REMOVAL);
+  // What turning an agent off said is over once agents are being added
+  // again (connecting or reconnecting opens that too), or that agent has the
+  // service again.
+  useEffect(() => {
+    if (adding) setRemoval(NO_REMOVAL);
+  }, [adding]);
+  const removalShown =
+    removal.error === null && usedBy.some((agent) => agent.agent_id === removal.agentId)
+      ? NO_REMOVAL
+      : removal;
   async function remove(agent: ConnectionAgent) {
     setRemovingId(agent.agent_id);
-    setRemoval({ error: null, warning: null });
+    setRemoval(NO_REMOVAL);
     try {
       const warning = await rpc.workspaces.removeServiceGrant({
         workspaceId,
         agentId: agent.agent_id,
         service: connection.slug,
       });
-      setRemoval({ error: null, warning });
+      setRemoval({ agentId: agent.agent_id, error: null, warning });
       await reload();
     } catch (cause) {
       setRemoval({
+        agentId: agent.agent_id,
         error: failureText(cause, `Could not turn ${name} off for ${agent.name}.`),
         warning: null,
       });
@@ -228,14 +245,14 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
           )}
         </p>
       )}
-      {removal.error && (
+      {removalShown.error && (
         <p role="alert" className="text-xs text-destructive">
-          Not turned off — {removal.error}
+          Not turned off — {removalShown.error}
         </p>
       )}
-      {removal.warning && (
+      {removalShown.warning && (
         <p role="status" className="text-xs text-foreground-muted">
-          {removal.warning}
+          {removalShown.warning}
         </p>
       )}
 

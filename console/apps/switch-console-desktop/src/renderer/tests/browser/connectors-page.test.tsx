@@ -23,6 +23,7 @@ const workspaces = vi.hoisted(() => ({
   disconnectService: vi.fn(),
   getGitHubConnection: vi.fn(),
   setServiceGrant: vi.fn(),
+  removeServiceGrant: vi.fn(),
   setWorkspaceService: vi.fn(),
   connectServiceWithPaste: vi.fn(),
 }));
@@ -996,6 +997,32 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
     access: 'read',
     resources: { installation_id: 7, repository_ids: [2] },
   });
+});
+
+it('drops what turning an agent off said once agents are being added again', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(CATALOG);
+  workspaces.getConnectionAgents.mockResolvedValue([
+    { agent_id: 'm1', name: 'M1', granted: true, addressing_open: false },
+  ]);
+  workspaces.removeServiceGrant.mockResolvedValue('Agents no longer have access.');
+  const page = await render();
+
+  await vi.waitFor(() => expect(button(/^Atlassian/, grid(page)!)).toBeDefined());
+  await act(async () => button(/^Atlassian/, grid(page)!)!.click());
+  const off = () =>
+    page.querySelector<HTMLButtonElement>('button[aria-label="Turn Atlassian off for M1"]');
+  await vi.waitFor(() => expect(off()).not.toBeNull());
+  workspaces.getConnectionAgents.mockResolvedValue([
+    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
+  ]);
+  await act(async () => off()!.click());
+  await vi.waitFor(() => expect(page.textContent).toContain('Agents no longer have access.'));
+
+  await act(async () => button(/^Add agent$/, page)!.click());
+  await vi.waitFor(() =>
+    expect(page.querySelector('input[aria-label="Search agents to add"]')).not.toBeNull()
+  );
+  expect(page.textContent).not.toContain('Agents no longer have access.');
 });
 
 it('says only that the person has no agents when there are none to add', async () => {
