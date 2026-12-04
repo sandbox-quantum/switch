@@ -105,10 +105,8 @@ export const PAGES: readonly MatrixPage[] = [
   page("/settings/general/private-channel-rooms", ADMINS),
   page("/settings/users", EVERYONE),
   page("/settings/room-groups", EVERYONE),
-  page("/settings/room-graph", EVERYONE),
   page("/settings/messaging-apps", EVERYONE),
   page("/settings/connectors", EVERYONE),
-  page("/settings/api-keys", EVERYONE),
   page("/settings/guardrails", EVERYONE),
   page("/settings/message-routing", ADMINS, "decision_routing"),
   page("/settings/ai-providers", EVERYONE),
@@ -141,7 +139,9 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/resources/templates/:id", to: "/templates/:id" },
   { from: "/machines", to: "/settings/devices" },
   { from: "/collaborations", to: "/settings/messaging-apps" },
-  { from: "/registration-keys", to: "/settings/api-keys" },
+  { from: "/registration-keys", to: "/settings" },
+  { from: "/settings/api-keys", to: "/settings" },
+  { from: "/settings/room-graph", to: "/settings" },
   { from: "/workspace", to: "/settings/users" },
   { from: "/workspace/private-channel-rooms", to: "/settings/general/private-channel-rooms" },
   { from: "/organization", to: "/settings/org" },
@@ -150,7 +150,7 @@ export const REDIRECTS: readonly MatrixRedirect[] = [
   { from: "/rooms/:roomId", to: "/chats/rooms/:roomId" },
   { from: "/agents/:agentId", to: "/chats/agents/:agentId" },
   { from: "/rooms/groups", to: "/settings/room-groups" },
-  { from: "/rooms/graph", to: "/settings/room-graph" },
+  { from: "/rooms/graph", to: "/settings" },
   { from: "/usage", to: "/settings" },
   { from: "/users", to: "/settings/org/users" },
   { from: "/operator/workspaces", to: "/settings/org/workspaces" },
@@ -183,22 +183,27 @@ export const RAIL: Record<Persona, readonly string[]> = {
 
 export type MatrixSettingsArea = "workspace" | "organization";
 
-const WORKSPACE_MENU_EVERYONE = [
+const WORKSPACE_MENU_MEMBER = [
   "General",
+  "Messaging apps",
+  "AI providers",
+  "Connectors",
+  "Devices",
   "Users",
   "Room groups",
-  "Rooms graph",
-  "Messaging apps",
-  "Connectors",
-  "API keys",
   "Guardrails",
+  "Your account",
 ];
-const WORKSPACE_MENU_MEMBER = [...WORKSPACE_MENU_EVERYONE, "AI providers", "Devices", "Your account"];
 const WORKSPACE_MENU_ADMIN = [
-  ...WORKSPACE_MENU_EVERYONE,
-  "Message routing",
+  "General",
+  "Messaging apps",
   "AI providers",
+  "Connectors",
   "Devices",
+  "Users",
+  "Room groups",
+  "Guardrails",
+  "Message routing",
   "Your account",
 ];
 
