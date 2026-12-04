@@ -76,6 +76,7 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.models import AgentDefinition as AgentDefinitionRow
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_controller_operation_store import (
     AgentControllerOperationStore,
 )
@@ -90,6 +91,7 @@ from switch_core.db.stores.hosted_machine_store import (
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
+from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -3200,14 +3202,27 @@ class ManagementService:
         ]
 
 
-async def sweep_login_checks(session: AsyncSession, now: datetime) -> None:
+async def sweep_login_checks(
+    session_factory: async_sessionmaker[AsyncSession], now: datetime
+) -> None:
     """Expire every check left open past `CHECK_LOGIN_TTL` and cut the sealed
     copy from every finished one, on every controller: so a check on a box
     that never polls again (asleep, or gone) holds it no longer than that.
-    Run with no tenant bound, from the hosted sweep."""
-    expired, cut = await AgentControllerOperationStore().cut_sealed_everywhere(
-        session, CHECK_LOGIN_KIND, now - CHECK_LOGIN_TTL
-    )
+    From the hosted sweep: each tenant with such a check is bound in turn and
+    swept in a transaction of its own, under its own policy."""
+    store = AgentControllerOperationStore()
+    created_before = now - CHECK_LOGIN_TTL
+    expired = cut = 0
+    for tenant_id in await tenants_with_login_checks_to_sweep(
+        session_factory, CHECK_LOGIN_KIND, created_before
+    ):
+        async with tenant_session(session_factory, tenant_id) as session:
+            tenant_expired, tenant_cut = await store.cut_sealed_in_tenant(
+                session, CHECK_LOGIN_KIND, created_before
+            )
+            await session.commit()
+        expired += tenant_expired
+        cut += tenant_cut
     if expired or cut:
         logger.info(
             "Login checks: expired %d left open past %s, cut the sealed login from %d",

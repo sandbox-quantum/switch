@@ -177,14 +177,40 @@ async def test_a_pass_runs_the_wiring_s_extra_sweep_after_the_machines_in_its_ow
     app = provisioner_app
     seen: list[tuple[object, datetime]] = []
 
-    async def also(session: Any, now: datetime) -> None:
-        seen.append((session, now))
+    async def also(factory: Any, now: datetime) -> None:
+        seen.append((factory, now))
 
     assert await hosted_sweep.sweep_once(
         app.factory, app.config, lambda: app.settings, also=also
     )
     assert len(seen) == 1
+    assert seen[0][0] is app.factory
     assert seen[0][1].tzinfo is not None
+
+
+async def test_a_failed_step_is_logged_and_the_next_still_runs(
+    provisioner_app,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The login checks failing must not hold back the box image update
+    after them: each step is logged by name, with a fixed line."""
+    app = provisioner_app
+    ran: list[str] = []
+
+    async def also(_factory: Any, _now: datetime) -> None:
+        raise RuntimeError("tenant t-secret refused")
+
+    async def after(_now: datetime) -> None:
+        ran.append("after")
+
+    caplog.set_level(logging.ERROR, logger="switch_core.gateway.hosted_sweep")
+    assert await hosted_sweep.sweep_once(
+        app.factory, app.config, lambda: app.settings, also=also, after=after
+    )
+    assert ran == ["after"]
+    (line,) = [r for r in caplog.records if r.name.endswith("hosted_sweep")]
+    assert line.getMessage() == "Hosted sweep step 'login checks' failed (RuntimeError)"
+    assert "secret" not in line.getMessage()
 
 
 async def test_without_a_box_cluster_the_extra_sweep_doesn_t_run(

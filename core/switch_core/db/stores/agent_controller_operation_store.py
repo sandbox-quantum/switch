@@ -296,13 +296,15 @@ class AgentControllerOperationStore:
                 cut += 1
         return cut
 
-    async def cut_sealed_everywhere(
+    async def cut_sealed_in_tenant(
         self, session: AsyncSession, kind: str, created_before: datetime
     ) -> tuple[int, int]:
-        """On every controller, of every tenant (run with none bound): expire
-        open operations of `kind` created before `created_before`, then cut
-        `sealed` from every finished one still carrying it. Returns how many
-        were expired and how many cut."""
+        """On every controller of the bound tenant: expire open operations of
+        `kind` created before `created_before`, then cut `sealed` from every
+        finished one still carrying it. Returns how many were expired and how
+        many cut. Row-level security confines both to the bound tenant, and
+        refuses them with none bound; `tenants_with_login_checks_to_sweep`
+        names the tenants to bind."""
         expired = await session.execute(
             update(AgentControllerOperation)
             .where(

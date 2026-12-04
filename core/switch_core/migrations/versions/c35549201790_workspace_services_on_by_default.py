@@ -13,7 +13,7 @@ Expand only: a release from before this revision reads the column as it is,
 and one that creates a workspace without naming it gets the new default.
 
 Revision ID: c35549201790
-Revises: b8d3f1a6c2e4
+Revises: 038de743f2c5
 Create Date: 2026-12-04 12:00:00.000000
 
 """
@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "c35549201790"
-down_revision: str | Sequence[str] | None = "b8d3f1a6c2e4"
+down_revision: str | Sequence[str] | None = "038de743f2c5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
