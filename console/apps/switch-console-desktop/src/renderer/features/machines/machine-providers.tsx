@@ -4,7 +4,7 @@ import {
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
 import {
-  browserSignInOffer,
+  browserSignInKind,
   providerLoginKinds,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
@@ -108,8 +108,6 @@ function providerRow(
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
   const online = machine.state === 'online';
-  const hasBrowserSignIn =
-    known !== null && browserSignInOffer(known, machine.cloud, machine.browserSignIn).kind !== null;
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -136,8 +134,10 @@ function providerRow(
       installed &&
       !provider.ready &&
       online &&
-      (machine.acceptsLogins || machine.local?.kind === 'this-computer' || hasBrowserSignIn) &&
-      (providerLoginKinds(known, true, machine.cloud).length > 0 || hasBrowserSignIn),
+      machine.acceptsLogins &&
+      // A browser sign-in the machine is too old for still opens, to say to update it.
+      (browserSignInKind(known, machine.cloud) !== null ||
+        providerLoginKinds(known, true, machine.cloud).length > 0),
     canRecheck: known !== null && installed && online,
   };
 }

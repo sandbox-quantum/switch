@@ -116,6 +116,7 @@ describe('a provider added as a plugin and a runtime', () => {
         os: null,
         lastSeenAt: null,
         local: null,
+        browserSignIn: false,
       },
       allFeatureFlagsOff()
     );

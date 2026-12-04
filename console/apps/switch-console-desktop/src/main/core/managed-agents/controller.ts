@@ -360,10 +360,7 @@ export const managedAgentsController = createRPCController({
       machineOperationOutcome(server, params.machineId, params.operationId, 'take the login up')
     ),
 
-  /**
-   * Starts signing a provider in on a machine through a browser.
-   * Answers the operation id it runs as.
-   */
+  /** Starts signing a provider in on a machine through a browser; answers the operation it runs as. */
   startBrowserSignIn: (params: {
     serverId: string;
     machineId: string;
@@ -373,34 +370,26 @@ export const managedAgentsController = createRPCController({
       startBrowserSignIn(server, params.machineId, params.provider)
     ),
 
-  /**
-   * Where a browser sign-in on a machine stands, by its operation id.
-   * Answers 'starting' when the operation is not found yet.
-   */
+  /** Where a browser sign-in on a machine stands, by its operation id. */
   readBrowserSignIn: (params: {
     serverId: string;
     machineId: string;
     operationId: string;
   }): Promise<BrowserSignInState> =>
-    withReachableServerWorkspaceSession(params.serverId, async (server) => {
-      const operation = await fetchBrowserSignInOperation(
-        server,
-        params.machineId,
-        params.operationId
-      );
-      return browserSignInState(operation ?? undefined, {
-        expired: 'The sign-in expired.',
-        cancelled: 'The sign-in was cancelled.',
-        failed: 'The sign-in failed.',
-      });
-    }),
+    withReachableServerWorkspaceSession(params.serverId, async (server) =>
+      browserSignInState(
+        await fetchBrowserSignInOperation(server, params.machineId, params.operationId),
+        {
+          expired: 'The machine did not finish the sign-in in time. Start it again.',
+          cancelled: 'A newer sign-in replaced this one.',
+          failed: 'The machine could not sign in.',
+        }
+      )
+    ),
 
-  /**
-   * Sends a browser sign-in the code its page showed.
-   */
+  /** Sends a browser sign-in on a machine the code its page showed. */
   sendSignInCode: (params: {
     serverId: string;
-    machineId: string;
     operationId: string;
     code: string;
   }): Promise<void> =>

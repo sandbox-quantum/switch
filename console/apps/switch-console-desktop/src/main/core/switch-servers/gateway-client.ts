@@ -28,6 +28,7 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
   bridgeConfigFields,
@@ -5170,14 +5171,6 @@ async function managementFetch(
 
 export type ControllerPlatform = { os: string; arch: string; os_version: string };
 
-/** An operation as far as browser sign-in reads it. */
-export type BrowserSignInOperation = {
-  id: string;
-  state: 'pending' | 'claimed' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
-  progress?: { sign_in?: { url: string; user_code?: string; needs_code: boolean } } | null;
-  result: Record<string, unknown> | null;
-};
-
 /** A controller as the owner's list shows it. */
 export type ManagementController = {
   id: string;
@@ -5214,7 +5207,7 @@ export type ManagementController = {
   report: ControllerReport | null;
   /** When it enrolled; null from a server that does not say. */
   createdAt: string | null;
-  /** Whether the controller supports browser sign-in. */
+  /** It signs a provider in through a browser: false for one too old to, or that has not said. */
   browserSignIn: boolean;
 };
 
@@ -5535,26 +5528,18 @@ export async function startBrowserSignIn(
 }
 
 /**
- * Where a browser sign-in on a machine stands, by its operation's id
- * (`GET /operations?controller_id={controllerId}`). Answers null when not found.
+ * A browser sign-in's `provider.login` operation, by its id, among the
+ * machine's (`GET /operations?controller_id=`, the list carries its
+ * `progress`); undefined while it is not listed.
  */
 export async function fetchBrowserSignInOperation(
   server: SwitchServer,
   controllerId: string,
   operationId: string
-): Promise<BrowserSignInOperation | null> {
-  const res = await managementFetch(
-    server,
-    `/operations?controller_id=${encodeURIComponent(controllerId)}`,
-    { authenticated: true }
-  );
-  const listed = (await res.json()) as unknown;
-  if (!Array.isArray(listed))
-    throw new Error("The server's list of the machine's operations is not a list.");
-  const found = (listed as BrowserSignInOperation[]).find(
-    (operation) => operation.id === operationId
-  );
-  return found ?? null;
+): Promise<SignInOperation | undefined> {
+  return (await listedMachineOperation(server, controllerId, operationId)) as
+    | SignInOperation
+    | undefined;
 }
 
 /**
@@ -5598,6 +5583,19 @@ export async function fetchMachineOperation(
   controllerId: string,
   operationId: string
 ): Promise<{ state: string; error: { code: string; message: string } | null } | null> {
+  const found = (await listedMachineOperation(server, controllerId, operationId)) as
+    | { state: string; result?: { error?: { code: string; message: string } } | null }
+    | undefined;
+  if (!found) return null;
+  return { state: found.state, error: found.result?.error ?? null };
+}
+
+/** One of the machine's operations as the server lists it, by its id; undefined when not listed. */
+async function listedMachineOperation(
+  server: SwitchServer,
+  controllerId: string,
+  operationId: string
+): Promise<unknown> {
   const res = await managementFetch(
     server,
     `/operations?controller_id=${encodeURIComponent(controllerId)}`,
@@ -5606,15 +5604,7 @@ export async function fetchMachineOperation(
   const listed = (await res.json()) as unknown;
   if (!Array.isArray(listed))
     throw new Error("The server's list of the machine's operations is not a list.");
-  const found = (
-    listed as {
-      id: string;
-      state: string;
-      result?: { outcome?: string; error?: { code: string; message: string } } | null;
-    }[]
-  ).find((operation) => operation.id === operationId);
-  if (!found) return null;
-  return { state: found.state, error: found.result?.error ?? null };
+  return (listed as { id: string }[]).find((operation) => operation.id === operationId);
 }
 
 function jsonRecord(value: unknown): Record<string, unknown> | null {

@@ -1,5 +1,4 @@
 import { GiveMachineLogin as GiveLogin } from '@switch-console/chat-ui/components/give-machine-login';
-import type { BrowserSignInHost } from '@switch-console/chat-ui/contracts/machine-logins';
 import {
   browserSignInOffer,
   providerLoginKinds,
@@ -122,7 +121,8 @@ function SealingKeyNote({
 }
 
 /**
- * Gives a machine a provider login, on demand: sealed in Console to the
+ * Gives a machine a provider login, on demand: signed in through a browser on
+ * the machine itself where it can be (first), or sealed in Console to the
  * machine's own key (read from it, or the one Console pinned the first time),
  * so the server only relays it, and taken up by the machine at once. Says
  * whether the provider signs in with it there.
@@ -154,37 +154,57 @@ export function GiveMachineLogin({
   const sealTo =
     key && (key.state === 'verified' || key.state === 'first-use') ? key.fingerprint : null;
 
-  const browserOffer = browserSignInOffer(provider, machine.cloud, machine.browserSignIn);
-  const browser: BrowserSignInHost | null = browserOffer.kind
-    ? {
-        start: async () =>
-          (
-            await rpc.managedAgents.startBrowserSignIn({
-              serverId,
-              machineId: machine.id,
-              provider,
-            })
-          ).operationId,
-        read: (operationId: string) =>
-          rpc.managedAgents.readBrowserSignIn({ serverId, machineId: machine.id, operationId }),
-        sendCode: (operationId: string, code: string) =>
-          rpc.managedAgents.sendSignInCode({ serverId, machineId: machine.id, operationId, code }),
-      }
-    : null;
+  const { kind: browserKind, note: browserNote } = browserSignInOffer(
+    provider,
+    machine.cloud,
+    machine.browserSignIn
+  );
+  const pasted = providerLoginKinds(provider, true, machine.cloud);
+  // A Switch Cloud box too old for a browser sign-in may take no other login (Cursor, Antigravity).
+  if (!browserKind && pasted.length === 0)
+    return (
+      <div className="space-y-3 rounded-lg border bg-background-1 p-3 text-sm" role="group">
+        <p className="text-xs text-foreground-muted" role="note">
+          {browserNote}
+        </p>
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    );
 
   return (
     <GiveLogin
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={
-        browserOffer.kind
-          ? [browserOffer.kind, ...providerLoginKinds(provider, true, machine.cloud)]
-          : providerLoginKinds(provider, true, machine.cloud)
-      }
+      kinds={browserKind ? [browserKind, ...pasted] : pasted}
       thisComputer
-      browser={browser}
-      browserNote={browserOffer.note}
+      browser={
+        browserKind
+          ? {
+              start: async () =>
+                (
+                  await rpc.managedAgents.startBrowserSignIn({
+                    serverId,
+                    machineId: machine.id,
+                    provider,
+                  })
+                ).operationId,
+              read: (operationId) =>
+                rpc.managedAgents.readBrowserSignIn({
+                  serverId,
+                  machineId: machine.id,
+                  operationId,
+                }),
+              sendCode: (operationId, code) =>
+                rpc.managedAgents.sendSignInCode({ serverId, operationId, code }),
+            }
+          : null
+      }
+      browserNote={browserNote}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
