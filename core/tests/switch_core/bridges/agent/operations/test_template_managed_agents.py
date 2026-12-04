@@ -1237,3 +1237,50 @@ async def test_a_workspace_agent_management_isnt_on_for_creates_nothing(managed)
     assert managed["management"].created == []
     assert await _agent_names(managed) == before
     assert await _rooms(managed) == []
+
+
+@pytest.mark.asyncio
+async def test_a_package_the_owner_cannot_read_refuses_the_run_before_any_agent(
+    managed,
+):
+    template_id = await _stored(
+        managed,
+        TEAM.replace("kickoff:", "  packages: [{name: queue-package}]\nkickoff:"),
+    )
+
+    with pytest.raises(ValueError) as e:
+        await _as(
+            managed["agent_id"],
+            run_template,
+            template_id=template_id,
+            inputs={"team": "red"},
+        )
+
+    assert "No package named 'queue-package' is accessible" in str(e.value)
+    assert "Ask its owner to share it with you" in str(e.value)
+    assert managed["management"].created == []
+    assert not {"red-lead", "red-helper"} & await _agent_names(managed)
+    assert await _rooms(managed) == []
+
+
+@pytest.mark.asyncio
+async def test_a_group_template_is_refused_before_any_agent(managed):
+    group = TEAM.split("room:")[0] + (
+        'group:\n  name: "{team}-group"\n'
+        "rooms:\n"
+        '  - name: "{team}-room"\n'
+        "    description: d\n"
+        '    agents: ["{team}-lead"]\n'
+    )
+    template_id = await _stored(managed, group)
+
+    with pytest.raises(PermissionError, match="Agents can't run group templates"):
+        await _as(
+            managed["agent_id"],
+            run_template,
+            template_id=template_id,
+            inputs={"team": "red"},
+        )
+
+    assert managed["management"].created == []
+    assert await _rooms(managed) == []

@@ -21,7 +21,7 @@ from typing import Any
 from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
-from switch_core.authz import Principal, require_group_filing
+from switch_core.authz import Principal
 from switch_core.bridges.agent.agent_change_requests import (
     addressing_widens,
     changed_fields,
@@ -2113,10 +2113,12 @@ async def _provision_as_agent(
         user_id=owner.id, name=owner.name, email=owner.email, text=yaml, inputs=inputs
     )
     parsed = await rooms_yaml.read_template(yaml, inputs=inputs, builtins=builtins)
-    if isinstance(parsed.spec, GroupSpec):
-        # Without the owner's admin reach, which filing rooms in a group needs.
-        require_group_filing(False)
     await rooms_yaml.check_entity_params(parsed, reader=reader)
+    # Without the owner's admin reach: no group template, and only what the
+    # owner could attach as a member.
+    await rooms_yaml.check_access(
+        parsed, user_id=owner.id, is_admin=False, as_agent=True
+    )
     await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
     room_specs = (
         [(r, r.kickoff) for r in parsed.spec.rooms]
