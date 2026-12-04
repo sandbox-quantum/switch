@@ -177,7 +177,11 @@ export function GiveMachineLogin({
       machineName={machine.name}
       provider={provider}
       providerName={providerDisplayName(provider) ?? provider}
-      kinds={providerLoginKinds(provider, true, machine.cloud)}
+      kinds={
+        browserOffer.kind
+          ? [browserOffer.kind, ...providerLoginKinds(provider, true, machine.cloud)]
+          : providerLoginKinds(provider, true, machine.cloud)
+      }
       thisComputer
       browser={browser}
       browserNote={browserOffer.note}

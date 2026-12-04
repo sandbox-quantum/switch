@@ -19,7 +19,7 @@ import {
   deleteAgent,
   fetchAdvancedConfigSchema,
   fetchManagedAgents,
-  fetchMachineOperation,
+  fetchBrowserSignInOperation,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
@@ -382,7 +382,11 @@ export const managedAgentsController = createRPCController({
     operationId: string;
   }): Promise<BrowserSignInState> =>
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
-      const operation = await fetchMachineOperation(server, params.operationId);
+      const operation = await fetchBrowserSignInOperation(
+        server,
+        params.machineId,
+        params.operationId
+      );
       return browserSignInState(operation ?? undefined, {
         expired: 'The sign-in expired.',
         cancelled: 'The sign-in was cancelled.',

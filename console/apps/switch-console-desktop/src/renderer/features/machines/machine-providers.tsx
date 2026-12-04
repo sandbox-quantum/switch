@@ -108,6 +108,8 @@ function providerRow(
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
   const online = machine.state === 'online';
+  const hasBrowserSignIn =
+    known !== null && browserSignInOffer(known, machine.cloud, machine.browserSignIn).kind !== null;
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -134,10 +136,8 @@ function providerRow(
       installed &&
       !provider.ready &&
       online &&
-      (machine.acceptsLogins ||
-        browserSignInOffer(known, machine.cloud, machine.browserSignIn).kind !== null) &&
-      (providerLoginKinds(known, true, machine.cloud).length > 0 ||
-        browserSignInOffer(known, machine.cloud, machine.browserSignIn).kind !== null),
+      (machine.acceptsLogins || machine.local?.kind === 'this-computer' || hasBrowserSignIn) &&
+      (providerLoginKinds(known, true, machine.cloud).length > 0 || hasBrowserSignIn),
     canRecheck: known !== null && installed && online,
   };
 }
