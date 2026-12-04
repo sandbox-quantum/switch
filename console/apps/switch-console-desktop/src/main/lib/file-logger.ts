@@ -57,6 +57,17 @@ const SWITCH_TOKEN =
 type RedactionReplacement = string | ((substring: string, ...args: string[]) => string);
 
 const SECRET_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
+  // Claude Code's ANTHROPIC_CUSTOM_HEADERS: `Name: value` lines, any of which
+  // can carry a gateway's credential under a name of its own choosing, so the
+  // whole value goes, to the end of the line or its closing quote. Ahead of
+  // the rules below, which would stop at the first space.
+  [
+    new RegExp(
+      `(\\\\?"?)((?:[a-z0-9]+[_-])*custom[_-]?headers)(\\\\?"?)(\\s*[:=]\\s*)(\\\\?")?(?:[^"\\\\\\r\\n]|\\\\[^"])*`,
+      'gi'
+    ),
+    '$1$2$3$4$5[REDACTED]',
+  ],
   // JSON-quoted key/value: handles both "key":"value" and escaped \"key\":\"value\"
   [
     new RegExp(`(\\\\?")(${SECRET_KEY_NAMES})(\\\\?")(\\s*:\\s*)\\\\?"[^"\\\\]*\\\\?"`, 'gi'),

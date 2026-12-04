@@ -209,10 +209,29 @@ ANTHROPIC_VERTEX_PROJECT_ID=my-project
 CLOUD_ML_REGION=us-east5
 ```
 
+Claude Code on Vertex AI behind an AI gateway (Cloudflare's, say) points at the
+gateway and sends its credential as a header:
+
+```bash
+CLAUDE_CODE_USE_VERTEX=1
+ANTHROPIC_VERTEX_BASE_URL=https://gateway.example.com/v1/<account>/<gateway>/google-vertex-ai
+ANTHROPIC_VERTEX_PROJECT_ID=my-project
+CLOUD_ML_REGION=us-east5
+ANTHROPIC_CUSTOM_HEADERS="cf-aig-authorization: Bearer <token>"
+# When the gateway holds the Google credential itself:
+CLAUDE_CODE_SKIP_VERTEX_AUTH=1
+# When the gateway's certificate is signed by your own CA:
+NODE_EXTRA_CA_CERTS=/etc/ssl/certs/gateway-ca.pem
+```
+
+`ANTHROPIC_CUSTOM_HEADERS` carries a credential: keep the file readable by the
+service's user alone. Switch Console's logs redact its value.
+
 Sessions inherit only the provider variables Switch knows (API keys, base URLs,
-model overrides, and the Vertex AI, Bedrock and Google Cloud settings), plus the
-basics a CLI needs. The file is read once at start; restart the service after
-changing it.
+custom headers, model overrides, extra CA certificates, and the Vertex AI,
+Bedrock and Google Cloud settings), plus the basics a CLI needs. The file is
+read once at start; restart the service after changing it, including when a
+short-lived gateway token in it is replaced.
 
 ### What this machine allows its agents
 
