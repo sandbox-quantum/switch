@@ -173,7 +173,9 @@ export class OnboardingStore {
       this.signInSkipped = saved.signInSkipped;
       // The picker asks the server again, and goes on to the form itself when
       // the account is in nothing; a workspace made before the app closed is
-      // then one it opens, not one the form makes a second time.
+      // then one it opens, not one the form makes a second time. What the
+      // server still asks around it (the license, the team questions) is its
+      // answer on this launch, not something saved here.
       this.page = saved.page === 'createWorkspace' ? 'pickWorkspace' : saved.page;
       this.begun = true;
       this.resumed = true;

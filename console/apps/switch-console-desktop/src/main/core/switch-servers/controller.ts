@@ -147,8 +147,6 @@ import {
   fetchWorkspaceCreation,
   type WorkspaceCreation,
   acceptLicense,
-  fetchLicenseToAccept,
-  type ServerLicense,
   answerTeamSurvey,
   fetchLicenseStep,
   fetchOnboardingSteps,
@@ -753,14 +751,6 @@ export const switchServersController = createRPCController({
       (workspace) => workspace.tenantId !== null && !isWithdrawnWorkspace(workspace)
     );
   },
-
-  /**
-   * The license the signed-in account must accept before `createWorkspace`
-   * can succeed on a server, or null where it need not: only a server that
-   * makes organizations in the account every Switch product shares asks.
-   */
-  licenseToAccept: async (serverId: string): Promise<ServerLicense | null> =>
-    fetchLicenseToAccept(await requireReachableServer(serverId)),
 
   /**
    * Record that the signed-in account accepted the license it was shown,

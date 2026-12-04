@@ -1,5 +1,5 @@
 import { observer } from 'mobx-react-lite';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import { BuddyStep } from '@renderer/features/switch-buddy/buddy-step';
 import { openBuddyAfterOnboarding } from '@renderer/features/switch-buddy/open-buddy';
 import { ExternalServerStep, SignInStep } from '@renderer/features/switch-servers/AddServerModal';
@@ -25,6 +25,7 @@ import { OnboardingIntro } from './onboarding-intro';
 import { onboardingStore, type OnboardingPage } from './onboarding-store';
 import { reportOnboardingAction } from './onboarding-telemetry';
 import { PickWorkspacePage } from './pick-workspace-page';
+import { ServerSteps } from './server-steps';
 import { WelcomePage } from './welcome-page';
 
 /**
@@ -126,8 +127,9 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   const introPending = onboardingStore.introPending;
   useEffect(() => {
     // The workspace picker says so itself: it often moves straight on, and a
-    // page the person never saw must not count as reached.
-    if (page === 'pickWorkspace' || lost) return;
+    // page the person never saw must not count as reached. Meet switch-buddy
+    // says so once the steps the server asks in front of it are done.
+    if (page === 'pickWorkspace' || page === 'meetBuddy' || lost) return;
     // Welcome is behind the intro while it plays, and is reached when it ends.
     if (page === 'welcome' && introPending) return;
     report(
@@ -221,8 +223,10 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
 
   return (
     <WizardChromeProvider chrome="page" exit={exit}>
-      {/* Keyed by page, so each one opens afresh, with its entrance. */}
-      <Fragment key={page}>
+      {/* Keyed by page, so each one opens afresh, with its entrance. The
+          workspace pages share one key, so what the server asks in front of
+          them is asked once for both rather than again on the way between. */}
+      <Fragment key={page === 'createWorkspace' ? 'pickWorkspace' : page}>
         {lost ? null : currentPage(server, cloudChoice, goTo, back, finish, finishWithBuddy)}
       </Fragment>
     </WizardChromeProvider>
@@ -327,58 +331,38 @@ function currentPage(
         />
       );
     case 'pickWorkspace':
-      if (server === null) break;
-      return (
-        <PickWorkspacePage
-          server={server}
-          onBack={back}
-          onPicked={() => goTo('meetBuddy')}
-          onCreate={() => goTo('createWorkspace')}
-        />
-      );
     case 'createWorkspace':
       if (server === null) break;
-      return (
-        <CreateWorkspacePage
-          server={server}
-          // Nothing to go back to when the account is in no workspace and has
-          // no invitation: the picker sent the user straight here.
-          onBack={onboardingStore.previousPage === null ? null : back}
-          onCreated={() => goTo('meetBuddy')}
-        />
-      );
+      return <OrganizationPlace server={server} goTo={goTo} back={back} />;
     case 'meetBuddy': {
       if (server === null) break;
       const workspaceId = workspacesStore.idOnServerInScope(server.id);
       // The buddy belongs to a workspace; with none open there is one to choose first.
       if (workspaceId === null)
-        return (
-          <PickWorkspacePage
-            server={server}
-            onBack={back}
-            onPicked={() => goTo('meetBuddy')}
-            onCreate={() => goTo('createWorkspace')}
-          />
-        );
+        return <OrganizationPlace server={server} goTo={goTo} back={back} />;
       return (
-        <BuddyStep
-          serverId={server.id}
-          workspaceId={workspaceId}
-          onCreated={(agent) => void finishWithBuddy(server.id, agent)}
-          onSetupOpened={() =>
-            report(
-              'onboarding_page',
-              {
-                page: 'provider_setup',
-                path: onboardingStore.via,
-                rehearsal: onboardingStore.rehearsal,
-              },
-              server.id
-            )
-          }
-          onSkip={() => void finishWithBuddy(server.id, null)}
-          onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
-        />
+        <ServerSteps server={server} place="buddy">
+          <MeetBuddyReached serverId={server.id}>
+            <BuddyStep
+              serverId={server.id}
+              workspaceId={workspaceId}
+              onCreated={(agent) => void finishWithBuddy(server.id, agent)}
+              onSetupOpened={() =>
+                report(
+                  'onboarding_page',
+                  {
+                    page: 'provider_setup',
+                    path: onboardingStore.via,
+                    rehearsal: onboardingStore.rehearsal,
+                  },
+                  server.id
+                )
+              }
+              onSkip={() => void finishWithBuddy(server.id, null)}
+              onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
+            />
+          </MeetBuddyReached>
+        </ServerSteps>
       );
     }
     case 'connect':
@@ -401,4 +385,52 @@ function currentPage(
       onConnected={(added) => connectedTo(added, 'external')}
     />
   );
+}
+
+/**
+ * Choosing or setting up the organization, behind what the server asks first
+ * (the license). The picker goes on to the form by itself when there is
+ * nothing to choose.
+ */
+const OrganizationPlace = observer(function OrganizationPlace({
+  server,
+  goTo,
+  back,
+}: {
+  server: SwitchServer;
+  goTo: (page: OnboardingPage) => void;
+  back: () => void;
+}) {
+  return (
+    <ServerSteps server={server} place="organization">
+      {onboardingStore.page === 'createWorkspace' ? (
+        <CreateWorkspacePage
+          server={server}
+          // Nothing to go back to when the account is in no workspace and has
+          // no invitation: the picker sent the user straight here.
+          onBack={onboardingStore.previousPage === null ? null : back}
+          onCreated={() => goTo('meetBuddy')}
+        />
+      ) : (
+        <PickWorkspacePage
+          server={server}
+          onBack={back}
+          onPicked={() => goTo('meetBuddy')}
+          onCreate={() => goTo('createWorkspace')}
+        />
+      )}
+    </ServerSteps>
+  );
+});
+
+/** Reports Meet switch-buddy as reached once it is on screen, past what the server asked in front of it. */
+function MeetBuddyReached({ serverId, children }: { serverId: string; children: ReactNode }) {
+  useEffect(() => {
+    report(
+      'onboarding_page',
+      { page: 'meet_buddy', path: onboardingStore.via, rehearsal: onboardingStore.rehearsal },
+      serverId
+    );
+  }, [serverId]);
+  return <>{children}</>;
 }

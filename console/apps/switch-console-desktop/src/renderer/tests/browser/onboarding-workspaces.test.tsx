@@ -20,8 +20,7 @@ const acceptPendingInvitation = vi.hoisted(() => vi.fn());
 const listJoinableWorkspaces = vi.hoisted(() => vi.fn());
 const joinByDomain = vi.hoisted(() => vi.fn());
 const workspaceCreation = vi.hoisted(() => vi.fn());
-const licenseToAccept = vi.hoisted(() => vi.fn());
-const acceptLicense = vi.hoisted(() => vi.fn());
+const onboardingState = vi.hoisted(() => vi.fn());
 const listOrganizationsWithoutWorkspace = vi.hoisted(() => vi.fn());
 const leaveOrganization = vi.hoisted(() => vi.fn());
 const acceptInvitation = vi.hoisted(() => vi.fn());
@@ -33,6 +32,16 @@ vi.hoisted(() => {
     eventOn: () => () => {},
     eventSend: () => {},
   } as unknown as typeof window.electronAPI;
+  // The organization page is buddy's frame, which types its lines out before
+  // the card; asked for reduced motion before anything renders, it is drawn
+  // at rest. Motion reads the setting once per page load.
+  const media = window.matchMedia.bind(window);
+  window.matchMedia = (query: string) => {
+    const list = media(query);
+    if (query.includes('prefers-reduced-motion'))
+      Object.defineProperty(list, 'matches', { value: true });
+    return list;
+  };
 });
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -42,8 +51,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       listPendingInvitations,
       listJoinableWorkspaces,
       workspaceCreation,
-      licenseToAccept,
-      acceptLicense,
+      onboardingState,
       listOrganizationsWithoutWorkspace,
       leaveOrganization,
       switchCloud: () => Promise.resolve(null),
@@ -81,6 +89,11 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     setActive: vi.fn(),
     errorText: null,
     serverById: (id: string | null) => (id === SERVER.id ? SERVER : null),
+    statusFor: () => ({
+      serverId: SERVER.id,
+      connected: true,
+      user: { id: 'user-1', name: 'Ada Lovelace', email: 'ada@example.test', role: 'member' },
+    }),
     signInError: () => null,
     // Stepping back off the picker draws the sign-in page, which reads these.
     ensureAuthConfig: () => Promise.resolve(),
@@ -116,7 +129,6 @@ vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
 import { runInAction } from 'mobx';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
-import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 function workspace(id: string, name: string) {
   return {
@@ -160,8 +172,9 @@ beforeEach(() => {
     organizations: true,
     workspaceId: 'ws-1',
   });
-  licenseToAccept.mockReset().mockResolvedValue(null);
-  acceptLicense.mockReset().mockResolvedValue(undefined);
+  // A server that asks nothing of its own: these tests are about the
+  // workspace pages, `onboarding-server-steps.test.tsx` about what it asks.
+  onboardingState.mockReset().mockResolvedValue({ license: null, teamSurvey: null });
   listOrganizationsWithoutWorkspace
     .mockReset()
     .mockResolvedValue({ kind: 'listed', organizations: [] });
@@ -207,20 +220,6 @@ async function renderFlow(): Promise<HTMLDivElement> {
   return container;
 }
 
-function gatewayError(data: Record<string, unknown>): RpcError {
-  return new RpcError({
-    __switchConsoleRpcError: true,
-    code: 'GatewayError',
-    message: `Switch gateway returned ${String(data.status)}`,
-    data: { kind: 'http', ...data },
-  });
-}
-
-const LICENSE = {
-  version: 'v2',
-  text: 'Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS FOR USE',
-};
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -243,7 +242,7 @@ async function click(el: HTMLElement, text: string): Promise<void> {
 }
 
 async function typeName(el: HTMLElement, value: string): Promise<void> {
-  const input = el.querySelector('input');
+  const input = el.querySelector<HTMLInputElement>('#org-name');
   expect(input, 'no name field').not.toBeNull();
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
   await act(async () => {
@@ -407,7 +406,7 @@ describe('picking a workspace after signing in', () => {
     const el = await renderAtPickWorkspace();
 
     expect(onboardingStore.page).toBe('createWorkspace');
-    expect(el.textContent).toContain('Create your workspace');
+    expect(el.textContent).toContain('Set up your organization');
     // Nothing behind it: the picker had no list to return to.
     expect([...el.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Back');
   });
@@ -618,26 +617,28 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).toContain('switch.example.com');
     expect(el.textContent).toContain('Retry');
     expect(onboardingStore.page).toBe('pickWorkspace');
-    expect(el.textContent).not.toContain('Create your workspace');
+    expect(el.textContent).not.toContain('Set up your organization');
   });
 
-  it('names its one field, so the label reads out with the input', async () => {
+  it('names the organization field, so the label reads out with the input', async () => {
     resolveWorkspaces.mockResolvedValue([]);
 
     const el = await renderAtPickWorkspace();
 
-    const label = [...el.querySelectorAll('label')].find((l) => l.textContent === 'Name');
+    const label = [...el.querySelectorAll('label')].find(
+      (l) => l.textContent === 'Organization name'
+    );
     expect(label?.htmlFor).toBeTruthy();
     expect(el.querySelector(`#${label!.htmlFor}`)?.tagName).toBe('INPUT');
   });
 
-  it('creates a workspace and carries on into it', async () => {
+  it('creates an organization and carries on into its workspace', async () => {
     resolveWorkspaces.mockResolvedValue([]);
     createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
 
     const el = await renderAtPickWorkspace();
     await typeName(el, '  Acme  ');
-    await click(el, 'Create workspace');
+    await click(el, 'Create organization');
 
     expect(createWorkspace).toHaveBeenCalledWith('srv-1', 'Acme');
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-9');
@@ -657,9 +658,10 @@ describe('picking a workspace after signing in', () => {
 
     const el = await renderAtPickWorkspace();
     await typeName(el, 'Acme');
-    await click(el, 'Create workspace');
+    await click(el, 'Create organization');
 
     expect(el.textContent).toContain('could not be moved into it');
+    expect(el.textContent).toContain('could not switch');
 
     setActiveWorkspace.mockResolvedValue(undefined);
     await click(el, 'Open workspace');
@@ -674,7 +676,7 @@ describe('picking a workspace after signing in', () => {
 
     const el = await renderAtPickWorkspace();
     await typeName(el, 'Acme');
-    await click(el, 'Create workspace');
+    await click(el, 'Create organization');
 
     expect(el.textContent).toContain('already taken');
     expect(onboardingStore.page).toBe('createWorkspace');
@@ -692,7 +694,7 @@ describe('picking a workspace after signing in', () => {
 
     let el = await renderAtPickWorkspace();
     await typeName(el, 'Acme');
-    await click(el, 'Create workspace');
+    await click(el, 'Create organization');
     el = await renderFlow();
 
     expect(onboardingStore.page).toBe('createWorkspace');
@@ -705,106 +707,38 @@ describe('picking a workspace after signing in', () => {
     expect(onboardingStore.page).toBe('meetBuddy');
     expect(onboardingStore.createdOn('srv-1')).toBeNull();
   });
-});
 
-describe('the license, where the server asks for it before creating', () => {
-  it('asks for it first, records the press, then creates', async () => {
-    resolveWorkspaces.mockResolvedValue([]);
-    licenseToAccept.mockResolvedValueOnce(LICENSE);
-    createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
-
-    const el = await renderAtPickWorkspace();
-
-    expect(onboardingStore.page).toBe('createWorkspace');
-    expect(el.textContent).toContain('Review the license');
-    expect(el.textContent).toContain('TERMS AND CONDITIONS FOR USE');
-    expect(el.querySelector('input')).toBeNull();
-    // Never accepted on the person's behalf.
-    expect(acceptLicense).not.toHaveBeenCalled();
-
-    await click(el, 'I have reviewed and accept the license');
-
-    expect(acceptLicense).toHaveBeenCalledWith({ serverId: 'srv-1', version: 'v2' });
-    expect(el.textContent).toContain('Create your workspace');
-    await typeName(el, 'Acme');
-    await click(el, 'Create workspace');
-
-    expect(createWorkspace).toHaveBeenCalledWith('srv-1', 'Acme');
-    expect(onboardingStore.page).toBe('meetBuddy');
-  });
-
-  it('shows the form straight away where there is nothing to accept', async () => {
+  it('holds back a name the organization rules refuse, before asking the server', async () => {
     resolveWorkspaces.mockResolvedValue([]);
 
     const el = await renderAtPickWorkspace();
+    await typeName(el, 'Acme "Labs"');
 
-    expect(licenseToAccept).toHaveBeenCalledWith('srv-1');
-    expect(el.textContent).not.toContain('Review the license');
-    expect(el.querySelector('input')).not.toBeNull();
-  });
-
-  it('shows the license, not the refusal, when creating is refused for it anyway', async () => {
-    resolveWorkspaces.mockResolvedValue([]);
-    createWorkspace.mockRejectedValueOnce(
-      gatewayError({
-        status: 409,
-        code: 'license_first',
-        detail: 'Accept the Switch license before setting up your organization.',
-      })
+    expect(el.textContent).toContain('A name can\'t contain " or \\.');
+    const create = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Create organization')
     );
-
-    const el = await renderAtPickWorkspace();
-    await typeName(el, 'Acme');
-    licenseToAccept.mockResolvedValueOnce(LICENSE);
-    await click(el, 'Create workspace');
-
-    expect(el.textContent).toContain('Review the license');
-    expect(el.textContent).not.toContain('Accept the Switch license before');
-
-    await click(el, 'I have reviewed and accept the license');
-    // The name typed before is still there to create with.
-    expect(el.querySelector('input')!.value).toBe('Acme');
-    expect(el.textContent).not.toContain('Accept the Switch license before');
-    createWorkspace.mockResolvedValue(workspace('ws-9', 'Acme'));
-    await click(el, 'Create workspace');
-
-    expect(onboardingStore.page).toBe('meetBuddy');
+    expect(create?.disabled).toBe(true);
+    expect(createWorkspace).not.toHaveBeenCalled();
   });
 
-  it('shows the new text, and says why, when the license changed before the press', async () => {
+  it('joins with an invite link instead, and carries on into that workspace', async () => {
     resolveWorkspaces.mockResolvedValue([]);
-    licenseToAccept.mockResolvedValueOnce(LICENSE).mockResolvedValueOnce({
-      version: 'v3',
-      text: 'Apache License\nVersion 2.0, as amended',
+    acceptInvitation.mockResolvedValue(workspace('ws-7', 'Skunkworks'));
+
+    const el = await renderAtPickWorkspace();
+    const input = el.querySelector<HTMLInputElement>('#invite-link')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, 'https://switch.example.com/invite#token=tok-123');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    acceptLicense.mockRejectedValueOnce(
-      gatewayError({
-        status: 409,
-        detail: 'The license has changed since it was shown. Read it again before accepting.',
-      })
-    );
+    await click(el, 'Join with invite');
 
-    const el = await renderAtPickWorkspace();
-    await click(el, 'I have reviewed and accept the license');
-
-    expect(el.textContent).toContain('The license has changed since it was shown.');
-    expect(el.textContent).toContain('as amended');
-    await click(el, 'I have reviewed and accept the license');
-
-    expect(acceptLicense).toHaveBeenLastCalledWith({ serverId: 'srv-1', version: 'v3' });
-  });
-
-  it('says it could not check, and offers to try again, rather than guessing', async () => {
-    resolveWorkspaces.mockResolvedValue([]);
-    licenseToAccept.mockRejectedValueOnce(new Error('gateway unreachable'));
-
-    const el = await renderAtPickWorkspace();
-
-    expect(el.textContent).toContain('gateway unreachable');
-    expect(el.querySelector('input')).toBeNull();
-    await click(el, 'Retry');
-
-    expect(el.querySelector('input')).not.toBeNull();
+    expect(acceptInvitation).toHaveBeenCalledWith('srv-1', 'tok-123');
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-7');
+    expect(onboardingStore.page).toBe('meetBuddy');
+    expect(createWorkspace).not.toHaveBeenCalled();
   });
 });
 

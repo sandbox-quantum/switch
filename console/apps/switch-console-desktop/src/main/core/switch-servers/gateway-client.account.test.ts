@@ -24,7 +24,6 @@ const {
   createRegistrationKey,
   deleteApiKey,
   deleteMyAccount,
-  fetchLicenseToAccept,
   fetchMyApiKeys,
   mintBrowserHandoff,
   resetMyTestAccount,
@@ -158,64 +157,7 @@ describe('account', () => {
   });
 });
 
-describe('the license before creating an organization', () => {
-  /** Answer each route the license check reads from `routes`, by path. */
-  function serve(routes: Record<string, () => Response>): void {
-    fetchMock.mockImplementation(async (url: string) => {
-      const path = new URL(url).pathname.replace(/^\/gateway/, '');
-      const answer = routes[path];
-      if (!answer) throw new Error(`unexpected request to ${path}`);
-      return answer();
-    });
-  }
-
-  const LICENSE = { version: 'v2', text: 'Apache License\nVersion 2.0' };
-
-  it('shows the license where organizations live in the shared directory and it is not accepted', async () => {
-    serve({
-      '/auth/session': () => response(200, { organizations_in_directory: true }),
-      '/auth/me/license': () =>
-        response(200, { version: 'v2', accepted_version: 'v1', accepted_at: null }),
-      '/license': () => response(200, LICENSE),
-    });
-
-    await expect(fetchLicenseToAccept(SERVER)).resolves.toEqual(LICENSE);
-  });
-
-  it('asks nothing more of a server that creates organizations itself', async () => {
-    serve({ '/auth/session': () => response(200, { organizations_in_directory: false }) });
-    await expect(fetchLicenseToAccept(SERVER)).resolves.toBeNull();
-
-    // Older than the field, or than the session route: neither refused for it.
-    serve({ '/auth/session': () => response(200, { state: 'needs_workspace' }) });
-    await expect(fetchLicenseToAccept(SERVER)).resolves.toBeNull();
-    serve({ '/auth/session': () => response(404, { detail: 'Not Found' }) });
-    await expect(fetchLicenseToAccept(SERVER)).resolves.toBeNull();
-  });
-
-  it('asks nothing when the current license is accepted already', async () => {
-    serve({
-      '/auth/session': () => response(200, { organizations_in_directory: true }),
-      '/auth/me/license': () =>
-        response(200, {
-          version: 'v2',
-          accepted_version: 'v2',
-          accepted_at: '2026-11-30T00:00:00Z',
-        }),
-    });
-
-    await expect(fetchLicenseToAccept(SERVER)).resolves.toBeNull();
-  });
-
-  it('fails rather than guessing when the check cannot be read', async () => {
-    serve({
-      '/auth/session': () => response(200, { organizations_in_directory: true }),
-      '/auth/me/license': () => response(503, { detail: 'This server can’t read the license.' }),
-    });
-
-    await expect(fetchLicenseToAccept(SERVER)).rejects.toThrow('can’t read the license');
-  });
-
+describe('accepting the license', () => {
   it('records the acceptance of the version that was shown', async () => {
     fetchMock.mockImplementation(async () =>
       response(200, { version: 'v2', accepted_version: 'v2', accepted_at: null })
