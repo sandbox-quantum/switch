@@ -344,15 +344,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     )
   );
   const stopRows = hiddenStopRows(timeline.messages);
-  /** How each agent change notice ended, by notice, from Switch's answer to it. */
-  const agentChangesSettled = new Map(
+  /** The state each agent change notice is in, by notice, from Switch's latest answer to it. */
+  const agentChangeStates = new Map(
     timeline.messages.flatMap((message) =>
       message.agentChangeSettled
-        ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled.text] as const]
+        ? [[message.agentChangeSettled.noticeId, message.agentChangeSettled] as const]
         : []
     )
   );
-  /** Switch's answers under each notice that decided nothing (a refusal), by notice. */
+  /** Switch's answers under each notice that moved nothing on (a refusal), by notice. */
   const agentChangeAnswers = new Map<string, number>();
   for (const message of timeline.messages)
     if (message.sender.kind === 'system' && message.threadRootId && !message.agentChangeSettled)
@@ -604,12 +604,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   spacing()
                 )}
               >
-                <ChatMarkdown>{message.body}</ChatMarkdown>
+                <ChatMarkdown>
+                  {message.agentChange
+                    ? (agentChangeStates.get(message.messageId)?.text ?? message.agentChange.text)
+                    : message.body}
+                </ChatMarkdown>
                 {message.agentChange && (
                   <AgentChangeButtons
                     change={message.agentChange}
-                    sentAt={message.sentAt}
-                    settled={agentChangesSettled.get(message.messageId) ?? null}
+                    state={agentChangeStates.get(message.messageId) ?? null}
                     answers={agentChangeAnswers.get(message.messageId) ?? 0}
                     disabled={disabled}
                     onSend={(body) => sendPresetPrompt(body, message.messageId)}

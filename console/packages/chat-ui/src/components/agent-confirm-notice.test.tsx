@@ -113,10 +113,28 @@ describe('ChatTimelineView structured system notice formatting', () => {
 
 describe('ChatTimelineView agent change buttons', () => {
   const body =
-    'Only the owner can make it so, by sending `!agent-change builder confirm`.\n\nOr drop it.';
-  const notice = (sentAt = new Date().toISOString()): ChatMessage => ({
-    ...systemNotice(1, body, sentAt),
-    agentChange: { agentName: 'builder', nonce: 'n-1' },
+    'planner wants to change builder\n\nRaul can reply `!agent-change builder confirm` or `… drop` within 10 minutes.';
+  const cardText = 'planner wants to change builder\n\nOnly Raul can approve';
+  const inMinutes = (minutes: number) => Math.floor(Date.now() / 1000) + minutes * 60;
+  const notice = (expiresAt = inMinutes(10)): ChatMessage => ({
+    ...systemNotice(1, body),
+    agentChange: {
+      agentName: 'builder',
+      nonce: 'n-1',
+      text: cardText,
+      ownerName: 'Raul',
+      expiresAt,
+    },
+  });
+  const answer = (
+    seq: number,
+    state: string,
+    text: string,
+    expiresAt: number | null = null
+  ): ChatMessage => ({
+    ...systemNotice(seq, `answer ${seq}`),
+    threadRootId: 'm1',
+    agentChangeSettled: { noticeId: 'm1', state, text, expiresAt },
   });
 
   function view(timeline: ChatTimeline) {
@@ -134,6 +152,22 @@ describe('ChatTimelineView agent change buttons', () => {
       </ChatHostProvider>
     );
   }
+
+  it('shows the card text, not the command, with when it expires', () => {
+    const timeline = new ChatTimeline('room-1', makeApi());
+    const expiresAt = inMinutes(10);
+    timeline.apply(notice(expiresAt));
+    view(timeline);
+
+    const card = screen.getByTestId('structured-system-notice');
+    expect(card).toHaveTextContent('Only Raul can approve');
+    expect(card.textContent).not.toContain('!agent-change');
+    const time = new Date(expiresAt * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(screen.getByTestId('agent-change-expiry')).toHaveTextContent(`expires at ${time}`);
+  });
 
   it('sends the command for this request, threaded under the notice, and waits', async () => {
     const sent: { body: string; threadRootId: string | null }[] = [];
@@ -192,42 +226,93 @@ describe('ChatTimelineView agent change buttons', () => {
     expect(sent).toEqual([{ body: '!agent-change builder drop n-1', threadRootId: 'm1' }]);
   });
 
-  it('shows how it ended in place of the buttons once Switch answers', () => {
+  it('shows how it ended in place of the notice and its buttons once Switch answers', () => {
     const timeline = new ChatTimeline('room-1', makeApi());
     timeline.apply(notice());
     view(timeline);
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
 
     act(() =>
-      timeline.apply({
-        ...systemNotice(2, 'Changed `builder`, as helper asked'),
-        threadRootId: 'm1',
-        agentChangeSettled: { noticeId: 'm1', text: '✅ Approved by ada' },
-      })
+      timeline.apply(
+        answer(2, 'approved', 'planner wants to change builder\n\n✅ Approved by Raul')
+      )
     );
 
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.getByTestId('agent-change-settled')).toHaveTextContent('✅ Approved by ada');
+    const card = screen.getByTestId('structured-system-notice');
+    expect(card).toHaveTextContent('✅ Approved by Raul');
+    expect(card).not.toHaveTextContent('Only Raul can approve');
   });
 
-  it('hides the buttons once the request lapses', () => {
+  it('hides Approve and Drop once the request expires', () => {
     vi.useFakeTimers();
     const timeline = new ChatTimeline('room-1', makeApi());
-    timeline.apply(notice(new Date(Date.now() - 100_000).toISOString()));
+    timeline.apply(notice(Math.floor(Date.now() / 1000) + 20));
     view(timeline);
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
 
     act(() => vi.advanceTimersByTime(20_001));
 
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ask again' })).not.toBeInTheDocument();
   });
 
-  it('draws no buttons for a notice that already lapsed', () => {
+  it('draws no Approve or Drop for a notice that already expired', () => {
     const timeline = new ChatTimeline('room-1', makeApi());
-    timeline.apply(notice(new Date(Date.now() - 121_000).toISOString()));
+    timeline.apply(notice(inMinutes(-1)));
     view(timeline);
 
     expect(screen.getByTestId('structured-system-notice')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
+  it('offers Ask again once Switch says it expired, and sends it for this request', async () => {
+    const sent: { body: string; threadRootId: string | null }[] = [];
+    const timeline = new ChatTimeline('room-1', makeApi(sent));
+    timeline.apply(notice(inMinutes(-1)));
+    timeline.apply(answer(2, 'expired', 'planner wanted to change builder\n\n⌛ Expired'));
+    view(timeline);
+
+    expect(screen.getByTestId('structured-system-notice')).toHaveTextContent('⌛ Expired');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await act(async () => {});
+
+    expect(sent).toEqual([{ body: '!agent-change builder again n-1', threadRootId: 'm1' }]);
+    expect(screen.getByRole('button', { name: 'Ask again' })).toBeDisabled();
+  });
+
+  it('puts Approve and Drop back, ready, once the request is reopened', async () => {
+    const sent: { body: string; threadRootId: string | null }[] = [];
+    const timeline = new ChatTimeline('room-1', makeApi(sent));
+    timeline.apply(notice(inMinutes(-1)));
+    timeline.apply(answer(2, 'expired', '⌛ Expired'));
+    view(timeline);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    await act(async () => {});
+
+    act(() => timeline.apply(answer(3, 'waiting', cardText, inMinutes(10))));
+
+    expect(screen.queryByRole('button', { name: 'Ask again' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.getByTestId('structured-system-notice')).toHaveTextContent(
+      'Only Raul can approve'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await act(async () => {});
+    expect(sent.at(-1)).toEqual({ body: '!agent-change builder confirm n-1', threadRootId: 'm1' });
+  });
+
+  it('draws no buttons once a reopened request expires again', () => {
+    vi.useFakeTimers();
+    const timeline = new ChatTimeline('room-1', makeApi());
+    timeline.apply(notice(inMinutes(-1)));
+    timeline.apply(answer(2, 'expired', '⌛ Expired'));
+    timeline.apply(answer(3, 'waiting', cardText, Math.floor(Date.now() / 1000) + 30));
+    view(timeline);
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(30_001));
+
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
   });
 });

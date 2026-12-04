@@ -146,19 +146,26 @@ class ChatKickoff(CamelModel):
 
 class ChatAgentChange(CamelModel):
     """On Switch's notice asking an owner to confirm a change an agent asked
-    for: what its Approve and Drop send, `!agent-change <agent_name>
-    confirm|drop <nonce>`."""
+    for: what its buttons send, `!agent-change <agent_name> confirm|drop|again
+    <nonce>`, the notice as drawn with buttons (`text`), who may answer it,
+    and when it expires (epoch seconds)."""
 
     agent_name: str
     nonce: str
+    text: str
+    owner_name: str
+    expires_at: int
 
 
 class ChatAgentChangeSettled(CamelModel):
-    """On Switch's answer that decided such a notice: which one, and how it
-    ended, so the notice can put that in place of its buttons."""
+    """On Switch's answer that moved such a notice on: which one, the state
+    it is in now (waiting, expired, or how it ended), the notice as it now
+    reads, and, waiting again, when it expires."""
 
     notice_id: str
+    state: str
     text: str
+    expires_at: int | None
 
 
 class ChatMessage(CamelModel):
@@ -544,9 +551,26 @@ def _agent_change(message: Message) -> ChatAgentChange | None:
     if ADMIN_MARKER not in content or not isinstance(change, dict):
         return None
     agent_name, nonce = change.get("agent"), change.get("nonce")
-    if not isinstance(agent_name, str) or not isinstance(nonce, str):
+    text, owner, expires_at = (
+        change.get("text"),
+        change.get("owner"),
+        change.get("expires_at"),
+    )
+    if (
+        not isinstance(agent_name, str)
+        or not isinstance(nonce, str)
+        or not isinstance(text, str)
+        or not isinstance(owner, str)
+        or not isinstance(expires_at, int)
+    ):
         return None
-    return ChatAgentChange(agent_name=agent_name, nonce=nonce)
+    return ChatAgentChange(
+        agent_name=agent_name,
+        nonce=nonce,
+        text=text,
+        owner_name=owner,
+        expires_at=expires_at,
+    )
 
 
 def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:
@@ -555,9 +579,17 @@ def _agent_change_settled(message: Message) -> ChatAgentChangeSettled | None:
     if ADMIN_MARKER not in content or not isinstance(settled, dict):
         return None
     notice_id, text = settled.get("notice_event_id"), settled.get("text")
-    if not isinstance(notice_id, str) or not isinstance(text, str):
+    state, expires_at = settled.get("state"), settled.get("expires_at")
+    if (
+        not isinstance(notice_id, str)
+        or not isinstance(text, str)
+        or not isinstance(state, str)
+        or not (expires_at is None or isinstance(expires_at, int))
+    ):
         return None
-    return ChatAgentChangeSettled(notice_id=notice_id, text=text)
+    return ChatAgentChangeSettled(
+        notice_id=notice_id, state=state, text=text, expires_at=expires_at
+    )
 
 
 def _kickoff(message: Message) -> ChatKickoff | None:

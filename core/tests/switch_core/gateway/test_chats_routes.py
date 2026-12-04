@@ -2580,8 +2580,22 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
         sent = await chats.send(chats.alice, room_id, txn, text)
         assert sent.status_code == 200, sent.text
         sent_ids.append(sent.json()["messages"][0]["messageId"])
-    change = {"agent": "builder", "nonce": "n-1"}
-    settled = {**change, "notice_event_id": sent_ids[0], "text": "Dropped by alice"}
+    change = {
+        "agent": "builder",
+        "nonce": "n-1",
+        "owner_id": chats.alice.id,
+        "owner": "alice",
+        "text": "🛠️ helper wants to change builder\n\nOnly alice can approve",
+        "expires_at": 1_800_000_600,
+    }
+    settled = {
+        "agent": "builder",
+        "nonce": "n-1",
+        "notice_event_id": sent_ids[0],
+        "state": "waiting",
+        "text": "🛠️ helper wants to change builder\n\nOnly alice can approve",
+        "expires_at": 1_800_001_200,
+    }
     async with chats.factory() as session:
         rows = {
             row.transport_event_id: row
@@ -2606,12 +2620,20 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     )
     by_id = {m["messageId"]: m for m in page.json()["messages"]}
     shown_notice, shown_answer, shown_look_alike = (by_id[i] for i in sent_ids)
-    assert shown_notice["agentChange"] == {"agentName": "builder", "nonce": "n-1"}
+    assert shown_notice["agentChange"] == {
+        "agentName": "builder",
+        "nonce": "n-1",
+        "text": change["text"],
+        "ownerName": "alice",
+        "expiresAt": 1_800_000_600,
+    }
     assert shown_notice["agentChangeSettled"] is None
     assert shown_answer["agentChange"] is None
     assert shown_answer["agentChangeSettled"] == {
         "noticeId": sent_ids[0],
-        "text": "Dropped by alice",
+        "state": "waiting",
+        "text": settled["text"],
+        "expiresAt": 1_800_001_200,
     }
     assert shown_look_alike["sender"]["kind"] == "human"
     assert shown_look_alike["agentChange"] is None
