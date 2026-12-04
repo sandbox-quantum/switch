@@ -117,7 +117,7 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
-from switch_core.feature_flags import APP_BUDDY
+from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.logging_context import log_context
 from switch_core.observability.catalogue import (
     BRIDGE_CALL_DURATION,
@@ -2254,12 +2254,12 @@ class CollaborationCore:
             )
         return people[0] if len(people) == 1 else None
 
-    def _app_buddy_on(self) -> bool:
+    def _buddies_on(self) -> bool:
         # A test's stand-in bridge may have no adapter, or one without flags.
         flags: Mapping[str, bool] | None = getattr(
             getattr(self, "_adapter", None), "feature_flags", None
         )
-        return bool(flags is not None and flags.get(APP_BUDDY, False))
+        return bool(flags is not None and flags.get(SWITCH_BUDDY, False))
 
     async def _senders_buddy(
         self, sender_id: str
@@ -2334,7 +2334,8 @@ class CollaborationCore:
     async def _self_mention_to_buddy(
         self, msg: InboundMessage, room_id: str
     ) -> str | None:
-        """The agent a message tagging the app reaches, with `APP_BUDDY` on.
+        """The agent a message tagging the app reaches, on a server with
+        switch-buddies (`SWITCH_BUDDY`).
 
         The agent the app's handle is an alias of in this room comes first.
         A message that also names an agent here reaches that agent by name,
@@ -2516,10 +2517,10 @@ class CollaborationCore:
                     msg.channel_id, f"🚫 {reached}", msg.root_id or msg.message_ref
                 )
                 return None
-            if not CollaborationCore._app_buddy_on(self):
+            if not CollaborationCore._buddies_on(self):
                 await self._handle_lobby_message(msg)
                 return None
-            # With `APP_BUDDY`, the direct chat is a room with the sender's
+            # On a server with switch-buddies, the direct chat is a room with the sender's
             # switch-buddy, and the message goes on into it below.
             try:
                 if await self._buddy_dm_room(msg) is None:
@@ -2564,7 +2565,7 @@ class CollaborationCore:
         # an `@<agent>` the addressing layer matches on; if it can't be resolved,
         # fall back to guidance.
         mention_target: str | None = None
-        if msg.self_mention_token is not None and CollaborationCore._app_buddy_on(self):
+        if msg.self_mention_token is not None and CollaborationCore._buddies_on(self):
             mention_target = await self._self_mention_to_buddy(msg, room_id)
         elif msg.self_mention_token is not None:
             mention_target = await self._resolve_self_mention_target(msg, room_id)

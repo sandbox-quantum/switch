@@ -99,16 +99,6 @@ HOSTED_AWAKE_BUDGETS = "hosted_awake_budgets"
 # ignores the fields and makes an internal chat instead.
 BUDDY_SLACK_HANDOFF = "buddy_slack_handoff"
 
-# The Switch app as each person's way to their switch-buddy on a messaging
-# app: a direct message to the app becomes a direct room with the sender's
-# buddy, and tagging the app in a channel, rather than an agent, brings the
-# sender's buddy into that channel's room to answer. Someone with no linked
-# Switch account, or no buddy, is told how to get one, and in a channel which
-# agents are there. With it off the app's direct chat answers only with a
-# pointer to the channels, and tagging the app reaches its alias, the room's
-# only agent, or a guide, as before.
-APP_BUDDY = "app_buddy"
-
 # Connector apps per organization: a workspace signs in to GitHub and the
 # static OAuth services through the app its organization registered, where
 # it registered one, and through the server's otherwise
@@ -151,7 +141,6 @@ FLAG_REQUIRES: dict[str, frozenset[str]] = {
     # Getting started opens the welcome chat in the dashboard's Chats, with
     # switch-buddy, on the person's cloud machine.
     GATEWAY_ONBOARDING: frozenset({GATEWAY_CHATS, SWITCH_BUDDY, HOSTED_AGENTS}),
-    APP_BUDDY: frozenset({SWITCH_BUDDY}),
 }
 
 
@@ -196,7 +185,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GROUP_CHATS,
         HOSTED_AWAKE_BUDGETS,
         BUDDY_SLACK_HANDOFF,
-        APP_BUDDY,
         ORGANIZATION_CONNECTOR_APPS,
         GATEWAY_CHATS,
         GATEWAY_ONBOARDING,

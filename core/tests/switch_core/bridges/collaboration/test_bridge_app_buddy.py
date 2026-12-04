@@ -1,4 +1,4 @@
-"""The Switch app as the way to someone's switch-buddy (`APP_BUDDY`): a direct
+"""The Switch app as the way to someone's switch-buddy (`SWITCH_BUDDY`): a direct
 message to the app becomes a direct room with the sender's buddy, and tagging
 the app in a channel brings the sender's buddy into that room."""
 
@@ -13,7 +13,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     _buddy_unavailable_notice,
 )
 from switch_core.bridges.collaboration.models import InboundMessage
-from switch_core.feature_flags import APP_BUDDY
+from switch_core.feature_flags import SWITCH_BUDDY
 from switch_core.telemetry.buddies import PersonsBuddy
 
 BUDDY = PersonsBuddy(agent_id="agent-buddy", name="switch-buddy-alice")
@@ -51,7 +51,7 @@ def _adapter() -> SimpleNamespace:
         admin_message=admin_message,
         answer_thread=answer_thread,
         notices=notices,
-        feature_flags={APP_BUDDY: True},
+        feature_flags={SWITCH_BUDDY: True},
         gateway_public_url="https://switch.example.com",
         slash_invite_hint=lambda: (
             "`/invite-agent @agent-name` — the Slack slash command"
@@ -131,9 +131,9 @@ def _bridge(
 
 def test_the_flag_is_read_from_the_adapter() -> None:
     adapter = _adapter()
-    assert CollaborationCore._app_buddy_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
-    adapter.feature_flags = {APP_BUDDY: False}
-    assert not CollaborationCore._app_buddy_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
+    assert CollaborationCore._buddies_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
+    adapter.feature_flags = {SWITCH_BUDDY: False}
+    assert not CollaborationCore._buddies_on(SimpleNamespace(_adapter=adapter))  # type: ignore[arg-type]
 
 
 async def test_a_direct_message_from_someone_with_a_buddy_becomes_their_room() -> None:
