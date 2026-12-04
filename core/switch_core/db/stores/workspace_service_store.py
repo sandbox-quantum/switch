@@ -1,8 +1,7 @@
 """Which catalog services a workspace admin switched on or off for the workspace.
 
-No row means the workspace's default, `Tenant.services_on_by_default`: off
-for a workspace made since services started off. Every query runs in the
-bound tenant.
+No row means the workspace's default, `Tenant.services_on_by_default`: on.
+Every query runs in the bound tenant.
 
 With `organizations`, the workspace's organization has a say too
 (`organization_service_settings`), and whether a service is on is the first

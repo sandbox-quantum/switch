@@ -17,6 +17,7 @@ import { useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router";
 import type { MouseEvent } from "react";
 import { useAuth } from "../data/AuthContext";
+import { CHATS_HOME, chatsScope, useChatsLanding } from "../data/chatsLanding";
 import CreateWorkspaceForm from "../pages/onboarding/CreateWorkspaceForm";
 import OrganizationSetupForm from "../pages/onboarding/OrganizationSetupForm";
 import { type RailItem as RailItemDefinition, railFor } from "../routes/routeTable";
@@ -33,13 +34,23 @@ const ICON = "clamp(20px, 2.2vh, 22px)";
 const ITEM_GAP = "clamp(4px, 1.4vh, 16px)";
 const LABEL = "clamp(0.6875rem, 1.05vh, 0.75rem)";
 
-function RailItem({ item, active, badge }: { item: RailItemDefinition; active: boolean; badge?: number }) {
+function RailItem({
+  item,
+  to,
+  active,
+  badge,
+}: {
+  item: RailItemDefinition;
+  to: string;
+  active: boolean;
+  badge?: number;
+}) {
   return (
     // A plain link: NavLink would set aria-current from its own match, which
     // misses the paths an item also stands for (`activeFor`).
     <Box
       component={RouterLink}
-      to={item.to}
+      to={to}
       aria-current={active ? "page" : undefined}
       aria-label={item.labelled ? undefined : item.label}
       sx={{
@@ -179,6 +190,9 @@ const NavRailContent = observer(function NavRailContent() {
   };
 
   const items = railFor(capabilities);
+  // Chats reopens what was last open there.
+  const chatsLanding = useChatsLanding(chatsScope(user?.id, session?.tenant?.id));
+  const linkFor = (item: RailItemDefinition) => (item.to === CHATS_HOME ? chatsLanding : item.to);
   const isActive = (item: RailItemDefinition) =>
     item.activeFor.some((prefix) => location.pathname.startsWith(prefix));
   const initials = accountInitials(user);
@@ -225,6 +239,7 @@ const NavRailContent = observer(function NavRailContent() {
               <RailItem
                 key={item.to}
                 item={item}
+                to={linkFor(item)}
                 active={isActive(item)}
                 badge={item.label === "Chats" ? totalUnread : undefined}
               />
@@ -239,6 +254,7 @@ const NavRailContent = observer(function NavRailContent() {
                 <RailItem
                   key={item.to}
                   item={item}
+                  to={linkFor(item)}
                   active={isActive(item)}
                   badge={item.label === "Chats" ? totalUnread : undefined}
                 />

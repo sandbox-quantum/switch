@@ -521,10 +521,9 @@ disconnecting still works. A slug outside the catalog stops the server.
 A workspace admin switches each catalog service on or off for the workspace
 (`GET` and `PUT /gateway/workspace/services[/{service}]`, admins only,
 and the operator in a workspace they belong to). A service with no setting
-takes the workspace's default, `tenants.services_on_by_default`: off for every
-workspace made since services started off, so a new workspace has none until
-an admin switches each on, and on for the workspaces that already had members
-then, so nothing they used stopped working. A row is written only when an
+takes the workspace's default, `tenants.services_on_by_default`, which is on:
+a new workspace starts with every catalog service on until an admin switches
+one off. A row is written only when an
 admin touches the switch, and each change is audited
 (`workspace_service.enabled` / `.disabled`).
 The list carries `connected_members` and `granted_agents`, what Console shows

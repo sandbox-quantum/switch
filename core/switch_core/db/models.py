@@ -211,11 +211,9 @@ class Tenant(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     # Whether a catalog service no workspace admin has switched on or off
-    # (`WorkspaceServiceSetting`) is on. Off for every workspace made since
-    # services started off; on for those that already had members then, so
-    # what they were using kept working.
+    # (`WorkspaceServiceSetting`) is on.
     services_on_by_default: Mapped[bool] = mapped_column(
-        Boolean, server_default="false", nullable=False
+        Boolean, server_default="true", nullable=False
     )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
@@ -6111,9 +6109,8 @@ class BrowserHandoff(Base):
 class WorkspaceServiceSetting(TenantScoped, Base):
     """A workspace admin switched a catalog service on or off for the workspace.
 
-    No row means the workspace's default (`Tenant.services_on_by_default`),
-    off for a workspace made since services started off: a row is written
-    only when an admin touches the switch,
+    No row means the workspace's default (`Tenant.services_on_by_default`,
+    on unless changed): a row is written only when an admin touches the switch,
     so `updated_by` always names a person. `service` is a catalog slug, checked
     in code as `ServiceConnection.service` is. Off, nobody in the workspace can
     connect, grant or be issued a token for it, and its grants drop out of

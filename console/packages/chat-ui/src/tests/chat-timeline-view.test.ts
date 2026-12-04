@@ -1,7 +1,8 @@
+import { render as renderInDom } from '@testing-library/react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { type ChatEntrance, NO_ENTRANCE } from '../components/chat-entrance';
+import { type ChatEntrance, EntranceHeld, NO_ENTRANCE } from '../components/chat-entrance';
 import { ChatTimelineView } from '../components/chat-timeline';
 import type { ChatAgent, ChatMessage } from '../contracts/chats';
 import { ChatTimeline, type TimelineApi } from '../stores/chat-timeline-store';
@@ -430,6 +431,55 @@ describe('ChatTimelineView first messages on a hand-off', () => {
 
   it('draws everything in place otherwise', () => {
     expect(render(conversation(), NO_ENTRANCE)).not.toContain('opacity:0');
+  });
+
+  function heldView(timeline: ChatTimeline, entrance: ChatEntrance, held: boolean) {
+    return createElement(
+      EntranceHeld.Provider,
+      { value: held },
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          entrance,
+        })
+      )
+    );
+  }
+
+  it('keeps the messages it brings in off screen while held, and only those', () => {
+    const html = renderToStaticMarkup(
+      heldView(conversation(), { firstAgent: true, firstOwn: true, typed: true }, true)
+    );
+    expect(html).not.toContain('body 1');
+    expect(html).not.toContain('agent says 2');
+    expect(html).toContain('agent says 3');
+    expect(html).not.toContain('opacity:0');
+  });
+
+  it('holds nothing back when the chat brings nothing in', () => {
+    const html = renderToStaticMarkup(heldView(conversation(), NO_ENTRANCE, true));
+    expect(html).toContain('body 1');
+    expect(html).toContain('agent says 2');
+  });
+
+  it('brings the held messages in once let go, and does not hold them again', () => {
+    const timeline = conversation();
+    const entrance = { firstAgent: true, firstOwn: false, typed: false };
+    const view = renderInDom(heldView(timeline, entrance, true));
+    expect(view.queryByText('agent says 2')).toBeNull();
+
+    view.rerender(heldView(timeline, entrance, false));
+    const entering = view.getByText('agent says 2');
+    expect(entering.closest('[style*="opacity"]')).not.toBeNull();
+
+    view.rerender(heldView(timeline, entrance, true));
+    expect(view.getByText('agent says 2')).toBeInTheDocument();
+    view.unmount();
   });
 });
 

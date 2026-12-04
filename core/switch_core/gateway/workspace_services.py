@@ -1,8 +1,7 @@
 """A workspace admin's switch for each catalog service, for the whole workspace.
 
-Off by default: a service no admin has switched takes the workspace's default
-(`Tenant.services_on_by_default`), off for every workspace made since services
-started off and on for those that had members by then. Off, nobody in the
+On by default: a service no admin has switched takes the workspace's default
+(`Tenant.services_on_by_default`), which is on. Off, nobody in the
 workspace can connect it, grant it or be issued a token for it, and it drops
 out of the grants every agent's session reads, so the session's host restarts
 it without the service within about half a minute. Grants are kept, so

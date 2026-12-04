@@ -2038,13 +2038,12 @@ async def _gated(
     return Gated(broker, github, example, world)
 
 
-async def _on_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
-    """Make the workspace one that had members before services started off."""
+async def _off_by_default(session_factory: async_sessionmaker[AsyncSession]) -> None:
     async with session_factory() as session:
         await session.execute(
             update(Tenant)
             .where(Tenant.id == TENANT_ZERO_ID)
-            .values(services_on_by_default=True)
+            .values(services_on_by_default=False)
         )
         await session.commit()
 
@@ -2161,18 +2160,19 @@ class TestWorkspaceSwitch:
     ) -> None:
         call, service, _ = ENTRY_POINTS[entry_point]
         g = await _gated(session_factory, tmp_path / "c", gate=gate)
-        if on_by_default:
-            await _on_by_default(session_factory)
+        if not on_by_default:
+            await _off_by_default(session_factory)
         if row is not None:
             await _switch(session_factory, service, row, g.world.owner.id)
         await call(g, session_factory)
 
     @pytest.mark.parametrize("entry_point", sorted(ENTRY_POINTS))
-    async def test_a_new_workspace_has_every_service_off_until_an_admin_switches_it_on(
+    async def test_off_by_default_every_service_is_off_until_an_admin_switches_it_on(
         self, session_factory, tmp_path, entry_point
     ) -> None:
         call, service, name = ENTRY_POINTS[entry_point]
         g = await _gated(session_factory, tmp_path / "c", gate=True)
+        await _off_by_default(session_factory)
         async with session_factory() as session:
             assert await g.broker.workspace_disabled(session) == set(g.broker._catalog)
 
@@ -2281,7 +2281,6 @@ class TestWorkspaceSwitch:
         self, session_factory, tmp_path
     ) -> None:
         g = await _gated(session_factory, tmp_path / "c", gate=True)
-        await _on_by_default(session_factory)
 
         async def listed() -> list[str]:
             async with session_factory() as session:

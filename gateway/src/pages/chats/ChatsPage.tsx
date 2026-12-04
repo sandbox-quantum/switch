@@ -60,6 +60,7 @@ import {
 } from "../../data/api";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
+import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
@@ -926,7 +927,9 @@ const Chats = observer(function Chats() {
   const shownRoom = inRooms ? (linkedRoomId ?? null) : null;
   const agents = useQuery({ queryKey: ["chat-agents"], queryFn: loadAgents, ...KEEP_FRESH });
   const { chats } = useChatHost();
-  const userId = useAuth().user?.id ?? null;
+  const { user, session } = useAuth();
+  const userId = user?.id ?? null;
+  const scope = chatsScope(user?.id, session?.tenant?.id);
   const rooms = useListedRooms(chats);
   const [tab, setTab] = useState<Tab>(() => {
     const urlTab = params.get("tab");
@@ -951,7 +954,17 @@ const Chats = observer(function Chats() {
       setTab("agents");
     }
   }, [shownRoom, agentId, params]);
+  useEffect(() => {
+    localStorage.setItem(TAB_KEY, tab);
+  }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  // The Chats rail item comes back here, unless the agent here is gone.
+  const agentGone = agentId !== undefined && agents.data !== undefined && agent === null;
+  useEffect(() => {
+    if (scope === null) return;
+    if (agentGone) forgetChatsLocation(scope);
+    else rememberChatsLocation(scope, location.pathname, location.search);
+  }, [scope, agentGone, location.pathname, location.search]);
   // With nothing open, the Agents list opens its first agent, which opens its latest chat.
   const firstAgentId =
     tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
@@ -1012,10 +1025,7 @@ const Chats = observer(function Chats() {
         <div className="flex items-center justify-between px-[9px] pt-4 pb-1.5">
           <SegmentedControl
             value={tab}
-            onChange={(next) => {
-              setTab(next);
-              localStorage.setItem(TAB_KEY, next);
-            }}
+            onChange={setTab}
             options={[
               { value: "agents", label: "Agents" },
               { value: "rooms", label: "Rooms", dot: roomsUnread && tab !== "rooms" },

@@ -51,7 +51,7 @@ import {
 } from './chat-activity-block';
 import { requestAsker } from './chat-approval-card';
 import { ChatAttachments } from './chat-attachments';
-import { type ChatEntrance, Entrance } from './chat-entrance';
+import { type ChatEntrance, Entrance, useEntranceHeld } from './chat-entrance';
 import { MentionMark } from './mention-mark';
 import { TypedMessage } from './typed-message';
 
@@ -222,6 +222,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   disabled = false,
 }: Props) {
   const { chats, isOwnBuddy, sent } = useChatHost();
+  const held = useEntranceHeld();
   const chat = chats.chat?.(timeline.roomId);
   // Preset cards always render the current app's wording so existing users get
   // updated UI automatically, while the stored server message keeps the wording
@@ -430,6 +431,8 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
         if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
+        if (held && (message.messageId === enteringId || message.messageId === enteringOwnId))
+          return null;
         if (message.sender.kind === 'system' && kickoffHeadlines.has(message.messageId))
           return null;
         const ended = turnEndNotice(message);
@@ -673,11 +676,13 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         if (!requests.length) return null;
         return requestsRow(`requests:${activity.agentId}`, activity, requests);
       })}
-      {timeline.pending.map((send) => (
-        <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
-          <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
-        </Entrance>
-      ))}
+      {timeline.pending.map((send) =>
+        held && send.requestId === enteringOwnId ? null : (
+          <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
+            <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
+          </Entrance>
+        )
+      )}
     </div>
   );
 });

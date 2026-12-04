@@ -6,6 +6,7 @@ import {
   RoomRoster,
 } from "@switch-console/chat-ui/components/room-roster";
 import { type ChatSummary, chatAgentNaming } from "@switch-console/chat-ui/contracts/chats";
+import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import {
@@ -111,7 +112,7 @@ function RoomHeader({
           <ChatHeaderTitle serverId={serverId} chat={chat} />
           <span className="shrink-0 rounded-md bg-background-2 px-1.5 py-0.5 text-xs text-foreground-muted">
             {inSwitch
-              ? chat.channelType === "group"
+              ? isConsoleGroupChatSummary(chat)
                 ? "Group chat"
                 : "Chat"
               : host.bridgePlatformLabel(chat.bridgeType)}
@@ -186,7 +187,7 @@ const WebRoomRoster = observer(function WebRoomRoster({
   const chatAgents = new Map(chat.agents.map((agent) => [agent.id, agent]));
   const detail = room.data ?? null;
   const agentIds = inSwitch ? chat.agents.map((agent) => agent.id) : (detail?.agent_ids ?? []);
-  const manageChat = inSwitch && chat.canManage && chat.channelType === "group";
+  const manageChat = isConsoleGroupChatSummary(chat) && chat.canManage;
   const manageRoom = !inSwitch && detail?.can_manage === true;
 
   const refresh = async () => {

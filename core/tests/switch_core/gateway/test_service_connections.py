@@ -581,7 +581,6 @@ class TestWorkspaceSwitch:
     async def test_the_list_says_which_services_the_workspace_has_on(
         self, gated: Harness
     ) -> None:
-        await services_on_by_default(gated.session_factory)
         owner = await add_member(gated.session_factory, "ada")
         await connect(gated.session_factory, owner.id, consent="read")
         await _switch_off(gated, "datadog", owner.id)
@@ -598,9 +597,10 @@ class TestWorkspaceSwitch:
         assert entries["github"]["consent"] == "read"
         assert entries["atlassian"]["consent"] is None
 
-    async def test_a_new_workspace_reads_every_service_off_until_one_is_switched_on(
+    async def test_off_by_default_every_service_reads_off_until_one_is_switched_on(
         self, gated: Harness
     ) -> None:
+        await services_on_by_default(gated.session_factory, False)
         owner = await add_member(gated.session_factory, "ada")
         assert all(
             entry["workspace_enabled"] is False
