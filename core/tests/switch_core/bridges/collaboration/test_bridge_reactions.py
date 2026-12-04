@@ -32,6 +32,7 @@ from switch_core.db.stores.template_install_store import (
     NewInstallResource,
     TemplateInstallStore,
 )
+from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from tests.telemetry_records import RecordingSink, recording_telemetry
 
@@ -290,11 +291,23 @@ class TestWhoReacted:
         await world.core._handle_reaction(_reaction("p-agent", sender=UNLINKED))
 
         linked, stranger = world.sink.sent
-        assert linked.identity["user_id"] == (
-            Pseudonyms(bytes(32)).of(world.linked_person).user_id
-        )
+        pseudonyms = Pseudonyms(bytes(32))
+        bridge_id = world.core._bridge_id
+        # The linked person's account, with their chat account's device so
+        # Amplitude ties the two together; someone with no Switch account is
+        # still one person, by their chat account.
+        assert linked.identity == {
+            "user_id": pseudonyms.of(world.linked_person).user_id,
+            "switch_trust.client_id": pseudonyms.chat_device_id(
+                chat_account_key(bridge_id, LINKED)
+            ),
+        }
         assert linked.properties["source"] == "messaging_app"
-        assert stranger.identity == {}
+        assert stranger.identity == {
+            "switch_trust.client_id": pseudonyms.chat_device_id(
+                chat_account_key(bridge_id, UNLINKED)
+            )
+        }
         assert stranger.properties["source"] == "messaging_app"
 
 

@@ -102,7 +102,7 @@ from switch_core.platform_access import administers_on_record
 from switch_core.room_invites import not_addressable_refusal
 from switch_core.room_policy import RoomAction, RoomCaller, RoomDecision
 from switch_core.room_service import names_the_owner
-from switch_core.telemetry.attribution import Attribution, Source
+from switch_core.telemetry.attribution import Attribution, Source, chat_account_key
 from switch_core.telemetry.service import emit_safely_as
 from switch_core.transport import RoomRef
 
@@ -785,6 +785,7 @@ async def _report_session_control(
     via: Literal["room", "console_chat"] = "room"
     source: Source = "messaging_app"
     person: str | None = None
+    chat_account: str | None = None
     try:
         async with tenant_session(client.session_factory, client.tenant_id) as session:
             sender = await ClientStore().get_by_transport_user_id(
@@ -797,6 +798,9 @@ async def _report_session_control(
                     session, sender.id
                 )
                 if account is not None:
+                    chat_account = chat_account_key(
+                        account.bridge_id, account.external_user_id
+                    )
                     claimants = await client._external_user_store.claimant_ids(
                         session, account.id
                     )
@@ -811,7 +815,7 @@ async def _report_session_control(
     emit_safely_as(
         telemetry,
         "session_control",
-        Attribution(source=source, person=person),
+        Attribution(source=source, person=person, chat_account=chat_account),
         {
             "action": action,
             "via": via,

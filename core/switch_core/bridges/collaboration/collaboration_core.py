@@ -156,7 +156,12 @@ from switch_core.session_activity.service import (
 )
 from switch_core.sessions.attachments import normalise_mime_type
 from switch_core.sessions.errors import SessionError
-from switch_core.telemetry.attribution import Attribution, attributed, bind_person
+from switch_core.telemetry.attribution import (
+    Attribution,
+    attributed,
+    bind_sender,
+    chat_account_key,
+)
 from switch_core.telemetry.buddies import PersonsBuddy, buddy_of
 from switch_core.telemetry.origins import agent_origins
 from switch_core.telemetry.reactions import reaction_of
@@ -2225,6 +2230,39 @@ class CollaborationCore:
             return author.name
         return agents[0].name if len(agents) == 1 else None
 
+    async def _attribute_sender(self, msg: InboundMessage) -> None:
+        """Report what this message causes as its sender's, for telemetry: as
+        the Switch account their chat account is linked to, when one is, and
+        by the chat account either way, so someone with no Switch account is
+        still one person in the counts. A post the platform marks as an app's
+        is no one's."""
+        telemetry: TelemetryService | None = getattr(self, "_telemetry", None)
+        if telemetry is None or not telemetry.enabled:
+            return
+        chat_account = (
+            None
+            if msg.sender_is_app
+            else CollaborationCore._counted_chat_account(self, msg.sender_id)
+        )
+        if chat_account is None:
+            bind_sender(None, None)
+            return
+        bind_sender(
+            await CollaborationCore._linked_person(self, msg.sender_id), chat_account
+        )
+
+    def _counted_chat_account(self, external_user_id: str) -> str | None:
+        """The telemetry key of a chat account on this connection, or None for
+        one that is no single person: an account several people post as (a
+        Telegram group's anonymous admins, a Slack app, a Mattermost webhook),
+        which can never be linked for the same reason."""
+        adapter = getattr(self, "_adapter", None)
+        if adapter is not None and isinstance(
+            adapter.unlinkable_account_reason(external_user_id), str
+        ):
+            return None
+        return chat_account_key(self._bridge_id, external_user_id)
+
     async def _linked_person(self, external_user_id: str) -> str | None:
         """The Switch account a chat account on this connection is linked to,
         when exactly one has confirmed it, for telemetry; None for an account
@@ -2612,13 +2650,8 @@ class CollaborationCore:
         except BridgeLimitReached as reached:
             await self._tell_limit_reached(msg, reached)
             return None
-        # A person whose chat account is linked to their Switch account is
-        # them here too: what they say is reported as theirs.
         # Called on the class, as a test's stand-in bridge has no such method.
-        if (
-            person := await CollaborationCore._linked_person(self, msg.sender_id)
-        ) is not None:
-            bind_person(person)
+        await CollaborationCore._attribute_sender(self, msg)
         if human_actor is None:
             logger.warning(
                 "[BRIDGE-IN] hand-in dropped: platform=%s channel=%s post=%s "
@@ -3704,7 +3737,13 @@ class CollaborationCore:
         emit_safely_as(
             telemetry,
             "message_reaction",
-            Attribution(source="messaging_app", person=person),
+            # No platform says whether a reaction came from an app, so a
+            # reaction is always counted as the chat account's.
+            Attribution(
+                source="messaging_app",
+                person=person,
+                chat_account=self._counted_chat_account(event.sender_id),
+            ),
             {
                 "bridge_platform": normalise_platform(self._bridge_type),
                 "reaction": reaction.name,
@@ -4542,7 +4581,11 @@ class CollaborationCore:
         emit_safely_as(
             getattr(self, "_telemetry", None),
             "session_control",
-            Attribution(source="messaging_app", person=actor_id),
+            Attribution(
+                source="messaging_app",
+                person=await self._linked_person(interaction.sender_id),
+                chat_account=self._counted_chat_account(interaction.sender_id),
+            ),
             {"action": "interrupt", "via": "room", "all_agents": False},
         )
         await tell(

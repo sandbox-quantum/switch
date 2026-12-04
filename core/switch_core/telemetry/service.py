@@ -212,10 +212,8 @@ class TelemetryService:
                     DEPLOYMENT_KIND_PROPERTY: self._deployment_kind,
                     SOURCE_PROPERTY: attribution.source,
                 },
-                identity=(
-                    {}
-                    if attribution.person is None
-                    else self._pseudonyms.attributes(attribution.person)
+                identity=self._pseudonyms.attributes(
+                    attribution.person, attribution.chat_account
                 ),
                 resource=dict(self._resource),
                 timestamp_ns=timestamp_ns,
