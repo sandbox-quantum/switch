@@ -348,14 +348,38 @@ describe("ChatsPage", () => {
   });
 
   it("opens a room on a messaging app from its link, though the Rooms list leaves it out", async () => {
+    api.fetchRoom.mockResolvedValue({
+      name: "Slack Team",
+      can_manage: false,
+      bridge_id: "b1",
+      bridge_type: "slack",
+      external_channel_url: "https://app.slack.com/client/T123/C456",
+    } as never);
     renderAt(
-      "/chats/rooms/ops",
-      storeWith([chat("ops", "a2", { name: "Ops room", channelType: "group", bridgeType: "slack" })]),
+      "/chats/rooms/slack-team",
+      storeWith([chat("slack-team", "a2", { name: "Slack Team", channelType: "direct", bridgeType: "slack" })]),
     );
-    await waitFor(() => expect(screen.getByTestId("chat-panel").textContent).toBe("ops"));
+    expect(await screen.findByText(/conversation is on/)).toBeTruthy();
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
     const list = await screen.findByLabelText("Your rooms");
     await waitFor(() => expect(within(list).getByText("Old room")).toBeTruthy());
-    expect(within(list).queryByText("Ops room")).toBeNull();
+    expect(within(list).queryByText("Slack Team")).toBeNull();
+  });
+
+  it("shows the messaging-app panel for a Slack room on an agent page", async () => {
+    api.fetchRoom.mockResolvedValue({
+      name: "Slack Team",
+      can_manage: false,
+      bridge_id: "b1",
+      bridge_type: "slack",
+      external_channel_url: "https://app.slack.com/client/T123/C456",
+    } as never);
+    renderAt(
+      "/chats/agents/a2?room=slack-team",
+      storeWith([chat("slack-team", "a2", { name: "Slack Team", channelType: "direct", bridgeType: "slack" })]),
+    );
+    expect(await screen.findByText(/conversation is on/)).toBeTruthy();
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
   });
 
   it("folds the person's archived rooms on no messaging app under the Rooms list, each opening on its page", async () => {
