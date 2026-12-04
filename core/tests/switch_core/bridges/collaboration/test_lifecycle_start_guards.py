@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import BridgeStartRefused
 from switch_core.db.models import CollaborationBridge
 from switch_core.ownership import Fence
+from switch_core.tenant_context import tenant_scope
 
 from .test_lifecycle_tenant_binding import (
     _make_bridge,
@@ -82,7 +83,7 @@ async def test_a_refused_bridge_runs_nothing(
 async def test_a_bridge_every_guard_allows_starts(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    _, bridge_id = await _bridge(session_factory)
+    tenant, bridge_id = await _bridge(session_factory)
     service = _service(session_factory)
     service.register_adapter("mattermost", _StubAdapter, _StubConfig)
 
@@ -95,7 +96,8 @@ async def test_a_bridge_every_guard_allows_starts(
 
     await service.start(bridge_id)
 
-    assert service.get_adapter(bridge_id) is not None
+    with tenant_scope(tenant):
+        assert service.get_adapter(bridge_id) is not None
     await service.stop_all()
 
 

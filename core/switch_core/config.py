@@ -21,6 +21,10 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from switch_core.bridges.collaboration.inbound_limits import (
+    DEFAULT_DOWNLOADS_AT_ONCE,
+    DEFAULT_FILES_PER_MESSAGE,
+)
 from switch_core.decision.routing import RoutingMode
 from switch_core.feature_flags import (
     ALWAYS_ON_FEATURE_FLAGS,
@@ -52,13 +56,13 @@ _PG_INTERVAL_RE = re.compile(r"^\d+\s*(us|ms|s|min|h|d)?$")
 # worth catching at startup rather than at the first `GRANT`. The 63-character
 # cap matches Postgres's own `NAMEDATALEN` limit.
 _DB_ROLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
-# What a multipart upload adds around one file: boundaries, part headers and
-# the caption and thread fields.
-_MULTIPART_HEADROOM_BYTES = 1024 * 1024
 # The longest short name a Teams app manifest takes.
 _TEAMS_APP_SHORT_NAME_LIMIT = 30
 # A Microsoft partner ID: digits, and a Teams manifest takes at most 10.
 _TEAMS_APP_PARTNER_ID_RE = re.compile(r"[0-9]{1,10}")
+# Room in an upload's body for its caption (64 Ki characters at most, four
+# bytes each), its other form fields and each part's headers and boundary.
+UPLOAD_FORM_OVERHEAD_BYTES = 1024 * 1024
 
 
 def _require_rsa_private_key(name: str, pem: str) -> rsa.RSAPrivateKey:
@@ -287,6 +291,18 @@ class SwitchConfig(BaseSettings):
     # counts as a follow-up to it.
     follow_the_conversation_window_seconds: int = Field(default=300, ge=1, le=3600)
 
+    # How far one message reaches (`delivery/router.py`). The most agents one
+    # message may name, roles and aliases counted by the agents they reach:
+    # each is a copy, its decision inside the writer's transaction and a model
+    # turn. And how many messages in a row agents may name one another in a
+    # room with no person writing between them: past it, an agent's message
+    # that names an agent is refused until a person writes there. 0 turns
+    # that bound off, and is the default: a crew of agents working a queue
+    # hands work on for hours with no person writing, and a bound would stop
+    # it silently. An operator who sees loops sets one.
+    message_max_addressed_agents: int = Field(default=20, ge=1)
+    agent_turns_without_person: int = Field(default=0, ge=0)
+
     # Decision routing (feature flag `decision_routing`): the decision service
     # Switch asks who should answer a message no rule delivered to anyone
     # (`POST {DECISION_ENDPOINT_URL}`). Every workspace uses it, and the model
@@ -387,7 +403,10 @@ class SwitchConfig(BaseSettings):
     # addresses are authoritative (corporate directory, HR-provisioned).
     #
     # This only controls whether an unverified login is accepted at all — for
-    # a brand-new identity, or one already linked to an account. It never lets
+    # a brand-new identity, or one already linked to an account. Accepted,
+    # it leaves the account's address unconfirmed (`users.email_verified_at`),
+    # so it still can't accept an invitation sent to that address or join a
+    # workspace by its domain. It never lets
     # an unverified email link a *new* identity into a *different*,
     # pre-existing account: that always requires the IdP to assert
     # `email_verified=true`, regardless of this setting. See
@@ -415,9 +434,11 @@ class SwitchConfig(BaseSettings):
     # gateway can create an account. Only takes effect while password login is
     # enabled and gateway_signup_mode is "default_tenant", where the account
     # lands in tenant zero, or "open", where it lands in no workspace and the
-    # web dashboard has it create one. Sign-up does not verify that the address
-    # is the person's, so invitations to it are theirs to take: a public
-    # deployment needs email verification first.
+    # web dashboard has it create one. Sign-up does not prove the address is
+    # the person's, so the account starts unconfirmed and is mailed a link to
+    # confirm it (`gateway/email_verification.py`); until it does, it can't
+    # accept an invitation sent to that address or join a workspace by its
+    # domain. Without a mail relay (GATEWAY_SMTP_HOST) no link can be sent.
     gateway_signup_enabled: bool = False
     # Counts every user created in the last hour (sign-up, admin-created and
     # OIDC first sign-in alike), read from the users table so it holds across
@@ -450,6 +471,15 @@ class SwitchConfig(BaseSettings):
     gateway_login_max_failures_per_address: int = Field(default=50, ge=1)
     gateway_login_failure_window_minutes: int = Field(default=15, ge=1)
     gateway_login_lock_minutes: int = Field(default=15, ge=1)
+    # Password checks (one bcrypt comparison each, a few hundred milliseconds
+    # of a CPU) one process runs at once, for sign-ins and password changes.
+    # A slot is taken only after the attempt has passed the per-email and
+    # per-address limits; one that finds them all taken waits up to the
+    # seconds below for one, then is refused 429 and not counted
+    # (`gateway/auth.py`). The wait must be above 0: a wait of 0 would refuse
+    # every sign-in, a free slot included.
+    gateway_password_checks_at_once: int = Field(default=4, ge=1)
+    gateway_password_check_wait_seconds: float = Field(default=2.0, gt=0)
     # The name of a request header that a trusted edge in front of the server
     # (prod's WAF) adds to requests from countries where new accounts are not
     # offered. A request carrying it, with any value (empty included), may not
@@ -471,8 +501,9 @@ class SwitchConfig(BaseSettings):
     # How many live cloud machines may serve any one workspace, under
     # `hosted_launch_capacity`, so one workspace can't take every machine. A box
     # counts in the one workspace it serves. 0 means no per-workspace limit
-    # (Core warns at start when machines can run).
-    hosted_launch_capacity_per_workspace: int = Field(default=0, ge=0)
+    # (Core warns at start when machines can run), which an operator has to
+    # choose: without it a few accounts could hold every machine.
+    hosted_launch_capacity_per_workspace: int = Field(default=10, ge=0)
     # How many live cloud boxes one person may have, one per workspace they use
     # hosted agents in, so making more workspaces can't be used to get more
     # boxes. A claim for a new box past it is refused at once (waiting won't
@@ -629,6 +660,24 @@ class SwitchConfig(BaseSettings):
     # docs/old/multi-tenancy-phase2-tenants.md, §5.
     gateway_max_workspaces_per_user: int = 3
 
+    # How much one person and one workspace may create (`quotas.py`), counted
+    # in the database so every process agrees. A person is counted in the
+    # workspace they create in. Operators are exempt, as from the workspace
+    # quota. A request past one is refused, naming the setting; nothing that
+    # exists is deleted. The defaults sit well above ordinary use: an official
+    # template creates at most 3 agents and 1 room, and a group request at
+    # most 50 rooms, so the hourly room rate admits two of those. A subagent
+    # is counted against its parent, not its owner or the workspace: one
+    # coding agent can bring a few dozen.
+    quota_agents_per_user: int = Field(default=100, ge=1)
+    quota_agents_per_workspace: int = Field(default=500, ge=1)
+    quota_subagents_per_agent: int = Field(default=100, ge=1)
+    quota_rooms_per_workspace: int = Field(default=5000, ge=1)
+    quota_rooms_per_user_per_hour: int = Field(default=100, ge=1)
+    quota_api_keys_per_user: int = Field(default=50, ge=1)
+    quota_controllers_per_user: int = Field(default=20, ge=1)
+    quota_enrollment_codes_per_user: int = Field(default=10, ge=1)
+
     # Each person may create one organization (`users.organizations_created`),
     # and each organization has one workspace: anyone else joins by
     # invitation. Bounds self-service only, so the platform operator may
@@ -681,6 +730,11 @@ class SwitchConfig(BaseSettings):
     # sign-up open anyone can create a workspace, so without this the server is
     # a relay for mail to arbitrary addresses. Operators are not limited.
     gateway_invite_emails_per_day: int = 50
+    # How many email-confirmation links the whole server may mail in 24
+    # hours, across every account (`gateway/email_verification.py`). Each
+    # account is limited on its own as well; this bounds what many accounts
+    # signed up with other people's addresses could send through the relay.
+    gateway_email_confirmations_per_day: int = Field(default=500, ge=1)
     # Where the dashboard's "Contact support" dialog sends what people write
     # (`gateway/support.py`), on Switch Cloud only, through the relay above.
     # Each person may send `gateway_support_requests_per_hour` an hour, and
@@ -712,6 +766,21 @@ class SwitchConfig(BaseSettings):
     # takes this process out of service: with one replica there is no other
     # to send traffic to, so it does not.
     core_replicas: int = Field(default=1, ge=1)
+
+    # The most messages one room, and one workspace, take whoever sends them
+    # (`delivery/send_ceilings.py`): `burst` at once, then `per_minute`, kept
+    # by each process as its `core_replicas`-th share. A sender's requests
+    # land on whichever process the load balancer picks, and a bridged room's
+    # people all reach the process holding its bridge, so what one sender can
+    # count on is one process's share. The defaults leave that share above
+    # one sender's own allowance (`message_rate_burst`,
+    # `message_rate_per_second`: 30 at once, then 2 a second) with up to 4
+    # replicas: 60 at once, then 4 a second, in a room. So a room's ceiling is
+    # reached by several senders at full rate together, not by one.
+    room_message_burst: int = Field(default=240, ge=1)
+    room_messages_per_minute: float = Field(default=960.0, gt=0)
+    workspace_message_burst: int = Field(default=2400, ge=1)
+    workspace_messages_per_minute: float = Field(default=9600.0, gt=0)
 
     # The placeholder a log line carries when no tenant is bound at all —
     # deliberately not a tenant id, and it must not be set to one. An
@@ -1062,13 +1131,33 @@ class SwitchConfig(BaseSettings):
     # of being truncated or silently dropped.
     agent_media_max_bytes: int = 20 * 1024 * 1024
 
-    # The longest request body the HTTP server accepts; a longer one is
-    # answered 413 (`request_body_limit.py`). The routes that take attachments
-    # have their own, larger limit, because an agent posts several files in one
-    # request; it has to leave room for at least one file of
-    # `agent_media_max_bytes` and its multipart framing.
-    request_body_max_bytes: int = Field(default=32 * 1024 * 1024, ge=1)
-    attachment_upload_max_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
+    # The most files an agent may post at once. A post over it is refused
+    # before any file is read.
+    agent_media_max_files: int = Field(default=10, ge=1)
+
+    # The largest request body any route but the two uploads takes: JSON,
+    # webhooks and controller routes. Checked before anything reads the body
+    # (`body_limit.py`), so it bounds what a caller can make the process hold
+    # before authentication. The largest documents an agent may send (a room
+    # document or a template, 1 MiB each) fit with room for JSON escaping.
+    # REQUEST_BODY_MAX_BYTES, its name in an earlier release, is still read.
+    request_max_bytes: int = Field(
+        default=4 * 1024 * 1024,
+        ge=1024,
+        validation_alias=AliasChoices("request_max_bytes", "request_body_max_bytes"),
+    )
+
+    @property
+    def upload_max_bytes(self) -> int:
+        """The body cap of the two upload routes: the most one post may carry,
+        and room for the caption, the form fields and the part headers."""
+        return (
+            min(
+                self.media_max_bytes_per_post,
+                self.agent_media_max_files * self.agent_media_max_bytes,
+            )
+            + UPLOAD_FORM_OVERHEAD_BYTES
+        )
 
     # The longest message, in characters, a sender may write to a room. Every
     # room row is copied to each agent in the room, so one message costs this
@@ -1087,6 +1176,48 @@ class SwitchConfig(BaseSettings):
     message_rate_burst: int = Field(default=30, ge=1)
     message_rate_per_second: float = Field(default=2.0, gt=0)
 
+    # What one report of an agent's tool and model calls
+    # (`POST /agents/{id}/events/report`) may carry: this many events, each at
+    # most this many bytes as stored. Each report is one row per event in the
+    # room's log and draws one from the agent's message allowance above.
+    agent_report_max_events: int = Field(default=50, ge=1)
+    agent_report_max_event_bytes: int = Field(default=64 * 1024, ge=1)
+
+    # Room schedules (`room_schedules.py`). How many one room and one
+    # workspace may hold, paused ones and one-offs already sent included; how
+    # many agents one may address; and how close together a recurring one's runs may fall (cron's
+    # own floor is a minute). Set on the gateway route and the agent tool
+    # alike; a schedule kept from before a cap was lowered goes on firing
+    # until it is next edited.
+    room_schedules_per_room: int = Field(default=50, ge=1)
+    room_schedules_per_workspace: int = Field(default=1000, ge=1)
+    room_schedule_max_agents: int = Field(default=20, ge=1)
+    room_schedule_min_interval_seconds: int = Field(default=300, ge=60)
+    # The allowance one room's scheduled posts draw on, as one sender's
+    # messages draw on theirs: `burst` at once, then `per_minute`. A run that
+    # finds it spent is skipped, not retried, and the schedule records why.
+    # Kept by the process running the loop, so it starts full when another
+    # process takes the loop over.
+    room_schedule_posts_burst: int = Field(default=20, ge=1)
+    room_schedule_posts_per_minute: float = Field(default=2.0, gt=0)
+    # The most runs one workspace has fired in one pass of the loop (every
+    # ten seconds): the rest of a backlog waits for the next pass, so one
+    # workspace's backlog cannot hold up the others'.
+    room_schedule_runs_per_workspace_per_pass: int = Field(default=50, ge=1)
+
+    # What a chat bridge takes in from its platform (`inbound_limits.py`).
+    # The files of one message past `bridge_inbound_files_max` are not
+    # downloaded, and the room is told which. A bridge downloads at most
+    # `bridge_inbound_downloads_max` files at once, whoever sent them.
+    bridge_inbound_files_max: int = Field(default=DEFAULT_FILES_PER_MESSAGE, ge=1)
+    bridge_inbound_downloads_max: int = Field(default=DEFAULT_DOWNLOADS_AT_ONCE, ge=1)
+    # The most people one chat bridge comes to know, and the most rooms it
+    # makes for channels on its own, unset for no limit. Past either, a new
+    # person's message, or a message in a new channel, is not relayed, and
+    # the channel is told why.
+    bridge_people_max: int | None = Field(default=None, ge=1)
+    bridge_auto_rooms_max: int | None = Field(default=None, ge=1)
+
     # Development only. No agent host speaks the session interaction contract
     # yet, so there is no session whose requests could reach a channel. With
     # this set, `!session-demo` in a bridged Slack channel posts the recorded
@@ -1098,6 +1229,24 @@ class SwitchConfig(BaseSettings):
     # itself is unbounded, so raising this is a deploy-time change and never a
     # migration. Oversize uploads are refused rather than truncated.
     template_max_bytes: int = 1024 * 1024
+
+    # How much file data a post, a sender and a workspace may store
+    # (`delivery/media_limits.py`). Files are kept in the database every
+    # workspace shares, for as long as a message refers to them, so each post
+    # with files is held to these before any of it is stored. A post carries
+    # at most this many files and bytes in all, for agents, Switch Console and
+    # files a chat bridge relays alike.
+    media_max_files_per_post: int = Field(default=10, ge=1)
+    media_max_bytes_per_post: int = Field(default=64 * 1024 * 1024, ge=1)
+    # One sender stores at most `media_sender_bytes_burst` at once, then
+    # `media_sender_bytes_per_hour`, counted in each process as the message
+    # rate is. 256 MiB an hour is a dozen full-size files.
+    media_sender_bytes_burst: int = Field(default=256 * 1024 * 1024, ge=1)
+    media_sender_bytes_per_hour: int = Field(default=256 * 1024 * 1024, ge=1)
+    # The most file bytes one workspace stores in all, counted in the database
+    # so every process sees the same total. Ordinary use stays far below it; a
+    # post that would pass it is refused, and nothing stored is deleted.
+    workspace_media_quota_bytes: int = Field(default=10 * 1024 * 1024 * 1024, ge=1)
 
     # Every authenticated agent request resolves its bearer token against the
     # database before the handler runs, so the pool is sized against connection
@@ -1154,12 +1303,26 @@ class SwitchConfig(BaseSettings):
     # drops the process's agents. 0.75 of 30 + 10 is 30, leaving 10.
     gateway_pool_share: float = Field(default=0.75, gt=0, le=1)
     # Gateway requests one caller (a signed-in person, a bearer token, or an
-    # address) may run at once in a process, so one caller cannot take the
+    # address) may run at once in a process, so a few callers cannot take the
     # share everyone's requests run in. Past it, its requests wait their turn
-    # and then are answered 429. A Switch Console sidebar sends two at a
-    # time; one from before `GET /gateway/agents/rooms` sends one per agent,
-    # which queue.
-    gateway_requests_per_caller: int = Field(default=8, ge=1)
+    # and then are answered 429. With the share at 30, 4 takes 8 callers to
+    # fill it (7 at 4 hold 28 and leave 2), where 8 took 4. A Switch Console
+    # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
+    # sends one per agent, which queue.
+    gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # The part of the gateway's share (`gateway_pool_share`) requests with no
+    # valid session or cloud controller's bearer may hold at once, however
+    # many addresses they come from. Past it they wait their turn and then
+    # are answered 503, while signed-in people are still served: 0.25 of 30
+    # is 7, leaving 23 to them.
+    gateway_anonymous_share: float = Field(default=0.25, gt=0, lt=1)
+    # How long a gateway request's body may take to arrive once the request
+    # has its turn, in seconds. It holds its turn meanwhile, so a client
+    # trickling bodies in would otherwise hold turns for as long as it liked.
+    # Past it the request is answered 408 and gives its turn back. 60 s
+    # lets a 20 MiB attachment (`agent_media_max_bytes`) arrive at about
+    # 3 Mbit/s.
+    gateway_request_body_timeout_s: float = Field(default=60.0, gt=0)
     # The longest one statement of a gateway read (GET or HEAD) may run, a
     # Postgres interval. A read that slow is a bug or someone loading the
     # database on purpose, and its client gave up well before: the tailnet's
@@ -1203,6 +1366,18 @@ class SwitchConfig(BaseSettings):
     # this window resumes without a gap; one away for longer is told it missed
     # events.
     agent_event_retention_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # How long a file staged in a Console chat waits for the message that
+    # carries it. One no message uses by then is deleted, its file with it, by
+    # the hourly data retention pass. A day, the age at which the same pass
+    # deletes any other file nothing refers to, so someone who attaches a file
+    # and finishes writing later still has it.
+    chat_staged_upload_ttl_seconds: float = Field(default=24 * 60 * 60, gt=0)
+    # The most files, and bytes, one person may have staged in a workspace's
+    # Console chats and not yet sent. A further upload is refused, with why,
+    # until a message uses them or they expire. The bytes fit ten files of
+    # `agent_media_max_bytes`.
+    chat_staged_upload_max_files: int = Field(default=50, ge=1)
+    chat_staged_upload_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1)
     # Bound on the memo. One entry per distinct live token; the oldest is
     # evicted past this, so a flood of tokens cannot grow the process.
     agent_auth_cache_max_entries: int = 4096
@@ -1215,6 +1390,64 @@ class SwitchConfig(BaseSettings):
     # evicted past it. Kept as the controller-token cache keeps its rows, for
     # `AGENT_AUTH_CACHE_TTL_SECONDS` or while the signal connection listens.
     room_access_cache_max_entries: int = Field(default=20_000, ge=1)
+    # Session activity rows (each step of a turn a session host reports) one
+    # agent may add: `session_activity_new_rows_burst` at once, then
+    # `session_activity_new_rows_per_second`, counted in each process. A
+    # report that updates a row already stored is never counted. And the most
+    # rows one agent, and one of its sessions, may hold within the activity
+    # retention (7 days). Past any of these a new row is refused with 429
+    # (`session_activity/allowance.py`).
+    #
+    # There are no figures from real hosts behind these, so they are set where
+    # a busy agent stays clear of them. The rate: a turn reports a few dozen
+    # steps over tens of seconds, so 5 new rows a second sustained (one turn
+    # every ~10 s around the clock) and a burst of 500 (several turns' worth
+    # at once) leave ordinary work alone and still bound a flood. The cap:
+    # assuming about 50 steps a turn, 250,000 rows is about 5,000 turns a
+    # week, 700 a day, more than a box agent serving a busy team makes, while
+    # bounding what made-up ids can store. A session's cap is the agent's, so
+    # a room's long-lived session is never stopped before its agent would be;
+    # it only matters when an operator lowers it.
+    session_activity_new_rows_burst: int = Field(default=500, ge=1)
+    session_activity_new_rows_per_second: float = Field(default=5.0, gt=0)
+    session_activity_max_rows_per_agent: int = Field(default=250_000, ge=1)
+    session_activity_max_rows_per_session: int = Field(default=250_000, ge=1)
+    # The most entries a client's stream position may hold: its own events
+    # and one per room. A longer one is refused when the stream opens.
+    agent_position_max_entries: int = Field(default=1_000, ge=1)
+
+    # The share of a process's pool (its size and overflow) requests to the
+    # agent bridge (/agents, /agent-sessions, /mcp, /v1) may hold at once, so
+    # a client sending enough of them together cannot fill the pool the
+    # process's own work needs (`bridges/agent/admission.py`). Past it,
+    # requests wait their turn and then are answered 503. 0.5 of 30 + 10 is
+    # 20. Gateway requests have a line of their own (`gateway_pool_share`).
+    agent_pool_share: float = Field(default=0.5, gt=0, le=1)
+    # Agent bridge requests one caller may run at once in a process. The
+    # caller is the bearer token, and on an agent's routes the agent too, so
+    # a controller acting for many agents has a line for each. An agent makes
+    # one tool call at a time; 4 leaves room for a status report or a typing
+    # notice beside it. Past it, the caller's requests wait their turn and
+    # then are answered 429.
+    agent_requests_per_caller: int = Field(default=4, ge=1)
+    # Notification and event long polls one agent may hold at once in a
+    # process, and the longest one may wait. Every one held is woken into a
+    # database read by each event for the agent. Past the count, a new one is
+    # answered 429; a longer timeout is held to the ceiling, so the poll
+    # answers sooner and the client polls again.
+    agent_long_polls_per_agent: int = Field(default=4, ge=1)
+    agent_long_poll_max_timeout_s: float = Field(default=30.0, gt=0)
+    # Database lookups this process runs at once for bearer tokens it has not
+    # yet seen succeed. A stream of made-up tokens costs one lookup each; past
+    # this many at once, more wait their turn for a few seconds and are then
+    # answered 503. A token this process has seen succeed is looked up without
+    # waiting on this.
+    agent_unknown_token_lookups: int = Field(default=4, ge=1)
+    # The share of the open gate's slots (`agent_open_limit`) one caller may
+    # hold, counting its opens waiting for one. 0.5 of 8 is 4: a controller
+    # reopening every agent it runs after a pod goes away leaves the other
+    # half to everyone else.
+    agent_open_caller_share: float = Field(default=0.5, gt=0, le=1)
 
     # AGENT_MANAGEMENT_ENABLED, replaced: agent management is always on. Read
     # only to refuse a deployment that still turns it on.
@@ -1491,16 +1724,6 @@ class SwitchConfig(BaseSettings):
                     f"{self.telemetry_timeout_seconds!r}."
                 )
 
-        if (
-            self.attachment_upload_max_bytes
-            < self.agent_media_max_bytes + _MULTIPART_HEADROOM_BYTES
-        ):
-            raise ValueError(
-                "ATTACHMENT_UPLOAD_MAX_BYTES must leave room for one attachment of "
-                f"AGENT_MEDIA_MAX_BYTES ({self.agent_media_max_bytes}) and "
-                f"{_MULTIPART_HEADROOM_BYTES} bytes of multipart framing, got "
-                f"{self.attachment_upload_max_bytes}."
-            )
         if self.template_max_bytes < 1:
             raise ValueError(
                 f"TEMPLATE_MAX_BYTES must be at least 1, got {self.template_max_bytes}."
@@ -1913,6 +2136,12 @@ class SwitchConfig(BaseSettings):
         """Gateway requests a process runs at once (`gateway_pool_share`)."""
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
+
+    @property
+    def gateway_anonymous_requests_at_once(self) -> int:
+        """Gateway requests without a session a process runs at once
+        (`gateway_anonymous_share`)."""
+        return max(1, int(self.gateway_requests_at_once * self.gateway_anonymous_share))
 
     @model_validator(mode="after")
     def _validate_github_app(self) -> "SwitchConfig":
@@ -2527,6 +2756,23 @@ def deprecated_env_names() -> list[str]:
         warnings.append(
             "MATRIX_SERVER_NAME is deprecated and will stop being read in a later "
             "release; set ID_SERVER_NAME instead."
+        )
+    if "REQUEST_BODY_MAX_BYTES" in os.environ:
+        if "REQUEST_MAX_BYTES" in os.environ:
+            warnings.append(
+                "REQUEST_BODY_MAX_BYTES is deprecated and ignored while "
+                "REQUEST_MAX_BYTES is set; remove it."
+            )
+        else:
+            warnings.append(
+                "REQUEST_BODY_MAX_BYTES is deprecated and will stop being read in "
+                "a later release; set REQUEST_MAX_BYTES instead."
+            )
+    if "ATTACHMENT_UPLOAD_MAX_BYTES" in os.environ:
+        warnings.append(
+            "ATTACHMENT_UPLOAD_MAX_BYTES is no longer read: an upload's body is "
+            "held to MEDIA_MAX_BYTES_PER_POST, or AGENT_MEDIA_MAX_FILES files of "
+            "AGENT_MEDIA_MAX_BYTES if that is less; remove it."
         )
     if "DECISION_AUTO_ROUTE_DEFAULT_ON" in os.environ:
         if "DECISION_DEFAULT_ROUTING" in os.environ:

@@ -6,6 +6,7 @@ instead, so the thing under test talks to the port rather than to Matrix.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
@@ -92,8 +93,11 @@ class FakeTransport:
 
     # ── Outbound ──────────────────────────────────────────────────────────────
 
-    def admit_message(self, authored: str | None) -> None:
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
+
+    async def admit_media(self, sizes: Sequence[int]) -> None:
+        return None
 
     def _next_id(self) -> str:
         self.next_event_id += 1

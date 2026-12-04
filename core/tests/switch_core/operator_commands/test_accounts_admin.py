@@ -26,6 +26,7 @@ from switch_core.accounts_admin import (
     revoke_operator,
     run_delete,
     sign_out,
+    verify_email,
 )
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_OWNER_MARKER_META_KEY,
@@ -348,6 +349,36 @@ class TestSignOut:
                 _no_authkit(rls_harness),
                 "nobody@example.invalid",
             )
+
+
+class TestVerifyEmail:
+    async def test_the_address_is_confirmed_on_the_operators_word_audited(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        user = await _account(rls_harness, "no-relay-here")
+
+        await verify_email(rls_harness.restricted, "No-Relay-Here@example.invalid")
+
+        stored = await _user(rls_harness, user.id)
+        assert stored is not None and stored.email_verified_at is not None
+        [event] = await _server_events(rls_harness)
+        assert (event.action, event.target_id, event.actor_user_id) == (
+            "user.email_verified",
+            user.id,
+            None,
+        )
+        assert event.details == COMMAND
+
+    async def test_refuses_an_address_already_confirmed_or_no_account(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        await _account(rls_harness, "twice")
+        await verify_email(rls_harness.restricted, "twice@example.invalid")
+
+        with pytest.raises(CommandRefused, match="already confirmed"):
+            await verify_email(rls_harness.restricted, "twice@example.invalid")
+        with pytest.raises(CommandRefused, match="No account"):
+            await verify_email(rls_harness.restricted, "nobody@example.invalid")
 
 
 class TestOperators:

@@ -819,6 +819,14 @@
   ],
   [
    "POST",
+   "/auth/email/confirm"
+  ],
+  [
+   "POST",
+   "/auth/email/confirmation"
+  ],
+  [
+   "POST",
    "/auth/handoff"
   ],
   [

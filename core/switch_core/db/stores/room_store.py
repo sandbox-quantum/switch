@@ -429,6 +429,40 @@ class RoomStore:
         result = await session.execute(stmt)
         return list(result.scalars().all())
 
+    async def page_readable(
+        self,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        is_admin: bool,
+        include_archived: bool,
+        search: str | None,
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[Room]:
+        """`list_readable`, oldest first, the ones whose name or description
+        holds `search` (any case), past `after` (a room's creation and id):
+        `limit` rooms and one more, so the caller knows whether a page
+        follows."""
+        stmt = select(Room).where(readable_by(user_id, is_admin=is_admin))
+        if not include_archived:
+            stmt = stmt.where(Room.archived_at.is_(None))
+        if search:
+            needle = _like_needle(search)
+            stmt = stmt.where(
+                or_(
+                    Room.name.ilike(needle, escape=_LIKE_ESCAPE),
+                    Room.description.ilike(needle, escape=_LIKE_ESCAPE),
+                )
+            )
+        if after is not None:
+            stmt = stmt.where(
+                sa_tuple(Room.created_at, Room.id)
+                > sa_tuple(literal(after[0]), literal(after[1]))
+            )
+        stmt = stmt.order_by(Room.created_at, Room.id).limit(limit + 1)
+        return list((await session.execute(stmt)).scalars().all())
+
     async def visible_room_ids(
         self,
         session: AsyncSession,
@@ -861,6 +895,38 @@ class RoomStore:
         for agent_id, room_id, name, archived_at in result.tuples():
             by_agent[agent_id].append(AgentRoom(room_id, name, archived_at is not None))
         return by_agent
+
+    async def count_agent_turn(self, session: AsyncSession, room_id: str) -> int:
+        """Count one more message in a row in which an agent named an agent
+        in the room, and return how many there now are."""
+        turns = await session.scalar(
+            update(Room)
+            .where(Room.id == room_id)
+            .values(agent_turns=Room.agent_turns + 1)
+            .returning(Room.agent_turns)
+            .execution_options(synchronize_session=False)
+        )
+        return int(turns or 0)
+
+    async def reset_agent_turns(
+        self, session: AsyncSession, room_id: str, sender_client_id: str
+    ) -> None:
+        """Start the room's count of agents naming agents again, when
+        `sender_client_id` is a person: a bridged one or a Switch Console
+        member."""
+        await session.execute(
+            update(Room)
+            .where(
+                Room.id == room_id,
+                Room.agent_turns != 0,
+                exists().where(
+                    Client.id == sender_client_id,
+                    Client.type.in_(("user", MEMBER_CLIENT_TYPE)),
+                ),
+            )
+            .values(agent_turns=0)
+            .execution_options(synchronize_session=False)
+        )
 
     async def get_agent_ids(self, session: AsyncSession, room_id: str) -> list[str]:
         result = await session.execute(
@@ -1721,3 +1787,15 @@ def involves(
         )
         .correlate_except(room_agents, Agent),
     )
+
+
+_LIKE_ESCAPE = "\\"
+
+
+def _like_needle(text: str) -> str:
+    escaped = (
+        text.replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2)
+        .replace("%", f"{_LIKE_ESCAPE}%")
+        .replace("_", f"{_LIKE_ESCAPE}_")
+    )
+    return f"%{escaped}%"

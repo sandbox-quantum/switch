@@ -109,7 +109,10 @@ class _HumanActor:
         self.sent: list[tuple[str, str]] = []
         self.admitted: list[str | None] = []
 
-    def admit_message(self, authored: str | None) -> None:
+    async def admit_media(self, sizes: list[int]) -> None:
+        return None
+
+    def admit_message(self, authored: str | None, room_id: str) -> None:
         self.admitted.append(authored)
 
     async def send_message(self, room_id: str, content: str, **_kw: object) -> str:

@@ -91,7 +91,7 @@ _AFTER_FIFTEENTH = (
 # joining it with ours.
 _MAIN_SIXTEENTH = "8e3f1a6c2d94"  # users.organizations_created
 _SIXTEENTH_MERGE = "e4b9d1c7a2f5"
-# Ours after the sixteenth merge, in order; the last is the head.
+# Ours after the sixteenth merge, in order.
 _AFTER_SIXTEENTH = (
     "a7d3e9f1c4b2",  # users.hosted_deleting_at
     "3f7ef60b3c12",  # rooms.metadata routing, decision_settings.default_routing
@@ -111,11 +111,23 @@ _AFTER_SIXTEENTH = (
     "c8d9e0f1a2b3",  # claim agent_first_reply for existing agents
     "b6d2e9f4a1c7",  # deployment_identity.pseudonym_key
 )
-# Main's support requests, branched from `c8d9e0f1a2b3` beside the pseudonym
-# key, and the seventeenth merge joining the two; the merge is the head.
-_MAIN_SEVENTEENTH = "f3a8c1d5e7b9"
+# The support requests revision, which follows `_SUPPORT_REQUESTS_PARENT`
+# beside the last of ours after the sixteenth merge, and the seventeenth merge
+# joining the two.
+_SUPPORT_REQUESTS_PARENT = "c8d9e0f1a2b3"
+_SUPPORT_REQUESTS = "f3a8c1d5e7b9"
 _SEVENTEENTH_MERGE = "a9c4e2f7b1d3"
-_HEAD = _SEVENTEENTH_MERGE
+# Ours after the seventeenth merge, in order; the last is the head.
+_AFTER_SEVENTEENTH = (
+    "a6f3c2d91e07",  # room schedules' skipped runs
+    "b8e4d1c7a259",  # a room's run of agents naming agents
+    "d4f8b2a6c913",  # agent_controllers.features
+    "d2f7a3c9e5b1",  # users.email_verified_at
+    "d4a8f2c6e1b7",  # channel_connection_notices
+    "e7a2c9f4b816",  # hosted_operator_reports.rollout
+    "f4b9c2e8a3d1",  # pending_agent_requests
+)
+_HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -360,14 +372,17 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # The seventeenth merge last, and main's support requests once, somewhere
-    # after its parent.
+    # Ours after the seventeenth merge last, in order, then that merge, and
+    # the support requests revision once, somewhere after its parent.
+    assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
+    ran = ran[: -len(_AFTER_SEVENTEENTH)]
     assert ran[-1] == _SEVENTEENTH_MERGE
     ran = ran[:-1]
-    assert ran.count(_MAIN_SEVENTEENTH) == 1
-    assert ran.index(_MAIN_SEVENTEENTH) > ran.index(_AFTER_SIXTEENTH[-2])
-    ran = [r for r in ran if r != _MAIN_SEVENTEENTH]
-    # Ours after the sixteenth merge, in order.
+    assert ran.count(_SUPPORT_REQUESTS) == 1
+    if _SUPPORT_REQUESTS_PARENT in ran:
+        assert ran.index(_SUPPORT_REQUESTS) > ran.index(_SUPPORT_REQUESTS_PARENT)
+    ran = [r for r in ran if r != _SUPPORT_REQUESTS]
+    # Ours after the sixteenth merge last of the rest, in order.
     assert ran[-len(_AFTER_SIXTEENTH) :] == list(_AFTER_SIXTEENTH)
     ran = ran[: -len(_AFTER_SIXTEENTH)]
     # The sixteenth merge last of the rest, and main's one after the fifteenth
@@ -450,13 +465,25 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    # Ours after the seventeenth merge, a straight line down to it; it joins
+    # the last of ours after the sixteenth with the support requests revision.
+    below = _SEVENTEENTH_MERGE
+    for revision in _AFTER_SEVENTEENTH:
+        after_seventeenth = script.get_revision(revision)
+        assert (
+            after_seventeenth is not None and after_seventeenth.down_revision == below
+        )
+        below = revision
     seventeenth = script.get_revision(_SEVENTEENTH_MERGE)
     assert seventeenth is not None
     assert set(seventeenth._all_down_revisions) == {
         _AFTER_SIXTEENTH[-1],
-        _MAIN_SEVENTEENTH,
+        _SUPPORT_REQUESTS,
     }
-    assert script.get_revision(_MAIN_SEVENTEENTH).down_revision == _AFTER_SIXTEENTH[-2]  # type: ignore[union-attr]
+    assert (
+        script.get_revision(_SUPPORT_REQUESTS).down_revision  # type: ignore[union-attr]
+        == _SUPPORT_REQUESTS_PARENT
+    )
     below = _SIXTEENTH_MERGE
     for revision in _AFTER_SIXTEENTH:
         after_sixteenth = script.get_revision(revision)

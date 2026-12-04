@@ -157,8 +157,8 @@ REVOCATION_CLAIM = timedelta(seconds=90)
 VENDOR_CALL_SECONDS = 8
 ACCESS_WARNING = "Some access already given out may remain for up to 1 hour."
 UNREVOCABLE_UNKNOWN = (
-    "Some access already given to agents cannot be taken back and may keep "
-    "working until it expires."
+    "Agents no longer have access. Your token may remain valid until it "
+    "expires, but Switch will no longer use it."
 )
 SWITCHED_OFF = "Switched off here."
 # Why a connection needs reconnecting: the operator replaced the app it
@@ -2617,6 +2617,8 @@ class ServiceBroker:
         await session.commit()
 
         warnings = []
+        # Where to end a sign-in Switch cannot revoke: said last.
+        to_do: list[str] = []
         # Whether revoking the old sign-in also ended the tokens agents hold.
         ended: frozenset[str] = frozenset()
         if (
@@ -2645,7 +2647,7 @@ class ServiceBroker:
                 ):
                     ended = frozenset({service})
             except ConnectionNotRevocable as error:
-                warnings.append(str(error))
+                to_do.append(str(error))
             except Exception as error:
                 logger.error(
                     "%s old sign-in revocation failed: error_type=%s",
@@ -2659,6 +2661,7 @@ class ServiceBroker:
         withdrawn = await self.revoke_withdrawn(session, issued_on_it, ended=ended)
         if withdrawn is not None:
             warnings.append(withdrawn)
+        warnings.extend(to_do)
         if regrant:
             warnings.append(
                 f"Grant {name} again to these agents: {', '.join(regrant)}."
@@ -3097,6 +3100,8 @@ class ServiceBroker:
         and the tokens issued on it. A warning names what could not be, in
         words that follow how each connection was made."""
         warnings = []
+        # Where to end a sign-in Switch cannot revoke: said last.
+        to_do: list[str] = []
         # Services whose revocation here also ended the tokens agents hold.
         ended: set[str] = set()
         for service, signed_in in removed:
@@ -3122,7 +3127,7 @@ class ServiceBroker:
                 ):
                     ended.add(service)
             except ConnectionNotRevocable as error:
-                warnings.append(str(error))
+                to_do.append(str(error))
             except Exception as error:
                 logger.error(
                     "%s sign-in revocation failed: error_type=%s",
@@ -3146,7 +3151,7 @@ class ServiceBroker:
             )
             if withdrawn is not None:
                 warnings.append(withdrawn)
-        return " ".join(warnings) or None
+        return " ".join([*warnings, *to_do]) or None
 
     # ── Revocation and retention ─────────────────────────────────────────────
 
@@ -3199,8 +3204,9 @@ class ServiceBroker:
             )
             until = max(withdrawn.values()).astimezone(UTC)
             warnings.append(
-                f"{names} access already given to agents cannot be taken back "
-                f"and may keep working until {until:%Y-%m-%d %H:%M} UTC."
+                f"Agents no longer have access. Your {names} token remains valid "
+                f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
+                "will no longer use it."
             )
         return " ".join(warnings) or None
 

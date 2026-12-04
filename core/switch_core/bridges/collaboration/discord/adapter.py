@@ -20,14 +20,17 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
+from urllib.parse import urlsplit
 
 import aiohttp
 import discord
+import httpx
 from discord import app_commands
 from discord.http import Route
 from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from switch_core.agent_display_name import AI_AGENT_LABEL, with_ai_agent_label
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, HELP_HEADING
 from switch_core.bridges.agent.commands import Command as InRoomCommand
 from switch_core.bridges.collaboration.adapter import (
@@ -74,9 +77,9 @@ from switch_core.bridges.collaboration.discord.ui_embeds import (
     settled_notice,
     ui_spec_to_message,
 )
+from switch_core.bridges.collaboration.inbound_files import read_capped
 from switch_core.bridges.collaboration.models import (
     Attachment,
-    AttachmentFailure,
     BridgeConnectionConfig,
     BridgeCredentialError,
     BridgeErrorKind,
@@ -96,6 +99,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     InboundUserLeave,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     error_kind_for_status,
@@ -132,6 +136,9 @@ from switch_core.sessions.contract import TURN_ENDED
 from switch_core.ui_spec import UI_ACTION_PREFIX, UISpec
 
 logger = logging.getLogger(__name__)
+
+# Where Discord serves a message's files from.
+_DISCORD_FILE_DOMAINS = ("discordapp.com", "discordapp.net")
 
 # Webhook minted by the bridge in each channel it posts to; agents share it
 # via per-message username/avatar overrides.
@@ -670,10 +677,11 @@ _NAME_LIMIT = 80
 class _WebhookIdentity:
     """Keep one accepted identity across chunks and attachment retries."""
 
-    def __init__(self, label: str, identifier: str) -> None:
+    def __init__(self, label: str, identifier: str, is_agent: bool) -> None:
         self._label = label
         self._identifier = identifier
-        self._fallback = self._fallback_name(label, identifier)
+        self._is_agent = is_agent
+        self._fallback = self._fallback_name(label, identifier, is_agent)
         self._refused = not self._valid_name(label)
         if self._refused:
             logger.warning(
@@ -700,8 +708,20 @@ class _WebhookIdentity:
             cleaned = cleaned[: _NAME_LIMIT - 1].rstrip() + "…"
         return cleaned
 
+    @staticmethod
+    def _bare(label: str, is_agent: bool) -> str:
+        """`label` without the `AI_AGENT_LABEL` an agent's carries."""
+        suffix = f" {AI_AGENT_LABEL}"
+        if is_agent and label.endswith(suffix):
+            return label[: -len(suffix)]
+        return label
+
+    @staticmethod
+    def _as_sender(name: str, is_agent: bool) -> str:
+        return with_ai_agent_label(name, _NAME_LIMIT) if is_agent else name
+
     @classmethod
-    def _fallback_name(cls, label: str, identifier: str) -> str:
+    def _fallback_name(cls, label: str, identifier: str, is_agent: bool) -> str:
         """What to post as when Discord will not take `label`.
 
         The identifier when Discord takes it. Otherwise the label, or failing
@@ -709,23 +729,33 @@ class _WebhookIdentity:
         to Discord's length, so a reader still recognises the agent; and as a
         last resort `Switch agent`. A name differing from the label only in
         case is passed over: Discord refusing the label for a reason of its own
-        would refuse that too.
+        would refuse that too. An agent's fallback carries `AI_AGENT_LABEL`
+        like its label does.
         """
-        if cls._valid_name(identifier):
-            return identifier
-        for candidate in (cls._readable(label), cls._readable(identifier)):
+        identified = cls._as_sender(identifier, is_agent)
+        if identifier.strip() and cls._valid_name(identified):
+            return identified
+        readable = (
+            cls._readable(cls._bare(label, is_agent)),
+            cls._readable(identifier),
+        )
+        for name in readable:
+            if not name:
+                continue
+            candidate = cls._as_sender(name, is_agent)
             if cls._valid_name(candidate) and candidate.casefold() != label.casefold():
                 return candidate
         return "Switch agent"
 
     def _fallback_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._fallback == self._identifier:
+        if self._fallback == self._as_sender(self._identifier, self._is_agent):
             return payload
         if "embed" in payload or "embeds" in payload:
             raise CardRejectedError(
                 "Webhook identity disclosure requires a payload without embeds"
             )
-        named = self._label if self._label.strip() else self._identifier
+        bare = self._bare(self._label, self._is_agent)
+        named = bare if bare.strip() else self._identifier
         disclosure = discord.Embed()
         disclosure.set_footer(
             text=(
@@ -951,6 +981,9 @@ class DiscordAdapter(PlatformAdapter):
     #: to an interaction, and a posted message is not one, so a notice about
     #: it goes to them as a direct message from the bot.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
+
+    # Discord refuses a longer webhook username outright.
+    sender_field_limit: ClassVar[int | None] = _NAME_LIMIT
 
     # The status is one short line in the channel, watched for its clock, so
     # the seconds moving is the line doing its job. Every ten seconds for the
@@ -1822,7 +1855,7 @@ class DiscordAdapter(PlatformAdapter):
         # is synchronous, and a chunked message would otherwise re-resolve per
         # chunk and could split one message across two different avatars.
         agent = await self.agent_rendering(sender_name)
-        identity = _WebhookIdentity(agent.field_label, sender_name)
+        identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
         allowed_mentions = self._mentions_allowed(content, everyone=room_wide_mention)
         return await self._send_chunked(
             content,
@@ -1909,9 +1942,9 @@ class DiscordAdapter(PlatformAdapter):
                     )
             agent = await self.agent_rendering(sender_name)
             payload["avatar_url"] = agent.icon_url
-            sent = await _WebhookIdentity(agent.field_label, sender_name).send(
-                webhook, payload
-            )
+            sent = await _WebhookIdentity(
+                agent.field_label, sender_name, agent.is_agent
+            ).send(webhook, payload)
             return f"{sent.channel.id}:{sent.id}"
 
     async def settle_card_press(
@@ -2098,7 +2131,7 @@ class DiscordAdapter(PlatformAdapter):
             if thread is not None:
                 kwargs["thread"] = thread
             agent = await self.agent_rendering(sender_name)
-            identity = _WebhookIdentity(agent.field_label, sender_name)
+            identity = _WebhookIdentity(agent.field_label, sender_name, agent.is_agent)
             sent: Any = await identity.send_rebuilding(
                 webhook,
                 lambda: {
@@ -2959,9 +2992,9 @@ class DiscordAdapter(PlatformAdapter):
                 payload["thread"] = thread
             if view is not None:
                 payload["view"] = view
-            sent = await _WebhookIdentity(agent.field_label, agent_name).send(
-                webhook, payload
-            )
+            sent = await _WebhookIdentity(
+                agent.field_label, agent_name, agent.is_agent
+            ).send(webhook, payload)
         except Exception as error:
             raise self._rich_failure(
                 error, f"Discord refused the post in channel {channel_id}", fallback
@@ -4394,11 +4427,7 @@ class DiscordAdapter(PlatformAdapter):
         it, so a name that is a URL renders as a clickable link. Cosmetic
         rather than a forgery — the link goes where the name says it does."""
         return discord.utils.escape_markdown(
-            discord.utils.escape_mentions(
-                super()
-                .escape_label_for_body(label)
-                .replace("<", "<" + _ZERO_WIDTH_SPACE)
-            ),
+            discord.utils.escape_mentions(super().escape_label_for_body(label)),
             ignore_links=False,
         )
 
@@ -4508,9 +4537,7 @@ class DiscordAdapter(PlatformAdapter):
         if self._on_message is None:
             return
 
-        attachments, attachment_failures = await self._fetch_attachments(
-            getattr(message, "attachments", []) or []
-        )
+        pending_files = self._pending_files(getattr(message, "attachments", []) or [])
         self_mention = (
             bool(bot_user_id) and re.search(rf"<@!?{bot_user_id}>", content) is not None
         )
@@ -4524,8 +4551,7 @@ class DiscordAdapter(PlatformAdapter):
                 message_ref=message_ref,
                 root_id=root_id,
                 channel_name=channel_name,
-                attachments=attachments,
-                attachment_failures=attachment_failures,
+                pending_files=pending_files,
                 self_mention_token=str(bot_user_id) if self_mention else None,
                 # Another bot, or a webhook that is not one of ours (ours were
                 # dropped above): an integration posting, not a person.
@@ -5354,56 +5380,43 @@ class DiscordAdapter(PlatformAdapter):
 
     # ── Attachments ──────────────────────────────────────────────────────────
 
-    async def _fetch_attachments(
-        self, files: list[Any]
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """Download every attachment from a Discord message, whatever the type.
-
-        Returns the downloaded attachments and, separately, the ones that could
-        not be relayed (oversize, download failure) so the bridge can disclose
-        them in the room rather than dropping them silently.
-        """
-        attachments: list[Attachment] = []
-        failures: list[AttachmentFailure] = []
+    @staticmethod
+    def _pending_files(files: list[Any]) -> list[PendingFile]:
+        """The files of a Discord message, whatever the type, for the bridge
+        to download once it has admitted the message
+        (`download_inbound_file`)."""
+        pending: list[PendingFile] = []
         for file in files:
-            mimetype = (
-                str(getattr(file, "content_type", "") or "")
-                or "application/octet-stream"
-            )
-            filename = str(getattr(file, "filename", "") or "file")
             size = getattr(file, "size", None)
-            if isinstance(size, int) and size > self._max_attachment_bytes:
-                logger.info(
-                    "Discord attachment %s is %d bytes, over the %d cap",
-                    filename,
-                    size,
-                    self._max_attachment_bytes,
+            pending.append(
+                PendingFile(
+                    filename=str(getattr(file, "filename", "") or "file"),
+                    mimetype=str(getattr(file, "content_type", "") or "")
+                    or "application/octet-stream",
+                    size=size if isinstance(size, int) else None,
+                    source=str(getattr(file, "url", "") or ""),
                 )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            try:
-                data = await file.read()
-            except Exception:
-                logger.exception("Failed to download Discord attachment %s", filename)
-                failures.append(AttachmentFailure.not_downloaded(filename, "Discord"))
-                continue
-            if len(data) > self._max_attachment_bytes:
-                logger.info(
-                    "Discord attachment %s downloaded as %d bytes, over the %d cap",
-                    filename,
-                    len(data),
-                    self._max_attachment_bytes,
-                )
-                failures.append(
-                    AttachmentFailure.too_large(filename, self._max_attachment_bytes)
-                )
-                continue
-            attachments.append(
-                Attachment(filename=filename, mimetype=mimetype, data=data)
             )
-        return attachments, failures
+        return pending
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """Fetch a file from Discord's file host, a chunk at a time, stopping
+        at the size limit. Refuses any other host: the URL is read out of an
+        event rather than built here."""
+        parts = urlsplit(file.source)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not any(
+            host == domain or host.endswith(f".{domain}")
+            for domain in _DISCORD_FILE_DOMAINS
+        ):
+            raise ValueError(f"{file.source!r} is not a Discord file URL")
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream("GET", file.source) as resp,
+        ):
+            resp.raise_for_status()
+            data = await read_capped(resp.aiter_bytes(), self._max_attachment_bytes)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
 
     # ── Webhooks & channels ──────────────────────────────────────────────────
 

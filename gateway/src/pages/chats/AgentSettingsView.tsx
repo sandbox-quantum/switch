@@ -30,6 +30,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useBlocker, useNavigate } from "react-router";
+import AgentIconPicker from "../../components/AgentIconPicker";
 import { useAuth } from "../../data/AuthContext";
 import {
   type AgentDetail,
@@ -38,6 +39,7 @@ import {
   updateAgentCanManageAgents,
   updateAgentDescription,
   updateAgentDisplayName,
+  updateAgentIcon,
   updateAgentMidTurnDelivery,
 } from "../../data/api";
 import {
@@ -58,6 +60,7 @@ type FormValue = string | boolean;
 /** What the page edits, as it is saved. */
 type Draft = {
   displayName: string;
+  iconUrl: string | null;
   description: string;
   instructions: string;
   autoMode: boolean;
@@ -86,6 +89,7 @@ function draftOf(agent: AgentDetail, managed: ManagedAgentView | null, fields: N
   const definition = managed?.definition;
   return {
     displayName: agent.display_name ?? "",
+    iconUrl: agent.icon_url ?? null,
     description: agent.description,
     instructions: definition?.instructions ?? "",
     autoMode: definition?.auto_mode ?? false,
@@ -272,7 +276,8 @@ function AgentSettings({
   const changes = managed ? definitionChanges(managed.definition, providerFields, saved, draft) : {};
   const displayNameChanged = draft.displayName.trim() !== saved.displayName;
   const descriptionChanged = draft.description.trim() !== saved.description;
-  const dirty = Object.keys(changes).length > 0 || displayNameChanged || descriptionChanged;
+  const iconChanged = draft.iconUrl !== saved.iconUrl;
+  const dirty = Object.keys(changes).length > 0 || displayNameChanged || descriptionChanged || iconChanged;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -306,6 +311,10 @@ function AgentSettings({
       if (descriptionChanged) {
         await updateAgentDescription(agent.id, draft.description.trim());
         done.push("its description");
+      }
+      if (iconChanged) {
+        await updateAgentIcon(agent.id, draft.iconUrl);
+        done.push("its icon");
       }
       await reload();
       setEdits(NO_EDITS);
@@ -388,7 +397,18 @@ function AgentSettings({
         }
         error={error}
         identity={{
-          avatar: <AgentAvatar name={agent.name} iconUrl={agent.icon_url ?? null} serverId={serverId} size={88} />,
+          avatar: canEdit ? (
+            <AgentIconPicker
+              name={agent.name}
+              iconUrl={draft.iconUrl}
+              onChange={(iconUrl) => setValue("iconUrl", iconUrl)}
+              size={88}
+              disabled={saving}
+              forNewAgent={false}
+            />
+          ) : (
+            <AgentAvatar name={agent.name} iconUrl={agent.icon_url ?? null} serverId={serverId} size={88} />
+          ),
           name: agent.name,
           displayName: draft.displayName,
           description: draft.description,

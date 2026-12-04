@@ -1872,8 +1872,7 @@ class TestWorkspaceSwitch:
         assert refused.json() == {
             **WORKSPACE_REFUSAL,
             "detail": WORKSPACE_REFUSAL["detail"]
-            + " Switch has stopped using the Example sign-in but cannot revoke it, "
-            "so it still works. Remove Switch under Connected apps in Example.",
+            + " Remove Switch under Connected apps in Example.",
         }
         assert await _connection(session_factory, ada.id) is None
 
@@ -1913,9 +1912,8 @@ class TestWorkspaceSwitch:
             refused = await console.complete(code)
         assert refused.status_code == 400
         told = (
-            "Example would not say whose sign-in this is (HTTP 403). Switch has "
-            "stopped using the Example sign-in but cannot revoke it, so it still "
-            "works. Remove Switch under Connected apps in Example."
+            "Example would not say whose sign-in this is (HTTP 403). Remove "
+            "Switch under Connected apps in Example."
         )
         assert refused.json()["detail"] == told
         flow = await _flow_row(session_factory, console.state)

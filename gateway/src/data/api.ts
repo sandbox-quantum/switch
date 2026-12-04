@@ -873,6 +873,13 @@ export async function fetchAvatarSettings(): Promise<{ third_party_avatars_enabl
   return jsonRequest<{ third_party_avatars_enabled: boolean }>("/agents/avatar-settings", "GET");
 }
 
+/** One page of the icons the server generates for an agent called `name`; page 0 leads with the one it gets unpicked. */
+export async function fetchAgentIconChoices(name: string, page: number): Promise<string[]> {
+  const query = new URLSearchParams({ name, page: String(page) });
+  const { choices } = await jsonRequest<{ choices: string[] }>(`/agents/icon-choices?${query.toString()}`, "GET");
+  return choices;
+}
+
 export async function loadAgents(): Promise<AgentListEntry[]> {
   return jsonRequest<AgentListEntry[]>("/agents", "GET");
 }
@@ -2959,6 +2966,47 @@ export interface InvitationPreview {
 /** Refused exactly as accepting it now would be; changes nothing. */
 export async function previewInvitation(token: string): Promise<InvitationPreview> {
   return jsonRequest<InvitationPreview>("/invitations/preview", "POST", { token });
+}
+
+/** Whether the server refused because the account hasn't confirmed its email
+ * address, which accepting an invitation sent to it and joining a workspace
+ * by its domain need. */
+export function emailUnverified(err: unknown): boolean {
+  if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== "object") return false;
+  return (err.detail as Record<string, unknown>).error === "email_unverified";
+}
+
+/** `sent`: a link was mailed now. `already_sent`: one went out moments ago,
+ * so none was. Either way another may be asked for in `retry_after_seconds`. */
+export interface EmailConfirmationRequested {
+  status: "sent" | "already_sent";
+  email: string;
+  retry_after_seconds: number;
+}
+
+/** Mails the signed-in account a link confirming its address. A limit on
+ * links refuses with 429 whose `error` is `daily_limit`,
+ * `too_many_unanswered` or `server_limit`, and whose message says what to do. */
+export async function requestEmailConfirmation(): Promise<EmailConfirmationRequested> {
+  return jsonRequest<EmailConfirmationRequested>("/auth/email/confirmation", "POST");
+}
+
+/** "We sent a link to X; you can send another in N minutes", for a link that
+ * went out moments ago. */
+export function alreadySentText(requested: EmailConfirmationRequested): string {
+  const minutes = Math.max(1, Math.ceil(requested.retry_after_seconds / 60));
+  return `We sent a link to ${requested.email}; you can send another in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+}
+
+/** `already_confirmed`: the address was confirmed before this link. */
+export interface EmailConfirmed {
+  email: string;
+  already_confirmed: boolean;
+}
+
+/** Confirms the signed-in account's address with the link mailed to it. */
+export async function confirmEmail(token: string): Promise<EmailConfirmed> {
+  return jsonRequest<EmailConfirmed>("/auth/email/confirm", "POST", { token });
 }
 
 // Unauthenticated: tells the login page which methods to offer.

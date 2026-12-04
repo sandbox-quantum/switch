@@ -3,6 +3,7 @@ package, the managed document where a template has two, never changed."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -394,6 +395,35 @@ def test_switch_buddy_s_icon_is_in_the_repository_where_its_link_points():
         f"{path.relative_to(_REPO)} is gone, and every switch-buddy's icon links "
         "to it there. Put it back: older releases go on creating buddies with this link."
     )
+
+
+# The picture every switch-buddy shows, by its SHA-256. Changing it changes
+# every buddy's face in every chat app at once, for every release: update this
+# only when the picture is meant to change, in the same pull request.
+_SWITCH_BUDDY_ICON_SHA256 = (
+    "7c12a94a9d71d93c8331120ef1d54f572e424e557033e2077df82e95a493df86"
+)
+
+# Where the picture is: the one the chat apps load from the main branch, and
+# the copies the dashboard and Console show without loading it from there.
+_SWITCH_BUDDY_ICON_COPIES = (
+    "assets/switch-buddy.png",
+    "gateway/public/switch-buddy.png",
+    "console/apps/switch-console-desktop/src/assets/images/switch-buddy/avatar.png",
+)
+
+
+def test_switch_buddy_s_icon_is_the_picture_it_is_meant_to_be():
+    """The file the template links to is loaded straight from the main branch,
+    so anything that lands there over it becomes every buddy's face, with
+    nothing else to catch it. Each copy is checked against the one picture,
+    so the dashboard and Console cannot drift from the chat apps either."""
+    for copy in _SWITCH_BUDDY_ICON_COPIES:
+        digest = hashlib.sha256((_REPO / copy).read_bytes()).hexdigest()
+        assert digest == _SWITCH_BUDDY_ICON_SHA256, (
+            f"{copy} is not switch-buddy's picture. If the picture is meant to change, "
+            "change every copy and _SWITCH_BUDDY_ICON_SHA256 together; if not, put it back."
+        )
 
 
 def test_switch_buddy_makes_every_private_room_private_in_switch():

@@ -39,6 +39,13 @@ from switch_core.db.models import (
 )
 from switch_core.names import Name, OneLineName, no_hidden_characters
 from switch_core.template_use_cases import USE_CASES, UseCase, is_use_case
+from switch_core.text_limits import (
+    AgentName,
+    Description,
+    DocumentContent,
+    Instructions,
+    ReferenceValue,
+)
 
 # ── Rooms ─────────────────────────────────────────────────────────────────────
 
@@ -306,8 +313,8 @@ class RoomDetail(RoomSummary):
 
 class RoomCreateRequest(BaseModel):
     name: Name
-    description: str
-    instructions: str | None = None
+    description: Description
+    instructions: Instructions | None = None
     channel_type: str | None = None
     agent_ids: list[str] | None = None
     agent_names: list[str] | None = None
@@ -334,8 +341,8 @@ class RoomCreateRequest(BaseModel):
 
 class RoomUpdateRequest(BaseModel):
     name: Name | None = None
-    description: str | None = None
-    instructions: str | None = None
+    description: Description | None = None
+    instructions: Instructions | None = None
     admin_mode: bool | None = None
     read_visibility: str | None = None
     # Accepted from older clients and ignored, as on create.
@@ -777,7 +784,7 @@ class UpdateAgentDescriptionRequest(BaseModel):
     """Change what an agent is for. A description is required, so a blank one
     is refused rather than stored."""
 
-    description: str
+    description: Description
 
 
 class RenameAgentRequest(BaseModel):
@@ -788,7 +795,7 @@ class RenameAgentRequest(BaseModel):
     current one to keep it, and null or a blank string to clear it, so a
     rename never leaves the label behind by accident."""
 
-    name: str
+    name: AgentName
     display_name: str | None
 
 
@@ -835,8 +842,8 @@ class KnownAgentType(BaseModel):
 
 class RegisterKnownAgentRequest(BaseModel):
     agent_type: str
-    name: str
-    description: str
+    name: AgentName
+    description: Description
     # Optional at registration: an agent may be given its icon later, and a
     # re-registration that omits it keeps whatever icon the agent already has
     # rather than clearing it.
@@ -857,7 +864,7 @@ class BulkSubagentSpec(BaseModel):
     """
 
     subagent_name: str
-    description: str
+    description: Description
 
 
 class RegisterKnownSubagentsRequest(BaseModel):
@@ -901,8 +908,8 @@ class UpdateAgentOptionsRequest(BaseModel):
 
 
 class RegisterOtherAgentRequest(BaseModel):
-    name: str
-    description: str
+    name: AgentName
+    description: Description
     icon_url: str | None = None
     display_name: str | None = None
     overwrite: bool = False
@@ -2154,6 +2161,11 @@ class SessionUserResponse(UserResponse):
     # same; None while the server reports nothing. Added later and defaulted,
     # as above.
     telemetry_user_id: str | None = None
+    # Whether the account has proved it owns its address
+    # (`gateway/email_verification.py`), which accepting an invitation sent
+    # to it and joining a workspace by its domain require. Added later and
+    # defaulted, as above.
+    email_verified: bool = False
 
 
 class SignupResponse(SessionUserResponse):
@@ -2205,18 +2217,18 @@ class ReferenceCreateRequest(BaseModel):
     write_visibility: str = "private"
     type: str
     name: Name
-    description: str
-    instructions: str
-    value: dict[str, Any]
+    description: Description
+    instructions: Instructions
+    value: ReferenceValue
 
 
 class ReferenceUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
     name: Name | None = None
-    description: str | None = None
-    instructions: str | None = None
-    value: dict[str, Any] | None = None
+    description: Description | None = None
+    instructions: Instructions | None = None
+    value: ReferenceValue | None = None
 
 
 class ReferenceDeleteResponse(BaseModel):
@@ -2468,18 +2480,18 @@ class DocumentCreateRequest(BaseModel):
     read_visibility: str = "private"
     write_visibility: str = "private"
     name: Name
-    description: str
-    instructions: str
-    content: str
+    description: Description
+    instructions: Instructions
+    content: DocumentContent
 
 
 class DocumentUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
     name: Name | None = None
-    description: str | None = None
-    instructions: str | None = None
-    content: str | None = None
+    description: Description | None = None
+    instructions: Instructions | None = None
+    content: DocumentContent | None = None
 
 
 class DocumentDeleteResponse(BaseModel):
@@ -2521,16 +2533,16 @@ class PackageCreateRequest(BaseModel):
     read_visibility: str = "private"
     write_visibility: str = "private"
     name: Name
-    description: str
-    instructions: str
+    description: Description
+    instructions: Instructions
 
 
 class PackageUpdateRequest(BaseModel):
     read_visibility: str | None = None
     write_visibility: str | None = None
     name: Name | None = None
-    description: str | None = None
-    instructions: str | None = None
+    description: Description | None = None
+    instructions: Instructions | None = None
 
 
 class PackageDeleteResponse(BaseModel):

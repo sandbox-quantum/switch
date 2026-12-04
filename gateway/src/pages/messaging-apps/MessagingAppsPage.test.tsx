@@ -280,10 +280,10 @@ describe("MessagingAppsPage", () => {
     expect(api.deleteBridge).toHaveBeenLastCalledWith("b1");
   });
 
-  it("starts approving again from the needs-attention banner", async () => {
+  it("starts approving again from the needs-attention banner, in a tab of its own", async () => {
     vi.mocked(api.beginAppInstall).mockResolvedValue("https://login.example.com/consent");
-    const original = window.location;
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: { ...original, href: "" } });
+    const tab = { location: { href: "" }, close: vi.fn() };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
     setup({
       bridges: [
         bridgeDetail({ display_name: "Acme Teams", team_placement_supported: true, attention: "Approval was withdrawn." }),
@@ -297,8 +297,9 @@ describe("MessagingAppsPage", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Approve again" })));
 
     expect(api.beginAppInstall).toHaveBeenCalledWith("teams");
-    expect(window.location.href).toBe("https://login.example.com/consent");
-    Object.defineProperty(window, "location", { configurable: true, writable: true, value: original });
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.location.href).toBe("https://login.example.com/consent");
+    open.mockRestore();
   });
 
   it("says why channel creation is off where the platform has none, where a keyboard reaches it", () => {

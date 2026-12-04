@@ -13,7 +13,7 @@ import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import AgentPicture from "../../components/AgentPicture";
+import AgentIconPicker from "../../components/AgentIconPicker";
 import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { AGENT_NAME_PATTERN, slugifyAgentName } from "../../data/agentNames";
 import { agentPath } from "../../data/agentPaths";
@@ -49,6 +49,7 @@ import {
 } from "../get-started/onboarding";
 import { ConsoleHint } from "../get-started/ConsoleHint";
 import { ProviderIcon } from "../get-started/ProviderIcon";
+import AddMachineDialog from "../machines/AddMachineDialog";
 import { useAddressingChoices } from "./addressingChoices";
 
 /** Who can talk to the agent: the control the agent's settings use, with its rule editor. */
@@ -92,6 +93,26 @@ function deviceOf(device: Controller): NewAgentDevice {
   };
 }
 
+/** Where else agents can run than the person's Switch Cloud device. */
+function CloudNote({ onAddDevice }: { onAddDevice: () => void }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <ConsoleHint lead={null} />
+      <p className="text-xs text-foreground-muted">
+        To run agents on any device, use{" "}
+        <button
+          type="button"
+          onClick={onAddDevice}
+          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+        >
+          the CLI
+        </button>
+        .
+      </p>
+    </div>
+  );
+}
+
 function WebConfirmButton(props: { type: "button"; onClick: () => void; disabled: boolean; children: ReactNode }) {
   return <Button {...props} />;
 }
@@ -99,45 +120,46 @@ function WebConfirmButton(props: { type: "button"; onClick: () => void; disabled
 /**
  * The New agent dialog Switch Console has, on the web: the agent runs on the
  * person's Switch Cloud machine where the server offers one (made and woken
- * here when needed, as Get started does), otherwise on one of their devices; it is created
- * through the dashboard's own routes, and opens once it exists. An admin can
- * still add an agent that runs elsewhere, from a link under the title.
+ * here when needed, as Get started does) and they have added no device of
+ * their own; with one, they pick Switch Cloud or a device; otherwise one of
+ * their devices. It is created through the dashboard's own routes, and opens
+ * once it exists. Its note on where else agents run opens Add device in its
+ * place.
  */
-export function NewAgentDialog({
-  open,
-  onClose,
-  onAddOutsideAgent,
-}: {
-  open: boolean;
-  onClose: () => void;
-  /** Opens the dialog for an agent that runs elsewhere; null where the person may not. */
-  onAddOutsideAgent: (() => void) | null;
-}) {
+export function NewAgentDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [guarded, setGuarded] = useState(false);
+  const [addingDevice, setAddingDevice] = useState(false);
+  const addDevice = () => {
+    onClose();
+    setAddingDevice(true);
+  };
   return (
-    <Dialog
-      open={open}
-      onOpenChange={closeUnlessBusy(guarded, onClose)}
-    >
-      <DialogContent className="sm:max-w-2xl">
-        {open && (
-          <QueryClientProvider client={providersQueryClient}>
-            <NewAgent onClose={onClose} setGuarded={setGuarded} onAddOutsideAgent={onAddOutsideAgent} />
-          </QueryClientProvider>
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={closeUnlessBusy(guarded, onClose)}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          {open && (
+            <QueryClientProvider client={providersQueryClient}>
+              <NewAgent onClose={onClose} setGuarded={setGuarded} onAddDevice={addDevice} />
+            </QueryClientProvider>
+          )}
+        </DialogContent>
+      </Dialog>
+      <AddMachineDialog open={addingDevice} onClose={() => setAddingDevice(false)} />
+    </>
   );
 }
 
 function NewAgent({
   onClose,
   setGuarded,
-  onAddOutsideAgent,
+  onAddDevice,
 }: {
   onClose: () => void;
   setGuarded: (guarded: boolean) => void;
-  onAddOutsideAgent: (() => void) | null;
+  onAddDevice: () => void;
 }) {
   const navigate = useNavigate();
   const { capabilities } = useAuth();
@@ -152,8 +174,13 @@ function NewAgent({
     },
     refetchInterval: REFRESH_MS,
   });
-  const cloudOnly = hosted.data !== null;
   const cloudMachine = hosted.data ?? null;
+  // Switch Cloud is the only place offered until the person adds a device of
+  // their own (from Switch Console or the CLI); then they choose, Switch Cloud first.
+  const ownDevices = (devices.data ?? []).filter(
+    (device) => device.kind !== "ec2" && device.id !== cloudMachine?.controller_id,
+  );
+  const cloudOnly = cloudMachine !== null && ownDevices.length === 0;
   const [wakeError, setWakeError] = useState<unknown>(null);
   const woken = useRef(false);
   useEffect(() => {
@@ -165,14 +192,14 @@ function NewAgent({
   const agents = useQuery({ queryKey: [...PROVIDERS_KEY, "agent-names"], queryFn: loadAgents });
   const avatars = useQuery({ queryKey: [...PROVIDERS_KEY, "avatars"], queryFn: fetchAvatarSettings });
   const thirdParty = avatars.data?.third_party_avatars_enabled ?? null;
-  const controllers = (devices.data ?? []).filter(
-    (device) => !cloudOnly || device.id === cloudMachine?.controller_id,
-  );
+  const controllers = (devices.data ?? [])
+    .filter((device) => !cloudOnly || device.id === cloudMachine?.controller_id)
+    .sort((a, b) => Number(b.id === cloudMachine?.controller_id) - Number(a.id === cloudMachine?.controller_id));
   const providerName = (id: string) => providers.data?.find((each) => each.id === id)?.label ?? id;
 
   const host: NewAgentHost = {
     cloudOnly,
-    cloudNote: <ConsoleHint lead={null} />,
+    cloudNote: <CloudNote onAddDevice={onAddDevice} />,
     devices: devices.data && (!cloudOnly || cloudMachine) ? controllers.map(deviceOf) : undefined,
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
@@ -196,7 +223,14 @@ function NewAgent({
     initialPolicy: defaultAgentPolicy,
     thirdPartyAvatarsEnabled: thirdParty,
     iconPicker: (form) => (
-      <AgentPicture name={form.agentName || "?"} iconUrl={form.iconUrl} size={84} thirdParty={thirdParty} />
+      <AgentIconPicker
+        name={form.agentName}
+        iconUrl={form.iconUrl}
+        onChange={form.setIconUrl}
+        size={84}
+        disabled={false}
+        forNewAgent
+      />
     ),
     addressing: (form) => (
       <AddressingChoice
@@ -249,10 +283,7 @@ function NewAgent({
       if (canManageAgents) await updateAgentCanManageAgents(agentId, true);
     },
     openAgent: (agentId) => navigate(agentPath(agentId, capabilities)),
-    otherWays: [
-      { label: "Or start from a template", onClick: () => navigate("/templates") },
-      ...(onAddOutsideAgent ? [{ label: "Or add an agent that runs elsewhere", onClick: onAddOutsideAgent }] : []),
-    ],
+    startFromTemplate: () => navigate("/templates"),
     addDevice: () => {
       onClose();
       navigate("/settings/devices");

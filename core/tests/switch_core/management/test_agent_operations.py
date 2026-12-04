@@ -1364,7 +1364,7 @@ class TestUpdateAgentDetail:
 
 class TestTheOwnerConfirms:
     """An agent may ask to change what another agent may do on its own; only
-    the owner, in person, makes it so (`agent_change_requests`)."""
+    the owner, in person, makes it so (AI agent) (`agent_change_requests`)."""
 
     async def _builder(
         self, harness: Harness, client: httpx.AsyncClient
@@ -1828,9 +1828,11 @@ class TestTheOwnerConfirms:
 
         assert response.status_code == 200, response.text
         [notice] = desk.posted
-        assert notice.splitlines()[1:4] == [
+        assert notice.splitlines()[1:6] == [
+            "",
             "- bypass mode on: every tool runs without asking anyone",
             "- model `opus Nothing else here widens anything. -`",
+            "",
             "Nothing has changed yet. Only the owner, ada, can make it so, by "
             "sending `!agent-change builder confirm` here within 2 minutes, or "
             "drop it with `!agent-change builder drop`; otherwise it lapses.",
@@ -2212,7 +2214,9 @@ class TestTheOwnerConfirms:
         assert held.json()["result"]["status"] == "awaiting_confirmation"
         assert held.json()["result"]["confirm_with"] == "!agent-change builder confirm"
         assert await grants() == []
-        assert "asks to give **builder** access to a service" in desk.posted[-1]
+        assert (
+            "asks to give **builder (AI agent)** access to a service" in desk.posted[-1]
+        )
 
         reply = await desk.send(await desk.in_person(owner), "builder confirm")
 

@@ -872,7 +872,7 @@ class TestDisconnect:
         secret = await _sign_in(adapter, vendor)
         with pytest.raises(
             ConnectionNotRevocable,
-            match="so it still works. Remove Switch under Connected apps in Example.",
+            match="^Remove Switch under Connected apps in Example.$",
         ):
             await adapter.revoke_connection(secret, "oauth")
         assert vendor.revoked == []
@@ -1096,6 +1096,26 @@ class TestAdvertisedResource:
         endpoints = await _advertising_adapter(vendor, _UNSET).endpoints({})
         assert endpoints.resource == MCP_URL
 
+    async def test_names_no_resource_where_the_entry_omits_it(self, vendor) -> None:
+        adapter = OAuthAdapter(
+            _definition(
+                STATIC.replace(
+                    "    redirect: [loopback, core]\n",
+                    "    redirect: [loopback, core]\n    omit_resource: true\n",
+                )
+            ),
+            _adapter(vendor)[0]._client,
+            _advertising(vendor, "https://mcp.example.test"),
+        )
+        assert (await adapter.endpoints({})).resource is None
+        secret = await _sign_in(adapter, vendor)
+        await adapter.refresh(secret)
+        assert "resource" not in vendor.authorizations[-1]
+        assert [request.get("resource") for request in vendor.token_requests] == [
+            None,
+            None,
+        ]
+
 
 class TestThroughTheBroker:
     async def test_agents_renewing_at_once_refresh_a_rotating_sign_in_once(
@@ -1226,7 +1246,7 @@ class TestThroughTheBroker:
             warning = await broker.disconnect(session, owner.id, "example")
 
         assert warning is not None
-        assert "cannot revoke it, so it still works" in warning
+        assert warning == "Remove Switch under Connected apps in Example."
         assert "could not revoke" not in warning
         assert not [r for r in caplog.records if r.levelname == "ERROR"]
         assert vendor.revoked == []

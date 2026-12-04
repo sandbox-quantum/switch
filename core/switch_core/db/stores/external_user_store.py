@@ -112,6 +112,14 @@ class ExternalUserStore:
         )
         return list(result.scalars().all())
 
+    async def count_by_bridge(self, session: AsyncSession, bridge_id: str) -> int:
+        result = await session.execute(
+            select(func.count())
+            .select_from(ExternalUser)
+            .where(ExternalUser.bridge_id == bridge_id)
+        )
+        return int(result.scalar_one())
+
     async def get_by_bridges(
         self, session: AsyncSession, bridge_ids: Collection[str]
     ) -> list[ExternalUser]:
@@ -135,6 +143,22 @@ class ExternalUserStore:
             )
         )
         return list(result.scalars().all())
+
+    async def get_by_transport_user_id(
+        self, session: AsyncSession, bridge_id: str, transport_user_id: str
+    ) -> ExternalUser | None:
+        """The person on this bridge whose human actor is
+        `transport_user_id`, or None."""
+        result = await session.execute(
+            select(ExternalUser)
+            .join(Client, Client.id == ExternalUser.client_id)
+            .where(
+                ExternalUser.bridge_id == bridge_id,
+                Client.transport_user_id == transport_user_id,
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
 
     async def get_by_client_id(
         self, session: AsyncSession, client_id: str

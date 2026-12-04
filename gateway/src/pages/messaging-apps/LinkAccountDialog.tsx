@@ -100,23 +100,13 @@ function LinkAccountFlow({
   onBusy: (busy: boolean) => void;
   onClose: (outcome: LinkOutcome | null) => void;
 }) {
-  const { app } = open;
-  const [waiting, setWaiting] = useState<{ target: LinkTarget; code: LinkCode | null } | null>(
-    open.confirm === null ? null : { target: open.confirm, code: null },
-  );
-  // One live region for the whole dialog, there from its start, whose words
-  // the screens change: a region inserted with its text is often not read
-  // out, and the confirmation replaces the search in place.
-  const [announcement, setAnnouncement] = useState("");
-  const platform = platformLabel(app.bridge_type);
+  const [confirming, setConfirming] = useState(open.confirm !== null);
+  const platform = platformLabel(open.app.bridge_type);
 
   return (
     <>
-      <Box role="status" aria-live="polite" sx={SCREEN_READER_ONLY}>
-        {announcement}
-      </Box>
       <DialogTitle sx={{ fontSize: "1.0625rem", fontWeight: 600, pt: 3, pr: 8 }}>
-        {waiting === null ? `Link your ${platform} account` : `Confirm your ${platform} account`}
+        {confirming ? `Confirm your ${platform} account` : `Link your ${platform} account`}
       </DialogTitle>
       <IconButton
         aria-label="Close"
@@ -127,40 +117,89 @@ function LinkAccountFlow({
         <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        {waiting === null ? (
-          <AccountSearch
-            app={app}
-            currentUserId={currentUserId}
-            onBusy={onBusy}
-            onAnnounce={setAnnouncement}
-            onLinked={(username) => onClose({ app, handle: accountHandle(username), kind: "linked" })}
-            onConfirm={(target, code) => setWaiting({ target, code })}
-          />
-        ) : (
-          <LinkConfirmation
-            key={waiting.target.identityId}
-            app={app}
-            target={waiting.target}
-            initialCode={waiting.code}
-            onBusy={onBusy}
-            onAnnounce={setAnnouncement}
-            onConfirmed={() =>
-              onClose({
-                app,
-                handle: accountHandle(waiting.target.username),
-                kind: waiting.target.kind === "pending" ? "linked" : "confirmed",
-              })
-            }
-            onCancelled={() => (open.confirm === null ? setWaiting(null) : onClose(null))}
-            onStartAgain={() => setWaiting(null)}
-          />
-        )}
+        <LinkAccountPanel
+          open={open}
+          currentUserId={currentUserId}
+          onBusy={onBusy}
+          onConfirming={setConfirming}
+          onDone={onClose}
+        />
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2, borderTop: "1px solid var(--sw-border)" }}>
         <Button variant="outlined" onClick={() => onClose(null)} disabled={busy}>
           Close
         </Button>
       </DialogActions>
+    </>
+  );
+}
+
+/**
+ * Finding your account and confirming it, without a frame of its own: the
+ * dialog above draws one, and so does a dialog that walks on to further steps
+ * once the account is linked. `onDone` hears the link made, or null when a
+ * confirmation it was opened on is cancelled.
+ */
+export function LinkAccountPanel({
+  open,
+  currentUserId,
+  onBusy,
+  onConfirming,
+  onDone,
+}: {
+  open: LinkDialogOpen;
+  currentUserId: string | null;
+  onBusy: (busy: boolean) => void;
+  /** Whether the panel is confirming an account rather than finding one. */
+  onConfirming: (confirming: boolean) => void;
+  onDone: (outcome: LinkOutcome | null) => void;
+}) {
+  const { app } = open;
+  const [waiting, setWaitingState] = useState<{ target: LinkTarget; code: LinkCode | null } | null>(
+    open.confirm === null ? null : { target: open.confirm, code: null },
+  );
+  const setWaiting = (next: { target: LinkTarget; code: LinkCode | null } | null) => {
+    setWaitingState(next);
+    onConfirming(next !== null);
+  };
+  // One live region for the whole panel, there from its start, whose words
+  // the screens change: a region inserted with its text is often not read
+  // out, and the confirmation replaces the search in place.
+  const [announcement, setAnnouncement] = useState("");
+
+  return (
+    <>
+      <Box role="status" aria-live="polite" sx={SCREEN_READER_ONLY}>
+        {announcement}
+      </Box>
+      {waiting === null ? (
+        <AccountSearch
+          app={app}
+          currentUserId={currentUserId}
+          onBusy={onBusy}
+          onAnnounce={setAnnouncement}
+          onLinked={(username) => onDone({ app, handle: accountHandle(username), kind: "linked" })}
+          onConfirm={(target, code) => setWaiting({ target, code })}
+        />
+      ) : (
+        <LinkConfirmation
+          key={waiting.target.identityId}
+          app={app}
+          target={waiting.target}
+          initialCode={waiting.code}
+          onBusy={onBusy}
+          onAnnounce={setAnnouncement}
+          onConfirmed={() =>
+            onDone({
+              app,
+              handle: accountHandle(waiting.target.username),
+              kind: waiting.target.kind === "pending" ? "linked" : "confirmed",
+            })
+          }
+          onCancelled={() => (open.confirm === null ? setWaiting(null) : onDone(null))}
+          onStartAgain={() => setWaiting(null)}
+        />
+      )}
     </>
   );
 }

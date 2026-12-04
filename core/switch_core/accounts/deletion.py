@@ -418,7 +418,12 @@ class ChatArchive(Protocol):
     """Archives the person's chats in a workspace. The room service's."""
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]: ...
 
 
@@ -1132,7 +1137,9 @@ class AccountDeletion:
                     # A sub-agent goes with its parent.
                     logger.info("Agent %s was already gone", agent_id)
             if chat_ids:
-                await self.rooms.set_rooms_archived(tenant_id, chat_ids, True)
+                await self.rooms.set_rooms_archived(
+                    tenant_id, chat_ids, True, acting_user_id=None
+                )
 
         if controller_ids:
             await self._revoke_controllers(tenant_id, user_id, controller_ids)
@@ -1461,9 +1468,6 @@ class AccountDeletion:
         await session.execute(
             delete(ServiceGrant).where(ServiceGrant.created_by == user_id)
         )
-        await session.execute(
-            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
-        )
 
     async def _delete_controllers(
         self, session: AsyncSession, user_id: str, controller_ids: list[str]
@@ -1483,6 +1487,10 @@ class AccountDeletion:
                     AgentControllerEnrollmentCode.controller_id.in_(controller_ids),
                 )
             )
+        )
+        # After the codes: a code minted for one of these names it.
+        await session.execute(
+            delete(MachineWorkspace).where(MachineWorkspace.owner_id == user_id)
         )
         await session.execute(
             delete(SealedProviderLogin).where(

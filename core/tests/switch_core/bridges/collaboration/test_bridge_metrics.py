@@ -185,6 +185,19 @@ def test_a_failing_outbound_relay_says_what_kind_of_error_it_was(
     }
 
 
+def test_a_refusal_because_the_channel_is_archived_is_not_a_bridge_error(
+    registry,
+) -> None:
+    """The bridge unlinks the room on it, so there is nothing to alert on."""
+    bridge = _bridge()
+
+    with pytest.raises(RichContentFailed):
+        with bridge._counted_outbound("message"):
+            raise _wrapped(_slack_refusal("is_archived"))
+
+    assert _points(registry, "switch.bridge.errors") == {}
+
+
 async def test_a_failing_inbound_handler_says_what_kind_of_error_it_was(
     registry,
 ) -> None:

@@ -270,6 +270,9 @@ class ServerAuditAction(StrEnum):
     # The operator lifted the lock failed password sign-ins put on an account's
     # email address, so its owner could try again at once.
     USER_SIGN_IN_LOCK_CLEARED = "user.sign_in_lock_cleared"
+    # The operator recorded that an account owns its e-mail address
+    # (`switch-accounts verify-email`).
+    USER_EMAIL_VERIFIED = "user.email_verified"
     WORKSPACE_DELETED = WORKSPACE_DELETED_ACTION
     # A run of the operator's purge of an organization at its owner's request
     # (`accounts/organization_purge.py`) began deleting, naming the accounts

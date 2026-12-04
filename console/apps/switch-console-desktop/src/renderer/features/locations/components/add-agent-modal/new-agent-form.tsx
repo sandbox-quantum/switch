@@ -751,26 +751,17 @@ export const NewAgentForm = observer(function NewAgentForm({
 
   return (
     <ModalLayout
-      header={
-        <NewAgentHeader
-          closable={submitState === 'idle'}
-          otherWays={
-            targetServerId
-              ? [
-                  {
-                    label: 'Or start from a template',
-                    onClick: () => {
-                      onClose();
-                      navigate('templates', { serverId: targetServerId, kind: 'agent' });
-                    },
-                  },
-                ]
-              : []
-          }
-        />
-      }
+      header={<NewAgentHeader closable={submitState === 'idle'} />}
       footer={
         <NewAgentFooter
+          startFromTemplate={
+            targetServerId
+              ? () => {
+                  onClose();
+                  navigate('templates', { serverId: targetServerId, kind: 'agent' });
+                }
+              : null
+          }
           waitingFor={isRemoteRun && hostReadiness.checking ? runLocationLabel : null}
           onBack={onBack}
           onCancel={onClose}

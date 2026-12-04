@@ -126,7 +126,12 @@ class _Rooms:
         self.archived: list[str] = []
 
     async def set_rooms_archived(
-        self, tenant_id: str, room_ids: Collection[str], archived: bool
+        self,
+        tenant_id: str,
+        room_ids: Collection[str],
+        archived: bool,
+        *,
+        acting_user_id: str | None,
     ) -> list[str]:
         assert archived
         self.archived.extend(room_ids)

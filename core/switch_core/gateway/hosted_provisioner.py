@@ -107,6 +107,42 @@ class ProvisionClaim(BaseModel):
     namespace: str
 
 
+# The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
+RolloutStage = Literal["dropped", "canary", "ten_percent", "rest", "done", "idle"]
+RolloutMovingStage = Literal["dropped", "canary", "ten_percent", "rest"]
+RolloutBlocked = Literal[
+    "paused", "stopped_box_not_ready", "no_boxes_asleep", "waiting_on_canaries"
+]
+# The most boxes a rollout count may say: well above any ceiling.
+MAX_ROLLOUT_BOXES = 100_000
+
+
+def _rollout_count() -> int:
+    return Field(default=0, ge=0, le=MAX_ROLLOUT_BOXES, strict=True)
+
+
+class RolloutCounts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    moved: int = _rollout_count()
+    waiting_to_wake: int = _rollout_count()
+    ready: int = _rollout_count()
+
+
+class RolloutSummary(BaseModel):
+    """The operator's image update, for the `switch.hosted.rollout_*` gauges:
+    only fixed words, a short digest and small counts, so nothing about a
+    person or a box can reach a tag."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The target's digest, first 12 hex characters; None if it has none.
+    image: str | None = Field(default=None, pattern=r"^[0-9a-f]{12}$")
+    stage: RolloutStage
+    boxes: dict[RolloutMovingStage, RolloutCounts] = Field(default_factory=dict)
+    blocked: list[RolloutBlocked] = Field(default_factory=list, max_length=4)
+
+
 class ClaimRequest(BaseModel):
     """What the operator says about itself with each claim. Optional: an
     operator from before sends no body, and is treated as one with no
@@ -131,6 +167,9 @@ class ClaimRequest(BaseModel):
     boxes: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
+    # Its image update rollout, for the metrics. Optional: an operator from
+    # before sends none, and then nothing is recorded for it.
+    rollout: RolloutSummary | None = None
 
 
 class StepReport(BaseModel):
@@ -189,6 +228,7 @@ async def claim(
         now=datetime.now(UTC),
         boxes_live=report.boxes_live,
         box_ceiling=report.ceiling,
+        rollout=None if report.rollout is None else report.rollout.model_dump(),
     )
     await session.commit()
     if report.boxes_live is not None and report.ceiling is not None:

@@ -60,8 +60,12 @@ Graph resource-data encryption proves message **integrity, not origin** (the
 wrapping key is the public certificate, which anyone can encrypt to). The
 `clientState` shared secret is therefore the only control that authenticates a
 notification's origin, so it is **required** and validated on every notification —
-data and lifecycle events alike. Inbound Bot Framework activities are separately
-authenticated by verifying the Bot Connector JWT.
+data and lifecycle events alike. On the distributed app the deployment's shared
+notifications route checks it first, against the value derived for the
+organisation each notification names, and drops any notification without it
+before looking anything up; a batch of more than 1,000 notifications is refused
+whole. Inbound Bot Framework activities are separately authenticated by
+verifying the Bot Connector JWT.
 
 ## Ops prerequisites (must exist before onboarding)
 

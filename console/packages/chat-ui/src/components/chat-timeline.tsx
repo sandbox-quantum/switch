@@ -575,10 +575,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : message.body.includes('\n') ? (
+              // Multi-line / list system notices (such as held-change confirmations)
+              // render left-aligned in a subtle card so bullets and wrapped lines
+              // align cleanly instead of detaching under text-center.
+              <div
+                id={messageAnchorId(message.messageId)}
+                data-testid="structured-system-notice"
+                className={cn(
+                  'rounded-xl border border-border bg-background-1 px-4 py-3 text-left text-xs leading-relaxed text-foreground-muted',
+                  spacing()
+                )}
+              >
+                <ChatMarkdown>{message.body}</ChatMarkdown>
+              </div>
             ) : (
-              // Switch's own lines (notices, kickoff headlines) are written in
-              // the same Markdown as messages: drawn as text, `**name**` read
-              // as asterisks.
+              // Short one-line system notices stay centered.
               <div
                 id={messageAnchorId(message.messageId)}
                 className={cn('text-center text-xs text-foreground-muted', spacing())}

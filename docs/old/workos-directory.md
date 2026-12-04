@@ -133,6 +133,13 @@ with `stage` `daily_check`, and the next check tries again.
 A person left in no workspace sees "Switch Rooms couldn't connect your
 organization" with "Sign in again", which runs all of this again.
 
+Last, while Switch has no record of an organization the person created
+(`users.created_directory_organization_id`), sign-in reads the `created_by`
+metadata of each WorkOS organization they are `org_admin` of, and records
+the first that names them. The account menu then stops offering to create one.
+If an organization cannot be read, Switch logs a `warning` and goes on to
+the next. The next sign-in reads again.
+
 ## Unlink and merge
 
 Switch has no command to unlink an organization. Ask engineering to fix a
@@ -388,16 +395,20 @@ service first, with the creator's own token renewed from their sign-in as
 above, on no organization yet: `POST /v1/auth/tenants` with `{"name": ...}`
 creates the customer's account, a WorkOS organization with the creator its
 `org_admin`, and answers its id. The service limits only what each person
-created: it answers someone who created one with that one, but makes anyone
-else a new one even if they're already in another. So before asking it,
-Switch reads the person's WorkOS memberships and refuses with 409 if they're
-in an organization and created none of them. Who created one is the
-service's own record, the organization's `created_by` metadata, or the one
-the service answered them with before (`users.created_directory_organization_id`).
-Someone who created their organization in Trust gets it linked at their
-next sign-in, if it can be linked (see "At sign-in"). `GET /auth/session`
-runs the same check for someone in no workspace, so creating is offered only
-when it would be allowed, and never to the operator.
+created. It answers someone who created one with that one. A member of
+other organizations can still create their own. Switch's own limits refuse
+before the service is asked. These limits are the workspace allowance and,
+where it is set, the cap of one organization for each person. Switch knows
+the creator from the organization's `created_by` metadata, which the
+service writes, or from the organization the service answered them with
+before (`users.created_directory_organization_id`).
+Someone who created their organization in Switch Trust gets it linked, and is
+recorded as its creator, at their next sign-in (see "At sign-in").
+`GET /auth/session` does not offer creating one to the operator or to a
+recorded creator who is in a workspace. A recorded creator in no workspace
+is offered it, because creating connects their organization. It is also not
+offered to someone in no workspace who is in a WorkOS organization that they
+didn't create and that did not link, or whose memberships can't be read.
 
 Switch reads the organization back with its API key and links it at once:
 the customer id from its `tenant_id` metadata and the WorkOS organization's
@@ -425,14 +436,21 @@ An organization linked earlier with several workspaces keeps them.
 The dashboard's onboarding follows suit (`organizations_in_directory` in
 `GET /auth/session`). Someone signed in and in no organization yet who may
 create one is asked what Switch Trust asks, "What's your organization
-called?", held to the same rules (64 characters at most, no `"` or `\`).
+called?", held to the same rules (64 characters at most, no `"`, `\`,
+line breaks or invisible characters, and at least one letter, number or
+symbol). The form trims the name and puts it in NFC before it checks and
+sends it. Someone in a workspace who may create one finds
+"Create organization" in the account menu.
 The license comes first: nothing is created in the shared account until the
 person has accepted the current one (`users.license_accepted_version`), and
 `POST /organizations` is refused with 409 until then, from Switch Console
 too, with a message saying to accept it in the dashboard. Where
 organizations are kept in Switch, the web sign-up asks for the license once
-the workspace is made, as before. Someone who may not create one is told
-why: they aren't in an organization yet, so to ask an admin; they're in one
+the workspace is made, as before. Where they are kept in WorkOS, the
+dashboard asks each signed-in person to accept the current license once
+before it shows the app, with or without `gateway_onboarding`. It asks again
+when the license changes. Without that flag, it asks nothing about the team.
+Someone who may not create an organization is told why: they aren't in an organization yet, so to ask an admin; they're in one
 Switch couldn't connect (`in_unfollowed_organization`), so to sign in again
 or contact support; or WorkOS couldn't be read
 (`organizations_unreadable`), with a "Try again". They're offered to sign in again, which picks up an invitation
@@ -502,6 +520,13 @@ there. The
 platform operator, on a linked organization with no admin, is told the admin
 has to be made in WorkOS. The workspace pages and the organization's Users
 page offer no workspace changes (see Workspaces).
+
+The service does not let a person remove themselves, so Switch does not
+offer it on a linked organization. Switch refuses
+`DELETE /organizations/current/members/{id}` with the caller's own id with
+409 and does not ask the service. Another
+Org Admin can remove them. Leaving (`POST /organizations/{id}/leave`) is
+refused for every member of a linked organization, Org Admins included.
 
 ## Not done yet
 

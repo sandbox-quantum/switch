@@ -23,10 +23,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from switch_core.bridges.agent.refusals import RefusalGuard
+from switch_core.db.stores import hosted_pool_store
 from switch_core.observability.hosted import (
     MAX_COUNT,
     MAX_IMAGES,
     HostedSampler,
+    HostedSnapshot,
     MachineRow,
     ReconcilerWatch,
     box_summary,
@@ -34,6 +36,7 @@ from switch_core.observability.hosted import (
     record_credential_refusal,
     record_evictions,
     record_machine_event,
+    rollout_readings,
     route_kind,
     snapshot_of,
     snapshot_readings,
@@ -1038,3 +1041,76 @@ def test_the_image_gauge_folds_past_its_series_cap() -> None:
     snap = snapshot_of(rows, NOW)
     assert len(snap.boxes_by_image) == MAX_IMAGES + 1
     assert snap.boxes_by_image["other"] == 5
+
+
+class TestOperatorRollout:
+    """The box operator's image update summary, read back from its report."""
+
+    ROLLOUT = {
+        "image": "b" * 12,
+        "stage": "canary",
+        "boxes": {"canary": {"moved": 1, "waiting_to_wake": 1, "ready": 0}},
+        "blocked": ["paused", "waiting_on_canaries"],
+    }
+
+    def test_no_summary_means_no_rollout_gauges(self) -> None:
+        names = {r.spec.name for r in snapshot_readings(HostedSnapshot())}
+        assert not any(name.startswith("switch.hosted.rollout_") for name in names)
+
+    def test_a_stored_value_that_is_off_never_reaches_a_tag(self) -> None:
+        readings = list(
+            rollout_readings(
+                {
+                    "image": "registry.example/box",
+                    "stage": CANARY,
+                    "boxes": {CANARY: {"moved": 3}},
+                    "blocked": [CANARY],
+                }
+            )
+        )
+        assert CANARY not in repr([r.attributes for r in readings])
+        assert not any(r.spec.name == "switch.hosted.rollout_target" for r in readings)
+        assert all(r.value == 0.0 for r in readings)
+
+    async def test_the_sampler_reads_the_operators_summary(
+        self, session_factory, postgres_schema: str
+    ) -> None:
+        async with session_factory() as session:
+            await hosted_pool_store.record_operator(
+                session,
+                template_revision=None,
+                capabilities=[],
+                now=NOW,
+                rollout=self.ROLLOUT,
+            )
+            await session.commit()
+        sampler = HostedSampler(lambda: _unpooled(postgres_schema))
+        try:
+            await sampler.sample_once()
+            readings = [
+                r
+                for r in sampler.readings()
+                if r.spec.name.startswith("switch.hosted.rollout_")
+            ]
+        finally:
+            await sampler.aclose()
+        on = {
+            (r.spec.name, tuple(sorted(r.attributes.items())))
+            for r in readings
+            if r.value
+        }
+        assert on == {
+            ("switch.hosted.rollout_target", (("image", "b" * 12),)),
+            ("switch.hosted.rollout_stage", (("stage", "canary"),)),
+            ("switch.hosted.rollout_boxes", (("stage", "canary"), ("state", "moved"))),
+            (
+                "switch.hosted.rollout_boxes",
+                (("stage", "canary"), ("state", "waiting_to_wake")),
+            ),
+            ("switch.hosted.rollout_blocked", (("reason", "paused"),)),
+            ("switch.hosted.rollout_blocked", (("reason", "waiting_on_canaries"),)),
+        }
+        blocked = [
+            r for r in readings if r.spec.name == "switch.hosted.rollout_blocked"
+        ]
+        assert len(blocked) == 4

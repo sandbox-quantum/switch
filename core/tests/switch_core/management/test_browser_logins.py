@@ -26,9 +26,12 @@ from tests.switch_core.management.harness import (
     build_harness,
     cookies_for,
     enroll_console,
+    status_report,
 )
 
 URL = "https://claude.ai/oauth/authorize?code=true&state=abc"
+# What a controller that runs a browser sign-in lists in its status.
+_CAN_SIGN_IN = ["provider.login.browser"]
 
 
 @pytest.fixture
@@ -50,7 +53,29 @@ def _sealed(public_key: str) -> dict[str, str]:
     }
 
 
-async def _keyed(harness: Harness, client, name: str = "ada"):
+async def _report_features(
+    client, controller: EnrolledController, seq: int, features: list[str] | None
+):
+    """Report status saying the controller can do `features`, or, for None,
+    as a controller older than the field does."""
+    report = status_report(seq)
+    if features is None:
+        del report["controller"]["features"]
+    else:
+        report["controller"]["features"] = features
+    return await client.put(
+        f"/v1/management/controllers/{controller.controller_id}/status",
+        json=report,
+        headers=controller.headers,
+    )
+
+
+async def _keyed(
+    harness: Harness,
+    client,
+    name: str = "ada",
+    features: list[str] | None = _CAN_SIGN_IN,
+):
     owner = await add_member(harness.session_factory, name)
     controller = await enroll_console(harness, client, owner)
     key = _b64(32)
@@ -60,7 +85,18 @@ async def _keyed(harness: Harness, client, name: str = "ada"):
         headers=controller.headers,
     )
     assert registered.status_code == 200, registered.text
+    reported = await _report_features(client, controller, 1, features)
+    assert reported.status_code == 200, reported.text
     return owner, controller, key
+
+
+async def _browser_sign_in_shown(client, controller: EnrolledController) -> bool:
+    listed = await client.get(
+        "/gateway/management/controllers", cookies=cookies_for(controller.owner)
+    )
+    assert listed.status_code == 200, listed.text
+    (view,) = [c for c in listed.json() if c["id"] == controller.controller_id]
+    return view["browser_sign_in"]
 
 
 async def _start(client, controller: EnrolledController, provider: str = "claude"):
@@ -257,6 +293,7 @@ class TestBrowserSignIn:
         async with harness.client() as client:
             owner = await add_member(harness.session_factory, "ada")
             keyless = await enroll_console(harness, client, owner)
+            await _report_features(client, keyless, 1, ["provider.login.browser"])
             no_key = await _start(client, keyless)
             _owner, controller, _key = await _keyed(harness, client, "bob")
             pi = await _start(client, controller, "pi")
@@ -265,6 +302,125 @@ class TestBrowserSignIn:
         assert no_key.status_code == 409, no_key.text
         assert pi.status_code == 422, pi.text
         assert unknown.status_code == 422, unknown.text
+
+    async def test_a_controller_that_lists_browser_sign_in_is_offered_it(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            _owner, controller, _key = await _keyed(harness, client)
+            shown = await _browser_sign_in_shown(client, controller)
+            started = await _start(client, controller)
+
+        assert shown is True
+        assert started.status_code == 200, started.text
+
+    @pytest.mark.parametrize("features", [None, [], ["something.else"]])
+    async def test_a_controller_too_old_for_browser_sign_in_is_refused_it(
+        self, harness: Harness, features: list[str] | None
+    ) -> None:
+        async with harness.client() as client:
+            _owner, controller, _key = await _keyed(harness, client, features=features)
+            shown = await _browser_sign_in_shown(client, controller)
+            started = await _start(client, controller)
+
+        assert shown is False
+        assert started.status_code == 409, started.text
+        assert "too old to sign in through a browser" in started.text
+
+    async def test_a_controller_never_reporting_is_not_offered_browser_sign_in(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert shown is False
+
+    async def test_an_updated_controller_is_offered_it_from_its_next_report(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            _owner, controller, _key = await _keyed(harness, client, features=None)
+            before = await _start(client, controller)
+            reported = await _report_features(
+                client, controller, 2, ["provider.login.browser"]
+            )
+            after = await _start(client, controller)
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert before.status_code == 409, before.text
+        assert reported.status_code == 200, reported.text
+        assert after.status_code == 200, after.text
+        assert shown is True
+
+    @pytest.mark.parametrize(
+        "features",
+        [
+            ["Provider.Login"],
+            ["-leading-dash"],
+            [""],
+            ["has space"],
+            ["x" * 65],
+            ["provider.login.browser\n"],
+            "provider.login.browser",
+            [1],
+        ],
+    )
+    async def test_an_unreadable_feature_is_dropped_and_the_report_kept(
+        self, harness: Harness, features: object
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            reported = await _report_features(client, controller, 1, features)  # type: ignore[arg-type]
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert reported.status_code == 200, reported.text
+        assert shown is False
+
+    async def test_a_readable_feature_beside_unreadable_ones_still_counts(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            reported = await _report_features(
+                client,
+                controller,
+                1,
+                ["Bad Name", 7, "provider.login.browser"],  # type: ignore[list-item]
+            )
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert reported.status_code == 200, reported.text
+        assert shown is True
+
+    async def test_a_long_feature_list_is_cut_to_the_limit(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            names = [f"feature-{n}" for n in range(40)] + ["provider.login.browser"]
+            reported = await _report_features(client, controller, 1, names)
+            shown = await _browser_sign_in_shown(client, controller)
+
+        assert reported.status_code == 200, reported.text
+        # Only the first 32 are kept, so a name past them doesn't count.
+        assert shown is False
+
+    async def test_a_controller_that_has_not_reported_is_told_it_is_starting(
+        self, harness: Harness
+    ) -> None:
+        async with harness.client() as client:
+            owner = await add_member(harness.session_factory, "ada")
+            controller = await enroll_console(harness, client, owner)
+            started = await _start(client, controller)
+
+        assert started.status_code == 409, started.text
+        assert "still starting" in started.text
+        assert "too old" not in started.text
 
     async def test_only_the_owner_sends_a_code_and_only_one_line(
         self, harness: Harness

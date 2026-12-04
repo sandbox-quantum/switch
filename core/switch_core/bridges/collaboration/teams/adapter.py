@@ -876,6 +876,7 @@ class TeamsAdapter(PlatformAdapter):
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
     private_channel_needs_owner: ClassVar[bool] = True
     adds_creator_to_public_channel: ClassVar[bool] = False
+    checks_channel_membership: ClassVar[bool] = True
     docs_slug: ClassVar[str | None] = "microsoft-teams"
     # Graph delivers a channel's messages to every subscription made for it,
     # so only the process holding the bridge makes, adopts and renews them.
@@ -3203,6 +3204,32 @@ class TeamsAdapter(PlatformAdapter):
                 )
         return ChannelMembers(members=members, complete=True)
 
+    async def is_channel_member(self, channel_id: str, external_user_id: str) -> bool:
+        """From the channel's members in Graph (`ChannelMember.Read.All` or
+        `ChannelMember.ReadWrite.All`), matched by Entra object id: an account
+        Switch knows only by its channel account (`29:…`) is never found.
+        A chat's members are not read, so a chat raises."""
+        if self._graph is None:
+            raise RuntimeError("Teams adapter not started")
+        if not _is_channel_id(channel_id):
+            raise BridgeOperationError(
+                f"Switch cannot read who is in Teams chat {channel_id}; only a "
+                "channel's members can be checked."
+            )
+        team_id = self._team_of_channel.get(channel_id) or self._config.team_id
+        if not team_id:
+            raise BridgeOperationError(
+                f"Switch does not know which team Teams channel {channel_id} is "
+                "in, so it cannot read who is in it. Add the Switch app to that "
+                "team first."
+            )
+        entries = await self._graph.list_channel_members(
+            team_id=team_id, channel_id=channel_id
+        )
+        return any(
+            str(entry.get("userId") or "") == external_user_id for entry in entries
+        )
+
     async def remove_users_from_channel(
         self, channel_id: str, user_external_ids: list[str]
     ) -> list[str]:
@@ -3305,26 +3332,6 @@ class TeamsAdapter(PlatformAdapter):
         is no entity for a whole channel, so the words are defused only for
         how they read, leaving code and links exact."""
         return defuse_mass_mention_words_in_prose(text, keep=CODE_AND_URLS)
-
-    def escape_label_for_body(self, label: str) -> str:
-        """Add the `<at>` tag to what the base class already defuses.
-
-        The inherited `@` rule is what stops `_mark_mentions` marking up an
-        `@alice` a label carried in, and the inherited `]` rule is what stops
-        a card's TextBlock, which renders markdown, turning a label's
-        `[text](url)` into a link of its own choosing. Teams needs one
-        more: `<at>alice</at>` written straight into a label skips the marking
-        pass but is still found by `_mention_entities`, which scans the
-        rendered body for the markup and pairs whatever it finds with an entity
-        that notifies whoever `alice` actually is. A zero-width space after
-        every `<` breaks the tag.
-
-        Broken syntax rather than entity escaping, because an Adaptive Card is
-        not HTML: `&lt;` here is shown to the reader as those four
-        characters."""
-        return (
-            super().escape_label_for_body(label).replace("<", "<" + _ZERO_WIDTH_SPACE)
-        )
 
     def _mark_mentions(self, content: str) -> str:
         """Wrap ``@name`` in Teams' ``<at>`` markup for people we can address.

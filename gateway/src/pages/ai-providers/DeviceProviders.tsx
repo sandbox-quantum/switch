@@ -6,7 +6,11 @@ import {
   MachineProvidersTable,
 } from "@switch-console/chat-ui/components/machine-providers";
 import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-ui/contracts/machine-logins";
-import { browserSignInKind, providerLoginKinds } from "@switch-console/chat-ui/model/provider-catalogue";
+import {
+  browserSignInKind,
+  browserSignInOffer,
+  providerLoginKinds,
+} from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import type { ProviderLogin } from "@switch-console/chat-ui/model/seal-login";
@@ -101,14 +105,17 @@ export function providerRows(device: Controller, label: (provider: string) => st
       report.installed &&
       online &&
       Boolean(device.public_key) &&
-      loginOffered(report.provider, device.kind === "ec2"),
+      (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
+        providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
     canRecheck: report.installed && online,
   }));
 }
 
-/** Whether this page can give `provider` a login: by what can be pasted or picked here, and the device takes. */
+/** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */
 export function loginOffered(provider: string, cloud = false): boolean {
-  return providerLoginKinds(provider, false, cloud).length > 0;
+  return (
+    browserSignInKind(provider, cloud) !== null || providerLoginKinds(provider, false, cloud).length > 0
+  );
 }
 
 /** A provider as a device last reported it: ready, or why not, in a few words. */
@@ -159,10 +166,14 @@ export function DeviceLoginForm({
   providerName: string;
   onClose: () => void;
 }) {
-  const browser = browserSignInKind(provider, device.kind === "ec2");
+  const { kind: browser, note: browserNote } = browserSignInOffer(
+    provider,
+    device.kind === "ec2",
+    device.browser_sign_in,
+  );
   // A cloud box takes only the pasted logins its provider gateway fronts (Codex: an OpenAI API key).
   const pasted = providerLoginKinds(provider, false, device.kind === "ec2");
-  if (pasted.length === 0) return null;
+  if (!browser && pasted.length === 0) return null;
   const name = deviceName(device);
   return (
     <GiveMachineLogin
@@ -172,6 +183,7 @@ export function DeviceLoginForm({
       kinds={browser ? [browser, ...pasted] : pasted}
       thisComputer={false}
       browser={browser ? browserSignInHost(device, provider) : null}
+      browserNote={browserNote}
       queryKey={PROVIDERS_KEY}
       give={(login) => giveMachineLogin(device, provider, providerLogin(login))}
       outcome={(operationId) =>
@@ -189,7 +201,7 @@ export function DeviceLoginForm({
 
 /**
  * A device's AI providers, as Switch Console shows a machine's: whether each
- * is installed and signed in, with Give login (sealed in this browser for the
+ * is installed and signed in, with Sign in (sealed in this browser for the
  * device alone) and Recheck. Needs `providersQueryClient` above it.
  */
 export function DeviceProviders({ device, label }: { device: Controller; label: (provider: string) => string }) {

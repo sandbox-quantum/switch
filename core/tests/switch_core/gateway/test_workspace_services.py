@@ -252,15 +252,18 @@ class TestResults:
             "asana",
             "atlassian",
             "bigquery",
+            "bitbucket",
             "datadog",
             "github",
             "gitlab",
             "google-workspace",
             "linear",
             "notion",
+            "pendo",
             "sentry",
             "salesforce",
             "supabase",
+            "trello",
         }
         assert services["datadog"] == {
             "slug": "datadog",

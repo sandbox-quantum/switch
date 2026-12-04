@@ -470,7 +470,7 @@ describe('the providers a server machine offers', () => {
         defaultAgent="claude"
       />
     );
-    expect(el.textContent).toMatch(/Give build-box a login for/);
+    expect(el.textContent).toMatch(/Sign in on build-box with/);
     const offered = [...el.querySelectorAll('button')].filter((button) =>
       ['OpenAI Codex', 'Cursor', 'OpenCode', 'Pi', 'Mistral Vibe'].includes(
         button.textContent ?? ''
@@ -488,7 +488,7 @@ describe('the providers a server machine offers', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const giveButton = [...el.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Give login'
+      (button) => button.textContent === 'Sign in'
     )!;
     await act(async () => giveButton.click());
     await vi.waitFor(() => expect(el.textContent).toMatch(/OpenAI Codex signs in on build-box/));
@@ -511,6 +511,6 @@ describe('the providers a server machine offers', () => {
         defaultAgent="claude"
       />
     );
-    expect(el.textContent).not.toMatch(/Give build-box a login/);
+    expect(el.textContent).not.toMatch(/Sign in on build-box with/);
   });
 });

@@ -28,7 +28,12 @@ from switch_core.db.audit import PLATFORM_OPERATOR_COMMAND
 from switch_core.db.models import TENANT_ZERO_ID, AuthAttempt, ServerAuditEvent, User
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import login_limits
-from switch_core.gateway.auth import decode_jwt, get_current_user, hash_password
+from switch_core.gateway.auth import (
+    decode_jwt,
+    get_current_user,
+    hash_password,
+    password_check_slot,
+)
 from switch_core.gateway.auth_routes import router as auth_router
 from switch_core.gateway.dependencies import (
     get_config,
@@ -143,6 +148,9 @@ async def _user(
                 email=email,
                 role=role,
                 password_hash=hash_password(password) if password is not None else None,
+                # Confirmed, so a single sign-on with the same address links
+                # to it.
+                email_verified_at=datetime.now(UTC),
             )
             await UserStore().create(session, user)
             await session.commit()
@@ -175,6 +183,8 @@ async def world(session_factory, monkeypatch) -> AsyncIterator[World]:
         gateway_login_max_failures_per_address=50,
         gateway_login_failure_window_minutes=15,
         gateway_login_lock_minutes=15,
+        gateway_password_checks_at_once=4,
+        gateway_password_check_wait_seconds=2.0,
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
     )
@@ -195,7 +205,7 @@ async def world(session_factory, monkeypatch) -> AsyncIterator[World]:
     app.dependency_overrides[get_user_store] = UserStore
     app.dependency_overrides[get_config] = lambda: config
     app.dependency_overrides[get_current_user] = lambda: identity["user"]
-    await _user(session_factory, ADA)
+    identity["user"] = await _user(session_factory, ADA)
     yield World(app=app, config=config, factory=session_factory, identity=identity)
 
 
@@ -613,3 +623,92 @@ class TestOnePasswordCheckEach:
         assert len(checked) == 1
         # At the cost every account's hash is made with.
         assert checked[0].split(b"$")[2] == hash_password("x").encode().split(b"$")[2]
+
+
+BUSY = "Switch is busy checking other passwords."
+
+
+async def _change_password(world: World, current: str) -> httpx.Response:
+    async with world.client() as client:
+        return await client.put(
+            "/auth/me/password",
+            json={
+                "current_password": current,
+                "new_password": "a new one, long enough",
+            },
+        )
+
+
+class TestPasswordCheckSlots:
+    """A password check slot is taken only after the per-email and
+    per-address limits have let the attempt in, for a sign-in and for a
+    password change, so a locked-out caller never holds or waits for one."""
+
+    async def test_a_locked_out_sign_in_is_answered_without_waiting_for_a_slot(
+        self, world: World
+    ) -> None:
+        world.config.gateway_password_checks_at_once = 1
+        world.config.gateway_password_check_wait_seconds = 0.2
+        await _fail_until_locked(world, ADA)
+        async with password_check_slot(world.config):
+            refused = await world.sign_in(ADA, PASSWORD)
+        assert refused.status_code == 429
+        assert refused.json()["detail"] == EMAIL_PAUSED
+
+    async def test_a_sign_in_refused_for_want_of_a_slot_is_not_counted(
+        self, world: World
+    ) -> None:
+        world.config.gateway_password_checks_at_once = 1
+        world.config.gateway_password_check_wait_seconds = 0.2
+        async with password_check_slot(world.config):
+            busy = await world.sign_in(ADA, "a wrong guess")
+        assert busy.status_code == 429
+        assert busy.json()["detail"].startswith(BUSY)
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
+    async def test_a_sign_in_cancelled_while_waiting_for_a_slot_is_not_counted(
+        self, world: World
+    ) -> None:
+        """Its password was never checked, so closing connections queued for
+        a slot cannot count against an email or an address."""
+        world.config.gateway_password_checks_at_once = 1
+        world.config.gateway_password_check_wait_seconds = 30.0
+        async with password_check_slot(world.config):
+            waiting = asyncio.create_task(world.sign_in(ADA, "a wrong guess"))
+            for _ in range(500):
+                counted = await world.rows(login_limits.LOGIN_EMAIL)
+                if counted and counted[0].attempts == 1:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("the sign-in never reached the wait for a slot")
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert [row.attempts for row in await world.rows(login_limits.LOGIN_EMAIL)] == [
+            0
+        ]
+        assert [
+            row.attempts for row in await world.rows(login_limits.LOGIN_ADDRESS)
+        ] == [0]
+
+    async def test_a_password_change_is_counted_like_a_sign_in(
+        self, world: World
+    ) -> None:
+        world.config.gateway_login_max_failures = 2
+        world.config.gateway_password_checks_at_once = 1
+        world.config.gateway_password_check_wait_seconds = 0.2
+        assert (await _change_password(world, "a wrong guess")).status_code == 403
+        assert (await _change_password(world, "another wrong guess")).status_code == 403
+        # The email is locked now, for its password change and its sign-in
+        # alike, and a locked-out change is answered with no slot free.
+        async with password_check_slot(world.config):
+            locked = await _change_password(world, PASSWORD)
+        assert locked.status_code == 429
+        assert "paused" in locked.json()["detail"]
+        assert (await world.sign_in(ADA, PASSWORD)).status_code == 429

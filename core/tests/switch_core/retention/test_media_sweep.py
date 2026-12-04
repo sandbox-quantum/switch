@@ -185,7 +185,7 @@ async def test_one_process_runs_retention_and_another_takes_over(
 ) -> None:
     running: list[str] = []
 
-    async def loop(_factory: Any, _health: Any) -> None:
+    async def loop(_factory: Any, _health: Any, **_kwargs: Any) -> None:
         process = asyncio.current_task().get_name()  # type: ignore[union-attr]
         running.append(process)
         try:
