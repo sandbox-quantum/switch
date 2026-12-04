@@ -199,6 +199,39 @@ describe("the Connectors catalogue", () => {
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
   });
 
+  it("asks for the region a sign-in needs before leaving for it", async () => {
+    signedIn();
+    answer({
+      "GET /service-connections": {
+        connections: [
+          serviceConnection({
+            slug: "amplitude",
+            name: "Amplitude",
+            publisher: "Amplitude",
+            web_sign_in: true,
+            sign_in_choices: [
+              { name: "region", label: "Amplitude region", secret: false, help: null, choices: ["US", "EU"] },
+            ],
+          }),
+        ],
+      },
+      "POST /service-connections/amplitude/flows/web": { id: "flow-3", url: "https://switch.example.test/authorize?state=flow-3" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Amplitude" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Amplitude" });
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "Amplitude region" }));
+    fireEvent.click(await screen.findByRole("option", { name: "EU" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Amplitude" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-3"));
+    const posted = vi
+      .mocked(fetch)
+      .mock.calls.find(([input, init]) => String(input).endsWith("/amplitude/flows/web") && init?.method === "POST");
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ choices: { region: "EU" } });
+  });
+
   it("connects GitHub from its card through its own App's flow", async () => {
     signedIn();
     const calls = answer({

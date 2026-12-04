@@ -20,8 +20,12 @@ const BACK_KEPT_MS = 15 * 60 * 1000;
 /** Leave for the vendor's sign-in page, keeping `back` for the way back. The
  * browser comes back to the connector's page, which says how it ended; the
  * caller only hears of a sign-in that could not start. */
-export async function leaveToSignIn(service: string, back: Back | null): Promise<void> {
-  const { url } = await startWebSignIn(service);
+export async function leaveToSignIn(
+  service: string,
+  back: Back | null,
+  choices: Record<string, string>,
+): Promise<void> {
+  const { url } = await startWebSignIn(service, choices);
   if (back === null) window.sessionStorage.removeItem(BACK_KEY);
   else window.sessionStorage.setItem(BACK_KEY, JSON.stringify({ service, back, at: Date.now() }));
   window.location.assign(url);
@@ -59,7 +63,7 @@ export function takeBackAfterSignIn(service: string): Back | null {
  */
 export function useLeaveToSignIn(): {
   leaving: string | null;
-  leave: (service: string, back: Back | null) => Promise<void>;
+  leave: (service: string, back: Back | null, choices: Record<string, string>) => Promise<void>;
 } {
   const [leaving, setLeaving] = useState<string | null>(null);
   useEffect(() => {
@@ -69,10 +73,10 @@ export function useLeaveToSignIn(): {
     window.addEventListener("pageshow", restored);
     return () => window.removeEventListener("pageshow", restored);
   }, []);
-  const leave = useCallback(async (service: string, back: Back | null) => {
+  const leave = useCallback(async (service: string, back: Back | null, choices: Record<string, string>) => {
     setLeaving(service);
     try {
-      await leaveToSignIn(service, back);
+      await leaveToSignIn(service, back, choices);
     } catch (err) {
       setLeaving(null);
       throw err;

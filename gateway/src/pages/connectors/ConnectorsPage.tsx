@@ -24,6 +24,7 @@ import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
 /** Where to ask for a service the catalogue does not list. */
@@ -72,6 +73,7 @@ export default function ConnectorsPage() {
   const [query, setQuery] = useState("");
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
+  const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
@@ -113,7 +115,11 @@ export default function ConnectorsPage() {
       setPasteFor(connection);
       return;
     }
-    leave(connection.slug, null).catch((err: unknown) => setConnectError(errorText(err)));
+    if (connection.sign_in_choices?.length) {
+      setChoosingFor(connection);
+      return;
+    }
+    leave(connection.slug, null, {}).catch((err: unknown) => setConnectError(errorText(err)));
   };
 
   const turnOn = async (connection: ServiceConnection) => {
@@ -250,6 +256,13 @@ export default function ConnectorsPage() {
             setKeyFor(null);
             void load();
           }}
+        />
+      )}
+      {choosingFor && (
+        <SignInChoicesDialog
+          connection={choosingFor}
+          onClose={() => setChoosingFor(null)}
+          onContinue={(choices) => leave(choosingFor.slug, null, choices)}
         />
       )}
       {pasteFor && (

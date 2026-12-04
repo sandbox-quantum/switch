@@ -4602,8 +4602,13 @@ function signInFlows(service: string): string {
   return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
 }
 
-export async function startWebSignIn(service: string): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/web`, "POST");
+/** Start a sign-in here with what the person picked for the service's
+ * choices (a site), or none where it asks nothing. */
+export async function startWebSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

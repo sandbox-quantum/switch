@@ -674,6 +674,34 @@ describe("connecting from a connector's page", () => {
     expect(screen.queryByText("Connect from Switch Console")).toBeNull();
   });
 
+  it("asks for the site a sign-in needs, starting at the one connected with before", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        web_sign_in: true,
+        status: "needs_reauthorization",
+        choices: { site: "eu.example.test" },
+        sign_in_choices: [
+          { name: "site", label: "Example site", secret: false, help: null, choices: ["example.test", "eu.example.test"] },
+        ],
+      }),
+      [],
+      null,
+      { "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" } },
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Reconnect/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
+    expect(within(dialog).getByRole("combobox", { name: "Example site" }).textContent).toBe("eu.example.test");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Example" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+    const posted = vi
+      .mocked(fetch)
+      .mock.calls.find(([input, init]) => String(input).endsWith("/example/flows/web") && init?.method === "POST");
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ choices: { site: "eu.example.test" } });
+  });
+
   it("signs in to GitHub through its own App's flow", async () => {
     signedIn();
     const calls = server(serviceConnection({ slug: "github", name: "GitHub", web_sign_in: true }), [], null, {
