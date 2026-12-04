@@ -784,6 +784,10 @@ version of their own to them without also giving them a release of their own.
   Disconnect…, the same confirmation and call as Disconnect under Installed
   apps. Other apps, and a Telegram app (whose chats Delete disconnects first),
   keep Delete….
+- **A linked organization's Organization page no longer says its workspace
+  has no admin.** The organization's Org Admins administer the workspace.
+  `GET /organizations/current/issues` does not report
+  `workspace_without_admin` for a linked organization.
 - **A machine whose controller is too old for a browser sign-in is offered a
   key instead.** Core, the dashboard's AI providers page and Get started
   offered a browser sign-in to every machine, but a controller from before

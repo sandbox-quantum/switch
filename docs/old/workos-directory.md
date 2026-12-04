@@ -199,8 +199,9 @@ The platform operator is refused too. An archived workspace can be restored
 only while the organization has no open workspace.
 
 An Org Admin administers the workspace without an admin membership. They may
-erase people, set when messages are deleted, and delete it. Other members do
-not stop a deletion while another workspace is open, because they are in that
+erase people, set when messages are deleted, and delete it. The Organization
+page does not report that the workspace has no admin. Other members do not
+stop a deletion while another workspace is open, because they are in that
 one too. The last open workspace cannot be deleted. An organization linked
 with several workspaces is brought down to one by deleting the others.
 Nothing deletes a workspace automatically.
