@@ -35,7 +35,8 @@ MAX_STEP_S = 3600.0
 # The pod's times are whole seconds and the scale time isn't: a step this far
 # below 0 is that rounding, and counts as 0.
 ROUNDING_S = 1.0
-BOX_CONTAINER = "box"
+# The box's main container: `agents` in the split template, `box` in the older single one.
+BOX_CONTAINERS = ("agents", "box")
 BOX_POD = "box-0"
 
 
@@ -63,11 +64,13 @@ def _condition(status: Mapping[str, Any], kind: str) -> float | None:
 
 
 def _container_started(status: Mapping[str, Any]) -> float | None:
-    for container in status.get("containerStatuses") or []:
-        if isinstance(container, Mapping) and container.get("name") == BOX_CONTAINER:
-            running = (container.get("state") or {}).get("running")
-            if isinstance(running, Mapping):
-                return _at(running.get("startedAt"))
+    statuses = {
+        c.get("name"): c for c in status.get("containerStatuses") or [] if isinstance(c, Mapping)
+    }
+    for name in BOX_CONTAINERS:
+        if name in statuses:
+            running = (statuses[name].get("state") or {}).get("running")
+            return _at(running.get("startedAt")) if isinstance(running, Mapping) else None
     return None
 
 
