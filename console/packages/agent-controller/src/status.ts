@@ -289,20 +289,26 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
   if (login.provider === 'codex' && login.kind === 'auth-json')
     return 'Switch Cloud uses a Codex sign-in file only when it holds a ChatGPT sign-in (from `codex login`). Sign Codex in with the browser, or add an OpenAI API key.';
   if (login.provider === 'opencode' && login.kind === 'auth-json')
-    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Sign OpenCode in with the browser.';
+    return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
 /** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
-function loginRejected(provider: Provider): string {
+export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubscribed'): string {
+  if (provider === 'opencode')
+    return verdict === 'unsubscribed'
+      ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
+      : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
   return provider === 'codex'
     ? "OpenAI didn't accept this key. Check it's copied in full and still active."
     : "Google didn't accept this key.";
 }
 
 function loginNotChecked(provider: Provider): string {
+  if (provider === 'opencode')
+    return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
   return provider === 'codex'
     ? "Couldn't reach OpenAI to check this key. It will be checked again."
     : "Couldn't reach Google to check this key. It will be checked again.";
@@ -321,7 +327,10 @@ export class ProviderStatuses {
   private readonly entries = new Map<Provider, ProviderEntry>();
   private refreshing: Promise<void> | null = null;
   /** Each provider's given-login verdict, by revision (`loginVerdict`). */
-  private readonly verdicts = new Map<Provider, { revision: string; verdict: 'ok' | 'rejected' }>();
+  private readonly verdicts = new Map<
+    Provider,
+    { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
+  >();
   private givenDisabled = false;
   private checks = 0;
 
@@ -465,14 +474,14 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
-        if (verdict === 'rejected') {
-          problem = { code: 'login_rejected', message: loginRejected(provider) };
+        if (verdict === 'rejected' || verdict === 'unsubscribed') {
+          problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
           status = {
             ...status,
             auth: 'expired',
             auth_source: 'sealed',
             reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider),
+            auth_problem: loginRejected(provider, verdict),
           };
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;

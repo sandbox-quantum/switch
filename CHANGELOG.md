@@ -61,7 +61,17 @@ version of their own to them without also giving them a release of their own.
   through the directory, as Organization settings › Users does; they were
   hidden there before. Elsewhere a workspace admin invites to the workspace, as
   before.
-
+- **OpenCode signs in with OpenCode Go.** OpenCode can be given an OpenCode
+  Go API key (OpenCode's subscription, from opencode.ai), on Switch Cloud and
+  on machines of your own. On Switch Cloud it is now OpenCode's only login:
+  the ChatGPT browser sign-in is no longer offered for OpenCode there (it
+  stays on machines of your own, and a ChatGPT sign-in given before keeps
+  working). The box checks the key with OpenCode Go before it uses it, and
+  says whether the key is wrong or its account has no OpenCode Go
+  subscription. The box's provider gateway holds the key: OpenCode gets only
+  the gateway's address and a token of its own, and the gateway forwards its
+  calls to opencode.ai, which the egress lists name for the controller's
+  login. Boxes need a new box image for it.
 - **Ask switch-buddy from the dashboard's New agent and New room dialogs and
   the Create template menu.** A button with switch-buddy's face closes the
   dialog and opens a new chat with your switch-buddy, its first message asking

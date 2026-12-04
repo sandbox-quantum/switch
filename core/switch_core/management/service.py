@@ -183,13 +183,13 @@ CHECK_LOGIN_LIMIT = 10
 CHECK_LOGIN_WINDOW = timedelta(hours=1)
 # The providers a machine's controller can sign in through a browser.
 BROWSER_SIGN_IN = frozenset({"claude", "codex", "cursor", "antigravity", "opencode"})
-# Those a cloud device can: all five its image carries. The provider gateway
-# holds Claude's setup token and Codex's and OpenCode's ChatGPT sign-in
-# (`gatewayPlanFor` in the controller's box mode), so its agents' CLIs never
-# do. Cursor and Antigravity read a login only from their own files, so the
-# box keeps theirs where its agents read it: those two agents hold the real
-# login, accepted as a box is one person's.
-CLOUD_BROWSER_SIGN_IN = BROWSER_SIGN_IN
+# Those a cloud device can. The provider gateway holds Claude's setup token
+# and Codex's ChatGPT sign-in (`gatewayPlanFor` in the controller's box mode),
+# so its agents' CLIs never do. Cursor and Antigravity read a login only from
+# their own files, so the box keeps theirs where its agents read it: those two
+# agents hold the real login, accepted as a box is one person's. OpenCode signs
+# in there with an OpenCode Go API key instead, given like any other key.
+CLOUD_BROWSER_SIGN_IN = BROWSER_SIGN_IN - {"opencode"}
 
 # What a Switch Cloud machine's controller is called, whatever enrolled it.
 CLOUD_MACHINE_NAME = "Switch Cloud"
