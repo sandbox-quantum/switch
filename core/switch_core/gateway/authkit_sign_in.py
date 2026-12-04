@@ -118,9 +118,20 @@ def _unsealed_handoff(keyring: Keyring, state: str) -> dict[str, str] | None:
             exc,
         )
         return None
-    if int(opened["at"]) <= int(time.time()) - _SEALED_TTL_SECONDS:
+    at = opened.get("at") if isinstance(opened, dict) else None
+    handoff = opened.get("handoff") if isinstance(opened, dict) else None
+    if (
+        not isinstance(at, int)
+        or not isinstance(handoff, dict)
+        or not all(isinstance(v, str) for v in handoff.values())
+    ):
+        logger.warning(
+            "AuthKit sign-in came back with a sealed state of the wrong shape, "
+            "so it is not handed back to Switch Console"
+        )
         return None
-    handoff: dict[str, str] = opened["handoff"]
+    if at <= int(time.time()) - _SEALED_TTL_SECONDS:
+        return None
     return handoff
 
 

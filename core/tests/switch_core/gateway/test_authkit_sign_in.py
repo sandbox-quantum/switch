@@ -1460,6 +1460,32 @@ class TestHandingTheSignInBackToConsole:
         assert response.headers["location"] == "/gateway/auth/oidc/login?restart=1"
         assert "cannot open" in caplog.text
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"handoff": _CONSOLE_HANDOFF},
+            {"handoff": _CONSOLE_HANDOFF, "at": "soon"},
+            {"handoff": ["not", "a", "hand-back"], "at": int(time.time())},
+            ["not", "an", "object"],
+        ],
+    )
+    async def test_a_sealed_state_of_the_wrong_shape_restarts_rather_than_failing(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+        payload: object,
+    ) -> None:
+        config = _config()
+        sealed = config.keyring.encrypt(json.dumps(payload))
+        app = _app(session_factory, _WorkOS(), config)
+        async with _client(app) as client:
+            response = await client.get(
+                "/gateway/auth/oidc/callback",
+                params={"code": "c", "state": f"h.{sealed}"},
+            )
+        assert response.headers["location"] == "/gateway/auth/oidc/login?restart=1"
+        assert "wrong shape" in caplog.text
+
 
 class TestTheAddressASignInCameFrom:
     """The client's own address, as uvicorn resolved it behind the proxies it
