@@ -7,9 +7,8 @@ from typing import Any
 from sqlalchemy import and_, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.db.controller_operation_states import OPEN_STATES
 from switch_core.db.models import AgentControllerOperation
-
-OPEN_STATES = ("pending", "claimed")
 
 
 class AgentControllerOperationStore:
@@ -296,16 +295,22 @@ class AgentControllerOperationStore:
                 cut += 1
         return cut
 
-    async def cut_sealed_everywhere(
-        self, session: AsyncSession, kind: str, created_before: datetime
+    async def cut_sealed(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        kind: str,
+        created_before: datetime,
     ) -> tuple[int, int]:
-        """On every controller, of every tenant (run with none bound): expire
-        open operations of `kind` created before `created_before`, then cut
-        `sealed` from every finished one still carrying it. Returns how many
-        were expired and how many cut."""
+        """In one workspace, on every controller: expire open operations of
+        `kind` created before `created_before`, then cut `sealed` from every
+        finished one still carrying it. Returns how many were expired and how
+        many cut. Run with `tenant_id` bound: the policy refuses either
+        update with none, as soon as a row matches."""
         expired = await session.execute(
             update(AgentControllerOperation)
             .where(
+                AgentControllerOperation.tenant_id == tenant_id,
                 AgentControllerOperation.kind == kind,
                 AgentControllerOperation.state.in_(OPEN_STATES),
                 AgentControllerOperation.created_at < created_before,
@@ -317,6 +322,7 @@ class AgentControllerOperationStore:
         cut = await session.execute(
             update(AgentControllerOperation)
             .where(
+                AgentControllerOperation.tenant_id == tenant_id,
                 AgentControllerOperation.kind == kind,
                 AgentControllerOperation.state.not_in(OPEN_STATES),
                 AgentControllerOperation.params.has_key("sealed"),

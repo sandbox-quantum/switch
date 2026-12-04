@@ -237,7 +237,7 @@ from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.gateway.ui import GatewayUi
 from switch_core.keys import Keyring
 from switch_core.logging_config import configure_logging
-from switch_core.management.service import sweep_login_checks
+from switch_core.management.login_check_sweep import sweep_login_checks
 from switch_core.management.signals import REVOKED_SIGNAL
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.management.wiring import Management, create_management

@@ -527,8 +527,7 @@ class TestCheckingALogin:
     async def test_the_sweep_cuts_a_check_on_a_box_that_never_polls_again(
         self, harness: Harness
     ) -> None:
-        from switch_core.management.service import sweep_login_checks
-        from switch_core.tenant_context import no_tenant
+        from switch_core.management.login_check_sweep import sweep_login_checks
 
         owner = await add_member(harness.session_factory, "ada")
         key = _b64(32)
@@ -541,17 +540,11 @@ class TestCheckingALogin:
                 cookies=cookies_for(owner),
             )
         operation_id = asked.json()["operation"]["id"]
-        with no_tenant():
-            async with harness.session_factory() as session:
-                # Not yet 15 minutes: left alone.
-                await sweep_login_checks(session, harness.clock.now)
-                await session.commit()
+        # Not yet 15 minutes: left alone.
+        await sweep_login_checks(harness.session_factory, harness.clock.now)
         assert "sealed" in await _stored_params(harness, operation_id)
         harness.clock.advance(minutes=16)
-        with no_tenant():
-            async with harness.session_factory() as session:
-                await sweep_login_checks(session, harness.clock.now)
-                await session.commit()
+        await sweep_login_checks(harness.session_factory, harness.clock.now)
         assert await _stored_params(harness, operation_id) == {"provider": "codex"}
 
     async def test_without_a_box_cluster_the_route_is_not_there(

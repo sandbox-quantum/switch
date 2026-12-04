@@ -89,6 +89,11 @@ _ALLOWED_MODULES = {
     # enumerate, then bind each tenant and work under its own policy, the
     # same shape as session-activity upkeep.
     "switch_core.retention.erasure",
+    # The hosted sweep's login-check pass expires stale checks and cuts sealed
+    # logins on every workspace with one due: enumerate those, then bind each
+    # tenant and work under its own policy, the same shape as session-activity
+    # upkeep.
+    "switch_core.management.login_check_sweep",
     # The runtime-state sweep reads every tenant's stale rows, one tenant at a
     # time.
     "switch_core.bridges.agent.protocol.agent_core",
