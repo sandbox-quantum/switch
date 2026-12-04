@@ -20,6 +20,7 @@ import {
   fetchAdvancedConfigSchema,
   fetchManagedAgents,
   fetchBrowserSignInOperation,
+  fetchMachineOperation,
   fetchManagementControllers,
   GatewayError,
   giveMachineLogin,
