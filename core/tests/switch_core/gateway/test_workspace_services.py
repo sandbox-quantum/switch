@@ -263,6 +263,7 @@ class TestResults:
             "pendo",
             "sentry",
             "salesforce",
+            "supabase",
             "trello",
         }
         assert services["datadog"] == {

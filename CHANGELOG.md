@@ -53,6 +53,19 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Supabase connection.** A person connects Supabase from Switch Console,
+  choosing one organization at Supabase's consent screen, and a granted agent
+  inspects its projects, runs SQL, applies migrations, reads logs and deploys
+  edge functions there, as that person, through Supabase's hosted MCP server.
+  Nothing needs configuring on the server: Core registers its own client.
+  Creating, pausing or restoring projects, development branches, the
+  projects' keys and storage are not asked for. Supabase grants every scope
+  asked for, so every connection can write. Supabase cannot revoke a sign-in,
+  so disconnecting says where to remove it: the organization's OAuth Apps
+  settings. For this, a catalog entry's MCP server can name a read-only
+  `read_url` that read grants are given, and an identity path can read the
+  one account a vendor answers inside a list.
+
 - **Metrics for the box image update.** The box operator now tells Core, with
   each claim, where its image update is: the target image, the stage it's at,
   how many boxes it has moved per stage and whether they've woken ready, and

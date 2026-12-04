@@ -406,6 +406,8 @@ class FakeOAuthServer:
         # keys, sent in the example's own headers with the site they are for.
         self.pasted_tokens: dict[str, bool] = {}
         self.pasted_keys: dict[tuple[str, str], bool] = {}
+        # What the account endpoint answers in place of `{"account": account}`.
+        self.identity_answer: Any = None
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -503,6 +505,8 @@ class FakeOAuthServer:
                     return _json(401, {"error": "invalid_token"})
                 if not reads:
                     return _json(403, {"errors": ["Forbidden"]})
+            if self.identity_answer is not None:
+                return _json(200, self.identity_answer)
             return _json(200, {"account": self.account})
         if where == self.mcp_url:
             return self._mcp(request)
