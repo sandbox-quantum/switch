@@ -202,6 +202,85 @@ describe("LoginPage", () => {
     expect(okta.querySelector("svg.lucide-key-round")).not.toBeNull();
   });
 
+  describe("arriving to accept an invitation", () => {
+    afterEach(() => clearPendingInvite());
+
+    it("offers the server's own sign-in first, and the password form on request", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(
+        config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+      );
+      const location = captureNavigation();
+      renderPage();
+
+      const workos = await screen.findByRole("button", { name: "Continue with WorkOS" });
+      expect(screen.getByText("Sign in to accept your invitation.")).toBeTruthy();
+      // The password form waits behind a link: an invited person rarely has one.
+      expect(screen.queryByLabelText("Email")).toBeNull();
+      expect(screen.queryByText("or")).toBeNull();
+      fireEvent.click(workos);
+      expect(location.href).toBe("/gateway/auth/oidc/login");
+
+      fireEvent.click(screen.getByRole("button", { name: "Use a password instead" }));
+      expect(screen.getByLabelText("Email")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Continue with email" })).toBeTruthy();
+      expect(screen.getByText("or")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+    });
+
+    it("keeps the password form where the server signs people in only that way", async () => {
+      storePendingInvite("invite-token");
+      api.fetchAuthConfig.mockResolvedValue(config(false));
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Continue with email" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+    });
+  });
+
+  it("shows the sign-in page as always to someone not invited", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    renderPage();
+
+    expect(await screen.findByRole("button", { name: "Continue with WorkOS" })).toBeTruthy();
+    expect(screen.getByLabelText("Email")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use a password instead" })).toBeNull();
+  });
+
+  it("points a failed password sign-in at the server's own sign-in, where there is one", async () => {
+    api.fetchAuthConfig.mockResolvedValue(
+      config(false, { oidc_enabled: true, oidc_provider_label: "WorkOS" }),
+    );
+    auth.login.mockRejectedValue(new Error("Incorrect username or password"));
+    const location = captureNavigation();
+    renderPage();
+    await screen.findByLabelText("Email");
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Incorrect username or password")).toBeTruthy();
+    expect(screen.getByText("No password? You may sign in with WorkOS instead.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with WorkOS" }));
+    expect(location.href).toBe("/gateway/auth/oidc/login");
+  });
+
+  it("says nothing of another sign-in after a failed password where there is none", async () => {
+    api.fetchAuthConfig.mockResolvedValue(config(false));
+    auth.login.mockRejectedValue(new Error("Incorrect username or password"));
+    renderPage();
+    type("Email", "ada@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Continue with email" }));
+    type("Password", "not it");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByText("Incorrect username or password")).toBeTruthy();
+    expect(screen.queryByText(/No password\?/)).toBeNull();
+  });
+
   it("offers only the sign-in providers where password sign-in is off", async () => {
     api.fetchAuthConfig.mockResolvedValue(
       config(false, {

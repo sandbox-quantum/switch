@@ -20,7 +20,8 @@ import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onb
  * before they accept. */
 export function joinSentence(preview: InvitationPreview): string {
   const role = workspaceRoleLabel(preview.role);
-  return preview.organization_name === null
+  // An organization named as its workspace is said once.
+  return preview.organization_name === null || preview.organization_name === preview.workspace_name
     ? `Join ${preview.workspace_name} as ${role}`
     : `Join ${preview.workspace_name} in ${preview.organization_name} as ${role}`;
 }

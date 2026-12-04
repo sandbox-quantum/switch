@@ -51,6 +51,16 @@ describe("joinSentence", () => {
       "Join Old as Workspace admin",
     );
   });
+
+  it("names an organization called as its workspace only once", () => {
+    expect(
+      joinSentence({
+        workspace_name: "Simon's Switch",
+        organization_name: "Simon's Switch",
+        role: "member",
+      }),
+    ).toBe("Join Simon's Switch as Member");
+  });
 });
 
 describe("AcceptInvitePage", () => {

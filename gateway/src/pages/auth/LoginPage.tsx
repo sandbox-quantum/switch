@@ -120,6 +120,13 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [readingLicense, setReadingLicense] = useState(false);
+  // Someone who came to accept an invitation is shown the sign-in the server
+  // offers first, the password form on request.
+  const [invited] = useState(() => readPendingInvite() !== null);
+  const [passwordAsked, setPasswordAsked] = useState(false);
+  // A password sign-in that failed, on a server that signs people in another
+  // way too: their account may have no password.
+  const [passwordFailed, setPasswordFailed] = useState(false);
 
   // Said once: reloading the page, or coming back to it, does not say it
   // again.
@@ -173,6 +180,9 @@ export default function LoginPage() {
   // an invitation.
   const ownWorkspace = canSignUp && authConfig?.signup_mode === "open" && readPendingInvite() === null;
   const oidcOpensAccounts = oidcEnabled && authConfig?.signup_mode === "open";
+  // Invited, on a server with a sign-in of its own: that comes first.
+  // Asking for the password form puts the page back as it always is.
+  const invitedFirst = invited && oidcEnabled && oidcButtons.length > 0 && !creating && !passwordAsked;
   const name = `${firstName.trim()} ${lastName.trim()}`.trim();
 
   const goTo = (next: Step) => {
@@ -206,6 +216,7 @@ export default function LoginPage() {
         else await login(email, password);
         reportDone(doing);
       } catch (err) {
+        if (!creating) setPasswordFailed(true);
         reportFailed(doing, signInFailure(doing, err));
         setError(
           err instanceof Error
@@ -221,6 +232,24 @@ export default function LoginPage() {
     [step, creating, name, email, password, login, signUp],
   );
 
+  /** A sign-in through the server's identity provider: the main button when
+   * it is offered first, otherwise an outlined one with its mark. */
+  const oidcButton = (option: (typeof oidcButtons)[number], primary: boolean) => (
+    <Button
+      key={option.id ?? "sso"}
+      variant={primary ? "default" : "outline"}
+      className={primary ? PRIMARY_BUTTON : OUTLINE_BUTTON}
+      onClick={() => {
+        reportDone("oidc_started");
+        noteHandOff(Date.now());
+        window.location.href = oidcLoginUrl(option.id, next);
+      }}
+    >
+      {!primary && <ProviderMark label={option.label} />}
+      {`Continue with ${option.label}`}
+    </Button>
+  );
+
   if (handOffTo !== null) {
     return (
       <div className="flex h-screen items-center justify-center">
@@ -233,7 +262,7 @@ export default function LoginPage() {
 
   const subheading = creating
     ? undefined
-    : readPendingInvite()
+    : invited
       ? "Sign in to accept your invitation."
       : arrival.signedOut
         ? "You're signed out."
@@ -283,7 +312,29 @@ export default function LoginPage() {
           </Alert>
         )}
         {error && <Alert variant="destructive">{error}</Alert>}
-        {(passwordLoginEnabled || step !== "start") && (
+        {error && passwordFailed && oidcEnabled && !creating && (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-neutral-700 dark:text-neutral-300">
+              {`No password? You may sign in with ${oidcButtons.map((o) => o.label).join(" or ")} instead.`}
+            </p>
+            {oidcButtons.map((option) => oidcButton(option, false))}
+          </div>
+        )}
+        {invitedFirst && step === "start" && (
+          <div className="flex flex-col gap-3">
+            {oidcButtons.map((option) => oidcButton(option, true))}
+            {passwordLoginEnabled && (
+              <button
+                type="button"
+                className={`${TEXT_LINK} self-center text-sm`}
+                onClick={() => setPasswordAsked(true)}
+              >
+                Use a password instead
+              </button>
+            )}
+          </div>
+        )}
+        {(passwordLoginEnabled || step !== "start") && (!invitedFirst || step !== "start") && (
           <form onSubmit={handleSubmit} className="flex flex-col gap-5" key={step}>
             {step === "start" && creating && (
               <div className="grid grid-cols-2 gap-4">
@@ -366,24 +417,10 @@ export default function LoginPage() {
             </Button>
           </form>
         )}
-        {step === "start" && passwordLoginEnabled && oidcEnabled && <OrDivider />}
-        {step === "start" && oidcEnabled && (
+        {step === "start" && passwordLoginEnabled && oidcEnabled && !invitedFirst && <OrDivider />}
+        {step === "start" && oidcEnabled && !invitedFirst && (
           <div className="flex flex-col gap-3">
-            {oidcButtons.map((option) => (
-              <Button
-                key={option.id ?? "sso"}
-                variant="outline"
-                className={OUTLINE_BUTTON}
-                onClick={() => {
-                  reportDone("oidc_started");
-                  noteHandOff(Date.now());
-                  window.location.href = oidcLoginUrl(option.id, next);
-                }}
-              >
-                <ProviderMark label={option.label} />
-                {`Continue with ${option.label}`}
-              </Button>
-            ))}
+            {oidcButtons.map((option) => oidcButton(option, false))}
           </div>
         )}
         {step === "start" && canSignUp && (

@@ -8,7 +8,8 @@ export const PRIMARY_BUTTON =
 /** A full-width secondary button on the card, such as a sign-in provider's. */
 export const OUTLINE_BUTTON =
   "h-10 w-full gap-2 border-black/10 bg-white/90 text-neutral-900 hover:bg-white dark:border-white/15 dark:bg-white/5 dark:text-white dark:hover:bg-white/10";
-export const CARD_INPUT = "h-10 bg-white/90 px-3 dark:bg-black/30";
+// 16px on phones: iOS zooms into any field with smaller text when it is tapped.
+export const CARD_INPUT = "h-10 bg-white/90 px-3 text-base md:text-sm dark:bg-black/30";
 export const CARD_LABEL = "font-medium text-foreground";
 export const TEXT_LINK =
   "cursor-pointer text-indigo-600 underline-offset-2 hover:underline dark:text-indigo-300";
