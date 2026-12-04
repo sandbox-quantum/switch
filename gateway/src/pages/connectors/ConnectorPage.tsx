@@ -60,6 +60,7 @@ import {
 } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
 
 /** Where the back button goes: the page that opened this one, when it said,
@@ -228,6 +229,7 @@ export default function ConnectorPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
+  const [askingChoices, setAskingChoices] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -328,7 +330,11 @@ export default function ConnectorPage() {
 
   const connect = () => {
     setSignInError(null);
-    leave(connectorId, opener).catch((err: unknown) =>
+    if (connection?.sign_in_choices?.length) {
+      setAskingChoices(true);
+      return;
+    }
+    leave(connectorId, opener, {}).catch((err: unknown) =>
       setSignInError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -613,6 +619,13 @@ export default function ConnectorPage() {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
           }}
+        />
+      )}
+      {askingChoices && (
+        <SignInChoicesDialog
+          connection={connection}
+          onClose={() => setAskingChoices(false)}
+          onContinue={(choices) => leave(connectorId, opener, choices)}
         />
       )}
       {pasteDialog && (

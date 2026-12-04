@@ -232,14 +232,11 @@ class ServiceFlows:
         where this server sends its sign-ins back to Core's callback. Not one
         whose sign-ins come back to Switch Console: its vendor may accept
         Core's callback only once its admin allow-lists it, and Switch
-        registers its client for one way back. Not one that asks what to pick
-        before signing in (a site), which the dashboard does not ask yet."""
+        registers its client for one way back."""
         if definition.adapter == "github":
             return True
         oauth = definition.auth.oauth
-        return (
-            oauth is not None and not oauth.choices and self.mode(definition) == "core"
-        )
+        return oauth is not None and self.mode(definition) == "core"
 
     def authorize_url(self, service: str, state: str) -> str:
         """Core's own step in front of the vendor's, in core mode."""
@@ -297,9 +294,11 @@ class ServiceFlows:
         tenant_id: str,
         user_id: str,
         owner_label: str,
+        choices: dict[str, str],
     ) -> ServiceFlow:
-        """A flow the gateway starts, which finishes at Core's callback. It
-        picks nothing: an entry that asks is not `web_ready`."""
+        """A flow the gateway starts, which finishes at Core's callback, with
+        `choices` already checked against the entry's
+        (`OAuthClient.checked_choices`)."""
         if not self.web_ready(definition):
             raise FlowError(
                 f"{definition.name} can't be connected from the web here. "
@@ -314,7 +313,7 @@ class ServiceFlows:
             port=NO_LISTENER,
             completion_secret=secrets.token_urlsafe(32),
             owner_label=owner_label,
-            choices={},
+            choices=choices,
             marks=RETURNS_TO_WEB,
         )
 

@@ -21,7 +21,7 @@ from html import escape
 from typing import Annotated
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
@@ -126,6 +126,13 @@ class StartFlow(BaseModel):
     choices: dict[str, str] | None = None
 
 
+class StartWebFlow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # What the person picked before signing in, for an entry that asks
+    # (`auth.oauth.choices`); a dashboard page from before them sends none.
+    choices: dict[str, str] = Field(default_factory=dict)
+
+
 class FlowSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     completion_secret: str = Field(pattern=TOKEN_PATTERN)
@@ -207,6 +214,7 @@ def connector_page(service: str, state: str) -> str:
 async def start_web(
     service: str,
     request: Request,
+    body: Annotated[StartWebFlow, Body(default_factory=StartWebFlow)],
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     broker: Annotated[ServiceBroker, Depends(get_service_broker)],
@@ -223,6 +231,11 @@ async def start_web(
         elsewhere = opened_elsewhere(request, flows.public_url, definition.name)
         if elsewhere is not None:
             raise HTTPException(409, elsewhere)
+    oauth = definition.auth.oauth
+    try:
+        choices = {} if oauth is None else oauth.checked_choices(body.choices)
+    except ChoicesError as error:
+        raise HTTPException(422, str(error)) from None
     tenant = await session.get(Tenant, require_tenant_id())
     if tenant is None:
         raise HTTPException(404, "Workspace not found.")
@@ -232,6 +245,7 @@ async def start_web(
             tenant_id=require_tenant_id(),
             user_id=user.id,
             owner_label=f"{user.name} ({user.email}) in {tenant.name}",
+            choices=choices,
         )
     except FlowError as error:
         raise HTTPException(409, str(error)) from None

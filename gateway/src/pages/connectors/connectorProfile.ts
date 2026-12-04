@@ -57,6 +57,19 @@ export function connectWay(
   return connection.paste.length > 0 ? "paste" : "console";
 }
 
+/** What the person picks for the service's choices before connecting: what
+ * they connected with before, else each list's first. */
+export function initialChoices(
+  connection: Pick<ServiceConnection, "sign_in_choices" | "choices">,
+): Record<string, string> {
+  return Object.fromEntries(
+    (connection.sign_in_choices ?? []).map((field) => [
+      field.name,
+      connection.choices?.[field.name] ?? field.choices?.[0] ?? "",
+    ]),
+  );
+}
+
 /** Whether the connection was made by pasting a token or keys. */
 export function isPasted(connection: Pick<ServiceConnection, "method">): boolean {
   return connection.method === "token" || connection.method === "keys";
