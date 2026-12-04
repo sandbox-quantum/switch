@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from switch_core.bridges.agent.agent_change_requests import notice_card
+from switch_core.bridges.agent.commands import LINK_YOUR_ACCOUNT
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
@@ -398,18 +399,48 @@ def _notice(*, admin: bool = True, agent: str = "builder") -> SimpleNamespace:
     """The notice asking an owner to confirm a change, as the admin client
     posts it; with `admin=False`, a look-alike an agent might post."""
     content: dict[str, Any] = {
-        "body": "🛠️ helper asks to change builder ...",
+        "body": "🛠️ helper wants to change builder ...",
         UI_CONTENT_KEY: notice_card("n-1"),
-        AGENT_CHANGE_KEY: {"agent": agent, "nonce": "n-1"},
+        AGENT_CHANGE_KEY: {
+            "agent": agent,
+            "nonce": "n-1",
+            "owner_id": "user-raul",
+            "owner": "Raul",
+            "text": "🛠️ helper wants to change builder ... Only Raul can approve",
+            "expires_at": 1_800_000_000,
+        },
     }
     if admin:
         content[ADMIN_MARKER] = {"type": "agent_lifecycle"}
     return _card(sender_name="switch-admin", content=content)
 
 
-def _commanding_bridge(card: Any) -> SimpleNamespace:
-    """`_bridge` whose commands go into the room as `com.switch.command`."""
+class _Accounts:
+    """The bridge's linked chat accounts: who claimed each platform account."""
+
+    def __init__(self, claims: dict[str, list[str]]) -> None:
+        self.claims = claims
+
+    async def get_by_external_id(
+        self, _session: Any, bridge_id: str, external_id: str
+    ) -> Any:
+        assert bridge_id == "bridge-1"
+        return SimpleNamespace(id=f"ext-{external_id}")
+
+    async def claimant_ids(self, _session: Any, account_id: str) -> list[str]:
+        return self.claims.get(account_id.removeprefix("ext-"), [])
+
+
+def _commanding_bridge(
+    card: Any, *, claims: dict[str, list[str]] | None = None
+) -> SimpleNamespace:
+    """`_bridge` whose commands go into the room as `com.switch.command`;
+    the presser, U1, is the notice's owner unless `claims` says otherwise."""
     bridge = _bridge(card, channel="C1", card_ref=CARD_REF)
+    bridge._bridge_tenant_id = "tenant-1"
+    bridge._external_user_store = _Accounts(
+        {"U1": ["user-raul"]} if claims is None else claims
+    )
     events: list[tuple[str, str, dict[str, Any]]] = []
 
     async def send_event(room_id: str, event_type: str, content: Any) -> str:
@@ -483,6 +514,58 @@ def test_a_press_naming_no_button_of_the_notice_runs_nothing() -> None:
     bridge = _commanding_bridge(_notice())
 
     _press(bridge, action_id="switch.ui:confirm", value="n-0")
+
+    assert bridge.events == []
+    assert bridge._adapter.told == [
+        "That button isn't on this notice, so nothing was changed."
+    ]
+
+
+def test_ask_again_on_an_expired_notice_runs_again_as_the_owner() -> None:
+    """The notice was edited to its Ask again: the button is the notice's own,
+    though the notice as posted drew Approve and Drop."""
+    bridge = _commanding_bridge(_notice())
+
+    _press(bridge, action_id="switch.ui:again", value="n-1")
+
+    [(_room, _type, command)] = bridge.events
+    assert command["args"] == "builder again n-1"
+    assert bridge._adapter.told == []
+
+
+@pytest.mark.parametrize(
+    ("action", "told"),
+    [
+        ("confirm", "Only Raul can approve this."),
+        ("drop", "Only Raul can approve this."),
+        ("again", "Only Raul can reopen this."),
+    ],
+)
+def test_someone_elses_press_is_answered_privately_and_posts_nothing(
+    action: str, told: str
+) -> None:
+    bridge = _commanding_bridge(_notice(), claims={"U1": ["user-eve"]})
+
+    _press(bridge, action_id=f"switch.ui:{action}", value="n-1")
+
+    assert bridge.events == []
+    assert bridge.actor.sent == []
+    assert bridge._adapter.told == [told]
+
+
+def test_an_unlinked_account_is_told_to_link_it() -> None:
+    bridge = _commanding_bridge(_notice(), claims={})
+
+    _press(bridge, action_id="switch.ui:confirm", value="n-1")
+
+    assert bridge.events == []
+    assert bridge._adapter.told == [f"Only Raul can approve this. {LINK_YOUR_ACCOUNT}"]
+
+
+def test_a_press_by_position_is_not_one_of_the_notices_buttons() -> None:
+    bridge = _commanding_bridge(_notice())
+
+    _press(bridge, action_id="switch.ui:#1", value="n-1")
 
     assert bridge.events == []
     assert bridge._adapter.told == [

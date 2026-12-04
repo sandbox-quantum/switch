@@ -94,19 +94,32 @@ export type ChatKickoff = z.infer<typeof chatKickoffSchema>;
 
 /**
  * On Switch's notice asking an owner to confirm a change an agent asked for:
- * its Approve and Drop send `!agent-change <agentName> confirm|drop <nonce>`.
+ * its buttons send `!agent-change <agentName> confirm|drop|again <nonce>`.
+ * `text` is the notice as drawn with buttons (the body says what to type
+ * instead), `ownerName` who may answer it, `expiresAt` when it lapses, in
+ * epoch seconds.
  */
 export const chatAgentChangeSchema = z.object({
   agentName: z.string(),
   nonce: z.string(),
+  text: z.string(),
+  ownerName: z.string(),
+  expiresAt: z.number().int(),
 });
 export type ChatAgentChange = z.infer<typeof chatAgentChangeSchema>;
 
-/** On Switch's answer that decided such a notice: which one, and how it ended. */
+/**
+ * On Switch's answer that moved such a notice on: which one, the state it is in
+ * now (`waiting` again, `expired`, or how it ended), the notice as it now reads,
+ * and, waiting again, when it expires (epoch seconds).
+ */
 export const chatAgentChangeSettledSchema = z.object({
   noticeId: z.string(),
+  state: z.string(),
   text: z.string(),
+  expiresAt: z.number().int().nullable(),
 });
+export type ChatAgentChangeSettled = z.infer<typeof chatAgentChangeSettledSchema>;
 
 export const chatMessageSchema = z.object({
   messageId: z.string(),

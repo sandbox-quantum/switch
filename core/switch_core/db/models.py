@@ -4056,6 +4056,11 @@ class PendingAgentRequest(TenantScoped, Base):
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+    # When the lapse sweep claimed a "change" that went unanswered and said so
+    # in the room; it stays, for its owner to reopen, until replaced.
+    lapsed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

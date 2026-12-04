@@ -60,6 +60,7 @@ from switch_core.db.models import (
     MessagingInstall,
     Organization,
     OrganizationMember,
+    PendingAgentRequest,
     PendingAttachmentGroup,
     PendingDecision,
     PersonErasure,
@@ -89,6 +90,7 @@ from switch_core.db.tenant_lookup import (
     tenants_of_user,
     tenants_open_to_domain,
     tenants_with_active_runtime_states,
+    tenants_with_agent_changes_lapsed,
     tenants_with_agent_events_before,
     tenants_with_approvals_due,
     tenants_with_due_attachment_groups,
@@ -141,6 +143,7 @@ _ADDED_SINCE = {
     "tenants_with_agent_events_before": "6ad4b2e3b0ea",
     "tenants_with_approvals_due": "6ad4b2e3b0ea",
     "tenants_with_room_schedules_due": "6ad4b2e3b0ea",
+    "tenants_with_agent_changes_lapsed": "b8d3f1a6c2e4",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later
@@ -678,6 +681,46 @@ class TestWhatTheyAnswer:
             await session.commit()
 
         found = await tenants_with_room_schedules_due(rls_harness.restricted, now)
+
+        assert fixture.tenant_b in found
+        assert fixture.tenant_a not in found
+
+    async def test_tenants_with_agent_changes_lapsed_skips_claimed_live_and_other_kinds(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_populated_tenants(rls_harness)
+        now = datetime.now(UTC)
+        past = now - timedelta(seconds=1)
+        async with rls_harness.owner() as session:
+            room_a, _ = await _room_and_agent(rls_harness, fixture.tenant_a)
+            room_b, _ = await _room_and_agent(rls_harness, fixture.tenant_b)
+            for tenant_id, room_id, kind, target, expires_at, lapsed_at in (
+                (
+                    fixture.tenant_a,
+                    room_a,
+                    "change",
+                    "live",
+                    now + timedelta(minutes=5),
+                    None,
+                ),
+                (fixture.tenant_a, room_a, "change", "claimed", past, past),
+                (fixture.tenant_a, room_a, "delete", "agent-1", past, None),
+                (fixture.tenant_b, room_b, "change", "due", past, None),
+            ):
+                session.add(
+                    PendingAgentRequest(
+                        tenant_id=tenant_id,
+                        room_id=room_id,
+                        kind=kind,
+                        target_key=target,
+                        payload={},
+                        expires_at=expires_at,
+                        lapsed_at=lapsed_at,
+                    )
+                )
+            await session.commit()
+
+        found = await tenants_with_agent_changes_lapsed(rls_harness.restricted, now)
 
         assert fixture.tenant_b in found
         assert fixture.tenant_a not in found
