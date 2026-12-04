@@ -74,7 +74,6 @@ from switch_core.bridges.collaboration.session.refusal import InboundActor, Refu
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.chat_account_links import (
     ACCOUNT_COMMANDS,
-    CODE_REFUSED,
     LINK_USAGE,
     NOT_LINKED,
     confirm_with_code,
@@ -3086,20 +3085,28 @@ class CollaborationCore:
                 code = cmd.args.strip()
                 if not code:
                     reply = LINK_USAGE
-                elif account is None:
+                else:
                     # A link is only ever waiting for an account Switch has a
                     # record of, so a code from one it has none of matches
                     # nothing.
-                    reply = CODE_REFUSED if only_here else None
-                else:
+                    accounts = [account] if account is not None else []
+                    if self._adapter.account_ids_span_workspaces:
+                        accounts += await self._external_user_store.same_account_on_other_bridges(
+                            session, self._bridge_id, cmd.sender_id
+                        )
                     reply = await confirm_with_code(
                         session,
                         external_user_store=self._external_user_store,
                         user_store=self._user_store,
-                        account=account,
-                        account_name=self._adapter.known_user_label(
-                            account.external_user_id, account.external_username
-                        ).display_name,
+                        accounts=[
+                            (
+                                each,
+                                self._adapter.known_user_label(
+                                    each.external_user_id, each.external_username
+                                ).display_name,
+                            )
+                            for each in accounts
+                        ],
                         code=code,
                         only_here=only_here,
                         telemetry=getattr(self, "_telemetry", None),

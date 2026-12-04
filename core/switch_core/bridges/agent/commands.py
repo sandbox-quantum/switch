@@ -2282,8 +2282,7 @@ async def _cmd_link_account(
                 session,
                 external_user_store=host._external_user_store,
                 user_store=host._user_store,
-                account=account,
-                account_name=account.external_username,
+                accounts=[(account, account.external_username)],
                 code=code,
                 only_here=True,
                 # An in-room command has no telemetry service to hand, so a

@@ -8,7 +8,7 @@ handlers in `bridges/agent/commands.py` call the same functions, for a command
 typed somewhere else.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,14 +69,23 @@ async def confirm_with_code(
     *,
     external_user_store: ExternalUserStore,
     user_store: UserStore,
-    account: ExternalUser,
-    account_name: str,
+    accounts: Sequence[tuple[ExternalUser, str]],
     code: str,
     only_here: bool,
     telemetry: TelemetryService | None,
 ) -> str | None:
     """Confirm the link `code` was issued for, from the account that posted
     it, and say what happened.
+
+    `accounts` are the records of the account that posted it, each with how
+    the confirmation names it: its handle, or the person's name where the
+    platform gave them none. Usually one, on the bridge that heard the code.
+    On a platform whose account ids hold across workspaces (Slack), a person
+    in a channel shared between two workspaces Switch is installed in is the
+    same account in both, and the code may reach either workspace's bridge
+    whichever one it was issued on; so the same account's records on the
+    workspace's other bridges of that platform are tried too, and the code
+    confirms the one it was issued for.
 
     `only_here` says the command reached this server alone: a slash command,
     a button, or a direct conversation with this app. A code typed in a
@@ -91,31 +100,33 @@ async def confirm_with_code(
     from any other account matches nothing, which is why posting it in a busy
     channel gives nothing away.
 
-    `account_name` is how the confirmation names the account: its handle,
-    or the person's name where the platform gave them none.
-
     The caller replies after closing `session`: a rejected code may have
     locked the request it was checked against, and nobody should wait on that
     while a reply is written.
     """
-    try:
-        request = await external_user_store.redeem_link_code(
-            session, account, code, user_store
+    for account, account_name in accounts:
+        try:
+            request = await external_user_store.redeem_link_code(
+                session, account, code, user_store
+            )
+        except CodeNotAccepted:
+            continue
+        return await record_confirmed_link(
+            session,
+            user_store=user_store,
+            account=account,
+            account_name=account_name,
+            user_id=request.user_id,
+            by="code",
+            telemetry=telemetry,
+            unlink_instructions=unlink_the_way_you_ran_this,
         )
-    except CodeNotAccepted:
-        if only_here or await external_user_store.has_link_request(session, account):
+    if only_here:
+        return CODE_REFUSED
+    for account, _name in accounts:
+        if await external_user_store.has_link_request(session, account):
             return CODE_REFUSED
-        return None
-    return await record_confirmed_link(
-        session,
-        user_store=user_store,
-        account=account,
-        account_name=account_name,
-        user_id=request.user_id,
-        by="code",
-        telemetry=telemetry,
-        unlink_instructions=unlink_the_way_you_ran_this,
-    )
+    return None
 
 
 async def record_confirmed_link(

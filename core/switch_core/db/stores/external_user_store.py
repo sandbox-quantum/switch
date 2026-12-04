@@ -18,6 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from switch_core.account_links import (
     LINK_CODE_TTL,
@@ -30,6 +31,7 @@ from switch_core.account_links import (
 from switch_core.db.models import (
     Client,
     ClientRoom,
+    CollaborationBridge,
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
@@ -103,6 +105,37 @@ class ExternalUserStore:
             )
         )
         return result.scalar_one_or_none()
+
+    async def same_account_on_other_bridges(
+        self, session: AsyncSession, bridge_id: str, external_user_id: str
+    ) -> list[ExternalUser]:
+        """The records of account `external_user_id` on the tenant's other
+        bridges of the same platform as `bridge_id`, oldest first.
+
+        Only meaningful where the platform gives a person the same id in every
+        workspace (`PlatformAdapter.account_ids_span_workspaces`); the caller
+        decides that.
+        """
+        here = aliased(CollaborationBridge)
+        there = aliased(CollaborationBridge)
+        result = await session.execute(
+            select(ExternalUser)
+            .join(there, there.id == ExternalUser.bridge_id)
+            .join(
+                here,
+                and_(
+                    here.id == bridge_id,
+                    here.tenant_id == there.tenant_id,
+                    here.type == there.type,
+                ),
+            )
+            .where(
+                ExternalUser.external_user_id == external_user_id,
+                ExternalUser.bridge_id != bridge_id,
+            )
+            .order_by(ExternalUser.created_at, ExternalUser.id)
+        )
+        return list(result.scalars().all())
 
     async def get_by_bridge(
         self, session: AsyncSession, bridge_id: str
