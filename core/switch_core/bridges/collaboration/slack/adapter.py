@@ -5305,7 +5305,36 @@ class SlackAdapter(PlatformAdapter):
             # App posts (e.g. Datadog) often carry no top-level text — the body
             # lives in Block Kit blocks or legacy attachments.
             text = self._extract_rich_text(message)
-        return text
+        shared = self._shared_messages_text(message)
+        if not shared:
+            return text
+        return f"{text}\n\n{shared}" if text.strip() else shared
+
+    @staticmethod
+    def _shared_messages_text(message: dict[str, object]) -> str:
+        """The messages a post forwards, each quoted under who wrote it.
+
+        Slack carries a forward as an `is_share` entry in the legacy
+        `attachments`, beside whatever the person typed with it — and they
+        always type something when forwarding to an agent, since that takes an
+        @-mention. So the forward is added to the post's text, not read only
+        when the text is empty."""
+        attachments = message.get("attachments")
+        if not isinstance(attachments, list):
+            return ""
+        quoted: list[str] = []
+        for att in attachments:
+            if not isinstance(att, dict) or not att.get("is_share"):
+                continue
+            body = str(att.get("text") or att.get("fallback") or "").strip()
+            if not body:
+                continue
+            author = str(att.get("author_name") or "").strip() or "someone"
+            link = str(att.get("from_url") or "").strip()
+            source = f"<{link}|{author}>" if link else author
+            lines = [f"Forwarded message from {source}:", *body.splitlines()]
+            quoted.append("\n".join(f"> {line}" if line else ">" for line in lines))
+        return "\n\n".join(quoted)
 
     def _extract_rich_text(self, event: dict[str, object]) -> str:
         """Recover the readable body of an app post that has no top-level text.
@@ -5353,7 +5382,7 @@ class SlackAdapter(PlatformAdapter):
             attachments = event.get("attachments")
             if isinstance(attachments, list):
                 for att in attachments:
-                    if not isinstance(att, dict):
+                    if not isinstance(att, dict) or att.get("is_share"):
                         continue
                     pretext = att.get("pretext")
                     if pretext:

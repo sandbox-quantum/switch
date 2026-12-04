@@ -744,6 +744,101 @@ def test_attachment_title_link_becomes_slack_link() -> None:
     )
 
 
+def _forward(**overrides: object) -> dict[str, object]:
+    return {
+        "is_share": True,
+        "author_name": "Ada",
+        "from_url": "https://example.slack.com/archives/C9/p100",
+        "text": "the build is red\nsince 0.3.1",
+        "fallback": "[Nov 1st] Ada: the build is red",
+        **overrides,
+    }
+
+
+def test_a_forward_reaches_the_room_beside_the_comment_typed_with_it() -> None:
+    adapter = _adapter()
+    captured = _capture_messages(adapter)
+
+    _run(
+        adapter._handle_message_event(
+            {
+                "channel": "C123",
+                "ts": "602.0",
+                "user": "U1",
+                "channel_type": "channel",
+                "text": "<@U2> can you look at this",
+                "blocks": [
+                    {
+                        "type": "rich_text",
+                        "elements": [{"type": "text", "text": "can you look at this"}],
+                    }
+                ],
+                "attachments": [_forward()],
+            }
+        )
+    )
+
+    assert captured[0].content == (
+        "<@U2> can you look at this\n\n"
+        "> Forwarded message from <https://example.slack.com/archives/C9/p100|Ada>:\n"
+        "> the build is red\n"
+        "> since 0.3.1"
+    )
+    assert adapter.translate_inbound(captured[0].content).endswith(
+        "> Forwarded message from [Ada](https://example.slack.com/archives/C9/p100):\n"
+        "> the build is red\n"
+        "> since 0.3.1"
+    )
+
+
+def test_a_forward_sent_with_nothing_typed_is_the_whole_message() -> None:
+    adapter = _adapter()
+    captured = _capture_messages(adapter)
+
+    _run(
+        adapter._handle_message_event(
+            {
+                "channel": "C123",
+                "ts": "602.1",
+                "user": "U1",
+                "channel_type": "channel",
+                "text": "",
+                "attachments": [_forward(from_url=None, text="", author_name="")],
+            }
+        )
+    )
+
+    assert captured[0].content == (
+        "> Forwarded message from someone:\n> [Nov 1st] Ada: the build is red"
+    )
+
+
+def test_an_unfurled_link_is_not_read_as_a_forward() -> None:
+    adapter = _adapter()
+    captured = _capture_messages(adapter)
+
+    _run(
+        adapter._handle_message_event(
+            {
+                "channel": "C123",
+                "ts": "602.2",
+                "user": "U1",
+                "channel_type": "channel",
+                "text": "see <https://example.com>",
+                "attachments": [
+                    {
+                        "title": "Example",
+                        "text": "A page",
+                        "from_url": "https://example.com",
+                    }
+                ],
+            }
+        )
+    )
+
+    assert captured[0].content == "see <https://example.com>"
+
+
 def test_translate_inbound_converts_slack_links() -> None:
     adapter = _adapter()
     assert (
