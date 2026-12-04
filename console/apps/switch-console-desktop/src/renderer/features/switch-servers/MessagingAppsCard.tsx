@@ -489,7 +489,7 @@ export function MessagingAppRow({
   const platform = bridgePlatformLabel(bridge.type);
   const claim = () => {
     if (workspaceId === null) return;
-    showClaimIdentity({ workspaceId, bridgeId: bridge.id });
+    showClaimIdentity({ workspaceId, bridgeId: bridge.id, offerBuddy: true });
   };
   const confirmLink = (
     target: { id: string; externalUsername: string },
@@ -499,6 +499,7 @@ export function MessagingAppRow({
     showClaimIdentity({
       workspaceId,
       bridgeId: bridge.id,
+      offerBuddy: true,
       confirm: { identityId: target.id, externalUsername: target.externalUsername, kind },
     });
   };

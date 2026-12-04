@@ -351,7 +351,7 @@ describe('NewAgentDialog', () => {
     expect(host.openAgent).toHaveBeenCalledWith('a1');
   });
 
-  it('hands what was typed to switch-buddy in a new chat, closing first', () => {
+  it('hands what was typed to switch-buddy from beside the close button, closing first', () => {
     const order: string[] = [];
     const ask = vi.fn((text: string) => order.push(`ask: ${text}`));
     const askedOn = vi.fn();
@@ -363,7 +363,9 @@ describe('NewAgentDialog', () => {
       },
     });
     fill('helper', 'Answers questions about the docs');
-    fireEvent.click(screen.getByRole('button', { name: 'Ask switch-buddy' }));
+    const askButton = screen.getByRole('button', { name: 'Ask switch-buddy' });
+    expect(askButton.nextElementSibling?.getAttribute('data-slot')).toBe('dialog-close');
+    fireEvent.click(askButton);
 
     expect(askedOn).toHaveBeenCalledWith('s1');
     expect(order).toEqual([

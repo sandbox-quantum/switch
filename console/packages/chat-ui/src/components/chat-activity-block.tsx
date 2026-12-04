@@ -55,9 +55,10 @@ function ToolRows({
 
 /**
  * The turn's earlier tool calls as one line ("12 tool calls"), opening to the
- * calls themselves. While any of them runs the line spins and says how many;
- * once all are done it carries a check. A failed call shows only once the
- * group is opened, and keeps the check off.
+ * calls themselves. It never spins: the latest call, on its own line below,
+ * is the one that does. While any of its own calls still runs (calls run side
+ * by side) it says how many, quietly; once all are done it carries a check. A
+ * failed call shows only once the group is opened, and keeps the check off.
  */
 function ToolGroup({
   items,
@@ -73,9 +74,8 @@ function ToolGroup({
   const running = states.filter((state) => state === 'running').length;
   return (
     <WorkLogRow
-      icon={running > 0 ? <RunningIcon /> : <ToolKindIcon kind="other" />}
+      icon={<ToolKindIcon kind="other" />}
       label={`${items.length} ${items.length === 1 ? 'tool call' : 'tool calls'}`}
-      active={running > 0}
       trailing={
         running > 0 ? (
           <span className="shrink-0 text-xs text-foreground-passive">{running} running</span>

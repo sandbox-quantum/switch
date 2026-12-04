@@ -435,7 +435,23 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
 
   return (
     <>
-      <DialogHeader>
+      <DialogHeader
+        actions={
+          <AskBuddyButton
+            serverId={serverId}
+            message={() =>
+              newRoomMessage({
+                name,
+                participants: shownPicked.map((each) => each.name),
+                description,
+                instructions,
+              })
+            }
+            onAsk={onClose}
+            disabled={isSubmitting}
+          />
+        }
+      >
         <DialogTitle>New room</DialogTitle>
       </DialogHeader>
       <DialogContentArea className="pt-0">
@@ -616,19 +632,6 @@ export const CreateRoomDialog = observer(function CreateRoomDialog({
           disabled={switchingApp || isSubmitting}
         />
         <div className="ml-auto flex items-center gap-2">
-          <AskBuddyButton
-            serverId={serverId}
-            message={() =>
-              newRoomMessage({
-                name,
-                participants: shownPicked.map((each) => each.name),
-                description,
-                instructions,
-              })
-            }
-            onAsk={onClose}
-            disabled={isSubmitting}
-          />
           <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Button>

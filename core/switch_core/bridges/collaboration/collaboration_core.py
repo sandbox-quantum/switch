@@ -79,6 +79,8 @@ from switch_core.chat_account_links import (
     NOT_LINKED,
     confirm_with_code,
     unlink_account,
+    way_back_to_switch,
+    with_way_back,
 )
 from switch_core.clients.actor import Actor, ClientConfig, HumanActor
 from switch_core.clients.admin_messages import (
@@ -3131,7 +3133,10 @@ class CollaborationCore:
             return
         # After the session has closed: a rejected code may have locked the
         # request it was checked against.
-        await self._adapter.answer_command(cmd, reply)
+        await self._adapter.answer_command(
+            cmd,
+            with_way_back(reply, way_back_to_switch(self._adapter.dashboard_base_url)),
+        )
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
         if cmd.channel_type == "lobby":

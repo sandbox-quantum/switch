@@ -16,9 +16,10 @@ type AskBuddyButtonProps = AskBuddyProps & {
 };
 
 /**
- * "Ask switch-buddy", with its face: hands what a dialog was for to the
- * person's switch-buddy, in a new chat that opens with `message` sent. Drawn
- * only where the app has chats and the person has a switch-buddy.
+ * "Ask switch-buddy", with its face, sized for a dialog's header: hands what
+ * the dialog was for to the person's switch-buddy, in a new chat that opens
+ * with `message` sent. Drawn only where the app has chats and the person has a
+ * switch-buddy.
  */
 export function AskBuddyButton(props: AskBuddyButtonProps) {
   const host = useOptionalChatHost();
@@ -38,6 +39,8 @@ function HostAskBuddyButton({
     <Button
       type="button"
       variant="outline"
+      size="sm"
+      className="text-xs"
       disabled={disabled}
       title="Opens a new chat with switch-buddy to do it with you"
       onClick={() => {
@@ -46,7 +49,7 @@ function HostAskBuddyButton({
         ask(text);
       }}
     >
-      <BuddyMark size={18} />
+      <BuddyMark size={16} />
       Ask switch-buddy
     </Button>
   );

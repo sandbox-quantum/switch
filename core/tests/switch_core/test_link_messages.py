@@ -31,6 +31,7 @@ def _prompt_text(email: str) -> str:
         choices=[12, 42, 77],
         token="t",
         escape=lambda text: text,
+        way_back=None,
     ).text
 
 

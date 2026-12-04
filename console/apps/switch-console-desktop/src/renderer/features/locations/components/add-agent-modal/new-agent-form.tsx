@@ -752,18 +752,23 @@ export const NewAgentForm = observer(function NewAgentForm({
 
   return (
     <ModalLayout
-      header={<NewAgentHeader closable={submitState === 'idle'} />}
-      footer={
-        <NewAgentFooter
+      header={
+        <NewAgentHeader
+          closable={submitState === 'idle'}
           askBuddy={
             targetServerId
               ? {
                   serverId: targetServerId,
                   message: () =>
                     newAgentMessage({ name: form.agentName, description: form.description }),
+                  onClose,
                 }
               : null
           }
+        />
+      }
+      footer={
+        <NewAgentFooter
           startFromTemplate={
             targetServerId
               ? () => {

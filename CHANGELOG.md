@@ -306,6 +306,26 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Linking a chat account on the dashboard says it worked.** Once the account
+  confirms (the number tapped, or the code posted), the link dialog stays open
+  with a check mark, "Linked @handle to your Switch account" and a Done button,
+  rather than closing itself after a moment while the person was still in the
+  messaging app; the accounts list behind it updates straight away. Where the
+  person has a switch-buddy and the app is one it moves to (Slack, Discord),
+  "Chat with buddy on Slack" takes Done's place and opens their channel with
+  it there, made by the same hand-off as the Welcome chat's cards. The link
+  step of the switch-buddy walk-through waits for Continue the same way, and
+  offers no buddy button, its next step being that hand-off. The
+  messages Switch's bot sends about a link (the numbers to tap, what a tap
+  did, and the answers to `link-account` and `unlink-account`) end with "Back
+  to Switch:" and the dashboard's Messaging apps page, where the server knows
+  its dashboard address (FRONTEND_BASE_URL, or GATEWAY_PUBLIC_URL where
+  switch-core serves the dashboard); without one the line is left off and a
+  warning is logged once. They no longer show a link preview: on Slack the
+  requester's email domain was unfurled into a preview of that site, which
+  stayed under the confirmation. Slack posts them with unfurling off and drops
+  any earlier preview when the prompt is answered, and Discord suppresses
+  embeds on the slash-command answer as it already did on the prompt.
 - **A chat's work log shows that something is happening.** "Thinking…" now
   breathes and counts seconds once a turn has run a moment. A running tool call
   shows a spinner, "Running" and live seconds; a finished one shows "Ran",
@@ -6155,6 +6175,12 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Linking a chat account says it worked and stays open.** Once the account
+  confirms, the link dialog and the sign-in walk-through's link step show a
+  check mark and "Linked @handle to your Switch account" until Done (Continue
+  in the walk-through), instead of moving on after a moment. Where switch-buddy
+  can move to that app (Slack, Discord), "Chat with buddy on Slack" takes
+  Done's place and opens the person's channel with it there.
 - **A chat's work log shows that something is happening.** "Thinking…"
   breathes and counts seconds; a running tool call shows a spinner and live
   seconds, and a finished one how long it took and a check.

@@ -2478,6 +2478,8 @@ class SlackAdapter(PlatformAdapter):
                     json={
                         "response_type": "ephemeral",
                         "text": self._render_outbound(text),
+                        "unfurl_links": False,
+                        "unfurl_media": False,
                     },
                 )
             response.raise_for_status()
@@ -2529,6 +2531,8 @@ class SlackAdapter(PlatformAdapter):
                         ],
                     },
                 ],
+                unfurl_links=False,
+                unfurl_media=False,
             )
         except SlackApiError as e:
             raise DirectMessageUnavailable(
@@ -2562,11 +2566,15 @@ class SlackAdapter(PlatformAdapter):
         channel, _, ts = message_ref.partition(":")
         body = self._render_outbound(text)
         try:
+            # Empty attachments take off any preview Slack unfurled under the
+            # prompt, which an update otherwise keeps.
             await self._web_client.chat_update(
                 channel=channel,
                 ts=ts,
                 text=body,
                 blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": body}}],
+                attachments=[],
+                unfurled_attachments=[],
             )
         except Exception as e:
             logger.warning(

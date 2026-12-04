@@ -137,7 +137,27 @@ describe('a tool call', () => {
 });
 
 describe('the folded tool calls', () => {
-  it('says when one of its calls still runs', () => {
+  it('stays still while the latest call, on its own line, spins', () => {
+    const { container } = show(
+      turnOf([
+        row('turn', 'running', { from: 0 }),
+        row('tool1', 'completed', { title: 'Bash ls', from: 1, to: 2 }),
+        row('tool2', 'completed', { title: 'Bash pwd', from: 2, to: 3 }),
+        row('tool3', 'in-progress', { title: 'Bash npm test', from: 4 }),
+      ])
+    );
+    const group = rowWith(container, 'tool calls');
+    expect(has(group, 'running-icon')).toBe(false);
+    expect(group.querySelector('.text-shimmer')).toBeNull();
+    expect(group.textContent).not.toContain('running');
+    expect(has(group, 'done-mark')).toBe(true);
+    const latest = rowWith(container, 'npm test');
+    expect(has(latest, 'running-icon')).toBe(true);
+    expect(latest.querySelector('.text-shimmer')).not.toBeNull();
+    expect(container.querySelectorAll('[data-slot="running-icon"]')).toHaveLength(1);
+  });
+
+  it('says quietly, without spinning, when one of its own calls still runs', () => {
     const { container } = show(
       turnOf([
         row('turn', 'running', { from: 0 }),
@@ -149,7 +169,8 @@ describe('the folded tool calls', () => {
     const group = rowWith(container, 'tool calls');
     expect(group.textContent).toContain('2 tool calls');
     expect(group.textContent).toContain('1 running');
-    expect(has(group, 'running-icon')).toBe(true);
+    expect(has(group, 'running-icon')).toBe(false);
+    expect(group.querySelector('.text-shimmer')).toBeNull();
     expect(has(group, 'done-mark')).toBe(false);
   });
 

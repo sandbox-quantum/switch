@@ -465,7 +465,14 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
 
   return (
     <>
-      <NewAgentHeader closable={submitState === 'idle'} />
+      <NewAgentHeader
+        closable={submitState === 'idle'}
+        askBuddy={{
+          serverId: host.serverId,
+          message: () => newAgentMessage({ name: form.agentName, description: form.description }),
+          onClose: host.onClose,
+        }}
+      />
       <DialogContentArea
         data-autofocus
         tabIndex={-1}
@@ -615,10 +622,6 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
         )}
       </DialogContentArea>
       <NewAgentFooter
-        askBuddy={{
-          serverId: host.serverId,
-          message: () => newAgentMessage({ name: form.agentName, description: form.description }),
-        }}
         startFromTemplate={() => {
           host.onClose();
           host.startFromTemplate();

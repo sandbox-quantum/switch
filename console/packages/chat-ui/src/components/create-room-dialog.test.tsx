@@ -63,7 +63,7 @@ function show(onClose: () => void, chatHost: Partial<ChatHost> | null) {
 describe('CreateRoomDialog', () => {
   afterEach(cleanup);
 
-  it('hands what was filled in to switch-buddy in a new chat, closing first', () => {
+  it('hands what was filled in to switch-buddy from beside the close button, closing first', () => {
     const order: string[] = [];
     const ask = vi.fn((text: string) => order.push(`ask: ${text}`));
     show(() => order.push('close'), {
@@ -73,7 +73,9 @@ describe('CreateRoomDialog', () => {
     fireEvent.change(screen.getByPlaceholderText('What this room is for'), {
       target: { value: 'Planning the launch' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Ask switch-buddy' }));
+    const askButton = screen.getByRole('button', { name: 'Ask switch-buddy' });
+    expect(askButton.nextElementSibling?.getAttribute('data-slot')).toBe('dialog-close');
+    fireEvent.click(askButton);
 
     expect(order).toEqual([
       'close',
