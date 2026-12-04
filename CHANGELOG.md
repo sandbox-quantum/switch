@@ -754,6 +754,21 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **The agent-registration service account can't be deleted.** Agents added
+  with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
+  revoked registration tokens, so deleting it stopped token registration
+  until the next restart and then let a revoked token work again.
+  `switch-accounts delete` and account deletion refuse it, saying why, and an
+  organization purge keeps it, as it keeps the server's administrator
+  account. It can't be removed from the workspace the shared token adds
+  agents to (the default workspace, or whichever holds the bootstrap key)
+  either: the workspace's Users page says why instead of offering Remove, and
+  the workspace, organization-workspace and organization member removals
+  refuse it, 409. It can still be removed from any other workspace, so one it
+  was added to by mistake can be emptied and deleted. An account something
+  else put at its address is not protected:
+  deleting it is how to clear the way for the real one, and the startup
+  error now says so instead of asking for a database edit.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so

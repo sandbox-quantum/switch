@@ -584,6 +584,28 @@ class TestDelete:
 
         assert await _user(rls_harness, only_admin.id) is not None
 
+    async def test_the_service_account_is_never_deleted_and_the_attempt_audited(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        robot = await _account(rls_harness, "robot", workspace_role="member")
+        async with rls_harness.owner() as session:
+            stored = await session.get(User, robot.id)
+            assert stored is not None
+            stored.metadata_ = {BOOTSTRAP_OWNER_MARKER_META_KEY: True}
+            await session.commit()
+        deletion, _, _ = _deletion(rls_harness.restricted)
+
+        plan = await plan_deletion(deletion, rls_harness.restricted, robot.email)
+        with pytest.raises(CommandRefused, match="service account"):
+            await delete_account(
+                deletion, rls_harness.restricted, _no_authkit(rls_harness), plan
+            )
+
+        assert await _user(rls_harness, robot.id) is not None
+        (event,) = await _server_events(rls_harness)
+        assert event.target_id == robot.id
+        assert event.details is not None and event.details["outcome"] == "refused"
+
 
 class _MailerAfterTheFact(RecordingMailer):
     """Keeps, for each e-mail, whether the account was still there and how

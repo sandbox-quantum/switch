@@ -21,6 +21,10 @@ ahead would strand something nobody else could reach:
 
 - the server's own administrator account, which the server recreates on every
   start anyway;
+- the agent-registration service account, which keeps the record of revoked
+  registration tokens (`registration_bootstrap.py`). `delete_account_rows`
+  refuses it too, so a path that skips the refusal fails rather than
+  deleting it;
 - a workspace with other people in it whose only admin is this person;
 - an organization with other people in it whose only `org_admin` is this
   person;
@@ -67,6 +71,10 @@ from switch_core.accounts.workspace_deletion import (
 )
 from switch_core.accounts.workspace_deletion import refusal as workspace_refusal
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
+from switch_core.bridges.agent.registration_bootstrap import (
+    SERVICE_ACCOUNT_DELETION_REFUSAL,
+    is_bootstrap_owner,
+)
 from switch_core.bridges.resource.service import ReferenceTypeInUseError
 from switch_core.connections.broker import ServiceError
 from switch_core.db.audit import (
@@ -302,7 +310,10 @@ async def delete_account_rows(
     """Delete the `users` row and what only it holds outside every
     workspace, once no workspace row names the account any more. Invitations
     to its address go in every workspace, in their own transactions; the rest
-    is on `session`, which the caller commits."""
+    is on `session`, which the caller commits. Raises for the
+    agent-registration service account, before anything is deleted."""
+    if is_bootstrap_owner(user):
+        raise RuntimeError(SERVICE_ACCOUNT_DELETION_REFUSAL)
     for tenant_id in sorted(await all_tenant_ids(session_factory)):
         async with (
             tenant_session(session_factory, tenant_id) as own,
@@ -746,6 +757,8 @@ class AccountDeletion:
                 "This is Switch's administrator account, which can't be "
                 "deleted. Switch recreates it every time it starts."
             )
+        if is_bootstrap_owner(user):
+            return SERVICE_ACCOUNT_DELETION_REFUSAL
         if user.role == "admin":
             async with self.session_factory() as session:
                 others = await operators_besides(session, user.id)

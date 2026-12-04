@@ -24,13 +24,23 @@ account's mere existence there proves nothing about who put it there. Both
 entry points here refuse to adopt an existing account at that address unless
 it is provably genuine, and refuse an admin role on top of that as a second,
 independent check.
+
+The genuine account is never deleted (`accounts/deletion.py`,
+`accounts/organization_purge.py`). Its metadata is the only record of the
+bootstrap key values that were revoked: an account startup seeding created
+in its place would start with none, and reseed a revoked
+``AGENT_REGISTRATION_TOKEN`` as if it had never been revoked. Nor is it
+removed from the workspace the token adds agents to
+(`service_account_removal_refusal`). An account at the address that is not
+genuine may be deleted like any other.
 """
 
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Agent, ApiKey, User
+from switch_core.db.models import TENANT_ZERO_ID, Agent, ApiKey, User
 from switch_core.db.stores.user_store import UserStore
 
 BOOTSTRAP_KEY_TYPE = "bootstrap"
@@ -108,6 +118,19 @@ none of them through the acting identity; it stays a non-admin so that no
 path reading an agent's owner of record, the gateway's included, finds an
 admin behind every agent added with the shared token."""
 
+SERVICE_ACCOUNT_DELETION_REFUSAL = (
+    "This is the agent-registration service account, which can't be deleted. "
+    "Agents added with the shared registration token belong to it, and it "
+    "keeps the record of revoked registration tokens: without it, a revoked "
+    "token would work again after the next restart."
+)
+
+SERVICE_ACCOUNT_REMOVAL_REFUSAL = (
+    "This is the agent-registration service account. It owns the agents the "
+    "shared registration token adds to this workspace, so it can't be removed "
+    "from here."
+)
+
 
 def is_bootstrap_owner(owner: User) -> bool:
     """Whether `owner` is the account bootstrap-registered agents are owned
@@ -131,6 +154,34 @@ async def acting_owner_id(session: AsyncSession, agent: Agent) -> str | None:
     return agent.owner_id
 
 
+async def is_registration_workspace(session: AsyncSession, tenant_id: str) -> bool:
+    """Whether agents added with the shared registration token join
+    `tenant_id`: the workspace holding the bootstrap key, and the default
+    workspace, where startup seeding creates the key when no workspace holds
+    one (`main._bootstrap_key_tenant`). `session` is bound to `tenant_id`."""
+    if tenant_id == TENANT_ZERO_ID:
+        return True
+    held = await session.scalar(
+        select(ApiKey.id)
+        .where(ApiKey.tenant_id == tenant_id, ApiKey.type == BOOTSTRAP_KEY_TYPE)
+        .limit(1)
+    )
+    return held is not None
+
+
+async def service_account_removal_refusal(
+    session: AsyncSession, user: User, tenant_id: str
+) -> str | None:
+    """Why `user` can't be removed from `tenant_id`, or None: the bootstrap
+    owner stays a member of the workspace the shared token adds agents to,
+    so that every agent added there has an owner who is in it. Anywhere else
+    it may be removed, so a workspace it was added to by mistake can still
+    be deleted. `session` is bound to `tenant_id`."""
+    if is_bootstrap_owner(user) and await is_registration_workspace(session, tenant_id):
+        return SERVICE_ACCOUNT_REMOVAL_REFUSAL
+    return None
+
+
 def _raise_unless_genuine(owner: User) -> None:
     if not is_bootstrap_owner(owner):
         raise RuntimeError(
@@ -142,9 +193,8 @@ def _raise_unless_genuine(owner: User) -> None:
             "it was created by an earlier revision of this feature that "
             "recorded its own state on the admin's account instead of here "
             "and so left no evidence on this row to check. Either way, "
-            "there is no gateway endpoint that removes or renames a user: "
-            "this needs a direct edit to the users table before "
-            "agent-registration bootstrap can run."
+            f"delete it with `switch-accounts delete {BOOTSTRAP_OWNER_EMAIL}` "
+            "and restart, and the service account is created afresh."
         )
     if owner.role == "admin":
         raise RuntimeError(

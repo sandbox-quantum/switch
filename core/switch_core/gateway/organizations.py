@@ -44,6 +44,7 @@ from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.registration_bootstrap import (
     SERVICE_ACCOUNT_ADMIN_REFUSAL,
     is_bootstrap_owner,
+    service_account_removal_refusal,
 )
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
@@ -1211,8 +1212,9 @@ async def _check_can_leave_workspaces(
     user_id: str,
     workspaces: list[Tenant],
 ) -> None:
-    """Raise 409 if `user_id` owns agents in any of `workspaces` or is the
-    last admin of one."""
+    """Raise 409 if `user_id` owns agents in any of `workspaces`, is the
+    last admin of one, or is the agent-registration service account and one
+    is where the shared token adds agents."""
     if await workspaces_where_they_own_agents(
         session_factory, agent_store, user_id, workspaces
     ):
@@ -1222,6 +1224,12 @@ async def _check_can_leave_workspaces(
         )
     for tenant in workspaces:
         async with tenant_session(session_factory, tenant.id) as bound:
+            member = await user_store.get(bound, user_id)
+            if member is None:
+                raise RuntimeError(f"Organization member {user_id} has no user")
+            refusal = await service_account_removal_refusal(bound, member, tenant.id)
+            if refusal is not None:
+                raise HTTPException(status_code=409, detail=refusal)
             role = await user_store.tenant_role(bound, tenant.id, user_id)
             if role == "admin" and await user_store.count_admins(bound) <= 1:
                 raise HTTPException(

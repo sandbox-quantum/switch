@@ -1995,8 +1995,9 @@ class MemberDetail(BaseModel):
     # What the caller may do with this member (`authz.can_change_workspace_member`):
     # an admin of the workspace, their own row included, never on an
     # organization admin's; and not the workspace's last admin, nor making the
-    # registration service account an admin. That someone still owning agents
-    # can't be removed is checked when it is asked.
+    # registration service account an admin, nor removing it from the
+    # workspace the shared registration token adds agents to. That someone
+    # still owning agents can't be removed is checked when it is asked.
     can_change_role: bool
     # Why not, set only when the caller administers the workspace and the
     # flag beside it is false for one of the reasons above.
