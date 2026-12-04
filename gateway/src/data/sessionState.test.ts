@@ -1,3 +1,4 @@
+import { inviteTokenFrom } from "@switch-console/chat-ui/model/invite-link";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Session, TenantMembership } from "./api";
 import {
@@ -11,7 +12,6 @@ import {
   nextAfterSignIn,
   noteHandOff,
   signedOutOnPurpose,
-  inviteTokenFrom,
   inviteUrl,
   readPendingInvite,
   storePendingInvite,

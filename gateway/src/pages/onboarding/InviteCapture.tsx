@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { Navigate, useLocation } from "react-router";
 import { useAuth } from "../../data/AuthContext";
-import { inviteTokenFromHash, storePendingInvite } from "../../data/sessionState";
+import { inviteTokenFromHash } from "@switch-console/chat-ui/model/invite-link";
+import { storePendingInvite } from "../../data/sessionState";
 import { reportDone } from "../../telemetry/onboarding";
 
 /** `/invite#token=…`: keep the token for this tab and carry on. Signed out,

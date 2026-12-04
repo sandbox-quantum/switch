@@ -1,3 +1,10 @@
+import {
+  FIRST_RUN_OUTLINE_BUTTON,
+  FIRST_RUN_PRIMARY_BUTTON,
+  OrDivider,
+  SignUpSteps,
+} from "@switch-console/chat-ui/components/first-run";
+import { LicensePanel } from "@switch-console/chat-ui/components/license-step";
 import { Alert } from "@switch-console/chat-ui/primitives/alert";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Input } from "@switch-console/chat-ui/primitives/input";
@@ -21,16 +28,8 @@ import {
 } from "../../data/sessionState";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed, useOnboardingPage } from "../../telemetry/onboarding";
-import { LicensePanel, useLicenseText } from "../onboarding/License";
-import AuthLayout, {
-  CARD_INPUT,
-  CARD_LABEL,
-  OUTLINE_BUTTON,
-  OrDivider,
-  PRIMARY_BUTTON,
-  SignUpSteps,
-  TEXT_LINK,
-} from "./AuthLayout";
+import { useLicenseText } from "../onboarding/License";
+import AuthLayout, { CARD_INPUT, CARD_LABEL, TEXT_LINK } from "./AuthLayout";
 import { leaveFor, onlyWayIn } from "./handOff";
 
 /** What this tab knew on arriving at sign-in: whether its person signed out
@@ -222,7 +221,7 @@ export default function LoginPage() {
     <Button
       key={option.id ?? "sso"}
       variant={primary ? "default" : "outline"}
-      className={primary ? PRIMARY_BUTTON : OUTLINE_BUTTON}
+      className={primary ? FIRST_RUN_PRIMARY_BUTTON : FIRST_RUN_OUTLINE_BUTTON}
       onClick={() => startOidc(option.id)}
     >
       {!primary && <ProviderMark label={option.label} />}
@@ -405,7 +404,7 @@ export default function LoginPage() {
                 </div>
               </>
             )}
-            <Button type="submit" className={PRIMARY_BUTTON} disabled={submitting}>
+            <Button type="submit" className={FIRST_RUN_PRIMARY_BUTTON} disabled={submitting}>
               {submitting && <Spinner className="size-4" />}
               {submitLabel}
             </Button>
@@ -437,7 +436,7 @@ function LicenseReader({ onBack }: { onBack: () => void }) {
       <div className="flex flex-col gap-5">
         {error && <Alert variant="destructive">{error}</Alert>}
         {license ? <LicensePanel text={license.text} /> : !error && <Spinner className="mx-auto size-5" />}
-        <Button className={PRIMARY_BUTTON} onClick={onBack}>
+        <Button className={FIRST_RUN_PRIMARY_BUTTON} onClick={onBack}>
           Back to sign up
         </Button>
       </div>
