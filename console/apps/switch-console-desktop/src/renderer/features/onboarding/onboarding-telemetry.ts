@@ -19,19 +19,29 @@ export function reportOnboardingAction(
 }
 
 /**
- * What the dashboard's first-run steps report, as this app reports it: nothing
- * from the steps themselves.
+ * What the dashboard's first-run steps report, as this app reports it: the
+ * license and the team questions being shown, answered, or failing.
  *
- * The organization step is the flow's `create_workspace` page, and creating
- * an organization or joining with an invite link is reported from the main
- * process (`workspace_created`, `workspace_joined`) with why it failed, so
- * reporting either here would count it twice. The license and the team
- * questions have no page or action in this app's catalogue, so they go
- * unreported until it has them.
+ * Creating an organization or joining with an invite link is reported from
+ * the main process (`workspace_created`, `workspace_joined`) with why it
+ * failed, so reporting either here would count it twice.
  */
-export const ONBOARDING_STEP_TELEMETRY: OnboardingTelemetry = {
-  pageShown: () => {},
-  done: () => {},
-  failed: () => {},
-  refused: () => {},
-};
+export function onboardingStepTelemetry(serverId: string): OnboardingTelemetry {
+  return {
+    pageShown: (page) =>
+      report(
+        'onboarding_page',
+        { page, path: onboardingStore.via, rehearsal: onboardingStore.rehearsal },
+        serverId
+      ),
+    done: (action) => {
+      if (action === 'license_accepted' || action === 'survey_answered')
+        reportOnboardingAction(action, serverId);
+    },
+    failed: (action) => {
+      if (action === 'license_accepted' || action === 'survey_answered')
+        reportOnboardingAction(action, serverId, 'failure');
+    },
+    refused: () => {},
+  };
+}

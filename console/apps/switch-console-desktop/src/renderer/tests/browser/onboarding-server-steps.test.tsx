@@ -357,6 +357,16 @@ async function answerTheTeamQuestions(el: HTMLElement): Promise<void> {
   await click(el, 'Continue');
 }
 
+/** Which first-run actions were reported, as `action:outcome`, in order. */
+function actionsReported(): string[] {
+  return report.mock.calls
+    .filter(([event]) => event === 'onboarding_action')
+    .map(([, props]) => {
+      const { action, outcome } = props as { action: string; outcome: string };
+      return `${action}:${outcome}`;
+    });
+}
+
 /** Which first-run pages were reported, in order. */
 function pagesReported(): string[] {
   return report.mock.calls
@@ -402,7 +412,10 @@ describe('a server that onboards people (Switch Cloud in development)', () => {
       },
     });
     expect(el.textContent).toContain('Meet switch-buddy');
-    expect(pagesReported()).toEqual(['create_workspace', 'meet_buddy']);
+    expect(pagesReported()).toEqual(['license', 'create_workspace', 'team_survey', 'meet_buddy']);
+    expect(actionsReported()).toEqual(
+      expect.arrayContaining(['license_accepted:success', 'survey_answered:success'])
+    );
   });
 
   it('shows the new text, and says it changed, when the license changed before the press', async () => {

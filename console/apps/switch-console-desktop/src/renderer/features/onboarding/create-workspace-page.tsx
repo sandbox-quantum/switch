@@ -15,7 +15,7 @@ import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { FirstRunFrame } from './first-run-frame';
 import { onboardingStore } from './onboarding-store';
-import { ONBOARDING_STEP_TELEMETRY } from './onboarding-telemetry';
+import { onboardingStepTelemetry } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
 import { useLicenseAcceptedHere } from './server-steps';
 import { signInAgain } from './sign-in-again';
@@ -149,7 +149,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
               error instanceof DescribedFailure && isDirectorySignInRequired(error.failure)
             }
             onSignInAgain={() => signInAgain(server.id)}
-            telemetry={ONBOARDING_STEP_TELEMETRY}
+            telemetry={onboardingStepTelemetry(server.id)}
           />
           <OrDivider />
           <JoinWithInvite
@@ -164,7 +164,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
               }
               onCreated();
             }}
-            telemetry={ONBOARDING_STEP_TELEMETRY}
+            telemetry={onboardingStepTelemetry(server.id)}
           />
         </div>
       )}

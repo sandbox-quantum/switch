@@ -68,7 +68,9 @@ export type RendererTelemetryEvents = {
       | 'choose_workspace'
       | 'create_workspace'
       | 'meet_buddy'
-      | 'provider_setup';
+      | 'provider_setup'
+      | 'license'
+      | 'team_survey';
     path: 'none' | 'cloud' | 'local' | 'external';
     rehearsal: boolean;
   };
@@ -99,7 +101,9 @@ export type RendererTelemetryEvents = {
       | 'workspace_opened_automatically'
       | 'sent_to_create_workspace'
       | 'connections_skipped'
-      | 'agent_step_closed';
+      | 'agent_step_closed'
+      | 'license_accepted'
+      | 'survey_answered';
     outcome: 'success' | 'failure';
     rehearsal: boolean;
   };

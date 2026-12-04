@@ -32,7 +32,7 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { onboardingStore } from './onboarding-store';
-import { ONBOARDING_STEP_TELEMETRY, reportOnboardingAction } from './onboarding-telemetry';
+import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
 import { signInAgain } from './sign-in-again';
 
@@ -402,7 +402,10 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                   </p>
                 )}
                 <OrDivider />
-                <JoinWithInvite onJoin={joinWithInvite} telemetry={ONBOARDING_STEP_TELEMETRY} />
+                <JoinWithInvite
+                  onJoin={joinWithInvite}
+                  telemetry={onboardingStepTelemetry(server.id)}
+                />
               </div>
             )
           )}

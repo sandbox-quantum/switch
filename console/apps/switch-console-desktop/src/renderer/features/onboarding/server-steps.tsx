@@ -16,7 +16,7 @@ import type { OnboardingLicense, TeamSurveyChoices } from '@shared/core/switch-s
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { FirstRunBackdrop, FirstRunFrame } from './first-run-frame';
-import { ONBOARDING_STEP_TELEMETRY } from './onboarding-telemetry';
+import { onboardingStepTelemetry } from './onboarding-telemetry';
 
 /**
  * Where in the first run the server's own steps are asked: in front of the
@@ -145,7 +145,7 @@ function LicenseGateStep({
           return { version, accepted_version: version, accepted_at: null };
         }}
         onAccepted={onAccepted}
-        telemetry={ONBOARDING_STEP_TELEMETRY}
+        telemetry={onboardingStepTelemetry(server.id)}
       />
     </FirstRunFrame>
   );
@@ -196,7 +196,7 @@ function SurveyGateStep({
           return { ...survey, answers };
         }}
         onAnswered={onAnswered}
-        telemetry={ONBOARDING_STEP_TELEMETRY}
+        telemetry={onboardingStepTelemetry(server.id)}
       />
     </FirstRunFrame>
   );
