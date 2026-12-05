@@ -34,6 +34,7 @@ import {
   confirmBeforeCheck,
   menuLabel,
   moveChecklist,
+  offersOneClick,
   peopleIn,
   removeWarning,
   secretFields,
@@ -42,6 +43,7 @@ import {
   vendorName,
 } from './connector-apps';
 import { useReloadConnectorApps, useRememberChecks } from './connector-apps-queries';
+import { GitHubOneClick } from './github-one-click';
 
 export type SetupMode = 'set_up' | 'switch' | 'enter_again';
 
@@ -248,6 +250,7 @@ export function ConnectorAppSetupDialog({
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
   useCloseGuard(busy);
   const save = useSave(serverId, app.slug, `Could not save ${app.name}'s app.`);
 
@@ -300,6 +303,18 @@ export function ConnectorAppSetupDialog({
       : mode === 'enter_again'
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === 'github_app' ? 'GitHub' : app.name}`;
+
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <GitHubOneClick
+        serverId={serverId}
+        service={app.slug}
+        publicUrl={publicUrl}
+        onByHand={() => setByHand(true)}
+        onSuccess={onSuccess}
+        onClose={onClose}
+      />
+    );
 
   return (
     <>
