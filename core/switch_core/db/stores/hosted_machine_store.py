@@ -393,15 +393,23 @@ async def owner_paused(session: AsyncSession, owner_id: str) -> bool:
     return paused_at is not None
 
 
-async def _pool_boxes_counted(session: AsyncSession) -> int:
-    """The warm pool's boxes that count towards the launch capacity and the
-    box ceiling: requested and waiting (a claimed one is its machine's)."""
-    counted = await session.scalar(
+async def capacity_used(session: AsyncSession) -> int:
+    """What counts towards `hosted_launch_capacity`: live boxes, and the warm
+    pool's requested and waiting boxes (a claimed one is its machine's). v1
+    machines don't count: they're frozen, and the capacity is for boxes. Read
+    under `lock_claims` by everything that adds a box: a claim and a pool
+    refill."""
+    live = await session.scalar(
+        select(func.count())
+        .select_from(CloudMachine)
+        .where(CloudMachine.state != "deleted", CloudMachine.backend == "box")
+    )
+    pooled = await session.scalar(
         select(func.count())
         .select_from(HostedPoolBox)
         .where(HostedPoolBox.state.in_(["requested", "waiting"]))
     )
-    return counted or 0
+    return (live or 0) + (pooled or 0)
 
 
 async def _refuse_if_person_full(
@@ -935,16 +943,9 @@ class CloudMachineStore:
 
         # A box made or revived from here on is one more of the owner's.
         await _refuse_if_person_full(session, owner_id, per_person)
-        # Boxes only: v1 machines are frozen, and `capacity` is for boxes.
-        live = await session.scalar(
-            select(func.count())
-            .select_from(CloudMachine)
-            .where(CloudMachine.state != "deleted", CloudMachine.backend == "box")
-        )
         # The warm pool's waiting and requested boxes count towards the
         # capacity too: they're machines made, or being made, for people.
-        pooled = await _pool_boxes_counted(session)
-        full = (live or 0) + pooled >= capacity
+        full = await capacity_used(session) >= capacity
         picked: str | None = None
         if full:
             # Taking a waiting pool box adds nothing (it's counted already),

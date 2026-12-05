@@ -14,7 +14,6 @@ properties:
     status: proposed
     gaps:
       model: no model of the bind protocol yet
-      code: no state machine over the claim and bind steps yet
       system: no hosted lane yet
     notes: >
       Security-relevant: a box another person can enroll on or reach runs
@@ -26,7 +25,12 @@ properties:
       (`gateway/hosted_controller.py`, `visibility/box_provision.py`). Much of
       it rests on admission policies kept with the deployment, so the code
       level checks what Core and the operator decide, and the system level
-      what the cluster lets through.
+      what the cluster lets through. `hosted_claim_machine.py` checks Core's
+      half through its routes: a box serves the workspace it was claimed in,
+      its bind names its owner, and the scaler gets no code for a pool box
+      before the operator said it is writing the owner (or reported the bind
+      done). It was seen to fail with `prepare` skipping `owner_written`, and
+      with a bind naming another person.
   - id: hosted.deleted-account-leaves-no-box
     title: A deleted account keeps no box and no credential
     statement: >
@@ -61,7 +65,6 @@ properties:
     status: proposed
     gaps:
       model: no model of the bind protocol yet
-      code: no state machine with concurrent claims yet
       system: no hosted lane yet
     notes: >
       Held by the partial unique indexes on `cloud_machines`
@@ -72,7 +75,15 @@ properties:
       fail a bind (its timeout, 90 seconds) while the operator, still inside
       its 120-second lease, writes the box's map entry, so the box is mapped
       for a machine already wanted deleted and must go down the removal path,
-      never be handed to anyone else.
+      never be handed to anyone else. `hosted_claim_machine.py` checks Core's
+      side, with claims one at a time and two at once, an operator that dies
+      holding actions, bind timeouts and limit changes: one live box per
+      person and workspace, a machine never changing hands, and a pool box
+      moving only forward, claimed only from waiting. It was seen to fail
+      with the claims lock taken out of `ensure_machine` (a person's second
+      box, refused only by the unique index). `mark_claimed` ignoring the
+      box's state was not seen: under the claims lock `pick_waiting` returns
+      only a waiting box, so that check is a second guard.
   - id: hosted.reaper-spares-owned
     title: Clean-up never deletes a box someone owns
     statement: >
@@ -103,13 +114,18 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
-    gaps:
-      code: no state machine with concurrent claims and pool fills yet
+    status: checked
     notes: >
-      Counted under the claims advisory lock in `CloudMachineStore.claim`, with
-      pool boxes counted toward capacity; no database constraint holds it, so
-      a path that adds a box without the lock would break it silently.
+      Counted under the claims advisory lock (`capacity_used`) by everything
+      that adds a box, a claim (`CloudMachineStore.claim`) and a pool refill
+      (`refill_pool`); no database constraint holds it, so a path that adds a
+      box without the lock would break it silently. `hosted_claim_machine.py`
+      checks that a step adding a box leaves none of the three limits
+      exceeded. It found the refill asking for pool boxes past the launch
+      capacity (bounded only by the ceiling), kept as the fixed scenario
+      `test_a_refill_stops_at_the_launch_capacity`, which fails with that
+      check taken out; the machine also fails with the claims lock taken out
+      of `ensure_machine`.
   - id: hosted.state-fenced
     title: A stale observation never moves a machine forward
     statement: >
