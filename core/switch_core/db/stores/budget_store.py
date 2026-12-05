@@ -17,7 +17,12 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from switch_core.db.models import Agent, TenantUsage, UsageBudget, UsageMetric
+from switch_core.db.models import (
+    Agent,
+    TenantUsage,
+    UsageBudget,
+    UsageMetric,
+)
 
 
 @dataclass(frozen=True)

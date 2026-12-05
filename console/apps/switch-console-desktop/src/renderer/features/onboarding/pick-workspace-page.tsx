@@ -1,27 +1,40 @@
+import { OrDivider } from '@switch-console/chat-ui/components/first-run';
+import { JoinWithInvite } from '@switch-console/chat-ui/components/join-with-invite';
+import {
+  invitationSummary,
+  joinableSummary,
+  listedInvitations,
+  listedJoinable,
+  pickSubtitle,
+} from '@switch-console/chat-ui/model/workspace-offers';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  invitationSummary,
+  ConfirmEmailNotice,
+  emailUnverifiedMessage,
   InvitedBadge,
-  joinableSummary,
-  listedInvitations,
-  listedJoinable,
   useJoinableWorkspaces,
   usePendingInvitations,
 } from '@renderer/features/workspaces/pending-invitations';
-import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import {
+  workspaceCreationKey,
+  workspacesStore,
+} from '@renderer/features/workspaces/workspaces-store';
+import { DescribedFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { report } from '@renderer/lib/telemetry/report';
-import { Button } from '@renderer/lib/ui/button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { onboardingStore } from './onboarding-store';
+import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
+import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
+import { signInAgain } from './sign-in-again';
 
 /**
  * Which of the server's workspaces the window should be scoped to.
@@ -38,6 +51,14 @@ import { onboardingStore } from './onboarding-store';
  * a claim it never made. The third kind of row, workspaces open to the domain
  * of the account's address, is joined the same way and left out on the same
  * terms.
+ *
+ * Setting up an organization is offered unless the server says the account
+ * may not, as the workspace switcher does: someone who already created their
+ * organization joins others by invitation. Where the server cannot say, or
+ * the account is in an organization it does not follow, the page says so,
+ * with a fresh sign-in for the second. The organizations the account is still
+ * in without a workspace are listed too, each with Leave, as the dashboard's
+ * organization step lists them.
  */
 export const PickWorkspacePage = observer(function PickWorkspacePage({
   server,
@@ -62,21 +83,34 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
   const joinable = listedJoinable(joinableQuery.data);
+  const unconfirmed = emailUnverifiedMessage(invitationsQuery.data, joinableQuery.data);
+  const creation = useQuery({
+    queryKey: workspaceCreationKey(server.id, null),
+    queryFn: () => rpc.switchServers.workspaceCreation(server.id),
+  });
+  const canCreate = creation.data?.canCreate ?? true;
 
   const open = useCallback(
-    async (workspace: Workspace) => {
+    async (workspace: Workspace, automatic: boolean) => {
+      const action = automatic ? 'workspace_opened_automatically' : 'workspace_opened';
       setOpening(workspace.id);
       setOpenError(null);
       try {
         await workspacesStore.setActive(workspace.id);
+        reportOnboardingAction(action, server.id);
         onPicked();
       } catch (cause) {
+        reportOnboardingAction(action, server.id, 'failure');
         setOpenError(failureText(cause, `Could not open ${workspace.name}.`));
         setOpening(null);
       }
     },
-    [onPicked]
+    [onPicked, server.id]
   );
+  // A list that could not be read, once per failure: the page stops here.
+  useEffect(() => {
+    if (query.isError) reportOnboardingAction('workspaces_load_failed', server.id, 'failure');
+  }, [query.isError, server.id]);
 
   const accept = useCallback(
     async (invitation: PendingInvitation) => {
@@ -110,6 +144,22 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     [server.id, onPicked]
   );
 
+  const joinWithInvite = useCallback(
+    async (token: string) => {
+      setOpening('invite');
+      setOpenError(null);
+      try {
+        const workspace = await workspacesStore.acceptInvitation(server.id, token);
+        await workspacesStore.setActive(workspace.id);
+      } catch (cause) {
+        setOpening(null);
+        throw new DescribedFailure(cause, `${server.name} didn’t accept that invite.`);
+      }
+      onPicked();
+    },
+    [server.id, server.name, onPicked]
+  );
+
   // Once per answer, not once per render: the callbacks are made fresh by the
   // page above, so without the latch a re-render would re-run the choice that
   // is already under way. Every question has to be answered first — an
@@ -119,26 +169,68 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const settled = useRef(false);
   const offers = invitations.length + joinable.length;
   const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
-  const offersFailed = invitationsQuery.isError || joinableQuery.isError;
+  // An address not confirmed yet hides offers that may be there, so the page
+  // stops to say so, as it does for a check that failed.
+  const offersFailed = invitationsQuery.isError || joinableQuery.isError || unconfirmed !== null;
   useEffect(() => {
-    if (workspaces === null || offersPending || settled.current) return;
+    if (workspaces === null || offersPending || creation.isPending || settled.current) return;
     settled.current = true;
     onboardingStore.resolved(workspaces, offers);
     const shown = () =>
-      report('onboarding_page', {
-        page: 'choose_workspace',
-        path: onboardingStore.via,
-      });
+      report(
+        'onboarding_page',
+        {
+          page: 'choose_workspace',
+          path: onboardingStore.via,
+          rehearsal: onboardingStore.rehearsal,
+        },
+        server.id
+      );
     if (offersFailed || offers > 0) {
       shown();
       return;
     }
     // A question with one answer is not a question, and with none there is
     // nothing here to answer it with.
-    if (workspaces.length === 0) onCreate();
-    else if (workspaces.length === 1) void open(workspaces[0]!);
+    if (workspaces.length === 0 && canCreate) {
+      reportOnboardingAction('sent_to_create_workspace', server.id);
+      onCreate();
+    } else if (workspaces.length === 1) void open(workspaces[0]!, true);
     else shown();
-  }, [workspaces, offers, offersPending, offersFailed, open, onCreate]);
+  }, [
+    workspaces,
+    offers,
+    offersPending,
+    offersFailed,
+    creation.isPending,
+    canCreate,
+    open,
+    onCreate,
+    server.id,
+  ]);
+
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  // A fresh sign-in can bring an organization the last one did not, so the
+  // page asks every question again and decides again from the answers.
+  const signInThenAskAgain = async () => {
+    setSigningIn(true);
+    setSignInError(null);
+    try {
+      if (!(await signInAgain(server.id))) return;
+      settled.current = false;
+      await Promise.all([
+        query.refetch(),
+        invitationsQuery.refetch(),
+        joinableQuery.refetch(),
+        creation.refetch(),
+      ]);
+    } catch (cause) {
+      setSignInError(failureText(cause, `Couldn’t sign in to ${server.name} again.`));
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   return (
     <WizardFrame
@@ -169,7 +261,14 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
           <p className="text-sm text-destructive">
             {failureText(query.error, `Could not ask ${server.name} which workspaces you’re in.`)}
           </p>
-          <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              reportOnboardingAction('workspaces_retry', server.id);
+              void query.refetch();
+            }}
+          >
             Retry
           </Button>
         </div>
@@ -182,7 +281,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                 workspace={workspace}
                 opening={opening === workspace.id}
                 disabled={opening !== null}
-                onOpen={() => void open(workspace)}
+                onOpen={() => void open(workspace, false)}
               />
             ))}
             {invitations.map((invitation) => (
@@ -225,6 +324,10 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
             </div>
           )}
 
+          {unconfirmed !== null && (
+            <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact={false} />
+          )}
+
           {joinableQuery.isError && (
             <div className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-destructive">
@@ -241,32 +344,76 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
 
           {openError && <p className="text-sm text-destructive">{openError}</p>}
 
-          <div className="flex items-center gap-3">
-            <span className="h-px flex-1 bg-border" />
-            <span className="text-xs text-foreground-muted">or</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
+          <OrganizationsWithoutWorkspace server={server} />
 
-          <button
-            type="button"
-            onClick={onCreate}
-            disabled={opening !== null}
-            className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
-          >
-            <Plus className="size-4" />
-            Create your own workspace
-          </button>
+          {canCreate ? (
+            <>
+              <div className="flex items-center gap-3">
+                <span className="h-px flex-1 bg-border" />
+                <span className="text-xs text-foreground-muted">or</span>
+                <span className="h-px flex-1 bg-border" />
+              </div>
+
+              <button
+                type="button"
+                onClick={onCreate}
+                disabled={opening !== null}
+                className="flex items-center justify-center gap-2 rounded-[10px] border border-dashed border-border px-3.5 py-3 text-sm font-medium text-foreground hover:bg-[var(--sel-soft)] disabled:opacity-50"
+              >
+                <Plus className="size-4" />
+                Set up a new organization
+              </button>
+            </>
+          ) : creation.data?.organizationsUnreadable ? (
+            // Not being allowed to create is no answer when the server could
+            // not ask which organizations the account is in.
+            <div className="flex items-center gap-3">
+              <p className="min-w-0 flex-1 text-sm text-destructive">
+                {server.name} couldn’t reach your organization’s account to see which organizations
+                you’re in.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => void creation.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            (workspaces ?? []).length + offers === 0 && (
+              <div className="flex flex-col gap-4">
+                {creation.data?.inUnfollowedOrganization ? (
+                  <div className="flex flex-col items-start gap-3">
+                    <p className="text-sm text-foreground-muted">
+                      {server.name} couldn’t connect your organization. Sign in again, and if that
+                      doesn’t help, contact support.
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={signingIn || opening !== null}
+                      onClick={() => void signInThenAskAgain()}
+                    >
+                      {signingIn && <Spinner className="size-3.5" />}
+                      Sign in again
+                    </Button>
+                    {signInError && <p className="text-sm text-destructive">{signInError}</p>}
+                  </div>
+                ) : (
+                  <p className="text-sm text-foreground-muted">
+                    You’re not in a workspace here yet. Ask a workspace admin to invite you.
+                  </p>
+                )}
+                <OrDivider />
+                <JoinWithInvite
+                  onJoin={joinWithInvite}
+                  telemetry={onboardingStepTelemetry(server.id)}
+                />
+              </div>
+            )
+          )}
         </div>
       )}
     </WizardFrame>
   );
 });
-
-function pickSubtitle(memberships: number, offers: number): string {
-  if (offers === 0) return 'You’re a member of these.';
-  if (memberships === 0) return 'You can join these.';
-  return 'You’re a member of these, or can join them.';
-}
 
 function JoinableRow({
   offer,
@@ -296,7 +443,7 @@ function JoinableRow({
             {offer.workspaceName}
           </span>
           <span className="block truncate text-xs text-foreground-muted">
-            {joinableSummary(offer)}
+            {joinableSummary(offer.domain)}
           </span>
         </span>
         {joining ? (
@@ -337,7 +484,7 @@ function InvitationRow({
             {invitation.workspaceName}
           </span>
           <span className="block truncate text-xs text-foreground-muted">
-            {invitationSummary(invitation)}
+            {invitationSummary(invitation.invitedBy, invitation.role)}
           </span>
         </span>
         <InvitedBadge />

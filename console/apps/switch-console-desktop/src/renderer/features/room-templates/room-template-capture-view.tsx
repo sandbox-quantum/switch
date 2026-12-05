@@ -1,9 +1,13 @@
+import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Input } from '@switch-console/chat-ui/primitives/input';
 import { parameterize, type ParamSubstitution } from '@switch-console/shared';
 import { CheckSquare, FileText, Loader2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ParsedTemplate } from '@main/core/room-templates/controller';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
+import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -13,9 +17,6 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useModalContext } from '@renderer/lib/modal/modal-provider';
-import { Alert, AlertDescription } from '@renderer/lib/ui/alert';
-import { Button } from '@renderer/lib/ui/button';
-import { Input } from '@renderer/lib/ui/input';
 
 type CaptureStep = 'loading' | 'preview' | 'error';
 
@@ -450,7 +451,7 @@ export const templateCaptureView = {
   canActivate: (params: unknown): GuardResult => {
     const p = params as { serverId?: unknown; roomId?: unknown } | null;
     if (!p || typeof p.serverId !== 'string' || typeof p.roomId !== 'string') {
-      return { ok: false, redirect: 'home' };
+      return homeRedirect();
     }
     return { ok: true };
   },

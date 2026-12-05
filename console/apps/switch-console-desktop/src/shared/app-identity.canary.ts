@@ -8,6 +8,8 @@ export const PRODUCT_NAME = 'Switch Console Canary';
 export const APP_NAME_LOWER = 'switch-console-canary';
 export const UPDATE_CHANNEL = 'v1-canary';
 export const ARTIFACT_PREFIX = 'switch-console-canary';
+// Mirrors OWN_DEEPLINK_SCHEME in ./app-identity.ts (keep in sync).
+export const OWN_DEEPLINK_SCHEME = 'switchdash-canary';
 
 // Keep in sync with RELEASE_REPO_* in ./app-identity.ts.
 export const RELEASE_REPO_OWNER = 'sandbox-quantum';
@@ -17,4 +19,4 @@ export const RELEASE_REPO_NAME = 'switch';
 // against `switch-console.canary_pins.switch-core` in artifacts.yaml by `just artifacts`,
 // so they can no longer drift apart — this used to say "keep in sync" and rely
 // on whoever edited one remembering the other (CHOO-1865).
-export const COMPATIBLE_SWITCH_VERSION = '0.32.0-rc.3';
+export const COMPATIBLE_SWITCH_VERSION = '0.33.0-rc.2';

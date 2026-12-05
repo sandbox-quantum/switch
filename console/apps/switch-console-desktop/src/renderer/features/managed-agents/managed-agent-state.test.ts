@@ -84,9 +84,11 @@ const LAPTOP: OwnedMachine = {
   local: { kind: 'this-computer' },
   providers: [{ provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true }],
   acceptsLogins: false,
+  browserSignIn: false,
   cloud: false,
   workspacesDir: null,
   os: null,
+  lastSeenAt: null,
 };
 
 describe('machineWorkspaceFor', () => {

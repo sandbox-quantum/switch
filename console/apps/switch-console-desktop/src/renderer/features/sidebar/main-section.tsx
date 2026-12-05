@@ -1,7 +1,19 @@
-import { DoorOpen, MessageCircle, X } from 'lucide-react';
+import { RoomRow } from '@switch-console/chat-ui/components/chat-row';
+import { MessagingAppBanner } from '@switch-console/chat-ui/components/messaging-app-banner';
+import { NewRoomRow } from '@switch-console/chat-ui/components/new-room-row';
+import { inAppRooms } from '@switch-console/chat-ui/model/room-apps';
+import {
+  byActivity,
+  holdingOpenRoom,
+  roomActivityAt,
+} from '@switch-console/chat-ui/model/room-order';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
+import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
+import { MessageCircle, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
-import { UnreadBadge } from '@renderer/features/chats/components/unread-badge';
+import { useRef, useState } from 'react';
+import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { ManagedAgentList } from '@renderer/features/managed-agents/managed-agent-list';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { BuddyAvatar } from '@renderer/features/switch-buddy/buddy-avatar';
@@ -10,16 +22,12 @@ import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
-import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
 import { BUILD_FEATURE_FLAGS } from '@shared/core/feature-flags/feature-flags';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
-import { NewRoomRow } from './new-room-row';
-import { SidebarMenuRow } from './sidebar-primitives';
 import { isRoomViewActive, openRoomView } from './sidebar-room-grouping';
 
 type MainTab = 'agents' | 'rooms';
@@ -49,7 +57,9 @@ export const SidebarMainSection = observer(function SidebarMainSection() {
   const agents = useManagedAgents(switchServersStore.activeServerId);
   const flags = useFeatureFlags(switchServersStore.activeServerId);
   const buddyPending = useBuddyPending(switchServersStore.activeServerId);
-  const rooms = useListedRoomsInActiveScope();
+  const rooms = inAppRooms(useListedRoomsInActiveScope());
+  // While the agents are showing, a dot on Rooms says a room has something new.
+  const roomsUnread = rooms.some((room) => chatsStore.unread(room.id) > 0);
   // No count until the agents are read: a 0 that turns into the real number
   // a moment later reads as the list changing.
   const count = tab === 'agents' ? (agents.data?.length ?? null) : rooms.length;
@@ -63,7 +73,11 @@ export const SidebarMainSection = observer(function SidebarMainSection() {
             setTab(next);
             localStorage.setItem(TAB_KEY, next);
           }}
-          options={TABS}
+          options={TABS.map((option) =>
+            option.value === 'rooms' && roomsUnread && tab !== 'rooms'
+              ? { ...option, dot: true }
+              : option
+          )}
           ariaLabel="Show agents or rooms"
           quiet
         />
@@ -104,21 +118,74 @@ const PendingBuddyRow = observer(function PendingBuddyRow({ serverId }: { server
     >
       <BuddyAvatar size={20} shape="round" />
       <span className="min-w-0 flex-1 truncate">{name}</span>
+      <Badge
+        variant="outline"
+        className="h-5 border-border-info bg-background-info px-2 text-[11px] text-foreground-info"
+      >
+        Set up
+      </Badge>
     </SidebarMenuRow>
   );
 });
 
-/** New Room, then one row per room: its messaging app and its name. Nothing is nested under it. */
-const RoomList = observer(function RoomList({ rooms }: { rooms: RemoteRoomSummary[] }) {
+/** The sidebar's rooms: unread first, then the most recently active (see `byActivity`). */
+function sidebarOrder(rooms: RemoteRoomSummary[]): RemoteRoomSummary[] {
+  return byActivity(rooms, (room) => ({
+    name: room.name,
+    activityAt: roomActivityAt(chatsStore.chat(room.id), room),
+    unread: chatsStore.unread(room.id) > 0,
+  }));
+}
+
+/**
+ * Where the open room sat in the list on screen when it was opened, kept while
+ * it stays open; null when none is open or it was not on screen. `remember`
+ * takes the order shown, for the next room opened.
+ */
+function useHeldPlace(openId: string | null): {
+  place: number | null;
+  remember: (shown: string[]) => void;
+} {
+  const held = useRef<{ id: string | null; place: number | null; shown: string[] }>({
+    id: null,
+    place: null,
+    shown: [],
+  });
+  if (held.current.id !== openId) {
+    // From the order on screen when it was clicked, not the one the click makes.
+    const place = openId === null ? -1 : held.current.shown.indexOf(openId);
+    held.current = { ...held.current, id: openId, place: place >= 0 ? place : null };
+  }
+  return {
+    place: held.current.place,
+    remember: (shown) => {
+      held.current.shown = shown;
+    },
+  };
+}
+
+/**
+ * Where to connect a messaging app, New Room, then one row per room, the
+ * rooms with something new first. Nothing is nested under it.
+ */
+const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRoomSummary[] }) {
   const showCreateRoomModal = useShowModal('createRoomModal');
+  const ordered = sidebarOrder(listed);
+  const openId = ordered.find((room) => isRoomViewActive(room.id))?.id ?? null;
+  const { place, remember } = useHeldPlace(openId);
+  const rooms = holdingOpenRoom(ordered, openId, place);
+  remember(rooms.map((room) => room.id));
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Rooms">
+      <MessagingAppBanner
+        onConnect={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
+      />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms on this server.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
       )}
       {rooms.map((room) => (
-        <RoomListRow
+        <RoomRow
           key={room.id}
           roomId={room.id}
           room={room}
@@ -129,36 +196,6 @@ const RoomList = observer(function RoomList({ rooms }: { rooms: RemoteRoomSummar
     </div>
   );
 });
-
-export function RoomListRow({
-  roomId,
-  room,
-  isActive,
-  onOpen,
-}: {
-  roomId: string;
-  room: Pick<RemoteRoomSummary, 'name' | 'bridgeType' | 'bridgeDisplayName'>;
-  isActive: boolean;
-  onOpen: () => void;
-}) {
-  return (
-    <SidebarMenuRow
-      isActive={isActive}
-      title={room.bridgeDisplayName ? `${room.name} · ${room.bridgeDisplayName}` : room.name}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onOpen}
-      className="h-[30px] py-0 text-[13px]"
-    >
-      {hasBridgeIcon(room.bridgeType) ? (
-        <BridgeIcon bridgeType={room.bridgeType} size={17} className="shrink-0" />
-      ) : (
-        <DoorOpen className="size-[17px] shrink-0 text-[var(--fg-icon)]" />
-      )}
-      <span className="min-w-0 flex-1 truncate">{room.name}</span>
-      <UnreadBadge roomId={roomId} />
-    </SidebarMenuRow>
-  );
-}
 
 /**
  * One sentence about what is coming for these agents, under them, closed for

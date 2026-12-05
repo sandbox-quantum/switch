@@ -1,15 +1,17 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { silentLogger } from './log';
 import type { SeparateUsersConfig } from './separate-users';
 import { ControllerStore } from './store';
@@ -71,13 +73,19 @@ function makeRuntime(): SystemdRuntime {
     env,
     log: silentLogger,
     now: () => 1_000,
+    codexTemplate: true,
   });
 }
 
-function template(agentId: string, cwd: string, binaryPath = '/usr/bin/claude') {
+function template(
+  agentId: string,
+  cwd: string,
+  binaryPath = '/usr/bin/claude',
+  provider = 'claude'
+) {
   return buildWatcherTemplate({
     agentId,
-    provider: 'claude',
+    provider,
     definition: {
       name: agentId,
       model: null,
@@ -87,7 +95,7 @@ function template(agentId: string, cwd: string, binaryPath = '/usr/bin/claude') 
       auto_mode: false,
     },
     cwd,
-    credentialsPath: runtime.credentialsPath(agentId),
+    credentialsPath: runtime.credentialsPath(agentId, provider),
     binaryPath,
   });
 }
@@ -139,7 +147,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     // As the agent sees it, whichever user it runs as.
     expect(cwd).toBe(join(config.agentsDir, 'agent', 'workspace'));
     expect(systemctl.verbs()).toEqual([`start switch-agent-${config.uid}@01.service`]);
-    expect(runtime.credentialsPath('agent-1')).toBe(
+    expect(runtime.credentialsPath('agent-1', 'claude')).toBe(
       `/run/credentials/switch-agent-${config.uid}@01.service/relay`
     );
     expect(await runtime.readCredentials('agent-1')).toEqual(RELAY);
@@ -202,7 +210,8 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
     await runtime.launch('agent-1', template('agent-1', cwd), { ...LAUNCH, restart: true });
     const unit = `switch-agent-${config.uid}@01.service`;
-    expect(systemctl.verbs()).toEqual([`stop ${unit}`, `start ${unit}`]);
+    const codex = `switch-agent-${config.uid}-codex@01.service`;
+    expect(systemctl.verbs()).toEqual([`stop ${unit}`, `stop ${codex}`, `start ${unit}`]);
   });
 
   it('starts a failed unit again after clearing its failure', async () => {
@@ -263,13 +272,40 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(await runtime.observe('agent-never-started')).toMatchObject({ alive: false });
   });
 
+  it('reads the agent’s records through no link and never repeats one it cannot read', async () => {
+    await start('agent-1');
+    const watcher = join(config.agentsDir, '01', 'watcher');
+    const secret = join(dir, 'controller-secret.json');
+    writeFileSync(secret, JSON.stringify({ message: 'SECRET' }));
+
+    symlinkSync(secret, join(watcher, 'health.json'));
+    rmSync(join(watcher, 'supervisor'), { recursive: true, force: true });
+    symlinkSync(dir, join(watcher, 'supervisor'));
+    writeFileSync(join(dir, 'failure.json'), JSON.stringify({ message: 'SECRET' }));
+    const linked = await runtime.observe('agent-1');
+    expect(linked.health).toBeNull();
+    expect(linked.failure).toContain('could not be read');
+    expect(linked.failure).not.toContain('SECRET');
+
+    rmSync(join(watcher, 'supervisor'));
+    mkdirSync(join(watcher, 'supervisor'));
+    writeFileSync(join(watcher, 'supervisor', 'failure.json'), 'SECRET is not JSON');
+    const garbled = await runtime.observe('agent-1');
+    expect(garbled.failure).toContain('is not JSON');
+    expect(garbled.failure).not.toContain('SECRET');
+
+    writeFileSync(join(watcher, 'supervisor', 'failure.json'), JSON.stringify({ message: 'boom' }));
+    expect((await runtime.observe('agent-1')).failure).toBe('boom');
+  });
+
   it('sets a removed agent’s directory aside, frees its user, and gives it back later', async () => {
     await start('agent-1');
     writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'kept');
     systemctl.calls.length = 0;
     await runtime.deleteCredentials('agent-1');
     const unit = `switch-agent-${config.uid}@01.service`;
-    expect(systemctl.verbs()).toEqual([`stop ${unit}`]);
+    const codex = `switch-agent-${config.uid}-codex@01.service`;
+    expect(systemctl.verbs()).toEqual([`stop ${unit}`, `stop ${codex}`]);
     expect(store.agentUser('agent-1')).toBeNull();
     expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
     expect(existsSync(join(config.dataDir, 'units', '01'))).toBe(false);
@@ -298,18 +334,265 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
     expect(readFileSync(join(stale, '.switch-agent-id'), 'utf8').trim()).toBe('agent-1');
   });
 
+  it('sets aside a directory whose marker names a path as an unknown agent’s, inside released/', async () => {
+    const stale = join(config.agentsDir, '01');
+    mkdirSync(join(stale, 'workspace'), { recursive: true });
+    writeFileSync(join(stale, '.switch-agent-id'), '../../escaped\n');
+    await start('agent-1');
+    expect(existsSync(join(config.agentsDir, 'released', 'unknown-1000', 'workspace'))).toBe(true);
+    expect(existsSync(join(dir, 'escaped'))).toBe(false);
+  });
+
+  it('sets aside a directory whose marker cannot be read, rather than refusing to start', async () => {
+    const warn = vi.spyOn(silentLogger, 'warn');
+    const root = join(config.agentsDir, '01');
+    const marker = join(root, '.switch-agent-id');
+    const secret = join(dir, 'secret');
+    writeFileSync(secret, 'SECRET\n');
+    const unreadable: Array<[string, () => void]> = [
+      ['a link', () => symlinkSync(secret, marker)],
+      ['a directory', () => mkdirSync(marker)],
+      ['too large', () => writeFileSync(marker, 'x'.repeat(2048))],
+    ];
+    for (const [kind, make] of unreadable) {
+      mkdirSync(join(root, 'workspace'), { recursive: true });
+      rmSync(marker, { recursive: true, force: true });
+      make();
+      warn.mockClear();
+      await start('agent-1');
+      expect(
+        existsSync(join(config.agentsDir, 'released', 'unknown-1000', 'workspace')),
+        kind
+      ).toBe(true);
+      expect(readFileSync(marker, 'utf8').trim(), kind).toBe('agent-1');
+      expect(warn, kind).toHaveBeenCalledWith(
+        'An agent directory’s marker cannot be read; setting it aside',
+        expect.objectContaining({ directory: root })
+      );
+      expect(JSON.stringify(warn.mock.calls), kind).not.toContain('SECRET');
+      rmSync(join(config.agentsDir, 'released'), { recursive: true, force: true });
+    }
+    warn.mockRestore();
+  });
+
+  it('refuses an agent id that could name a path', async () => {
+    for (const agentId of ['../x', 'a/b', '..', '.hidden'])
+      await expect(runtime.workingDirectory(agentId, 'x', null)).rejects.toThrow(
+        'cannot be used in a file name'
+      );
+    expect(store.agentUser('../x')).toBeNull();
+  });
+
   it('stops through the watch flags and the unit', async () => {
     await start('agent-1');
     systemctl.calls.length = 0;
     await runtime.stop('agent-1', { wait: false });
     const unit = `switch-agent-${config.uid}@01.service`;
-    expect(systemctl.verbs()).toEqual([`--no-block stop ${unit}`]);
+    const codex = `switch-agent-${config.uid}-codex@01.service`;
+    expect(systemctl.verbs()).toEqual([`--no-block stop ${unit}`, `--no-block stop ${codex}`]);
     expect(
       JSON.parse(readFileSync(join(config.agentsDir, '01', 'watcher', 'watch.json'), 'utf8'))
     ).toEqual({ enabled: false, spawn: false });
     systemctl.calls.length = 0;
     await runtime.stop('agent-unknown', { wait: true });
     expect(systemctl.verbs()).toEqual([]);
+  });
+
+  it('runs a Codex agent as the template its sandbox can run in', async () => {
+    await start('agent-1');
+    const unit = `switch-agent-${config.uid}@01.service`;
+    const codex = `switch-agent-${config.uid}-codex@01.service`;
+    expect(runtime.credentialsPath('agent-1', 'codex')).toBe(`/run/credentials/${codex}/relay`);
+    systemctl.calls.length = 0;
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    // Its provider changed: a new identity, and the other template's unit stopped.
+    await runtime.launch('agent-1', template('agent-1', cwd, '/usr/bin/codex', 'codex'), {
+      ...LAUNCH,
+      replaceIdentity: true,
+    });
+    expect(systemctl.verbs()).toEqual([`stop ${unit}`, `stop ${codex}`, `start ${codex}`]);
+    expect((await runtime.observe('agent-1')).alive).toBe(true);
+  });
+
+  it('stops a Codex agent an older controller ran as the other template before starting it', async () => {
+    const older = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: silentLogger,
+      now: () => 1_000,
+      codexTemplate: false,
+    });
+    const current = runtime;
+    runtime = older;
+    await older.writeCredentials('agent-1', RELAY);
+    const cwd = await older.workingDirectory('agent-1', 'agent-1', null);
+    await older.launch('agent-1', template('agent-1', cwd, '/usr/bin/codex', 'codex'), LAUNCH);
+    runtime = current;
+    const unit = `switch-agent-${config.uid}@01.service`;
+    const codex = `switch-agent-${config.uid}-codex@01.service`;
+    expect(systemctl.units.get(unit)?.activeState).toBe('active');
+    systemctl.calls.length = 0;
+    await runtime.launch('agent-1', template('agent-1', cwd, '/usr/bin/codex', 'codex'), LAUNCH);
+    expect(systemctl.verbs()).toEqual([`stop ${unit}`, `start ${codex}`]);
+  });
+
+  it('runs a Codex agent as the one template where the setup has no other', async () => {
+    runtime = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: silentLogger,
+      now: () => 1_000,
+      codexTemplate: false,
+    });
+    const unit = `switch-agent-${config.uid}@01.service`;
+    expect(runtime.credentialsPath('agent-1', 'codex')).toBe(`/run/credentials/${unit}/relay`);
+    await runtime.writeCredentials('agent-1', RELAY);
+    const cwd = await runtime.workingDirectory('agent-1', 'agent-1', null);
+    await runtime.launch('agent-1', template('agent-1', cwd, '/usr/bin/codex', 'codex'), LAUNCH);
+    expect(systemctl.verbs()).toEqual([`start ${unit}`]);
+  });
+
+  it('removes a given login’s files and token when the agent is removed, keeping its work', async () => {
+    await start('agent-1');
+    const watcher = join(config.agentsDir, '01', 'watcher');
+    // As the agent host writes them (`materializeHostedProvider`).
+    const files = [
+      'provider-home/auth.json',
+      'provider-home/auth.json.switch-credential',
+      'provider-data/opencode/auth.json',
+      'provider-home/google-credentials.json',
+      'provider-home/antigravity-acp/acp_token.json',
+    ];
+    for (const file of files) {
+      mkdirSync(dirname(join(watcher, file)), { recursive: true });
+      writeFileSync(join(watcher, file), 'login-placeholder');
+    }
+    const configPath = join(watcher, 'config.json');
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    saved.start.input.env = {
+      ...saved.start.input.env,
+      CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat-given',
+      KEPT: 'yes',
+    };
+    writeFileSync(configPath, JSON.stringify(saved));
+    writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'kept');
+
+    await runtime.deleteCredentials('agent-1');
+    const released = join(config.agentsDir, 'released', 'agent-1');
+    for (const file of files) expect(existsSync(join(released, 'watcher', file))).toBe(false);
+    const env = JSON.parse(readFileSync(join(released, 'watcher', 'config.json'), 'utf8')).start
+      .input.env;
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(env.KEPT).toBe('yes');
+    expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    // The directory that held only a login goes with it; the provider's home stays.
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'antigravity-acp'))).toBe(false);
+    expect(existsSync(join(released, 'watcher', 'provider-home'))).toBe(true);
+
+    // Given back, it starts with no login and its work.
+    await start('agent-1');
+    const back = join(config.agentsDir, '01');
+    expect(readFileSync(join(back, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+    for (const file of files) expect(existsSync(join(back, 'watcher', file))).toBe(false);
+    expect(systemctl.units.get(`switch-agent-${config.uid}@01.service`)?.activeState).toBe(
+      'active'
+    );
+  });
+
+  it('removes the login from a directory set aside for another agent', async () => {
+    const stale = join(config.agentsDir, '01');
+    const auth = join(stale, 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(dirname(auth), { recursive: true });
+    writeFileSync(auth, 'login-placeholder');
+    mkdirSync(join(stale, 'workspace'), { recursive: true });
+    writeFileSync(join(stale, 'workspace', 'notes.md'), 'kept');
+    writeFileSync(join(stale, '.switch-agent-id'), 'agent-old\n');
+    await start('agent-1');
+    const released = join(config.agentsDir, 'released', 'agent-old');
+    expect(existsSync(join(released, 'watcher', 'provider-home', 'auth.json'))).toBe(false);
+    expect(readFileSync(join(released, 'workspace', 'notes.md'), 'utf8')).toBe('kept');
+  });
+
+  it('deletes a removed agent’s directory, rather than keep it, when its login cannot be removed', async () => {
+    await start('agent-1');
+    // Something in the login's place that the login's removal cannot take.
+    const auth = join(config.agentsDir, '01', 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(auth, { recursive: true });
+    writeFileSync(join(auth, 'token'), 'login-placeholder');
+    writeFileSync(join(config.agentsDir, '01', 'workspace', 'notes.md'), 'work');
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    runtime = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: {
+        ...silentLogger,
+        error: (message) => void errors.push(message),
+        warn: (message) => void warnings.push(message),
+      },
+      now: () => 1_000,
+      codexTemplate: true,
+    });
+    await runtime.deleteCredentials('agent-1');
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+    ]);
+    expect(warnings).toEqual(['Deleted the directory of an agent no longer here']);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
+    expect(existsSync(join(config.agentsDir, 'released', 'agent-1'))).toBe(false);
+    expect(store.agentUser('agent-1')).toBeNull();
+
+    // Given again, it starts afresh.
+    await start('agent-1');
+    expect(existsSync(join(config.agentsDir, '01', 'workspace', 'notes.md'))).toBe(false);
+  });
+
+  it('removes a withdrawn login’s files from a stopped agent’s directory', async () => {
+    await start('agent-1');
+    await runtime.stop('agent-1', { wait: true });
+    const auth = join(config.agentsDir, '01', 'watcher', 'provider-home', 'auth.json');
+    mkdirSync(dirname(auth), { recursive: true });
+    writeFileSync(auth, 'login-placeholder');
+    await runtime.forgetProviderLogin('agent-1');
+    expect(existsSync(auth)).toBe(false);
+    // An agent with no user here has nothing to remove.
+    await runtime.forgetProviderLogin('agent-unknown');
+  });
+
+  it('sets aside what it could not delete of a directory whose login it could not remove, as an error, and still removes the agent', async () => {
+    await start('agent-1');
+    const home = join(config.agentsDir, '01', 'watcher', 'provider-home');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'auth.json'), 'login-placeholder');
+    // A directory an older agent host made private to the agent's user.
+    chmodSync(home, 0o500);
+    const errors: string[] = [];
+    runtime = new SystemdRuntime({
+      config,
+      store,
+      systemctl: systemctl.run,
+      env,
+      log: { ...silentLogger, error: (message) => void errors.push(message) },
+      now: () => 1_000,
+      codexTemplate: true,
+    });
+    try {
+      await runtime.deleteCredentials('agent-1');
+    } finally {
+      chmodSync(join(config.agentsDir, 'released', 'agent-1', 'watcher', 'provider-home'), 0o700);
+    }
+    expect(errors).toEqual([
+      'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+      'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+    ]);
+    expect(existsSync(join(config.agentsDir, '01'))).toBe(false);
+    expect(store.agentUser('agent-1')).toBeNull();
   });
 });
 

@@ -10,13 +10,18 @@ written. The assertion is the same: the agent's own event for the message.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.models import (
+    Attachment,
+    InboundMessage,
+    PendingFile,
+)
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
@@ -47,12 +52,16 @@ class SlackRoom:
         self.adapter.set_tenant_id(journey.room.tenant_id)
         self.adapter._channel_name_cache[CHANNEL] = "general"
         self.adapter._user_cache[BOB] = SlackUser(name="bob", display_name="bob")
-        self.adapter._download_file = self._download  # type: ignore[method-assign]
+        self.adapter.download_inbound_file = self._download  # type: ignore[method-assign]
         self.adapter._on_message = self._relay
         self.core = self._core()
 
-    async def _download(self, url: str) -> bytes:
-        return f"contents of {url}".encode()
+    async def _download(self, file: PendingFile) -> Attachment:
+        return Attachment(
+            filename=file.filename,
+            mimetype=file.mimetype,
+            data=f"contents of {file.source}".encode(),
+        )
 
     def _core(self) -> CollaborationCore:
         journey = self.journey
@@ -82,6 +91,11 @@ class SlackRoom:
         async def _nothing(*_args: Any, **_kwargs: Any) -> None:
             return None
 
+        async def _not_handed_in(_msg: InboundMessage) -> bool:
+            # The once-only check (`_already_handed_in`): every post
+            # here is a first copy. Without a box cluster it is never asked.
+            return False
+
         core = CollaborationCore.__new__(CollaborationCore)
         vars(core).update(
             _bridge_id="slack-bridge",
@@ -96,8 +110,12 @@ class SlackRoom:
             _event_for_external_post=_event_for_external_post,
             _handle_text_answer=_nothing,
             _repair_placeholder_username=_nothing,
-            _maybe_guide_self_mention=_nothing,
+            _self_mention_to_buddy=_nothing,
             _trust_client=NullTrustClient(),
+            _session_factory=world.session_factory,
+            _room_tenant=AsyncMock(return_value="tenant-1"),
+            _already_handed_in=_not_handed_in,
+            _max_attachment_bytes=20 * 1024 * 1024,
         )
         return core
 

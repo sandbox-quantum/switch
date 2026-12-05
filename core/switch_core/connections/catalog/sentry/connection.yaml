@@ -3,6 +3,11 @@ name: Sentry
 category: Observability
 description: Look up Sentry issues, events, stack traces and releases, and change issues, projects and teams, as you, for up to an hour after each sign-in.
 enabled: true
+publisher: Sentry
+links:
+  documentation: https://docs.sentry.io/product/sentry-mcp/
+  support: https://sentry.io/support/
+  privacy: https://sentry.io/privacy/
 adapter: oauth
 auth:
   type: oauth
@@ -62,12 +67,8 @@ access:
   # src/sentry/api/bases/project.py). Without an admin scope, Sentry refuses
   # to delete projects and teams.
   #
-  # `read` and `write` are the same on purpose. Every entry must have a read
-  # level (the loader requires it, for connectors whose scopes can be
-  # read-only). Sentry has no read-only scopes, so `read` repeats the write
-  # scopes and is never used: a Sentry connection is always "Read and write".
-  read:
-    scopes: [org:read, project:write, team:write, event:write]
+  # No read level: Sentry has no read-only scopes, so a Sentry connection is
+  # always "Read and write", and a sign-in that grants less is refused.
   write:
     scopes: [org:read, project:write, team:write, event:write]
 tools: { mode: pass_through }

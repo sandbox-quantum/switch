@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderSessionStartInput, RuntimeMode } from '../adapter';
-import { ProviderConversationUnavailableError } from '../adapter';
+import { ProviderConversationUnavailableError, ProviderSessionError } from '../adapter';
 import { EventRecorder } from '../testing/event-recorder';
 import { ClaudeAdapter, installShadowedWarningFilter } from './claude-adapter';
 import type { FakeSdk } from './fake-sdk';
@@ -165,8 +168,13 @@ describe('ClaudeAdapter session lifecycle', () => {
       switch: {
         type: 'http',
         url: 'http://127.0.0.1:4567/mcp',
-        headers: { Authorization: 'Bearer per-session' },
+        headers: { Authorization: '${SWITCH_MCP_SWITCH_AUTHORIZATION}' },
       },
+    });
+    expect(options.env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/home/agent',
+      SWITCH_MCP_SWITCH_AUTHORIZATION: 'Bearer per-session',
     });
     expect(options.settings).toEqual({
       enabledPlugins: { 'switch-connector@switch-plugins': false },
@@ -201,11 +209,12 @@ describe('ClaudeAdapter session lifecycle', () => {
         command: 'npx',
         args: ['-y', 'runtime'],
         env: {
-          HOME: '/explicit/home',
+          HOME: '${SWITCH_MCP_SWITCH_HOME}',
           SWITCH_API_TOKEN: '${SWITCH_API_TOKEN}',
         },
       },
     });
+    expect(sdk.options().env).toMatchObject({ SWITCH_MCP_SWITCH_HOME: '/explicit/home' });
   });
 
   it('disables only the duplicate Switch connector when the host supplies its server', async () => {
@@ -275,6 +284,50 @@ describe('ClaudeAdapter session lifecycle', () => {
       claudeExecutablePath: '/bin/claude',
     }).startSession(startInput({ agentName: 'reviewer' }));
     expect(named.options().agents).toBeUndefined();
+  });
+
+  it('denies a command pattern as a permission rule, keeping the tool it names', async () => {
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    const definition = {
+      description: 'Reviews diffs',
+      prompt: 'Be careful.',
+      tools: ['Bash', 'Read', 'mcp__switch'],
+      disallowedTools: ['Bash(curl:*)', 'Write', 'mcp__other'],
+    };
+    await adapter.startSession(startInput({ agentName: 'reviewer', agentDefinition: definition }));
+    expect(sdk.options().agents).toEqual({
+      reviewer: { ...definition, disallowedTools: ['Write', 'mcp__other'] },
+    });
+    expect(sdk.options().disallowedTools).toEqual(['Bash(curl:*)']);
+
+    const onlyRules = createFakeSdk();
+    await new ClaudeAdapter({
+      query: onlyRules.query,
+      claudeExecutablePath: '/bin/claude',
+    }).startSession(
+      startInput({
+        agentName: 'reviewer',
+        agentDefinition: {
+          description: 'Reviews diffs',
+          prompt: 'Be careful.',
+          tools: ['Bash', 'Read'],
+          disallowedTools: ['Bash(curl:*)', 'Read(./.env)'],
+        },
+      })
+    );
+    expect(onlyRules.options().agents?.reviewer).not.toHaveProperty('disallowedTools');
+    expect(onlyRules.options().agents?.reviewer?.tools).toEqual(['Bash', 'Read']);
+    expect(onlyRules.options().disallowedTools).toEqual(['Bash(curl:*)', 'Read(./.env)']);
+  });
+
+  it('leaves the session without deny rules when the definition names only tools', async () => {
+    const sdk = createFakeSdk();
+    const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+    const definition = { description: 'd', prompt: 'p', disallowedTools: ['Write'] };
+    await adapter.startSession(startInput({ agentName: 'reviewer', agentDefinition: definition }));
+    expect(sdk.options().agents).toEqual({ reviewer: definition });
+    expect(sdk.options().disallowedTools).toBeUndefined();
   });
 
   it('forwards the model and its reasoning effort, ignoring an effort it does not know', async () => {
@@ -675,7 +728,20 @@ describe('ClaudeAdapter turn attribution', () => {
     const query = sdk.latest();
     const [first] = await query.waitForSent(1);
 
-    const steer = await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-2', text: 'stop' });
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'stale',
+        expectedTurnId: 'other',
+        text: 'wrong',
+      })
+    ).rejects.toThrow('authorized turn');
+    const steer = await adapter.sendTurn({
+      sessionId: SESSION,
+      turnId: 'turn-2',
+      expectedTurnId: 'turn-1',
+      text: 'stop',
+    });
     expect(steer.turnId).toBe('turn-2');
     expect(steer.steeredInto).toBe('turn-1');
     const sent = await query.waitForSent(2);
@@ -1771,5 +1837,229 @@ describe('ClaudeAdapter subagent edge cases', () => {
     expect(done.item.status).toBe('failed');
     expect(adapter.hasBackgroundWork(SESSION)).toBe(false);
     await adapter.stopAll();
+  });
+});
+
+describe('ClaudeAdapter attachments', () => {
+  it('refuses attachments with paths outside the workspace or path traversal', async () => {
+    const { adapter } = await startSession();
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: '/etc/passwd', mimeType: 'image/png' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: '../../../../../etc/shadow', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: '/tmp/switch-claude/../outside.txt', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await expect(
+      adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: 'invalid\0path.txt', mimeType: 'text/plain' }],
+      })
+    ).rejects.toBeInstanceOf(ProviderSessionError);
+
+    await adapter.stopAll();
+  });
+
+  it('refuses attachments whose symlink target resolves outside the workspace', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const symlinkPath = join(tmpDir, 'symlink.png');
+      await symlink('/etc/passwd', symlinkPath);
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: tmpDir }));
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: SESSION,
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [{ path: symlinkPath, mimeType: 'image/png' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an attachment that is a symbolic link to nothing', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const symlinkPath = join(tmpDir, 'dangling.txt');
+      await symlink(join(tmpDir, '..', 'not-there.txt'), symlinkPath);
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: tmpDir }));
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: SESSION,
+          turnId: 'turn-1',
+          text: 'look',
+          attachments: [{ path: symlinkPath, mimeType: 'text/plain' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts valid relative and absolute attachment paths within workspace', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const imageBytes = Buffer.from('fake-png-content');
+      await writeFile(join(tmpDir, 'image.png'), imageBytes);
+      await writeFile(join(tmpDir, 'notes.txt'), 'hello world');
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: tmpDir }));
+
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'process image',
+        attachments: [{ path: 'image.png', mimeType: 'image/png' }],
+      });
+
+      const [sentImage] = await sdk.latest().waitForSent(1);
+      expect(sentImage?.message.content).toEqual([
+        { type: 'text', text: 'process image' },
+        {
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: 'image/png',
+            data: imageBytes.toString('base64'),
+          },
+        },
+      ]);
+
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-2',
+        text: 'check file',
+        attachments: [{ path: 'notes.txt', mimeType: 'text/plain' }],
+      });
+
+      const sentNotes = (await sdk.latest().waitForSent(2))[1];
+      expect(sentNotes?.message.content).toEqual([
+        { type: 'text', text: 'check file' },
+        {
+          type: 'text',
+          text: `Attached file (text/plain): ${resolve(await realpath(tmpDir), 'notes.txt')}`,
+        },
+      ]);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a file the host staged outside the workspace, and nothing else there', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const workspace = join(tmpDir, 'workspace');
+      const staged = join(tmpDir, 'session', 'attachments');
+      await mkdir(workspace);
+      await mkdir(join(staged, 'abc'), { recursive: true });
+      await writeFile(join(staged, 'abc', 'plot.txt'), 'staged');
+      await writeFile(join(tmpDir, 'session', 'config.json'), '{}');
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: workspace, attachmentRoot: staged }));
+
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: join(staged, 'abc', 'plot.txt'), mimeType: 'text/plain' }],
+      });
+      const [sent] = await sdk.latest().waitForSent(1);
+      expect(sent?.message.content).toEqual([
+        { type: 'text', text: 'look' },
+        {
+          type: 'text',
+          text: `Attached file (text/plain): ${join(await realpath(staged), 'abc', 'plot.txt')}`,
+        },
+      ]);
+
+      await expect(
+        adapter.sendTurn({
+          sessionId: SESSION,
+          turnId: 'turn-2',
+          text: 'look',
+          attachments: [{ path: join(tmpDir, 'session', 'config.json'), mimeType: 'text/plain' }],
+        })
+      ).rejects.toBeInstanceOf(ProviderSessionError);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts an absolute path spelled through a symbolic link to the workspace', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'switch-claude-test-'));
+    try {
+      const real = join(tmpDir, 'real');
+      const linked = join(tmpDir, 'linked');
+      await mkdir(real);
+      await symlink(real, linked, 'junction');
+      await writeFile(join(real, 'notes.txt'), 'hello');
+
+      const sdk = createFakeSdk();
+      const adapter = new ClaudeAdapter({ query: sdk.query, claudeExecutablePath: '/bin/claude' });
+      await adapter.startSession(startInput({ cwd: linked }));
+
+      await adapter.sendTurn({
+        sessionId: SESSION,
+        turnId: 'turn-1',
+        text: 'look',
+        attachments: [{ path: join(linked, 'notes.txt'), mimeType: 'text/plain' }],
+      });
+      const [sent] = await sdk.latest().waitForSent(1);
+      expect(sent?.message.content).toEqual([
+        { type: 'text', text: 'look' },
+        {
+          type: 'text',
+          text: `Attached file (text/plain): ${join(await realpath(real), 'notes.txt')}`,
+        },
+      ]);
+
+      await adapter.stopAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

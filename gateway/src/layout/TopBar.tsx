@@ -1,45 +1,27 @@
-import ChevronLeftOutlined from "@mui/icons-material/ChevronLeftOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
-import HelpOutlineOutlined from "@mui/icons-material/HelpOutlineOutlined";
-import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
-import { Alert, Box, Button, Snackbar, Stack, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
+import { BookOpen, ChevronDown, ChevronLeft, CircleHelp } from "lucide-react";
+import { Alert, Box, Button, IconButton, Snackbar, Stack, Tooltip } from "@mui/material";
+import { useCallback, useEffect, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
-import { Link as RouterLink, useLocation } from "react-router";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router";
+import ContactSupportDialog, { DOCS_URL } from "../components/ContactSupportDialog";
+import { FreeBetaButton } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
+import { SWITCH_CLOUD } from "../data/featureFlags";
+import { useOrganizationRenamed } from "../data/organizationEvents";
 import {
   type OrganizationName,
+  goesByOrganization,
   loadOrganizationNames,
   organizationName,
+  switcherWorkspaces,
 } from "../data/workspaceSwitcher";
-import CreateInvitationDialog from "../pages/workspace/CreateInvitationDialog";
-import { type Layout, areaOf } from "../routes/routeTable";
+import { areaOf, outsideWorkspace } from "../routes/routeTable";
 import { DevRoleSlot } from "./DevRoleSlot";
+import { useInvitePeople } from "./useInvitePeople";
+import ProductSwitcher from "./ProductSwitcher";
+import { useWayBackToWorkspace } from "./wayBack";
 import WorkspaceMenu from "./WorkspaceMenu";
 
-const SECTION_LABELS: [prefix: string, label: string][] = [
-  ["/ecosystem", "Ecosystem"],
-  ["/rooms", "Rooms"],
-  ["/resources", "Resources"],
-  ["/agents", "Agents"],
-  ["/collaborations", "Messaging apps"],
-  ["/registration-keys", "API keys"],
-  ["/machines", "Devices"],
-  ["/connectors", "Connectors"],
-  ["/users", "Users"],
-  ["/workspace", "Workspace"],
-  ["/organization", "Organization"],
-  ["/operator/workspaces", "All workspaces"],
-  ["/usage", "Usage"],
-  // The new layout's own (`gateway_v2`).
-  ["/overview", "Overview"],
-  ["/templates", "Templates"],
-  ["/settings/org", "Organization settings"],
-  ["/settings", "Settings"],
-  ["/platform", "Platform"],
-];
-
-const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/getting-started";
 const HELP_URL = "https://docs.switchagents.ai/switch-rooms/resources/troubleshooting";
 
 const CRUMB_TEXT = { fontSize: "0.9375rem", fontWeight: 500, letterSpacing: "-0.02em" };
@@ -52,58 +34,33 @@ function Separator() {
   );
 }
 
-function PageLabel({ label }: { label: string | undefined }) {
-  if (label === undefined) return null;
-  return (
-    <>
-      <Separator />
-      <Box component="span" sx={{ fontWeight: 700 }}>
-        {label}
-      </Box>
-    </>
-  );
-}
-
-/** Today's breadcrumb: Switch, the workspace, the page. */
-function CurrentCrumbs({ section }: { section: string | undefined }) {
-  const { session } = useAuth();
-  const crumbs = [session?.tenant?.name, section].filter(
-    (crumb): crumb is string => Boolean(crumb),
-  );
-  return (
-    <Typography sx={{ ...CRUMB_TEXT, px: 2 }}>
-      Switch
-      {crumbs.map((crumb, i) => (
-        <Box component="span" key={i}>
-          <Separator />
-          <Box component="span" sx={{ fontWeight: i === crumbs.length - 1 ? 700 : 500 }}>
-            {crumb}
-          </Box>
-        </Box>
-      ))}
-    </Typography>
-  );
-}
-
-/** The new layout's breadcrumb: "Organization / Workspace", which opens the
- * workspace switcher, then the page. In organization settings, the way back
- * to the workspace instead. */
+/** The breadcrumb: "Organization / Workspace", or the organization alone
+ * where the workspace goes by its name (`goesByOrganization`), which opens
+ * the workspace switcher. In organization settings, an area
+ * outside the workspace, the way back to it instead: back to the page it was
+ * entered from, or, when it was opened directly, to workspace settings. */
 function WorkspaceCrumbs({
-  section,
-  inOrganizationSettings,
+  outside,
+  wayBack,
+  fallback,
 }: {
-  section: string | undefined;
-  inOrganizationSettings: boolean;
+  outside: boolean;
+  wayBack: { href: string; delta: number } | null;
+  fallback: string;
 }) {
   const { session, switchTo } = useAuth();
+  const navigate = useNavigate();
   const [organizations, setOrganizations] = useState<OrganizationName[]>([]);
   const [organizationsError, setOrganizationsError] = useState<string | null>(null);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const invite = useInvitePeople();
   const [switchError, setSwitchError] = useState<string | null>(null);
 
   const tenant = session?.tenant ?? null;
   const currentOrganizationId = tenant?.organization_id ?? null;
+  // Bumped when the organization is renamed, so its name is read again.
+  const [renames, setRenames] = useState(0);
+  useOrganizationRenamed(useCallback(() => setRenames((n) => n + 1), []));
   useEffect(() => {
     let cancelled = false;
     loadOrganizationNames(currentOrganizationId).then(
@@ -119,7 +76,7 @@ function WorkspaceCrumbs({
     return () => {
       cancelled = true;
     };
-  }, [currentOrganizationId]);
+  }, [currentOrganizationId, renames]);
 
   const switchWorkspace = async (tenantId: string) => {
     setAnchor(null);
@@ -131,15 +88,25 @@ function WorkspaceCrumbs({
   };
 
   const organization = organizationName(currentOrganizationId, organizations);
+  const alone =
+    tenant !== null &&
+    goesByOrganization(tenant, organization, switcherWorkspaces(tenant, session?.tenants ?? []));
 
   let crumbs: ReactNode;
-  if (inOrganizationSettings) {
+  if (outside) {
     crumbs = (
       <Button
         component={RouterLink}
-        to="/"
+        to={wayBack?.href ?? fallback}
+        onClick={(e: MouseEvent<HTMLElement>) => {
+          if (wayBack === null || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+            return;
+          }
+          e.preventDefault();
+          void navigate(wayBack.delta);
+        }}
         color="inherit"
-        startIcon={<ChevronLeftOutlined sx={{ fontSize: 18 }} />}
+        startIcon={<ChevronLeft size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1 }}
       >
         Back to workspace
@@ -151,19 +118,20 @@ function WorkspaceCrumbs({
         color="inherit"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
+        data-testid="workspace-switcher"
         onClick={(e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget)}
-        endIcon={<ExpandMoreOutlined sx={{ fontSize: 18 }} />}
+        endIcon={<ChevronDown size={18} />}
         sx={{ ...CRUMB_TEXT, px: 1, textTransform: "none", minWidth: 0 }}
       >
-        {organization !== null && (
+        {organization !== null && !alone && (
           <>
-            <Box component="span" sx={{ color: "text.secondary" }}>
-              {organization}
-            </Box>
+            {organization}
             <Separator />
           </>
         )}
-        {tenant?.name}
+        <Box component="span" sx={{ fontWeight: 700 }}>
+          {alone ? organization : tenant?.name}
+        </Box>
       </Button>
     );
   }
@@ -171,9 +139,6 @@ function WorkspaceCrumbs({
   return (
     <Stack direction="row" sx={{ alignItems: "center", px: 1, minWidth: 0 }}>
       {crumbs}
-      <Typography component="span" sx={CRUMB_TEXT}>
-        <PageLabel label={section} />
-      </Typography>
 
       <WorkspaceMenu
         anchor={anchor}
@@ -181,20 +146,13 @@ function WorkspaceCrumbs({
         organizations={organizations}
         organizationsError={organizationsError}
         onSwitch={switchWorkspace}
+        inviteTarget={invite.canInvite ? invite.target : null}
         onInvite={() => {
           setAnchor(null);
-          setInviteOpen(true);
+          invite.open();
         }}
       />
-      {tenant !== null && (
-        <CreateInvitationDialog
-          open={inviteOpen}
-          tenantId={tenant.id}
-          emailEnabled={session?.invite_email_enabled ?? false}
-          onClose={() => setInviteOpen(false)}
-          onCreated={() => {}}
-        />
-      )}
+      {invite.dialog}
       <Snackbar
         open={switchError !== null}
         onClose={() => setSwitchError(null)}
@@ -208,24 +166,48 @@ function WorkspaceCrumbs({
   );
 }
 
-function LinkButton({ href, icon, children }: { href: string; icon: ReactNode; children: string }) {
+function LinkButton({ href, icon, label }: { href: string; icon: ReactNode; label: string }) {
   return (
-    <Button
-      color="inherit"
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      startIcon={icon}
-      sx={{ fontWeight: 500 }}
-    >
-      {children}
-    </Button>
+    <Tooltip title={label}>
+      <IconButton color="inherit" href={href} target="_blank" rel="noreferrer" aria-label={label}>
+        {icon}
+      </IconButton>
+    </Tooltip>
   );
 }
 
-export default function TopBar({ layout }: { layout: Layout }) {
+/** "?": on Switch Cloud it opens Contact support, which e-mails the Switch
+ * team; anywhere else the server has no one to send it to, so it opens the
+ * troubleshooting guide. */
+function HelpButton() {
+  const { capabilities } = useAuth();
+  const [open, setOpen] = useState(false);
+  if (capabilities.features[SWITCH_CLOUD] !== true) {
+    return <LinkButton href={HELP_URL} icon={<CircleHelp size={20} />} label="Help" />;
+  }
+  return (
+    <>
+      <Tooltip title="Contact support">
+        <IconButton
+          color="inherit"
+          aria-label="Contact support"
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+        >
+          <CircleHelp size={20} />
+        </IconButton>
+      </Tooltip>
+      <ContactSupportDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
+export default function TopBar() {
   const { pathname } = useLocation();
-  const section = SECTION_LABELS.find(([prefix]) => pathname.startsWith(prefix))?.[1];
+  const { capabilities } = useAuth();
+  const outside = outsideWorkspace(pathname, capabilities);
+  const fallback = areaOf(pathname) === "organization" ? "/settings" : "/";
+  const wayBack = useWayBackToWorkspace();
 
   return (
     <Stack
@@ -234,29 +216,28 @@ export default function TopBar({ layout }: { layout: Layout }) {
         height: "var(--top-bar-height)",
         alignItems: "center",
         justifyContent: "space-between",
+        flexShrink: 0,
         color: "text.primary",
-        pr: 1,
+        // The badge's mark sits on the rail's centre line, above the nav icons:
+        // half the rail, less the badge's 10px padding and half its 24px slot.
+        pl: "calc(var(--nav-rail-width) / 2 - 22px)",
+        pr: "calc(var(--surface-gutter) + 8px)",
       }}
     >
-      {layout === "v2" ? (
-        <WorkspaceCrumbs
-          section={section}
-          inOrganizationSettings={areaOf(pathname, layout) === "organization"}
-        />
-      ) : (
-        <CurrentCrumbs section={section} />
-      )}
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0 }}>
+        <ProductSwitcher />
+        <WorkspaceCrumbs outside={outside} wayBack={wayBack} fallback={fallback} />
+      </Stack>
 
       <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
         <DevRoleSlot />
-        {layout === "v2" && (
-          <LinkButton href={HELP_URL} icon={<HelpOutlineOutlined sx={{ fontSize: 18 }} />}>
-            Help
-          </LinkButton>
-        )}
-        <LinkButton href={DOCS_URL} icon={<MenuBookOutlined sx={{ fontSize: 18 }} />}>
-          Docs
-        </LinkButton>
+        <FreeBetaButton />
+        <HelpButton />
+        <LinkButton
+          href={DOCS_URL}
+          icon={<BookOpen size={20} />}
+          label="Documentation"
+        />
       </Stack>
     </Stack>
   );

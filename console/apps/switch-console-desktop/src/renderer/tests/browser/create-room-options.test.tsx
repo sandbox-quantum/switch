@@ -1,3 +1,11 @@
+import {
+  CreateRoomOptions,
+  RoomChannelField,
+} from '@switch-console/chat-ui/components/create-room-options';
+import {
+  DEFAULT_ROOM_OPTIONS,
+  type RoomCreateOptions,
+} from '@switch-console/chat-ui/model/room-creation';
 /**
  * The New room dialog for a room on a messaging app: the channel choice, always
  * shown as cards, and More options for what is easy to change later — shut at
@@ -6,30 +14,15 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { RemoteBridge } from '@shared/core/switch-servers/switch-servers';
 
-vi.hoisted(() => {
-  window.electronAPI ??= {
-    invoke: () => Promise.resolve(undefined),
-    eventOn: () => () => {},
-    eventSend: () => {},
-  } as unknown as typeof window.electronAPI;
-});
-
-vi.mock('@renderer/lib/ipc', () => ({
-  events: { on: vi.fn() },
-  rpc: { workspaces: { listRoomGroups: vi.fn(async () => [{ id: 'g1', name: 'Design' }]) } },
-}));
-
-import {
-  CreateRoomOptions,
-  RoomChannelField,
-} from '@renderer/features/switch-servers/create-room-options';
-import {
-  DEFAULT_ROOM_OPTIONS,
-  type RoomCreateOptions,
-} from '@renderer/features/switch-servers/room-create-request';
+const GROUPS = {
+  data: [{ id: 'g1', name: 'Design' }],
+  isLoading: false,
+  isError: false,
+  error: null,
+};
 
 const BRIDGE = {
   id: 'b1',
@@ -61,9 +54,11 @@ function Harness({ bridge, admin }: { bridge: RemoteBridge | null; admin: boolea
   };
   return (
     <>
-      {bridge && <RoomChannelField bridge={bridge} value={value} onChange={onChange} />}
+      {bridge && (
+        <RoomChannelField bridge={bridge} value={value} onChange={onChange} appName="Console" />
+      )}
       <CreateRoomOptions
-        workspaceId="ws-1"
+        groups={GROUPS}
         value={value}
         onChange={onChange}
         administersWorkspace={admin}
@@ -100,24 +95,33 @@ function radio(el: HTMLElement, title: string): HTMLButtonElement | undefined {
 }
 
 describe('creating a room on a messaging app', () => {
-  it('shows the channel choice as cards, a new public channel picked', async () => {
+  it('shows the channel choice as cards, a new private channel picked', async () => {
     const el = await render();
-    expect(radio(el, 'New public channel')!.getAttribute('aria-checked')).toBe('true');
+    expect(radio(el, 'New private channel')!.getAttribute('aria-checked')).toBe('true');
+    expect(radio(el, 'New public channel')!.getAttribute('aria-checked')).toBe('false');
     expect(el.textContent).toContain('Anyone in the Slack workspace can find and join it.');
     expect(el.textContent).toContain('Console can’t move a room to another channel later.');
   });
 
-  it('says what More options holds while shut: no group, open to the workspace', async () => {
+  it('says what More options holds while shut: no group, private', async () => {
     const el = await render();
-    expect(el.textContent).toContain('Group: none · Public — read & write');
+    expect(el.textContent).toContain('Group: none · Private');
     expect(el.querySelector('[aria-label="Group"]')).toBeNull();
   });
 
-  it('picks a private channel without changing who can see the room in Switch', async () => {
+  it('shows a private channel making a private room, and leaves it to the server', async () => {
     const el = await render();
     await click(radio(el, 'New private channel')!);
     expect(latest.channel).toEqual({ kind: 'new', private: true });
     expect(latest.access).toBeNull();
+    expect(el.textContent).toContain('Group: none · Private');
+  });
+
+  it('says an existing channel decides who can see the room', async () => {
+    const el = await render();
+    await click(radio(el, 'Existing channel')!);
+    expect(latest.access).toBeNull();
+    expect(el.textContent).toContain('Group: none · The same as the channel');
   });
 
   it('takes an existing channel by its id', async () => {
@@ -132,19 +136,34 @@ describe('creating a room on a messaging app', () => {
     expect(radio(el, 'Existing channel')).toBeUndefined();
   });
 
-  it('opens More options on the group and access', async () => {
+  it('opens More options on the group, with no access to pick: the channel decides', async () => {
     const el = await render();
     await click(el.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
     expect(el.querySelector('[aria-label="Group"]')).not.toBeNull();
-    expect(el.querySelector('[aria-label="Access"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Access"]')).toBeNull();
   });
 
-  it('offers the group only to a workspace admin, who alone puts rooms in groups', async () => {
+  it('makes a public room only when a new public channel is chosen', async () => {
+    const el = await render();
+    await click(radio(el, 'New public channel')!);
+    expect(latest.channel).toEqual({ kind: 'new', private: false });
+    expect(latest.access).toBeNull();
+    expect(el.textContent).toContain('Group: none · Public');
+  });
+
+  it('follows the channel after switching between public and private', async () => {
+    const el = await render();
+    await click(radio(el, 'New private channel')!);
+    await click(radio(el, 'New public channel')!);
+    expect(latest.access).toBeNull();
+    expect(el.textContent).toContain('Group: none · Public');
+  });
+
+  it('offers no More options to someone who is not a workspace admin, only what access will be', async () => {
     const el = await render(BRIDGE, false);
     expect(el.textContent).not.toContain('Group:');
-    await click(el.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
-    expect(el.querySelector('[aria-label="Group"]')).toBeNull();
-    expect(el.querySelector('[aria-label="Access"]')).not.toBeNull();
+    expect(el.querySelector('button[aria-expanded]')).toBeNull();
+    expect(el.textContent).toContain('Access: Private');
   });
 });
 
@@ -155,7 +174,7 @@ describe('creating a Switch Console chat', () => {
     expect(el.textContent).toContain('Group: none · Private');
     await click(el.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
     expect(el.querySelector('[aria-label="Group"]')).not.toBeNull();
-    expect(el.textContent).not.toContain('who can read or post in the channel');
+    expect(el.querySelector('[aria-label="Access"]')).not.toBeNull();
     expect(latest.access).toBeNull();
   });
 });

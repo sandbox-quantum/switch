@@ -7,6 +7,7 @@ import {
   type ProviderSendTurnInput,
   type ProviderSession,
   ProviderSessionError,
+  SteerNotSentError,
   type ProviderSessionStartInput,
   type ProviderTurnStartResult,
   type RuntimeMode,
@@ -244,6 +245,8 @@ export class OpencodeAdapter implements ProviderAdapter {
     const model = input.model ? parseModelId(input.model.id) : record.model;
     const variant = input.model ? input.model.options?.variant : record.variant;
     const steeredInto = record.activeTurnId;
+    if (input.expectedTurnId && steeredInto !== input.expectedTurnId)
+      throw new SteerNotSentError('The authorized turn is no longer running.');
     const turnId = steeredInto ?? input.turnId;
     const previousAwaitingBusy = record.awaitingBusy;
 
@@ -939,11 +942,21 @@ export function fromPermissionReply(reply: OpencodePermissionReply): ApprovalDec
   }
 }
 
+export const MAX_QUESTION_ANSWERS = 100;
+
 /** Answers are positional in OpenCode: one `string[]` per question, in order. */
 export function toQuestionAnswers(answers: UserInputAnswers): string[][] {
   const indexes = Object.keys(answers)
-    .map((key) => Number(key))
-    .filter((index) => Number.isInteger(index) && index >= 0);
+    .filter((key) => {
+      const index = Number(key);
+      return (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < MAX_QUESTION_ANSWERS &&
+        String(index) === key
+      );
+    })
+    .map((key) => Number(key));
   const size = indexes.length === 0 ? 0 : Math.max(...indexes) + 1;
   const positional: string[][] = [];
   for (let index = 0; index < size; index += 1) {

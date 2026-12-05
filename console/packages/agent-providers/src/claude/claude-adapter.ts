@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { getSessionMessages, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type {
   CanUseTool,
@@ -11,6 +11,7 @@ import type {
   PermissionResult,
   PermissionUpdate,
   Query,
+  SDKAssistantMessageError,
   SDKMessage,
   SDKResultMessage,
   SDKUserMessage,
@@ -23,6 +24,7 @@ import {
   resolveWindowsCommandPath,
 } from '@switch-console/shared/windows-spawn';
 import type {
+  AgentLaunchDefinition,
   ConversationHistoryTurn,
   ModelSelection,
   ProviderAdapter,
@@ -35,6 +37,7 @@ import type {
 import {
   ProviderConversationUnavailableError,
   ProviderSessionError,
+  SteerNotSentError,
   ProviderUnavailableError,
 } from '../adapter';
 import type {
@@ -49,11 +52,14 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { withinDirectory } from '../host/device-policy';
 import { spawnProvider, stopProvider } from '../provider-process';
 import { CumulativeUsage, mergeUsage } from '../usage';
 import { historyFromClaudeMessages } from './claude-history';
 import {
   approvalContent,
+  claudeErrorKind,
+  claudeMcpLaunch,
   isRecord,
   itemTypeForTool,
   outcomeForResult,
@@ -65,7 +71,6 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
-  toMcpServerConfig,
   toolNameForItem,
   toolTitle,
   truncate,
@@ -190,6 +195,8 @@ interface ActiveTurn {
   rateLimitText: string | null;
   /** The limit the CLI last reported as rejected in this turn. */
   rejectedLimit: UsageLimit | null;
+  /** The error type the CLI last flagged on one of this turn's messages. */
+  flaggedError: SDKAssistantMessageError | null;
 }
 
 interface TextBlockState {
@@ -199,6 +206,10 @@ interface TextBlockState {
 
 interface SessionState {
   sessionId: string;
+  /** The working directory, symbolic links resolved: a relative attachment path is read from it. */
+  cwd: string;
+  /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
+  attachmentRoots: string[];
   nativeSessionId: string;
   query: Query;
   drained: Promise<void>;
@@ -347,6 +358,35 @@ function effortFrom(model: ModelSelection | undefined): EffortLevel | undefined 
 }
 
 /**
+ * An agent definition's denies, split by where Claude Code honours them.
+ *
+ * The definition's own `disallowedTools` takes only tool names: Claude Code
+ * reads `Bash(curl:*)` there as `Bash` and removes the whole tool. A rule with
+ * content is a permission rule, so it goes to the session's `disallowedTools`
+ * (the CLI's `--disallowedTools`), where it denies only the calls it matches.
+ */
+export function splitAgentDenies(definition: AgentLaunchDefinition): {
+  definition: AgentLaunchDefinition;
+  denyRules: string[];
+} {
+  const denies = definition.disallowedTools;
+  if (!denies) return { definition, denyRules: [] };
+  const denyRules = denies.filter(isPermissionRule);
+  if (denyRules.length === 0) return { definition, denyRules };
+  const { disallowedTools: _denies, ...rest } = definition;
+  const toolNames = denies.filter((entry) => !isPermissionRule(entry));
+  return {
+    definition: toolNames.length > 0 ? { ...rest, disallowedTools: toolNames } : rest,
+    denyRules,
+  };
+}
+
+/** `Tool(content)`: a rule that matches some of a tool's calls, not the tool. */
+function isPermissionRule(entry: string): boolean {
+  return /^[^()\s]+\(.*\)$/s.test(entry.trim());
+}
+
+/**
  * The tool-name prefixes covering the tools of the MCP servers the caller
  * registered. Claude Code names an MCP tool `mcp__<server>__<tool>`, folding
  * anything outside `[A-Za-z0-9_-]` in the server name to `_`.
@@ -408,6 +448,35 @@ function sessionSettings(
       ...(names.length > 0 ? { permissions: { allow: names.map((name) => `mcp__${name}`) } } : {}),
     },
   };
+}
+
+/** A path runs through a symbolic link whose target does not exist, so where it leads cannot be told. */
+class DanglingLinkError extends Error {}
+
+/**
+ * `path` with every symbolic link resolved, as far as it exists: the real path
+ * of its nearest existing ancestor, with the missing rest joined on. A link
+ * whose target is missing is refused rather than taken for a missing file,
+ * since its target could be created anywhere.
+ */
+async function realpathOfNearest(path: string): Promise<string> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...missing.reverse());
+    } catch (error) {
+      const parent = dirname(current);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === current) throw error;
+      const entry = await lstat(current).catch((statError: NodeJS.ErrnoException) => {
+        if (statError.code === 'ENOENT') return null;
+        throw statError;
+      });
+      if (entry) throw new DanglingLinkError(`${current} is a symbolic link to nothing.`);
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
 }
 
 export class ClaudeAdapter implements ProviderAdapter {
@@ -474,11 +543,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       throw new ProviderSessionError(PROVIDER, input.sessionId, 'Session already started.');
     }
 
+    const cwd = await realpathOfNearest(resolve(input.cwd));
+    const attachmentRoots = [cwd];
+    if (input.attachmentRoot)
+      attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
+
     const prompt = new PromptQueue();
-    const mcpServers: Record<string, McpServerConfig> = {};
-    for (const [name, spec] of Object.entries(input.mcpServers)) {
-      mcpServers[name] = toMcpServerConfig(spec, input.env);
-    }
+    const { mcpServers, env } = claudeMcpLaunch(input.mcpServers, input.env);
     const permissionMode = PERMISSION_MODE_BY_RUNTIME_MODE[input.runtimeMode];
     const effort = effortFrom(input.model);
     const executable = resolveClaudeExecutable(this.executablePath, input.env);
@@ -493,9 +564,12 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     filterShadowedWarningOnce();
 
+    const agent =
+      input.agentName && input.agentDefinition ? splitAgentDenies(input.agentDefinition) : null;
+
     const options: Options = {
       cwd: input.cwd,
-      env: input.env,
+      env,
       permissionMode,
       strictMcpConfig: false,
       ...sessionSettings(mcpServers, input.connectorMcpServers),
@@ -512,9 +586,8 @@ export class ClaudeAdapter implements ProviderAdapter {
           }
         : {}),
       ...(input.agentName ? { agent: input.agentName } : {}),
-      ...(input.agentName && input.agentDefinition
-        ? { agents: { [input.agentName]: input.agentDefinition } }
-        : {}),
+      ...(input.agentName && agent ? { agents: { [input.agentName]: agent.definition } } : {}),
+      ...(agent && agent.denyRules.length > 0 ? { disallowedTools: agent.denyRules } : {}),
       ...(input.model ? { model: input.model.id } : {}),
       ...(effort ? { effort } : {}),
       ...(input.resume ? { resume: nativeSessionId } : { sessionId: nativeSessionId }),
@@ -542,6 +615,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
     const session: SessionState = {
       sessionId: input.sessionId,
+      cwd,
+      attachmentRoots,
       nativeSessionId,
       query: running,
       drained: Promise.resolve(),
@@ -597,10 +672,13 @@ export class ClaudeAdapter implements ProviderAdapter {
    */
   async sendTurn(input: ProviderSendTurnInput): Promise<ProviderTurnStartResult> {
     const session = this.requireSession(input.sessionId);
+    for (const attachment of input.attachments ?? []) {
+      await this.resolveAttachmentPath(session, attachment.path);
+    }
     if (input.model) await this.applyModel(session, input.model);
 
     const uuid = randomUUID();
-    const text = await this.composeText(input);
+    const text = await this.composeText(session, input);
     const message: SDKUserMessage = {
       type: 'user',
       message: { role: 'user', content: text },
@@ -610,6 +688,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     };
 
     const steeredInto = session.turn?.turnId;
+    if (input.expectedTurnId && steeredInto !== input.expectedTurnId)
+      throw new SteerNotSentError('The authorized turn is no longer running.');
     if (session.turn) {
       session.turn.outstanding.add(uuid);
     } else {
@@ -619,6 +699,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         usageLimitNotice: null,
         rateLimitText: null,
         rejectedLimit: null,
+        flaggedError: null,
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
@@ -759,7 +840,41 @@ export class ClaudeAdapter implements ProviderAdapter {
     return session;
   }
 
+  private async resolveAttachmentPath(
+    session: SessionState,
+    attachmentPath: string
+  ): Promise<string> {
+    if (!attachmentPath || typeof attachmentPath !== 'string' || attachmentPath.includes('\0')) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Invalid attachment path: ${String(attachmentPath)}`
+      );
+    }
+    let real: string;
+    try {
+      real = await realpathOfNearest(resolve(session.cwd, attachmentPath));
+    } catch (error) {
+      if (!(error instanceof DanglingLinkError)) throw error;
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' leads through a symbolic link to nothing.`,
+        { cause: error }
+      );
+    }
+    if (!session.attachmentRoots.some((root) => withinDirectory(root, real))) {
+      throw new ProviderSessionError(
+        this.provider,
+        session.sessionId,
+        `Attachment path '${attachmentPath}' is outside the session workspace and its staged attachments.`
+      );
+    }
+    return real;
+  }
+
   private async composeText(
+    session: SessionState,
     input: ProviderSendTurnInput
   ): Promise<SDKUserMessage['message']['content']> {
     if (!input.attachments?.length) return input.text;
@@ -767,6 +882,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       { type: 'text', text: input.text },
     ];
     for (const attachment of input.attachments) {
+      const path = await this.resolveAttachmentPath(session, attachment.path);
       if (
         attachment.mimeType === 'image/png' ||
         attachment.mimeType === 'image/jpeg' ||
@@ -777,13 +893,13 @@ export class ClaudeAdapter implements ProviderAdapter {
           source: {
             type: 'base64',
             media_type: attachment.mimeType,
-            data: (await readFile(attachment.path)).toString('base64'),
+            data: (await readFile(path)).toString('base64'),
           },
         });
       else
         content.push({
           type: 'text',
-          text: `Attached file (${attachment.mimeType}): ${attachment.path}`,
+          text: `Attached file (${attachment.mimeType}): ${path}`,
         });
     }
     return content;
@@ -885,6 +1001,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         if (turn && message.parent_tool_use_id === null) {
           turn.usageLimitNotice = usageLimitNotice(message) ?? turn.usageLimitNotice;
           turn.rateLimitText = rateLimitErrorText(message) ?? turn.rateLimitText;
+          turn.flaggedError = message.error ?? turn.flaggedError;
         }
         this.handleAssistantMessage(session, message.message, message.parent_tool_use_id);
         return;
@@ -1216,6 +1333,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       ? { resetsAt: turn.rejectedLimit?.resetsAt ?? null }
       : null;
     const message = (limited ? notice : null) ?? turnStatusMessage(result, outcome);
+    const errorKind =
+      outcome === 'error' && !limited
+        ? claudeErrorKind(
+            turn.flaggedError,
+            result.subtype === 'success' ? (result.api_error_status ?? null) : null
+          )
+        : null;
     if (outcome === 'error') {
       this.emit(session, { type: 'runtime.error', message: message ?? 'Claude turn failed.' });
     }
@@ -1225,6 +1349,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       outcome,
       ...(message ? { message } : {}),
       ...(usageLimit ? { usageLimit } : {}),
+      ...(errorKind ? { errorKind } : {}),
       usage: this.takeUsage(session),
       raw: { source: 'claude', payload: result },
     });

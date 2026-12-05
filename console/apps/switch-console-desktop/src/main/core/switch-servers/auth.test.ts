@@ -20,24 +20,38 @@ vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
       ? `remote-switch-server:${server.sshHost}:secrets`
       : 'local-switch-server:secrets',
 }));
+const registerServerPageLinkHandlers = vi.hoisted(() => vi.fn());
+vi.mock('@main/utils/externalLinks', () => ({ registerServerPageLinkHandlers }));
 vi.mock('./servers-store', () => ({ getSessionCookie, setSessionCookie }));
 vi.mock('./server-address', () => ({ keepSeparateDashboard }));
 const consoleIdentityHeaders = vi.hoisted(() =>
   vi.fn(async (): Promise<Record<string, string>> => ({}))
 );
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders }));
+const { forgetServerUserId, keepServerUserIdFrom } = vi.hoisted(() => ({
+  forgetServerUserId: vi.fn(async () => {}),
+  keepServerUserIdFrom: vi.fn(async () => {}),
+}));
+vi.mock('@main/core/telemetry/server-user-ids', () => ({
+  forgetServerUserId,
+  keepServerUserIdFrom,
+}));
 vi.mock('@main/lib/logger', () => ({ log: { warn: logWarn, error: vi.fn(), info: vi.fn() } }));
 
 const {
   callbackHostHop,
   cancelOidcLogin,
+  OIDC_BROWSER_LINGER_MS,
+  OIDC_BROWSER_LOGIN_TIMEOUT_MS,
   oidcLogin,
   passwordLogin,
   reauthenticateManagedServer,
   refreshSession,
+  SILENT_LOGIN_HOLD_MS,
   signup,
 } = await import('./auth');
 const electron = await import('electron');
+const { signInErrorMessage } = await import('@switch-console/chat-ui/model/sign-in-options');
 
 const REMOTE = {
   id: 'srv-remote',
@@ -123,6 +137,65 @@ describe('reauthenticateManagedServer', () => {
     expect(await reauthenticateManagedServer(REMOTE)).toBeNull();
     expect(setSessionCookie).not.toHaveBeenCalled();
   });
+
+  it('answers every call that finds the session gone with one sign-in', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-burst' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'stored-pw' });
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
+      json: async () => ({ id: 'u1' }),
+    });
+    getSessionCookie.mockResolvedValue('fresh-jwt');
+
+    const minted = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => reauthenticateManagedServer(server))
+    );
+
+    expect(minted).toEqual(Array(5).fill('fresh-jwt'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // Each refused try is a failed password sign-in: retrying on every call
+  // would get the server to pause the account's password sign-in.
+  it('waits before trying the stored password again once it is refused', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-refused' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'stale-pw' });
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      headers: { get: () => null, getSetCookie: () => [] },
+      text: async () =>
+        JSON.stringify({ detail: 'Password sign-in for this email address is paused.' }),
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + SILENT_LOGIN_HOLD_MS);
+      expect(await reauthenticateManagedServer(server)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
+describe('silent re-login after a server that did not answer', () => {
+  // A request that never reached the server counts toward no pause, so the
+  // next call that finds the session gone tries again straight away.
+  it('tries the stored password again on the next call', async () => {
+    const server = { ...(REMOTE as object), id: 'srv-unreachable' } as never;
+    readSecrets.mockResolvedValue({ gatewayAdminPassword: 'pw' });
+    fetchMock.mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+    expect(await reauthenticateManagedServer(server)).toBeNull();
+    expect(await reauthenticateManagedServer(server)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('refreshSession', () => {
@@ -131,6 +204,7 @@ describe('refreshSession', () => {
       'X-Switch-Console-Id': 'console-1',
       'X-Switch-Console-Name': 'alice@laptop',
     });
+    getSessionCookie.mockResolvedValueOnce('old-jwt');
     fetchMock.mockResolvedValue({
       ok: true,
       headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
@@ -158,6 +232,17 @@ describe('refreshSession', () => {
     expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
     expect(setSessionCookie).not.toHaveBeenCalled();
   });
+
+  it('drops a renewal that finishes after the session was signed out', async () => {
+    getSessionCookie.mockResolvedValueOnce(null);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      headers: { get: () => null, getSetCookie: () => ['switch_auth=fresh-jwt; Path=/; HttpOnly'] },
+    });
+
+    expect(await refreshSession(REMOTE, 'old-jwt')).toBeNull();
+    expect(setSessionCookie).not.toHaveBeenCalled();
+  });
 });
 
 const SIGNUP_SERVER = {
@@ -177,6 +262,30 @@ function response(status: number, body: unknown, cookies: string[] = []): Respon
 }
 
 describe('passwordLogin', () => {
+  it("says a paused sign-in in the server's words, not as a server problem", async () => {
+    fetchMock.mockResolvedValueOnce({
+      status: 429,
+      ok: false,
+      headers: { get: () => null, getSetCookie: () => [] },
+      text: async () =>
+        JSON.stringify({
+          detail:
+            'Password sign-in for this email address is paused after too many failed attempts. Try again in 15 minutes.',
+        }),
+    });
+
+    const result = await passwordLogin(SIGNUP_SERVER, 'ada@example.com', 'wrong');
+
+    expect(result).toEqual({
+      success: false,
+      error: {
+        kind: 'paused',
+        message:
+          'Password sign-in for this email address is paused after too many failed attempts. Try again in 15 minutes.',
+      },
+    });
+  });
+
   it('surfaces secure-storage failures after the server accepts the credentials', async () => {
     fetchMock.mockResolvedValueOnce(response(200, USER, ['switch_auth=SESSION']));
     setSessionCookie.mockRejectedValueOnce(new Error('Secure secret storage is unavailable.'));
@@ -329,6 +438,57 @@ describe('signup', () => {
   });
 });
 
+describe('the sign-in window', () => {
+  it("says its requests to the server are Console's, and leaves the identity provider's alone", async () => {
+    let addHeaders:
+      | ((
+          details: { url: string; requestHeaders: Record<string, string> },
+          callback: (answer: { requestHeaders: Record<string, string> }) => void
+        ) => void)
+      | undefined;
+    let closed: (() => void) | undefined;
+    vi.mocked(electron.session.fromPartition).mockReturnValue({
+      cookies: { get: vi.fn(async () => []) },
+      webRequest: {
+        onBeforeSendHeaders: vi.fn((listener) => {
+          addHeaders = listener;
+        }),
+      },
+    } as never);
+    vi.mocked(electron.BrowserWindow).mockImplementation(function () {
+      return {
+        loadURL: vi.fn(async () => {}),
+        webContents: { on: vi.fn() },
+        on: (event: string, listener: () => void) => {
+          if (event === 'closed') closed = listener;
+        },
+        isDestroyed: () => false,
+        destroy: vi.fn(),
+      } as never;
+    });
+    const result = oidcLogin(
+      { id: 's1', name: 'Server', url: 'https://switch.example', dashboardUrl: null } as never,
+      null,
+      false
+    );
+    const sent = (url: string) => {
+      let headers: Record<string, string> = {};
+      addHeaders?.({ url, requestHeaders: { Accept: '*/*' } }, (answer) => {
+        headers = answer.requestHeaders;
+      });
+      return headers;
+    };
+
+    expect(sent('https://switch.example/gateway/auth/oidc/callback?code=x')).toEqual({
+      Accept: '*/*',
+      'X-Switch-Client': 'console',
+    });
+    expect(sent('https://idp.example/authorize')).toEqual({ Accept: '*/*' });
+    closed?.();
+    await result;
+  });
+});
+
 describe('oidcLogin', () => {
   /** Opens the sign-in window, reports the page it loaded, and closes it. */
   async function loadedPage(server: unknown): Promise<string> {
@@ -336,6 +496,7 @@ describe('oidcLogin', () => {
     let closed: (() => void) | undefined;
     vi.mocked(electron.session.fromPartition).mockReturnValue({
       cookies: { get: vi.fn(async () => []) },
+      webRequest: { onBeforeSendHeaders: vi.fn() },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
       return {
@@ -359,6 +520,12 @@ describe('oidcLogin', () => {
     // host, and the server keeps the sign-in state in a cookie on the host the
     // flow started on.
     expect(await loadedPage(EXTERNAL)).toBe('https://switch.example.com/gateway/auth/oidc/login');
+  });
+
+  it('forgets the id the last sign-in to the server was reported under', async () => {
+    // Whoever signs in now may be someone else; their own id is read after.
+    await loadedPage(EXTERNAL);
+    expect(forgetServerUserId).toHaveBeenCalledWith('srv-external');
   });
 
   it('starts on the server’s own address otherwise', async () => {
@@ -416,26 +583,25 @@ describe('oidcLogin following an older server to its callback host', () => {
     const loadURL = vi.fn(async (_url: string) => {});
     loadURL.mockImplementationOnce(() => firstLoad);
     let cookie: string | null = null;
+    const destroy = vi.fn();
+    const webContents = {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    };
     vi.mocked(electron.session.fromPartition).mockReturnValue({
       cookies: { get: vi.fn(async () => (cookie === null ? [] : [{ value: cookie }])) },
+      webRequest: { onBeforeSendHeaders: vi.fn() },
     } as never);
     vi.mocked(electron.BrowserWindow).mockImplementation(function () {
-      return {
-        loadURL,
-        webContents: {
-          on: (event: string, listener: (...args: unknown[]) => void) => {
-            listeners.set(event, [...(listeners.get(event) ?? []), listener]);
-          },
-        },
-        on: vi.fn(),
-        isDestroyed: () => false,
-        destroy: vi.fn(),
-      } as never;
+      return { loadURL, webContents, on: vi.fn(), isDestroyed: () => false, destroy } as never;
     });
     const emit = (event: string, ...args: unknown[]) =>
       (listeners.get(event) ?? []).forEach((listener) => listener(...args));
     return {
       loadURL,
+      destroy,
+      webContents,
       /** A server-side redirect of the window's main frame, or of a subframe. */
       redirect(url: string, isMainFrame = true) {
         const preventDefault = vi.fn();
@@ -526,6 +692,42 @@ describe('oidcLogin following an older server to its callback host', () => {
     win.signedIn();
 
     expect(await result).toMatchObject({ success: true });
+  });
+
+  it('keeps the server’s pages from opening windows or leaving the web', async () => {
+    const win = signInWindow();
+    const result = oidcLogin(ONE_ADDRESS, null, false);
+
+    expect(registerServerPageLinkHandlers).toHaveBeenCalledExactlyOnceWith(win.webContents);
+
+    win.signedIn();
+    await result;
+  });
+
+  it('says at once when the session cannot be kept, rather than timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      setSessionCookie.mockRejectedValueOnce(
+        new Error('Secure secret storage is unavailable on this system.')
+      );
+      const win = signInWindow();
+      const result = oidcLogin(ONE_ADDRESS, null, false);
+
+      win.signedIn();
+
+      // No timer is advanced: the answer cannot be the sign-in timing out.
+      expect(await result).toEqual({
+        success: false,
+        error: {
+          kind: 'failed',
+          message:
+            'Sign-in succeeded, but Switch Console could not save the session securely: Secure secret storage is unavailable on this system. Check that the operating system keychain is available, then sign in again.',
+        },
+      });
+      expect(win.destroy).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is signed in even when the host cannot be kept', async () => {
@@ -626,6 +828,154 @@ describe('oidcLogin in the system browser', () => {
       OLDER,
       'https://switch-gateway.example.com'
     );
+  });
+
+  /** Starts a sign-in and answers where the browser was sent. */
+  async function started(server: { id: string }) {
+    const result = oidcLogin(server as never, null, true);
+    await vi.waitFor(() => expect(electron.shell.openExternal).toHaveBeenCalledOnce());
+    const page = new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
+    return {
+      result,
+      state: page.searchParams.get('state')!,
+      returnTo: page.searchParams.get('return_to')!,
+    };
+  }
+
+  /** The browser coming back to the listener with `query`. */
+  async function comeBack(
+    returnTo: string,
+    query: Record<string, string>
+  ): Promise<{ status: number; body: string }> {
+    const back = new URL(returnTo);
+    back.search = new URLSearchParams(query).toString();
+    return new Promise((resolve, reject) =>
+      get(back, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (body += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      }).on('error', reject)
+    );
+  }
+
+  it('stops waiting when the server sends a sign-in back that did not finish, and says why', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = await comeBack(returnTo, { error: 'account_conflict', state });
+
+    const message = signInErrorMessage('account_conflict');
+    expect(await result).toEqual({ success: false, error: { kind: 'failed', message } });
+    expect(page.status).toBe(400);
+    expect(page.body).toContain('linked to this sign-in yet');
+    expect(page.body).toContain('Go back to Switch Console to try again.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('takes a sign-in cancelled at the identity provider as cancelled', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    await comeBack(returnTo, { error: 'cancelled', state });
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('keeps waiting through an answer that is not its own', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    expect((await comeBack(returnTo, { error: 'refused', state: 'someone-else' })).status).toBe(
+      400
+    );
+    expect((await comeBack(returnTo, { error: '<b>', state })).status).toBe(400);
+    let done = false;
+    void result.then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+  });
+
+  it('tells a browser that comes back after it was cancelled to start again, and trades nothing', async () => {
+    const { result, state, returnTo } = await started(EXTERNAL);
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+
+    const late = await comeBack(returnTo, { code: 'c', state });
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps no session for a sign-in cancelled while its code was being traded, and ends it on the server', async () => {
+    let answerExchange!: (response: Response) => void;
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/auth/oidc/exchange')
+        ? new Promise<Response>((resolve) => (answerExchange = resolve))
+        : new Response('{"ok":true}', { status: 200 })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(answerExchange).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
+    answerExchange(
+      new Response('{"user_id":"u-1"}', {
+        status: 200,
+        headers: { 'set-cookie': 'switch_auth=late-jwt; Path=/' },
+      })
+    );
+
+    const late = await page;
+    expect(late.status).toBe(410);
+    expect(late.body).toContain('no longer waiting for this sign-in');
+    expect(setSessionCookie).not.toHaveBeenCalled();
+    expect(keepServerUserIdFrom).not.toHaveBeenCalled();
+    const [logoutUrl, logout] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(logoutUrl).toBe('https://switch-api.example.com/gateway/auth/logout');
+    expect(logout.method).toBe('POST');
+    expect((logout.headers as Record<string, string>).Cookie).toBe('switch_auth=late-jwt');
+  });
+
+  it('finishes a sign-in whose session is already being kept when it is cancelled', async () => {
+    let saved!: () => void;
+    setSessionCookie.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (saved = resolve))
+    );
+    fetchMock.mockResolvedValue(
+      new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } })
+    );
+    const { result, state, returnTo } = await started(EXTERNAL);
+    const page = comeBack(returnTo, { code: 'c', state });
+    await vi.waitFor(() => expect(saved).toBeDefined());
+
+    cancelOidcLogin('srv-external');
+    saved();
+
+    expect(await result).toEqual({ success: true, data: true });
+    expect((await page).status).toBe(200);
+    expect(setSessionCookie).toHaveBeenCalledExactlyOnceWith('srv-external', 'jwt');
+  });
+
+  it('waits long enough for a new account’s sign-up, then gives up and says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { result, state, returnTo } = await started(EXTERNAL);
+      let done = false;
+      void result.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(done).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LOGIN_TIMEOUT_MS - 20 * 60_000);
+      expect(await result).toMatchObject({
+        success: false,
+        error: { kind: 'failed', message: expect.stringMatching(/after an hour/) },
+      });
+      const late = await comeBack(returnTo, { code: 'c', state });
+      expect(late.body).toContain('stopped waiting for this sign-in after an hour');
+
+      // Then the listener goes.
+      await vi.advanceTimersByTimeAsync(OIDC_BROWSER_LINGER_MS);
+      await expect(comeBack(returnTo, { code: 'c', state })).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts on the server’s own address when it cannot ask where sign-in returns', async () => {

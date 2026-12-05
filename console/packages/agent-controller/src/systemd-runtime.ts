@@ -6,30 +6,36 @@ import { promisify } from 'node:util';
 import {
   CONTROL_FILE,
   clearTakenOver,
+  isSafeId,
+  parseUntrustedJson,
   PROVIDER_ENV_VARS,
+  readUntrusted,
   type ProviderReadiness,
+  safeId,
   type SharedHostConfig,
+  sessionsBaseIn,
   sharedConfigSchema,
   WATCH_FLAGS_FILE,
-  WATCHER_HEALTH_FILE,
   type WatchFlags,
-  watcherHealthFileSchema,
   watchFlagsSchema,
 } from '@switch-console/agent-providers';
 import { warmOverControlPort } from './control-port';
 import { ReasonedError } from './errors';
-import type { Logger } from './log';
+import { errorMessage, type Logger } from './log';
 import {
   type AgentObservation,
   type AgentRuntime,
   emptyObservation,
+  forgetLoginIn,
   isInside,
   LaunchedBundle,
   type LaunchOptions,
   loginProbeEnvironment,
   parseRelayCredentials,
   probeProvider,
+  probeWithLogin,
   readOptional,
+  readHealth,
   readRoot,
   type RelayCredentials,
   relayCredentialsBody,
@@ -39,8 +45,11 @@ import {
 import type { Provider } from './schemas';
 import type { GivenLogin } from './sealed-logins';
 import {
+  AGENT_SANDBOXES,
+  type AgentSandbox,
   agentRoot,
   homeRootOf,
+  sandboxFor,
   type SeparateUsersConfig,
   separateUserNames,
   unitAgentRoot,
@@ -75,6 +84,9 @@ const AGENT_DIR_MODE = 0o770;
 const SHARED_FILE_MODE = 0o640;
 /** In each agent's directory: which agent it holds, so a reused agent user never runs in another's. */
 const AGENT_MARKER = '.switch-agent-id';
+const MAX_MARKER_BYTES = 1024;
+/** The agent host saves its session identity in its configuration, so it is the agent's to write. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
 /** Under the agents' directory: the directories of agents this controller no longer runs. */
 const RELEASED = 'released';
 /** Provider settings naming a path in the controller user's home, which an agent could not reach. */
@@ -118,6 +130,12 @@ export class SystemdRuntime implements AgentRuntime {
       env: NodeJS.ProcessEnv;
       log: Logger;
       now: () => number;
+      /**
+       * Whether the setup installed the template Codex's agents run as
+       * (`codexTemplateInstalled`); when not, they run as the one other
+       * agents do.
+       */
+      codexTemplate: boolean;
     }
   ) {
     this.names = separateUserNames(deps.config.uid);
@@ -140,8 +158,33 @@ export class SystemdRuntime implements AgentRuntime {
     return slot;
   }
 
-  credentialsPath(agentId: string): string {
-    return unitCredentialsPath(this.deps.config, this.claim(agentId));
+  credentialsPath(agentId: string, provider: Provider): string {
+    return unitCredentialsPath(this.deps.config, this.claim(agentId), this.sandbox(provider));
+  }
+
+  /** The template an agent of `provider` runs as here. */
+  private sandbox(provider: Provider): AgentSandbox {
+    return this.deps.codexTemplate ? sandboxFor(provider) : 'standard';
+  }
+
+  /** Every unit agent user `slot` may run as: an agent changing provider changes template. */
+  private units(slot: number): string[] {
+    const sandboxes: readonly AgentSandbox[] = this.deps.codexTemplate
+      ? AGENT_SANDBOXES
+      : ['standard'];
+    return sandboxes.map((sandbox) => this.names.agentUnit(slot, sandbox));
+  }
+
+  /** The unit of `slot` that is running, else one that failed, else the first, with its state. */
+  private async current(slot: number): Promise<{ unit: string; state: UnitState }> {
+    const states = await Promise.all(
+      this.units(slot).map(async (unit) => ({ unit, state: await this.show(unit) }))
+    );
+    return (
+      states.find(({ state }) => LIVE_STATES.has(state.activeState)) ??
+      states.find(({ state }) => state.activeState === 'failed') ??
+      states[0]!
+    );
   }
 
   async readCredentials(agentId: string): Promise<RelayCredentials | null> {
@@ -160,19 +203,48 @@ export class SystemdRuntime implements AgentRuntime {
   /**
    * Forgets an agent: its unit is stopped, the files it loaded removed, its
    * directory set aside under `released/` (to come back if the agent is given
-   * to this controller again), and its agent user freed.
+   * to this controller again) without any provider login it was given
+   * (`setAside`), and its agent user freed.
    */
   async deleteCredentials(agentId: string): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
     if (slot === null) return;
-    const unit = this.names.agentUnit(slot);
-    await this.deps.systemctl(['stop', unit]);
-    if ((await this.show(unit)).activeState === 'failed')
-      await this.deps.systemctl(['reset-failed', unit]);
+    for (const unit of this.units(slot)) {
+      await this.deps.systemctl(['stop', unit]);
+      if ((await this.show(unit)).activeState === 'failed')
+        await this.deps.systemctl(['reset-failed', unit]);
+    }
     await rm(unitFilesDir(this.deps.config, slot), { recursive: true, force: true });
     const root = agentRoot(this.deps.config, slot);
     if (await isDirectory(root)) await this.setAside(root, agentId);
     this.deps.store.releaseAgentUser(agentId);
+  }
+
+  /**
+   * Removes the login files the agent host wrote in the agent's directory. The
+   * controller owns that directory and shares the agent's group, which the
+   * login's own directories are open to (`ensureLoginDirectory`). One an older
+   * agent host made private it cannot clear; that agent host clears it itself
+   * when it next starts with no login.
+   */
+  async forgetProviderLogin(agentId: string): Promise<void> {
+    const slot = this.deps.store.agentUser(agentId);
+    if (slot === null) return;
+    await this.forgetLoginAt(agentRoot(this.deps.config, slot), agentId);
+  }
+
+  /** `forgetProviderLogin` for the agent directory `root`, held by `agentId`. */
+  private async forgetLoginAt(root: string, agentId: string): Promise<void> {
+    const watcher = join(root, 'watcher');
+    if (!(await isDirectory(watcher))) return;
+    const removed = await forgetLoginIn(watcher, sessionsBaseIn(join(root, 'home')), (path, body) =>
+      this.writeShared(path, body)
+    );
+    if (removed.length)
+      this.deps.log.info('Removed a provider login from an agent’s directory', {
+        agentId,
+        removed,
+      });
   }
 
   /**
@@ -225,22 +297,28 @@ export class SystemdRuntime implements AgentRuntime {
     // keep what it signed in with there (Cursor does), and a check of the
     // machine's own login in the same home would then pass although no agent,
     // each a user of its own, can use it.
-    const probeHome = login
-      ? join(this.deps.config.dataDir, 'login-check', provider, 'home')
-      : join(this.deps.config.dataDir, 'probe-home-local');
-    await mkdir(probeHome, { recursive: true, mode: 0o700 });
-    const given = login
-      ? await loginProbeEnvironment(
-          join(this.deps.config.dataDir, 'login-check', provider),
-          login,
-          binaryPath
-        )
-      : {};
-    return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
+    const env = {
       ...this.agentEnvironment(),
       PATH: this.deps.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-      HOME: probeHome,
-      ...given,
+    };
+    if (!login) {
+      const probeHome = join(this.deps.config.dataDir, 'probe-home-local');
+      await mkdir(probeHome, { recursive: true, mode: 0o700 });
+      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
+        ...env,
+        HOME: probeHome,
+      });
+    }
+    const dir = join(this.deps.config.dataDir, 'login-check', provider);
+    return probeWithLogin(dir, this.deps.log, provider, async () => {
+      const given = await loginProbeEnvironment(dir, login, binaryPath);
+      const probeHome = join(dir, 'home');
+      await mkdir(probeHome, { recursive: true, mode: 0o700 });
+      return probeProvider(this.deps.config.bundle, provider, binaryPath, cwd, {
+        ...env,
+        HOME: probeHome,
+        ...given,
+      });
     });
   }
 
@@ -260,23 +338,20 @@ export class SystemdRuntime implements AgentRuntime {
   async observe(agentId: string): Promise<AgentObservation> {
     const slot = this.deps.store.agentUser(agentId);
     if (slot === null) return emptyObservation();
-    const unit = this.names.agentUnit(slot);
-    const state = await this.show(unit);
+    const { unit, state } = await this.current(slot);
     const alive = LIVE_STATES.has(state.activeState);
     const root = join(agentRoot(this.deps.config, slot), 'watcher');
     if (!(await isDirectory(root))) return { ...emptyObservation(), alive };
     const onDisk = await readRoot(root);
     let health: AgentObservation['health'] = null;
-    const healthText = await readOptional(join(root, WATCHER_HEALTH_FILE));
-    if (healthText !== null) {
-      const parsed = watcherHealthFileSchema.safeParse(parseJson(healthText));
-      if (parsed.success)
-        health = { ...parsed.data, current: alive && parsed.data.pid === state.mainPid };
-      else
-        this.deps.log.warn('An agent’s health file is not one; ignoring it', {
-          agentId,
-          error: parsed.error.message,
-        });
+    try {
+      const record = await readHealth(root);
+      if (record !== null) health = { ...record, current: alive && record.pid === state.mainPid };
+    } catch (error) {
+      this.deps.log.warn('An agent’s health file cannot be read; ignoring it', {
+        agentId,
+        error: errorMessage(error),
+      });
     }
     const failure =
       onDisk.failure ??
@@ -294,7 +369,8 @@ export class SystemdRuntime implements AgentRuntime {
 
   async launch(agentId: string, template: SharedHostConfig, options: LaunchOptions): Promise<void> {
     const slot = this.claim(agentId);
-    const unit = this.names.agentUnit(slot);
+    const sandbox = this.sandbox(template.start.provider);
+    const unit = this.names.agentUnit(slot, sandbox);
     const watcher = join(await this.prepare(agentId), 'watcher');
     const seen = unitAgentRoot(this.deps.config);
     const cwd = resolve(template.start.input.cwd);
@@ -303,7 +379,9 @@ export class SystemdRuntime implements AgentRuntime {
         'definition_invalid',
         `Agent ${agentId} would work in ${cwd}, outside ${seen}, the only directory its user sees.`
       );
-    if (template.execution?.credentialsPath !== unitCredentialsPath(this.deps.config, slot))
+    if (
+      template.execution?.credentialsPath !== unitCredentialsPath(this.deps.config, slot, sandbox)
+    )
       throw new Error(
         `The launch configuration for agent ${agentId} does not read the credentials its unit loads.`
       );
@@ -318,6 +396,11 @@ export class SystemdRuntime implements AgentRuntime {
       );
 
     if (options.restart || options.replaceIdentity) await this.stop(agentId, { wait: true });
+    // Run as the other template (before its provider changed, or an older
+    // controller's): stopped first, so one agent never runs twice.
+    for (const other of this.units(slot))
+      if (other !== unit && LIVE_STATES.has((await this.show(other)).activeState))
+        await this.deps.systemctl(['stop', other]);
     if (options.replaceIdentity) await removeOptional(join(watcher, 'config.json'));
     if (options.clearTakenOver) await clearTakenOver(watcher);
     await this.writeEnvironment(slot);
@@ -331,14 +414,19 @@ export class SystemdRuntime implements AgentRuntime {
     await this.deps.systemctl(['start', unit]);
   }
 
-  async stop(agentId: string, options: { wait: boolean }): Promise<void> {
+  /**
+   * `asked` (box mode: whether anyone in the agent's rooms asked for the
+   * stop) changes nothing here, as in the detached runtime: the unit's worker
+   * closes its sessions itself.
+   */
+  async stop(agentId: string, options: { wait: boolean; asked?: boolean }): Promise<void> {
     const slot = this.deps.store.agentUser(agentId);
     if (slot === null) return;
     const watcher = join(agentRoot(this.deps.config, slot), 'watcher');
     if (await isDirectory(watcher))
       await this.writeFlags(watcher, { enabled: false, spawn: false });
-    const unit = this.names.agentUnit(slot);
-    await this.deps.systemctl(options.wait ? ['stop', unit] : ['--no-block', 'stop', unit]);
+    for (const unit of this.units(slot))
+      await this.deps.systemctl(options.wait ? ['stop', unit] : ['--no-block', 'stop', unit]);
   }
 
   /** Agent units outlive the controller. */
@@ -350,11 +438,33 @@ export class SystemdRuntime implements AgentRuntime {
    * held one, and the directories the agent host and the agent write in.
    */
   private async prepare(agentId: string): Promise<string> {
+    safeId(agentId, 'agent id');
     const slot = this.claim(agentId);
     const root = agentRoot(this.deps.config, slot);
     if (await isDirectory(root)) {
-      const holder = (await readOptional(join(root, AGENT_MARKER)))?.trim() ?? '';
-      if (holder !== agentId) await this.setAside(root, holder || `unknown-${this.deps.now()}`);
+      // The agent's user can write in this directory, so a marker it cannot be
+      // read from (a link, a directory, too large) only sets the directory
+      // aside: refusing to start would let it block the slot for good.
+      const holder = await readUntrusted(join(root, AGENT_MARKER), {
+        maxBytes: MAX_MARKER_BYTES,
+        within: root,
+      }).then(
+        (marker) => marker?.trim() ?? '',
+        (error: unknown) => {
+          this.deps.log.warn('An agent directory’s marker cannot be read; setting it aside', {
+            directory: root,
+            error: errorMessage(error),
+          });
+          return '';
+        }
+      );
+      if (holder !== agentId) {
+        if (holder && !isSafeId(holder))
+          this.deps.log.warn('An agent directory’s marker names no agent id; setting it aside', {
+            directory: root,
+          });
+        await this.setAside(root, isSafeId(holder) ? holder : `unknown-${this.deps.now()}`);
+      }
     }
     if (!(await isDirectory(root))) {
       const released = join(this.deps.config.agentsDir, RELEASED, agentId);
@@ -374,11 +484,39 @@ export class SystemdRuntime implements AgentRuntime {
     return root;
   }
 
-  /** Moves an agent's directory to `released/<agentId>`, moving aside one already there. */
+  /**
+   * Moves an agent's directory to `released/<agentId>`, moving aside one
+   * already there. A provider login Switch gave the agent never goes with it:
+   * its files are removed first, and a directory they cannot be removed from
+   * is deleted instead of kept. Whatever even that leaves is still moved
+   * aside, where no agent user can reach it, and logged as an error, so the
+   * agent user is freed for the next agent.
+   */
   private async setAside(root: string, agentId: string): Promise<void> {
+    try {
+      await this.forgetLoginAt(root, agentId);
+    } catch (error) {
+      this.deps.log.error(
+        'Could not remove the provider login from the directory of an agent no longer here; deleting the directory instead of keeping it',
+        { agentId, directory: root, error: errorMessage(error) }
+      );
+      try {
+        await rm(root, { recursive: true, force: true });
+        this.deps.log.warn('Deleted the directory of an agent no longer here', {
+          agentId,
+          directory: root,
+        });
+        return;
+      } catch (removal) {
+        this.deps.log.error(
+          'Could not delete the directory of an agent no longer here; setting aside what is left of it, provider login included',
+          { agentId, directory: root, error: errorMessage(removal) }
+        );
+      }
+    }
     const released = join(this.deps.config.agentsDir, RELEASED);
     await mkdir(released, { recursive: true, mode: 0o700 });
-    const target = join(released, agentId);
+    const target = join(released, safeId(agentId, 'agent id'));
     if (await isDirectory(target)) await rename(target, `${target}.${this.deps.now()}`);
     await rename(root, target);
     this.deps.log.info('Set an agent’s directory aside', { agentId, directory: target });
@@ -430,10 +568,10 @@ export class SystemdRuntime implements AgentRuntime {
    */
   private async writeConfig(watcher: string, template: SharedHostConfig): Promise<void> {
     const path = join(watcher, 'config.json');
-    const text = await readOptional(path);
+    const text = await readUntrusted(path, { maxBytes: MAX_CONFIG_BYTES, within: watcher });
     let config: SharedHostConfig = template;
     if (text !== null) {
-      const saved = sharedConfigSchema.parse(JSON.parse(text));
+      const saved = parseUntrustedJson(text, sharedConfigSchema, path);
       if (
         saved.session.agentId !== template.session.agentId ||
         saved.start.provider !== template.start.provider ||
@@ -512,14 +650,6 @@ async function isDirectory(path: string): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
-  }
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
   }
 }
 

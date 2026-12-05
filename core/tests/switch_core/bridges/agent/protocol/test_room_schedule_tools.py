@@ -13,7 +13,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.addressing import owner_and_owner_agents_policy
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.config import SwitchConfig
 from switch_core.db.models import Agent, ApiKey, Client, Room, RoomSchedule, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
@@ -25,8 +27,11 @@ SCHEDULES = RoomScheduleStore()
 WEEKDAYS = {"cron": "0 9 * * 1-5", "run_at": None, "timezone": "Europe/London"}
 
 
-def _core(session_factory: async_sessionmaker[AsyncSession]) -> AgentCore:
+def _core(
+    session_factory: async_sessionmaker[AsyncSession], **limits: object
+) -> AgentCore:
     core = object.__new__(AgentCore)
+    core.config = SwitchConfig.model_construct(**limits)
     core.session_factory = session_factory
     core.agent_store = AgentStore()
     core.room_store = ROOMS
@@ -78,6 +83,9 @@ async def _agent(session: AsyncSession, owner: User, name: str) -> Agent:
         client_id=client.id,
         api_key_id=api_key.id,
         owner_id=owner.id,
+        # Takes requests from its owner and their agents, so it acts with its
+        # owner's rights on the room (`room_policy`).
+        addressing_policy=owner_and_owner_agents_policy().model_dump(),
     )
     session.add(agent)
     await session.flush()
@@ -126,6 +134,24 @@ async def test_an_agent_whose_owner_may_not_manage_the_room_is_refused(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     room, _, caller, _ = await _room_with(session_factory, caller_owns_room=False)
+
+    with pytest.raises(PermissionError, match="manage the room"):
+        await _core(session_factory).create_room_schedule(
+            caller.id, room.id, agents=[caller.name], text="Hello.", **WEEKDAYS
+        )
+
+
+async def test_an_agent_others_may_address_is_refused_in_its_owners_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A schedule carries its owner's authority, so an agent anyone may ask
+    can't set one up with the room owner's rights (`room_policy`)."""
+    room, _, caller, _ = await _room_with(session_factory, caller_owns_room=True)
+    async with session_factory() as session:
+        agent = await session.get(Agent, caller.id)
+        assert agent is not None
+        agent.addressing_policy = None
+        await session.commit()
 
     with pytest.raises(PermissionError, match="manage the room"):
         await _core(session_factory).create_room_schedule(
@@ -214,3 +240,81 @@ async def test_an_agent_changes_its_own_schedules_and_not_a_persons(
     assert [(s["id"], s["text"], s["set_up_by_you"]) for s in listed] == [
         (persons.id, "A person's.", False)
     ]
+
+
+# ── Limits ───────────────────────────────────────────────────────────────────
+
+
+async def test_an_agent_cannot_add_past_the_rooms_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room, _, caller, _ = await _room_with(session_factory, caller_owns_room=True)
+    core = _core(session_factory, room_schedules_per_room=1)
+    await core.create_room_schedule(
+        caller.id, room.id, agents=[caller.name], text="Check CI.", **WEEKDAYS
+    )
+
+    with pytest.raises(ValueError, match="the most one room may hold"):
+        await core.create_room_schedule(
+            caller.id, room.id, agents=[caller.name], text="Again.", **WEEKDAYS
+        )
+
+
+async def test_an_agent_cannot_add_past_the_workspaces_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room, owner, caller, _ = await _room_with(session_factory, caller_owns_room=True)
+    async with session_factory() as session:
+        second = await _room(session, owner)
+        await ROOMS.add_agents(session, second.id, [caller.id])
+        await session.commit()
+    core = _core(session_factory, room_schedules_per_workspace=1)
+    await core.create_room_schedule(
+        caller.id, room.id, agents=[caller.name], text="Check CI.", **WEEKDAYS
+    )
+
+    with pytest.raises(ValueError, match="the most one workspace may hold"):
+        await core.create_room_schedule(
+            caller.id, second.id, agents=[caller.name], text="Again.", **WEEKDAYS
+        )
+
+
+async def test_an_agent_cannot_set_a_rule_that_runs_too_often(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room, _, caller, _ = await _room_with(session_factory, caller_owns_room=True)
+
+    with pytest.raises(ValueError, match="at most once every 5 minutes"):
+        await _core(session_factory).create_room_schedule(
+            caller.id,
+            room.id,
+            agents=[caller.name],
+            text="Check CI.",
+            **{**WEEKDAYS, "cron": "*/2 * * * *"},
+        )
+
+
+async def test_an_agent_cannot_address_more_agents_than_the_cap(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    room, _, caller, other = await _room_with(session_factory, caller_owns_room=True)
+    core = _core(session_factory, room_schedule_max_agents=1)
+
+    with pytest.raises(ValueError, match="at most 1 agents; this one names 2"):
+        await core.create_room_schedule(
+            caller.id,
+            room.id,
+            agents=[caller.name, other.name],
+            text="Check CI.",
+            **WEEKDAYS,
+        )
+    view = await core.create_room_schedule(
+        caller.id,
+        room.id,
+        agents=[caller.name, f"@{caller.name}"],
+        text="Check CI.",
+        **WEEKDAYS,
+    )
+
+    assert view["agents"] == [caller.name]
+    assert view["last_skipped_at"] is None and view["last_skip_reason"] is None

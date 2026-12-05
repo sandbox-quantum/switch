@@ -28,6 +28,7 @@ import secrets
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, ClassVar
 
 import hypothesis.strategies as st
@@ -41,6 +42,7 @@ from switch_core.bridges.agent.operations.agent_management import (
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.resource.service import ResourceService
+from switch_core.chats.service import ChatService
 from switch_core.config import KNOWN_FEATURE_FLAGS
 from switch_core.db.base import Base
 from switch_core.db.models import (
@@ -59,6 +61,7 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.document_store import DocumentStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.media_store import MediaStore
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.package_store import PackageStore
 from switch_core.db.stores.reference_store import ReferenceStore
@@ -66,6 +69,8 @@ from switch_core.db.stores.reference_type_store import ReferenceTypeStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.usage_store import UsageStore
+from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.room_service import RoomService
@@ -75,6 +80,11 @@ from switch_core.trust.client import NullTrustClient
 from tests.conftest import restricted_role
 from tests.db_buffer import say
 from tests.routing import make_room, router_on
+from tests.switch_core.gateway.conftest import (
+    _FakeActivityListener,
+    _FakeListener,
+    _RecordingObserver,
+)
 from tests.switch_core.management.harness import Harness, build_harness
 
 OTHER_TENANT = "agent-surface-other"
@@ -156,6 +166,34 @@ def _wire(protocol: AgentCore, factory: Any) -> None:
         session_factory=factory,
         room_cache=None,  # type: ignore[arg-type]
     )
+    # The chats service a room with no messaging app is reached through, and
+    # that puts an owner in a room, wired as `main` wires it.
+    chats = ChatService(
+        session_factory=factory,
+        room_service=protocol.room_service,
+        provisioning=provisioning,
+        listener=_FakeListener(),  # type: ignore[arg-type]
+        activity_listener=_FakeActivityListener(),  # type: ignore[arg-type]
+        room_store=room_store,
+        agent_store=AgentStore(),
+        user_store=UserStore(),
+        message_store=protocol.message_store,
+        router=router_on(factory),
+        media_store=MediaStore(),
+        usage_store=UsageStore(),
+        id_server_name="switch.test",
+        media_max_bytes=1024,
+        staged_upload_max_files=6,
+        staged_upload_max_bytes=4096,
+        staged_upload_ttl=timedelta(days=1),
+        connections=protocol.connections,
+        trust_client=NullTrustClient(),
+        message_observer=_RecordingObserver(),
+        telemetry=None,
+    )
+    protocol.room_service.use_chats(chats)
+    protocol.room_service.on_room_agents_changed(chats.sync_rooms)
+    protocol.set_member_adder(chats.admit_member, chats.require_can_join)
 
 
 @dataclass

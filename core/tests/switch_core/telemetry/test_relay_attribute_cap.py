@@ -22,8 +22,10 @@ from switch_core.telemetry.catalogue import (
     CATALOGUE,
     NUMBER,
     PropertyType,
+    _Optional,
     event_spec,
 )
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import OtlpRelaySink, TelemetryRecord
 
@@ -52,6 +54,8 @@ class _Capture:
 
 def _example(kind: PropertyType) -> Any:
     """A value the catalogue accepts for a property of this kind."""
+    if isinstance(kind, _Optional):
+        return _example(kind.kind)
     if kind is NUMBER:
         return 1
     if kind is BOOLEAN:
@@ -61,6 +65,8 @@ def _example(kind: PropertyType) -> Any:
 
 def _largest(kind: PropertyType) -> Any:
     """The longest value the catalogue accepts for a property of this kind."""
+    if isinstance(kind, _Optional):
+        return _largest(kind.kind)
     if kind is NUMBER:
         return -123456789012345.67
     if kind is BOOLEAN:
@@ -82,6 +88,7 @@ async def _attributes_on_the_wire(
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
     service.emit(event, **{key: value(kind) for key, kind in event_spec(event).items()})
     await service.aclose()

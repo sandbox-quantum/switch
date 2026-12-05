@@ -2,8 +2,9 @@ name: E2E
 
 # The one definition of an end-to-end run: a lane of console/tooling-e2e on a
 # throwaway stack built from this checkout. Called by pr-ci.yml (the fast lane,
-# on every PR) and by e2e-scheduled.yml (the provider lane after each merge and
-# nightly), and dispatchable by hand.
+# on every PR, and the browser lane on gateway and server PRs) and by
+# e2e-scheduled.yml (the provider lane after each merge and nightly, and every
+# lane on a release tag), and dispatchable by hand.
 #
 #   lane         fast      provider-free scenarios over plain HTTP
 #                provider  real agent sessions on a headless agent controller
@@ -177,7 +178,7 @@ jobs:
           # key file and every credential the server issued the harness, and
           # leaves this file only when none turned up.
           [ -e "$OUT/.secret-scan-passed" ] || { echo "::error::The stack's own secret scan did not pass."; exit 1; }
-          docker run --rm -v "$OUT:/out:ro" zricethezav/gitleaks:v8.30.1 dir /out --redact --no-banner
+          docker run --rm -v "$OUT:/out:ro" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir /out --redact --no-banner
 
       - name: Upload the output
         if: ${{ always() && steps.scan.outcome == 'success' }}

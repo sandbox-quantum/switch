@@ -134,10 +134,12 @@ describe('shownDirectory', () => {
     ...AGENT.machine!,
     providers: [],
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     local: null,
     workspacesDir: '/srv/workspaces/',
     os: null,
+    lastSeenAt: null,
   };
   const unset = { ...AGENT, definition: { ...AGENT.definition, directory: null } };
   const reported = {

@@ -32,7 +32,9 @@ from switch_core.bridges.collaboration.signal.adapter import (
     split_message,
     to_signal_text,
 )
+from switch_core.outbound import OutboundPolicy
 
+from .agent_senders import every_sender_an_agent
 from .session_fixtures import open_request
 
 DAEMON = "http://localhost:8080"
@@ -129,6 +131,7 @@ async def _started(
     listening: bool = False, **overrides: Any
 ) -> tuple[SignalAdapter, Heard]:
     adapter = SignalAdapter(config=_config(**overrides))
+    every_sender_an_agent(adapter)
     adapter.set_listening(listening)
     heard = Heard()
     await adapter.start(heard.message, heard.command, _ignore, _ignore, _ignore)
@@ -251,7 +254,9 @@ def test_outbound_urls_name_the_daemon() -> None:
 async def test_verify_credentials_accepts_a_daemon_serving_the_account(
     daemon: Daemon,
 ) -> None:
-    await SignalAdapter.verify_credentials(_config().model_dump())
+    await SignalAdapter.verify_credentials(
+        _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+    )
     assert daemon.calls[0]["method"] == "listAccounts"
 
 
@@ -260,7 +265,9 @@ async def test_verify_credentials_refuses_an_account_the_daemon_lacks(
 ) -> None:
     daemon.accounts = [{"number": "+15559999999"}]
     with pytest.raises(BridgeCredentialError, match="not registered or linked"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_verify_credentials_refuses_something_else_on_the_port(
@@ -268,7 +275,9 @@ async def test_verify_credentials_refuses_something_else_on_the_port(
 ) -> None:
     daemon.check_status = 404
     with pytest.raises(BridgeCredentialError, match="--http"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_verify_credentials_explains_a_single_account_daemon(
@@ -276,7 +285,9 @@ async def test_verify_credentials_explains_a_single_account_daemon(
 ) -> None:
     daemon.error = {"code": -32601, "message": "Method not implemented"}
     with pytest.raises(BridgeCredentialError, match="without -a"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_verify_credentials_explains_no_daemon(
@@ -287,7 +298,9 @@ async def test_verify_credentials_explains_no_daemon(
 
     monkeypatch.setattr(SignalAdapter, "_transport", httpx.MockTransport(refuse))
     with pytest.raises(BridgeCredentialError, match="No signal-cli daemon"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_verify_credentials_explains_a_daemon_refusing_the_call(
@@ -295,7 +308,9 @@ async def test_verify_credentials_explains_a_daemon_refusing_the_call(
 ) -> None:
     daemon.status = 500
     with pytest.raises(BridgeCredentialError, match="refused to list its accounts"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 async def test_verify_credentials_explains_a_daemon_that_stops_answering(
@@ -310,7 +325,9 @@ async def test_verify_credentials_explains_a_daemon_that_stops_answering(
         SignalAdapter, "_transport", httpx.MockTransport(check_then_drop)
     )
     with pytest.raises(BridgeCredentialError, match="stopped answering"):
-        await SignalAdapter.verify_credentials(_config().model_dump())
+        await SignalAdapter.verify_credentials(
+            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        )
 
 
 def test_classify_failure() -> None:
@@ -521,7 +538,7 @@ async def test_oversized_or_unfetchable_attachments_are_reported(
     failures = [f for m in heard.messages for f in m.attachment_failures]
     assert [f.filename for f in failures] == ["big.mov", "gone.pdf"]
     assert "larger" in failures[0].reason
-    assert "gone" in failures[1].reason
+    assert failures[1].reason == "Switch couldn't download it from Signal"
 
 
 @pytest.mark.parametrize("returned", [None, "", "not base64!"])
@@ -550,6 +567,7 @@ def _sse(*events: tuple[str, dict[str, Any]]) -> bytes:
 async def test_the_event_stream_is_read_and_resumed(daemon: Daemon) -> None:
     daemon.stream = _sse(("7", _received("one")), ("8", _received("two", ts=2)))
     adapter = SignalAdapter(config=_config())
+    every_sender_an_agent(adapter)
     events = [e async for e in adapter._events()]
     assert [e["params"]["envelope"]["dataMessage"]["message"] for e in events] == [
         "one",
@@ -589,8 +607,8 @@ async def test_send_message_names_the_agent_and_styles_the_text(daemon: Daemon) 
     assert params == {
         "account": ACCOUNT,
         "recipient": [ALICE],
-        "message": "claude: Done: 3 files",
-        "textStyle": ["0:7:BOLD", "14:1:BOLD"],
+        "message": "claude (AI agent): Done: 3 files",
+        "textStyle": ["0:18:BOLD", "25:1:BOLD"],
     }
     assert ref == f"{daemon.next_ts}:{ACCOUNT}"
 
@@ -635,8 +653,8 @@ async def test_a_redraw_keeps_the_agents_name(daemon: Daemon) -> None:
     await adapter.update_rich(ALICE, "helper", f"1700000000123:{ACCOUNT}", card, None)
     [params] = daemon.sent()
     assert params["editTimestamp"] == 1_700_000_000_123
-    assert params["message"].startswith("helper: ")
-    assert params["textStyle"][0] == "0:7:BOLD"
+    assert params["message"].startswith("helper (AI agent): ")
+    assert params["textStyle"][0] == "0:18:BOLD"
 
 
 async def test_a_redraw_signal_refuses_is_reported(daemon: Daemon) -> None:
@@ -717,7 +735,7 @@ async def test_send_attachment_uploads_a_data_uri(daemon: Daemon) -> None:
     )
     [params] = daemon.sent()
     assert params["attachments"] == ["data:text/plain;filename=re_port.txt;base64,YWJj"]
-    assert params["message"] == "claude: here"
+    assert params["message"] == "claude (AI agent): here"
     assert ref is not None
 
 

@@ -1,8 +1,4 @@
-import AddIcon from "@mui/icons-material/Add";
-import ArrowBack from "@mui/icons-material/ArrowBack";
-import Close from "@mui/icons-material/Close";
-import DeleteOutline from "@mui/icons-material/DeleteOutline";
-import EditOutlined from "@mui/icons-material/EditOutlined";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -20,7 +16,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import ConfirmDialog from "../../components/ConfirmDialog";
 import SearchablePickerDialog, {
   type PickerOption,
 } from "../../components/SearchablePickerDialog";
@@ -30,11 +26,14 @@ import {
   assignRoomsToGroup,
   createRoomGroup,
   deleteRoomGroup,
+  loadRooms,
   setRoomGroup,
   updateRoomGroup,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { useRoomGroups, useRooms } from "../../data/hooks";
+import { useRoomGroups } from "../../data/hooks";
+import { listScopeOf, roomsInScope } from "../../data/listScope";
+import { useLoad } from "../workspace/useLoad";
 import {
   ancestorChain,
   buildGroupIndex,
@@ -184,6 +183,7 @@ function GroupFormDialog({
 function GroupTree({
   groups,
   byId,
+  roomCounts,
   standaloneCount,
   selectedId,
   canManage,
@@ -193,6 +193,7 @@ function GroupTree({
 }: {
   groups: RoomGroupDetail[];
   byId: Map<string, RoomGroupDetail>;
+  roomCounts: ReadonlyMap<string, number>;
   standaloneCount: number;
   selectedId: string | null;
   canManage: boolean;
@@ -228,7 +229,7 @@ function GroupTree({
               {group.name}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              {group.room_count}
+              {roomCounts.get(group.id) ?? 0}
             </Typography>
             {canManage && (
             <Stack
@@ -244,7 +245,7 @@ function GroupTree({
                 }}
                 aria-label={`Edit ${group.name}`}
               >
-                <EditOutlined fontSize="small" />
+                <Pencil size={18} />
               </IconButton>
               <IconButton
                 size="small"
@@ -254,7 +255,7 @@ function GroupTree({
                 }}
                 aria-label={`Delete ${group.name}`}
               >
-                <DeleteOutline fontSize="small" />
+                <Trash2 size={18} />
               </IconButton>
             </Stack>
             )}
@@ -398,7 +399,7 @@ function MembershipPanel({
           <Button
             variant="contained"
             size="small"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => setPickerOpen(true)}
           >
             Add rooms
@@ -439,7 +440,7 @@ function MembershipPanel({
                   onClick={() => handleRemove(room.id)}
                   aria-label={`Remove ${room.name} from group`}
                 >
-                  <Close fontSize="small" />
+                  <X size={18} />
                 </IconButton>
               )}
             </Stack>
@@ -463,23 +464,33 @@ function MembershipPanel({
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export default function GroupsPage() {
-  const navigate = useNavigate();
   // Groups are shared by the workspace, so only an admin creates, edits or
   // deletes them, or puts rooms in one; anyone who can write to a room may
   // take it out.
-  const { canAdminTenant: canManageGroups } = useAuth();
-  const { data: groups, loading, refetch } = useRoomGroups();
-  const { data: rooms, refetch: refetchRooms } = useRooms();
+  const { canAdminTenant: canManageGroups, capabilities } = useAuth();
+  const { data: groups, loading, error: groupsError, refetch } = useRoomGroups();
+  const { data: rooms, error: roomsError, refetch: refetchRooms } = useLoad(loadRooms);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editGroup, setEditGroup] = useState<RoomGroupDetail | null>(null);
+  // The target outlives the dialog's closing, so its title holds while it fades.
   const [deleteTarget, setDeleteTarget] = useState<RoomGroupDetail | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const groupList = useMemo(() => groups ?? [], [groups]);
-  const roomList = useMemo(() => rooms ?? [], [rooms]);
+  // A member's rooms, as the Rooms list narrows them, so each group counts
+  // the rooms that list shows in it.
+  const scope = listScopeOf(capabilities);
+  const roomList = useMemo(() => [...roomsInScope(rooms ?? [], scope)], [rooms, scope]);
   const byId = useMemo(() => buildGroupIndex(groupList), [groupList]);
+  const roomCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const room of roomList) {
+      if (room.group_id !== null) counts.set(room.group_id, (counts.get(room.group_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [roomList]);
   const standaloneCount = useMemo(
     () => roomList.filter((r) => r.group_id === null).length,
     [roomList],
@@ -490,41 +501,27 @@ export default function GroupsPage() {
 
   const refetchAll = useCallback(() => {
     refetch();
-    refetchRooms();
+    void refetchRooms();
   }, [refetch, refetchRooms]);
 
+  // Failing, it throws, and the dialog stays open with the server's reason.
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return;
-    setDeleteError(null);
-    try {
-      await deleteRoomGroup(deleteTarget.id);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Failed to delete group");
-      return;
-    }
+    await deleteRoomGroup(deleteTarget.id);
     if (selectedId === deleteTarget.id) setSelectedId(null);
-    setDeleteTarget(null);
     refetchAll();
   }, [deleteTarget, selectedId, refetchAll]);
-
-  const closeDelete = useCallback(() => {
-    setDeleteTarget(null);
-    setDeleteError(null);
-  }, []);
 
   return (
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} mb={2}>
-        <IconButton onClick={() => navigate("/rooms")} size="small" aria-label="Back to rooms">
-          <ArrowBack />
-        </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           Room groups
         </Typography>
         {canManageGroups && (
           <Button
             variant="contained"
-            startIcon={<AddIcon />}
+            startIcon={<Plus size="1em" />}
             onClick={() => {
               setEditGroup(null);
               setFormOpen(true);
@@ -535,8 +532,24 @@ export default function GroupsPage() {
         )}
       </Stack>
 
+      {roomsError && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          Couldn't load the rooms: {roomsError}
+        </Alert>
+      )}
       {loading ? (
         <CircularProgress />
+      ) : groupsError ? (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={refetch}>
+              Try again
+            </Button>
+          }
+        >
+          Couldn't load the room groups.
+        </Alert>
       ) : (
         <Stack direction="row" spacing={2} sx={{ alignItems: "stretch" }}>
           <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5, width: 320, flexShrink: 0 }}>
@@ -550,6 +563,7 @@ export default function GroupsPage() {
               <GroupTree
                 groups={groupList}
                 byId={byId}
+                roomCounts={roomCounts}
                 standaloneCount={standaloneCount}
                 selectedId={selectedId}
                 canManage={canManageGroups}
@@ -558,7 +572,10 @@ export default function GroupsPage() {
                   setEditGroup(g);
                   setFormOpen(true);
                 }}
-                onDelete={(g) => setDeleteTarget(g)}
+                onDelete={(g) => {
+                  setDeleteTarget(g);
+                  setDeleteOpen(true);
+                }}
               />
             )}
           </Paper>
@@ -584,26 +601,15 @@ export default function GroupsPage() {
         onSaved={refetchAll}
       />
 
-      <Dialog open={deleteTarget !== null} onClose={closeDelete}>
-        <DialogTitle>Delete group?</DialogTitle>
-        <DialogContent>
-          {deleteError && (
-            <Alert severity="error" sx={{ mb: 2 }}>
-              {deleteError}
-            </Alert>
-          )}
-          <Typography variant="body2">
-            Delete <b>{deleteTarget?.name}</b>? Its rooms become standalone and any
-            subgroups move up to this group's parent. This cannot be undone.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={closeDelete}>Cancel</Button>
-          <Button color="error" variant="contained" onClick={handleDelete}>
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <ConfirmDialog
+        open={deleteOpen}
+        title={`Delete ${deleteTarget?.name ?? "group"}?`}
+        description="Its rooms become standalone and any subgroups move up to this group's parent. This cannot be undone."
+        confirmLabel="Delete group"
+        tone="destructive"
+        onConfirm={handleDelete}
+        onClose={() => setDeleteOpen(false)}
+      />
     </Box>
   );
 }

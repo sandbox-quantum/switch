@@ -67,6 +67,8 @@ function deps(overrides: Partial<OperationDeps> = {}) {
       return claudeStatus;
     },
     takeUpLogin: async () => ({ status: claudeStatus, problem: null }),
+    signInWithBrowser: async () => ({ outcome: 'succeeded' }),
+    restartController: () => null,
     log: silentLogger,
     ...overrides,
   };
@@ -151,6 +153,88 @@ describe('executeOperation', () => {
     });
   });
 
+  it('checks a login sent only to be checked, answering fixed words only', async () => {
+    const check = (params: Record<string, unknown>) =>
+      operation({ kind: 'provider.check_login', agent_id: null, params });
+    const sealed = { alg: 'X25519-HKDF-SHA256-A256GCM', ciphertext: 'c' };
+    const asked: unknown[] = [];
+    const withVerdict = (verdict: 'ok' | 'rejected' | 'unsubscribed' | 'unreachable') =>
+      deps({
+        checkLogin: async (provider, given) => {
+          asked.push([provider, given]);
+          return { verdict };
+        },
+      }).deps;
+    expect(await executeOperation(check({ provider: 'codex', sealed }), withVerdict('ok'))).toEqual(
+      { outcome: 'succeeded', output: { verdict: 'ok' } }
+    );
+    expect(asked).toEqual([['codex', sealed]]);
+    expect(
+      await executeOperation(check({ provider: 'codex', sealed }), withVerdict('rejected'))
+    ).toEqual({
+      outcome: 'failed',
+      error: { code: 'login_rejected', message: "The provider didn't accept this codex login." },
+    });
+    expect(
+      await executeOperation(check({ provider: 'codex', sealed }), withVerdict('unreachable'))
+    ).toMatchObject({ outcome: 'failed', error: { code: 'login_not_checked' } });
+    // An OpenCode Go key whose account has no subscription: refused, saying so.
+    expect(
+      await executeOperation(check({ provider: 'opencode', sealed }), withVerdict('unsubscribed'))
+    ).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: expect.stringContaining('no OpenCode Go subscription'),
+      },
+    });
+    const refused = deps({
+      checkLogin: async () => ({ problem: { code: 'provider_login_missing', message: 'No.' } }),
+    }).deps;
+    expect(await executeOperation(check({ provider: 'codex', sealed }), refused)).toEqual({
+      outcome: 'failed',
+      error: { code: 'provider_login_missing', message: 'No.' },
+    });
+    // A controller with no check of its own, a missing login, or an unknown provider.
+    expect(await executeOperation(check({ provider: 'codex', sealed }), deps().deps)).toMatchObject(
+      {
+        error: { code: 'operation_unsupported' },
+      }
+    );
+    expect(await executeOperation(check({ provider: 'codex' }), withVerdict('ok'))).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+    expect(
+      await executeOperation(check({ provider: 'nope', sealed }), withVerdict('ok'))
+    ).toMatchObject({ error: { code: 'validation_error' } });
+  });
+
+  it('signs Claude Code, Codex, Cursor, Antigravity and OpenCode in through a browser, and no other provider', async () => {
+    const started: string[] = [];
+    const { deps: d } = deps({
+      signInWithBrowser: async (operationId, provider) => {
+        started.push(`${operationId}:${provider}`);
+        return { outcome: 'succeeded', output: { provider: claudeStatus } };
+      },
+    });
+    const login = (provider: string) =>
+      operation({
+        kind: 'provider.login',
+        agent_id: null,
+        params: { provider, method: 'browser' },
+      });
+    expect(await executeOperation(login('claude'), d)).toEqual({
+      outcome: 'succeeded',
+      output: { provider: claudeStatus },
+    });
+    for (const provider of ['cursor', 'antigravity', 'opencode'])
+      expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
+    expect(await executeOperation(login('pi'), d)).toMatchObject({
+      error: { code: 'operation_unsupported' },
+    });
+    expect(started).toEqual(['op-1:claude', 'op-1:cursor', 'op-1:antigravity', 'op-1:opencode']);
+  });
+
   it('answers any other kind with operation_unsupported', async () => {
     const { deps: d } = deps();
     for (const kind of ['agent.start', 'session.send', 'something.new'])
@@ -162,6 +246,34 @@ describe('executeOperation', () => {
 });
 
 describe('processPendingOperations', () => {
+  it('runs a browser sign-in beside the operations after it, not before them', async () => {
+    let finishSignIn: (result: OperationResult) => void = () => {};
+    const browser = operation({
+      id: 'op-browser',
+      kind: 'provider.login',
+      agent_id: null,
+      params: { provider: 'codex', method: 'browser' },
+    });
+    const { deps: d, results } = deps({
+      client: {
+        pendingOperations: async () => [browser, operation({ id: 'op-2' })],
+        claimOperation: async (id) => (id === 'op-browser' ? browser : operation({ id })),
+        operationResult: async (id, result) => {
+          results.set(id, result);
+        },
+      },
+      signInWithBrowser: () =>
+        new Promise((resolve) => {
+          finishSignIn = resolve;
+        }),
+    });
+    expect(await processPendingOperations(d)).toBe(2);
+    expect([...results.keys()]).toEqual(['op-2']);
+    finishSignIn({ outcome: 'succeeded' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(results.get('op-browser')).toEqual({ outcome: 'succeeded' });
+  });
+
   it('claims, runs and reports each pending operation, skipping ones lost to others', async () => {
     const { deps: d, results } = deps({
       client: {
@@ -221,5 +333,37 @@ describe('processPendingOperations', () => {
       },
     });
     await expect(processPendingOperations(d)).rejects.toMatchObject({ code: 'controller_revoked' });
+  });
+});
+
+describe('controller.restart', () => {
+  it('succeeds when whatever runs the controller will start it again', async () => {
+    let asked = 0;
+    const { deps: value } = deps({
+      restartController: () => {
+        asked += 1;
+        return null;
+      },
+    });
+    const result = await executeOperation(
+      operation({ kind: 'controller.restart', agent_id: null }),
+      value
+    );
+    expect(result).toEqual({ outcome: 'succeeded' });
+    expect(asked).toBe(1);
+  });
+
+  it('fails, saying why, when nothing would start it again', async () => {
+    const { deps: value } = deps({
+      restartController: () => ({ reason: 'not_supervised', detail: 'runs outside a service' }),
+    });
+    const result = await executeOperation(
+      operation({ kind: 'controller.restart', agent_id: null }),
+      value
+    );
+    expect(result).toEqual({
+      outcome: 'failed',
+      error: { code: 'not_supervised', message: 'runs outside a service' },
+    });
   });
 });

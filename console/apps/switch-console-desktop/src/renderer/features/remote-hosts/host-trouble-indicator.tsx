@@ -15,10 +15,14 @@
  * as broken because Codex is absent.
  */
 
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { ServerOff, Wrench } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect } from 'react';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { deriveAgentTypeStatus } from '@shared/core/remote-hosts/host-status';
 import {
   outstandingRequiredHostSteps,
@@ -51,16 +55,26 @@ export const HostTroubleIndicator = observer(function HostTroubleIndicator({
   // The host being down is why this agent is idle, so say so on the row itself
   // — previously you had to select the agent to discover its host was failing
   // to connect (CHOO-1682).
-  if (status.kind === 'unreachable' || status.kind === 'auth-failed') {
+  if (
+    status.kind === 'unreachable' ||
+    status.kind === 'auth-failed' ||
+    status.kind === 'host-key-refused'
+  ) {
     return (
       <Tooltip>
-        <TooltipTrigger>
-          <ServerOff className={ICON} aria-label="Host unavailable" />
-        </TooltipTrigger>
+        <TooltipTrigger
+          render={
+            <span role="img" aria-label="Host unavailable" className="flex shrink-0 items-center">
+              <ServerOff className={ICON} aria-hidden="true" />
+            </span>
+          }
+        />
         <TooltipContent>
           {status.kind === 'auth-failed'
             ? `SSH authentication to ${sshHost} failed — work is paused until you retry`
-            : `Host ${sshHost} is unreachable — work is paused until it answers`}
+            : status.kind === 'host-key-refused'
+              ? `The SSH host key of ${sshHost} was refused — work is paused until you review it`
+              : `Host ${sshHost} is unreachable — work is paused until it answers`}
         </TooltipContent>
       </Tooltip>
     );
@@ -72,9 +86,13 @@ export const HostTroubleIndicator = observer(function HostTroubleIndicator({
   const hostItself = !plan || outstandingRequiredHostSteps(plan).length > 0;
   return (
     <Tooltip>
-      <TooltipTrigger>
-        <Wrench className={ICON} aria-label="Setup required" />
-      </TooltipTrigger>
+      <TooltipTrigger
+        render={
+          <span role="img" aria-label="Setup required" className="flex shrink-0 items-center">
+            <Wrench className={ICON} aria-hidden="true" />
+          </span>
+        }
+      />
       <TooltipContent>
         {hostItself
           ? `${sshHost} is missing something this agent needs`

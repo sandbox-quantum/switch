@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppDb } from '@main/db/client';
 import { agents, kv, locations, switchServers, workspaces } from '@main/db/schema';
+import { log } from '@main/lib/logger';
 
 const mocks = vi.hoisted(() => ({
   db: undefined as AppDb | undefined,
@@ -36,6 +37,9 @@ vi.mock('@main/core/telemetry/telemetry-service', () => ({
   trackEvent: telemetryMocks.trackEvent,
 }));
 
+const clearDashboardWindowSession = vi.hoisted(() => vi.fn());
+vi.mock('./dashboard-window-sessions', () => ({ clearDashboardWindowSession }));
+
 // Imported after the mocks so the module binds to the mocked db + secrets store.
 const {
   addServer,
@@ -46,13 +50,20 @@ const {
   findServerByUrl,
   findServerByWebAddress,
   getServer,
+  listServers,
   removeServer,
   renameServer,
+  serverKindOf,
   setActiveServerId,
   setDashboardUrl,
   updateServer,
 } = await import('./servers-store');
 const { getActiveWorkspaceId } = await import('@main/core/workspaces/workspaces-store');
+const { deleteSessionCookie } = await import('./servers-store');
+const { recordServerDeploymentKind, resetServerDeploymentKindsForTest } =
+  await import('./server-deployment-kind');
+const { recordServerUserId, serverUserIdFor } =
+  await import('@main/core/telemetry/server-user-ids');
 
 describe('servers-store: rename & delete', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
@@ -63,6 +74,7 @@ describe('servers-store: rename & delete', () => {
     fixture.sqlite.pragma('foreign_keys = OFF');
     secretMocks.deleteSecret.mockReset();
     telemetryMocks.trackEvent.mockReset();
+    clearDashboardWindowSession.mockReset();
   });
 
   afterEach(() => {
@@ -305,11 +317,15 @@ describe('servers-store: rename & delete', () => {
       );
 
       expect(telemetryMocks.trackEvent).toHaveBeenCalledTimes(1);
-      expect(telemetryMocks.trackEvent).toHaveBeenCalledWith('server_added', {
-        server_kind: 'local',
-        outcome: 'success',
-        failure_reason: 'none',
-      });
+      expect(telemetryMocks.trackEvent).toHaveBeenCalledWith(
+        'server_added',
+        {
+          server_kind: 'local',
+          outcome: 'success',
+          failure_reason: 'none',
+        },
+        { serverId: expect.any(String) }
+      );
     });
 
     it('reports a new remote managed server with the remote_managed kind', async () => {
@@ -323,11 +339,15 @@ describe('servers-store: rename & delete', () => {
       );
 
       expect(telemetryMocks.trackEvent).toHaveBeenCalledTimes(1);
-      expect(telemetryMocks.trackEvent).toHaveBeenCalledWith('server_added', {
-        server_kind: 'remote_managed',
-        outcome: 'success',
-        failure_reason: 'none',
-      });
+      expect(telemetryMocks.trackEvent).toHaveBeenCalledWith(
+        'server_added',
+        {
+          server_kind: 'remote_managed',
+          outcome: 'success',
+          failure_reason: 'none',
+        },
+        { serverId: expect.any(String) }
+      );
     });
 
     it('reports nothing when a managed server restarts (updates the existing row)', async () => {
@@ -394,6 +414,57 @@ describe('servers-store: rename & delete', () => {
       });
     });
 
+    it('knows Switch Cloud by its origin, as the interface does', async () => {
+      // The interface compares origins; comparing whole addresses here once
+      // filed a Cloud row the interface showed as Cloud under `external`.
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+      const kindOf = (url: string) => serverKindOf({ managed: false, managementKind: null, url });
+
+      expect(kindOf('https://Cloud.Example.com/gateway')).toBe('cloud');
+      expect(kindOf('https://cloud.example.com:443/')).toBe('cloud');
+      expect(kindOf('https://elsewhere.example.com')).toBe('external');
+      vi.unstubAllEnvs();
+    });
+
+    it('takes a server at its word once it has said which kind it is', () => {
+      const kindOf = (url: string) => serverKindOf({ managed: false, managementKind: null, url });
+      // A build that names no Cloud filed Switch Cloud as any other server.
+      expect(kindOf('https://cloud.example.com')).toBe('external');
+
+      recordServerDeploymentKind('https://cloud.example.com', 'switch_cloud');
+      recordServerDeploymentKind('https://other.example.com', 'self_hosted');
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://other.example.com');
+
+      expect(kindOf('https://cloud.example.com/')).toBe('cloud');
+      // What a server says outranks the address this build names for the Cloud.
+      expect(kindOf('https://other.example.com')).toBe('external');
+      vi.unstubAllEnvs();
+      // A server this Console runs stays the kind it is managed as.
+      recordServerDeploymentKind('http://localhost:8000', 'managed_by_console');
+      expect(
+        serverKindOf({ managed: true, managementKind: 'local', url: 'http://localhost:8000' })
+      ).toBe('local');
+      resetServerDeploymentKindsForTest();
+    });
+
+    it('reports a server added by address as unknown, and says why, when the Cloud address is unreadable', async () => {
+      vi.stubEnv('SWITCH_CLOUD_URL', 'not a url');
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+      expect(
+        serverKindOf({ managed: false, managementKind: null, url: 'https://switch.example.com' })
+      ).toBe('unknown');
+      expect(
+        serverKindOf({ managed: true, managementKind: 'local', url: 'http://localhost:8000' })
+      ).toBe('local');
+      vi.unstubAllEnvs();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Switch Cloud is misconfigured'),
+        expect.objectContaining({ error: expect.stringContaining('SWITCH_CLOUD_URL') })
+      );
+      warn.mockRestore();
+    });
+
     it('reports a managed server by the kind it was managed as', async () => {
       await fixture.db.insert(switchServers).values({
         id: 'srv-rm',
@@ -409,6 +480,18 @@ describe('servers-store: rename & delete', () => {
       expect(telemetryMocks.trackEvent).toHaveBeenCalledWith('server_removed', {
         server_kind: 'remote_managed',
       });
+    });
+
+    it('clears the session the server’s old dashboard window kept', async () => {
+      await fixture.db.insert(switchServers).values({
+        id: 'srv-ext',
+        name: 'External',
+        url: 'https://switch.example.com',
+      });
+
+      await removeServer('srv-ext');
+
+      expect(clearDashboardWindowSession).toHaveBeenCalledExactlyOnceWith('srv-ext');
     });
 
     it('reports nothing for a server that was already gone', async () => {
@@ -639,6 +722,49 @@ describe('servers-store: one address per server', () => {
         'https://switch.example.com is already the address of “Company server”.'
       );
       expect(await fixture.db.select().from(switchServers)).toHaveLength(1);
+    });
+  });
+
+  describe('a Switch Cloud row after the Cloud has moved', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('is shown with its address, while the stored name waits for the Cloud to return', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      expect((await getServer('old'))?.name).toBe('Switch Cloud (old-cloud.example.com)');
+      const [stored] = await fixture.db.select().from(switchServers);
+      expect(stored?.name).toBe('Switch Cloud');
+
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://old-cloud.example.com/');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+    });
+
+    it('no longer shares its name with the row adding the Cloud again makes', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
+
+      await addServer({ name: 'Switch Cloud', url: 'https://cloud.example.com' });
+
+      const names = (await listServers()).map((server) => server.name).sort();
+      expect(names).toEqual(['Switch Cloud', 'Switch Cloud (old-cloud.example.com)']);
+    });
+
+    it('keeps its name in a build that names no Cloud, or cannot read which', async () => {
+      await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      vi.stubEnv('SWITCH_CLOUD_URL', 'not a url');
+      expect((await getServer('old'))?.name).toBe('Switch Cloud');
+      await listServers();
+
+      // Said once, not on every row read.
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Switch Cloud setting cannot be read'),
+        { error: 'SWITCH_CLOUD_URL is not a URL: not a url' }
+      );
+      warn.mockRestore();
     });
   });
 
@@ -873,5 +999,44 @@ describe('servers-store: one address per server', () => {
       expect(second.id).toBe(first.id);
       expect(await fixture.db.select().from(switchServers)).toHaveLength(1);
     });
+  });
+});
+
+describe('the person each server reports', () => {
+  let fixture: Awaited<ReturnType<typeof openFixture>>;
+
+  beforeEach(async () => {
+    fixture = await openFixture('empty');
+    mocks.db = fixture.db;
+  });
+
+  afterEach(() => {
+    fixture.close();
+    mocks.db = undefined;
+  });
+
+  it('is kept per server, and only in the shape a pseudonym takes', async () => {
+    await recordServerUserId('srv-1', '0123456789abcdef0123456789abcdef');
+    await recordServerUserId('srv-2', 'not an id: someone@example.com');
+
+    expect(await serverUserIdFor('srv-1')).toBe('0123456789abcdef0123456789abcdef');
+    expect(await serverUserIdFor('srv-2')).toBeNull();
+  });
+
+  it('is forgotten when the server stops reporting one', async () => {
+    await recordServerUserId('srv-1', '0123456789abcdef0123456789abcdef');
+    await recordServerUserId('srv-1', null);
+
+    expect(await serverUserIdFor('srv-1')).toBeNull();
+  });
+
+  it('goes with the session', async () => {
+    await recordServerUserId('srv-1', '0123456789abcdef0123456789abcdef');
+    await recordServerUserId('srv-2', 'fedcba9876543210fedcba9876543210');
+
+    await deleteSessionCookie('srv-1');
+
+    expect(await serverUserIdFor('srv-1')).toBeNull();
+    expect(await serverUserIdFor('srv-2')).toBe('fedcba9876543210fedcba9876543210');
   });
 });

@@ -42,16 +42,67 @@ Secret of its own.
 
 {{/*
 "true" when GATEWAY_ADMIN_PASSWORD must be set: while password login is on
-(it is the seeded admin's credential), and with Mattermost, whose setup Job
-signs in as the admin with it. Empty otherwise: with OIDC-only sign-in the
-admin is seeded without a password.
+(it is the seeded admin's credential). Empty otherwise: with OIDC-only sign-in
+the admin is seeded without a password.
 */}}
 {{- define "switch.adminPasswordRequired" -}}
-{{- $passwordLogin := or (not .Values.switchCore.oidc.enabled) .Values.switchCore.oidc.passwordLoginEnabled }}
-{{- if and .Values.mattermost.enabled (not $passwordLogin) }}
-{{- fail "mattermost.enabled needs password login: its setup Job signs in as the admin with GATEWAY_ADMIN_PASSWORD. Keep switchCore.oidc.passwordLoginEnabled true or turn Mattermost off." }}
-{{- end }}
+{{- $passwordLogin := or (not .Values.switchCore.oidc.enabled) (include "switch.passwordLoginEnabled" .) }}
 {{- if $passwordLogin }}true{{ end }}
+{{- end }}
+
+{{/*
+"true" when Switch's own password form is on: switchCore.oidc.passwordLoginEnabled
+as set, or, unset, off under organizationDirectory.mode workos (WorkOS holds
+every password there) and on otherwise. Mirrors switch-core's own default
+(config.py).
+*/}}
+{{- define "switch.passwordLoginEnabled" -}}
+{{- $set := .Values.switchCore.oidc.passwordLoginEnabled }}
+{{- if kindIs "invalid" $set }}
+{{- if ne .Values.switchCore.organizationDirectory.mode "workos" }}true{{ end }}
+{{- else if $set }}true{{ end }}
+{{- end }}
+
+{{/*
+How single sign-on works, once switchCore.oidc.enabled turns it on: "oidc"
+(the generic OIDC client) or "workos" (WorkOS AuthKit). The checks mirror the
+ones switch-core makes at startup (config.py), so a bad combination fails the
+render instead of a pod.
+*/}}
+{{- define "switch.signInProvider" -}}
+{{- $provider := .Values.switchCore.signIn.provider }}
+{{- if not (has $provider (list "oidc" "workos")) }}
+{{- fail (printf "switchCore.signIn.provider must be oidc or workos. Got %q." $provider) }}
+{{- end }}
+{{- if and (eq $provider "workos") (not .Values.switchCore.oidc.enabled) }}
+{{- fail "switchCore.signIn.provider workos needs switchCore.oidc.enabled, which turns single sign-on on." }}
+{{- end }}
+{{- if and (ne $provider "workos") .Values.switchCore.signIn.workosClientId }}
+{{- fail "switchCore.signIn.workosClientId is for switchCore.signIn.provider workos. For member changes alone, set switchCore.organizationDirectory.workosClientId." }}
+{{- end }}
+{{- $provider }}
+{{- end }}
+
+{{/*
+WORKOS_CLIENT_ID: the AuthKit application people sign in through, which
+member changes use too. Named in signIn.workosClientId or
+organizationDirectory.workosClientId; both may be set only alike.
+*/}}
+{{- define "switch.workosClientId" -}}
+{{- $signIn := .Values.switchCore.signIn.workosClientId }}
+{{- $directory := .Values.switchCore.organizationDirectory.workosClientId }}
+{{- if and $signIn $directory (ne $signIn $directory) }}
+{{- fail "switchCore.signIn.workosClientId and switchCore.organizationDirectory.workosClientId name different AuthKit applications, but sign-in and member changes use one: set it in signIn.workosClientId alone." }}
+{{- end }}
+{{- $signIn | default $directory }}
+{{- end }}
+
+{{/*
+"true" when WORKOS_API_KEY must be set: signing in through AuthKit, or
+keeping organizations in WorkOS.
+*/}}
+{{- define "switch.workosApiKeyRequired" -}}
+{{- if or (eq (include "switch.signInProvider" .) "workos") (eq .Values.switchCore.organizationDirectory.mode "workos") }}true{{ end }}
 {{- end }}
 
 {{/*
@@ -73,31 +124,22 @@ SECRET_KEYS: {{ required "secrets.secretKeys is required (\"<id>:<secret>\", see
 {{- with .Values.secrets.jwtSecretKey }}
 JWT_SECRET_KEY: {{ . | b64enc | quote }}
 {{- end }}
-{{- if .Values.switchCore.agentManagement.enabled }}
-{{- fail "switchCore.agentManagement.enabled has been replaced by a feature flag: remove it and add \"agent_management\" to switchCore.featureFlags.enabled." }}
-{{- end }}
-{{- if has "agent_management" .Values.switchCore.featureFlags.enabled }}
-{{- $controllerSecret := required "secrets.controllerTokenSecret is required with the agent_management feature flag on" .Values.secrets.controllerTokenSecret }}
+{{- $controllerSecret := required "secrets.controllerTokenSecret is required (at least 32 characters, see values.yaml)" .Values.secrets.controllerTokenSecret }}
 {{- if lt (len $controllerSecret) 32 }}
 {{- fail "secrets.controllerTokenSecret must be at least 32 characters; switch-core refuses to start with a shorter one." }}
 {{- end }}
 CONTROLLER_TOKEN_SECRET: {{ $controllerSecret | b64enc | quote }}
-{{- end }}
 GATEWAY_ADMIN_EMAIL: {{ required "secrets.gatewayAdminEmail is required" .Values.secrets.gatewayAdminEmail | b64enc | quote }}
 {{- if include "switch.adminPasswordRequired" . }}
 GATEWAY_ADMIN_PASSWORD: {{ required "secrets.gatewayAdminPassword is required while password login is enabled" .Values.secrets.gatewayAdminPassword | b64enc | quote }}
 {{- else if .Values.secrets.gatewayAdminPassword }}
 GATEWAY_ADMIN_PASSWORD: {{ .Values.secrets.gatewayAdminPassword | b64enc | quote }}
 {{- end }}
-{{- if .Values.mattermost.enabled }}
-MATTERMOST_ADMIN_PASSWORD: {{ .Values.secrets.mattermostAdminPassword | default .Values.secrets.postgresPassword | b64enc | quote }}
-MATTERMOST_USER_PASSWORD: {{ .Values.secrets.mattermostUserPassword | default .Values.secrets.postgresPassword | b64enc | quote }}
-{{- end }}
-{{- if .Values.switchCore.oidc.enabled }}
+{{- if and .Values.switchCore.oidc.enabled (eq (include "switch.signInProvider" .) "oidc") }}
 GATEWAY_OIDC_CLIENT_SECRET: {{ required "secrets.gatewayOidcClientSecret is required when switchCore.oidc.enabled" .Values.secrets.gatewayOidcClientSecret | b64enc | quote }}
 {{- end }}
-{{- if eq .Values.switchCore.organizationDirectory.mode "workos" }}
-WORKOS_API_KEY: {{ required "secrets.workosApiKey is required when switchCore.organizationDirectory.mode is workos" .Values.secrets.workosApiKey | b64enc | quote }}
+{{- if include "switch.workosApiKeyRequired" . }}
+WORKOS_API_KEY: {{ required "secrets.workosApiKey is required when switchCore.signIn.provider or switchCore.organizationDirectory.mode is workos" .Values.secrets.workosApiKey | b64enc | quote }}
 {{- end }}
 {{- if and .Values.switchCore.smtp.enabled (or .Values.switchCore.smtp.username .Values.switchCore.smtp.usernameFromSecret) }}
 GATEWAY_SMTP_PASSWORD: {{ required "secrets.gatewaySmtpPassword is required when an SMTP username is set" .Values.secrets.gatewaySmtpPassword | b64enc | quote }}
@@ -143,7 +185,7 @@ PostgreSQL connection details.
   mode: existing -> an operator-supplied external database (RDS / Cloud SQL /
                     Azure / self-run), configured under postgresql.external.
 
-Every consumer (switch-core, mattermost, the wait-for init containers) resolves
+Every consumer (switch-core, the wait-for init containers) resolves
 the host/port/user/database and the password secret through these helpers so the
 two modes stay in lockstep.
 */}}
@@ -173,8 +215,7 @@ policies apply to.
 
 In managed mode those two are genuinely different accounts. In existing mode
 they are the same value, because the chart does not manage that database and
-has only the one username to go on — so this helper is *not* what Mattermost
-should connect as there; see switch.mattermostDbUser.
+has only the one username to go on.
 */}}
 {{- define "switch.postgresSuperUser" -}}
 {{- if eq .Values.postgresql.mode "existing" -}}
@@ -323,66 +364,6 @@ callers must fall back to those directly rather than through this helper.
 {{- end }}
 
 {{/*
-The credentials Mattermost connects to its own "mattermost" database with,
-and the reason they are not switch.postgresUser's.
-
-Mattermost creates and migrates its own schema, so it needs an account with
-rights in that database. The runtime role has none: it is granted CRUD on the
-tables switch-core's own migration created, in switch-core's own database, and
-nothing anywhere else. There is no isolation argument for restricting
-Mattermost either — its schema carries no row-level security and no tenant
-column — so the administrative account is simply the right one.
-
-In managed mode that is the bootstrapped superuser, unchanged: initdb creates
-the "mattermost" database as "postgres" and postgresql.owner.username does not
-move it, so this deliberately does not follow that value there.
-
-Existing mode is the case this exists for. switch.postgresSuperUser and
-switch.postgresUser both resolve to postgresql.external.username there, so the
-moment an operator repoints external.username at a restricted role — which is
-exactly what docs/old/rds-migration.md asks them to do — Mattermost would
-follow it onto a role with no rights in its database and fail to start. When an
-owner is configured, use it; when one is not, this is a deployment that has not
-split its roles yet and external.username is still the administrative account,
-which is the behaviour it has always had.
-
-The three helpers below share one condition, so it is written once and the
-other two ask it. It answers with a non-empty string or nothing, which is what
-`if` reads — deliberately not "true"/"false", since an `include` returning the
-string "false" is still truthy and inviting a reader to compare against it
-would be inviting a bug.
-*/}}
-{{- define "switch.mattermostUsesOwner" -}}
-{{- if and (eq .Values.postgresql.mode "existing") .Values.postgresql.owner.username -}}
-owner
-{{- end -}}
-{{- end }}
-
-{{- define "switch.mattermostDbUser" -}}
-{{- if include "switch.mattermostUsesOwner" . -}}
-{{- .Values.postgresql.owner.username -}}
-{{- else -}}
-{{- include "switch.postgresSuperUser" . -}}
-{{- end -}}
-{{- end }}
-
-{{- define "switch.mattermostDbSecretName" -}}
-{{- if include "switch.mattermostUsesOwner" . -}}
-{{- include "switch.postgresOwnerSecretName" . -}}
-{{- else -}}
-{{- include "switch.postgresSecretName" . -}}
-{{- end -}}
-{{- end }}
-
-{{- define "switch.mattermostDbSecretKey" -}}
-{{- if include "switch.mattermostUsesOwner" . -}}
-{{- include "switch.postgresOwnerSecretKey" . -}}
-{{- else -}}
-{{- include "switch.postgresSecretKey" . -}}
-{{- end -}}
-{{- end }}
-
-{{/*
 Other service hostnames (used in env vars and init containers).
 */}}
 
@@ -392,10 +373,6 @@ Other service hostnames (used in env vars and init containers).
 
 {{- define "switch.gatewayHost" -}}
 {{- include "switch.fullname" . }}-gateway
-{{- end }}
-
-{{- define "switch.mattermostHost" -}}
-{{- include "switch.fullname" . }}-mattermost
 {{- end }}
 
 {{- define "switch.decisionHost" -}}
@@ -436,19 +413,6 @@ Usage: {{ include "switch.decisionTokenEnv" (dict "root" . "name" "DECISION_API_
     secretKeyRef:
       name: {{ include "switch.decisionTokenSecret" .root }}
       key: {{ .root.Values.decision.token.existingSecretKey }}
-{{- end }}
-
-{{/*
-Whether workspaces may choose Haiku on Bedrock (DECISION_BEDROCK_ENABLED).
-Non-empty for yes, nothing for no.
-*/}}
-{{- define "switch.decisionBedrockEnabled" -}}
-{{- if or .Values.switchCore.decision.bedrockEnabled (and .Values.decision.enabled .Values.decision.bedrock.enabled) -}}
-{{- if not (include "switch.decisionEndpointUrl" .) -}}
-{{- fail "switchCore.decision.bedrockEnabled needs a decision service to run Haiku on Bedrock in: set decision.enabled or switchCore.decision.endpointUrl." -}}
-{{- end -}}
-true
-{{- end -}}
 {{- end }}
 
 {{/*
@@ -871,7 +835,6 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       name: {{ include "switch.secretName" . }}
       key: JWT_SECRET_KEY
       optional: true
-{{- if has "agent_management" .Values.switchCore.featureFlags.enabled }}
 - name: CONTROLLER_TOKEN_SECRET
   valueFrom:
     secretKeyRef:
@@ -879,7 +842,6 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       key: CONTROLLER_TOKEN_SECRET
 - name: CONTROLLER_STATUS_INTERVAL_SECONDS
   value: {{ .Values.switchCore.agentManagement.statusIntervalSeconds | quote }}
-{{- end }}
 {{- with .Values.switchCore.controllerRelease }}
 {{- if .version }}
 - name: CONTROLLER_RELEASE_VERSION
@@ -904,6 +866,22 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       optional: true
       {{- end }}
 {{- if .Values.switchCore.oidc.enabled }}
+{{- if eq (include "switch.signInProvider" .) "workos" }}
+{{- $oidc := .Values.switchCore.oidc }}
+{{- if or $oidc.issuerUrl $oidc.clientId }}
+{{- fail "switchCore.signIn.provider workos signs in through AuthKit, not the generic OIDC client: leave switchCore.oidc.issuerUrl and switchCore.oidc.clientId empty." }}
+{{- end }}
+{{- if $oidc.loginOptions }}
+{{- fail "switchCore.oidc.loginOptions is not used with switchCore.signIn.provider workos: AuthKit's own page offers the ways to sign in, and going around it skips what it handles (email verification, multi-factor sign-in, an organization's own single sign-on)." }}
+{{- end }}
+{{- if not (include "switch.workosClientId" .) }}
+{{- fail "switchCore.signIn.provider workos needs switchCore.signIn.workosClientId, the AuthKit application people sign in through." }}
+{{- end }}
+- name: GATEWAY_SIGN_IN_PROVIDER
+  value: "workos"
+- name: GATEWAY_OIDC_REDIRECT_URL
+  value: {{ required "switchCore.oidc.redirectUrl is required with switchCore.signIn.provider workos: https://<dashboard host>/gateway/auth/oidc/callback, registered on the AuthKit application" $oidc.redirectUrl | quote }}
+{{- else }}
 - name: GATEWAY_OIDC_ISSUER_URL
   value: {{ required "switchCore.oidc.issuerUrl is required when oidc.enabled" .Values.switchCore.oidc.issuerUrl | quote }}
 - name: GATEWAY_OIDC_CLIENT_ID
@@ -919,8 +897,6 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- end }}
 - name: GATEWAY_OIDC_SCOPES
   value: {{ $oidcScopes | quote }}
-- name: GATEWAY_OIDC_PROVIDER_LABEL
-  value: {{ .Values.switchCore.oidc.providerLabel | quote }}
 {{- with .Values.switchCore.oidc.loginOptions }}
 - name: GATEWAY_OIDC_LOGIN_OPTIONS
   value: {{ toJson . | quote }}
@@ -929,19 +905,30 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: GATEWAY_OIDC_REDIRECT_URL
   value: {{ .Values.switchCore.oidc.redirectUrl | quote }}
 {{- end }}
+{{- end }}
+{{- /* The default label names the generic client's protocol, which means
+nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */}}
+{{- $providerLabel := .Values.switchCore.oidc.providerLabel }}
+{{- if and (eq (include "switch.signInProvider" .) "workos") (eq $providerLabel "OIDC") }}
+{{- $providerLabel = "SSO" }}
+{{- end }}
+- name: GATEWAY_OIDC_PROVIDER_LABEL
+  value: {{ $providerLabel | quote }}
 {{- if not .Values.switchCore.oidc.requireEmailVerified }}
 - name: GATEWAY_OIDC_REQUIRE_EMAIL_VERIFIED
   value: "false"
 {{- end }}
-{{- if not .Values.switchCore.oidc.passwordLoginEnabled }}
 - name: GATEWAY_PASSWORD_LOGIN_ENABLED
-  value: "false"
-{{- end }}
+  value: {{ include "switch.passwordLoginEnabled" . | eq "true" | quote }}
 {{- end }}
 - name: GATEWAY_SIGNUP_ENABLED
   value: {{ .Values.switchCore.signupEnabled | quote }}
 - name: GATEWAY_SIGNUP_MAX_PER_HOUR
   value: {{ .Values.switchCore.signupMaxPerHour | quote }}
+{{- if .Values.switchCore.allowTestAccountReset }}
+- name: GATEWAY_ALLOW_TEST_ACCOUNT_RESET
+  value: "true"
+{{- end }}
 {{- $signupMode := .Values.switchCore.signup.mode }}
 {{- if not (has $signupMode (list "default_tenant" "invite_only" "open")) }}
 {{- fail (printf "switchCore.signup.mode must be one of default_tenant, invite_only, open. Got %q." $signupMode) }}
@@ -957,13 +944,9 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- include "switch.organizationDirectoryEnv" . }}
 - name: GATEWAY_TENANT_CHOICE_ENABLED
   value: {{ .Values.switchCore.tenantChoiceEnabled | quote }}
-{{- $outboundHosts := .Values.switchCore.outbound.allowedPrivateHosts }}
-{{- if .Values.mattermost.enabled }}
-{{- $outboundHosts = append $outboundHosts (include "switch.mattermostHost" .) }}
-{{- end }}
-{{- if $outboundHosts }}
+{{- with .Values.switchCore.outbound.allowedPrivateHosts }}
 - name: OUTBOUND_ALLOWED_PRIVATE_HOSTS
-  value: {{ join "," $outboundHosts | quote }}
+  value: {{ join "," . | quote }}
 {{- end }}
 {{- with .Values.switchCore.featureFlags.enabled }}
 - name: FEATURE_FLAGS_ENABLED
@@ -977,13 +960,16 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 - name: SERVICE_ACCESS_PROFILES
   value: {{ toJson . | quote }}
 {{- end }}
-{{- if has "follow_the_conversation" .Values.switchCore.featureFlags.enabled }}
+{{- with .Values.switchCore.serviceSignInRedirect }}
+- name: SERVICE_SIGN_IN_REDIRECT
+  value: {{ toJson . | quote }}
+{{- end }}
+{{- if .Values.switchCore.allowNonExpiringKeys }}
+- name: ALLOW_NON_EXPIRING_KEYS
+  value: "true"
+{{- end }}
 - name: FOLLOW_THE_CONVERSATION_WINDOW_SECONDS
   value: {{ .Values.switchCore.followTheConversation.windowSeconds | quote }}
-{{- end }}
-{{- if and (has "decision_routing" .Values.switchCore.featureFlags.enabled) (not (has "follow_the_conversation" .Values.switchCore.featureFlags.enabled)) }}
-{{- fail "The decision_routing feature flag needs follow_the_conversation in switchCore.featureFlags.enabled as well; switch-core refuses to start without it." }}
-{{- end }}
 {{- with include "switch.decisionEndpointUrl" . }}
 - name: DECISION_ENDPOINT_URL
   value: {{ . | quote }}
@@ -1003,12 +989,27 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
       name: {{ .Values.switchCore.decision.apiKey.existingSecret }}
       key: {{ .Values.switchCore.decision.apiKey.existingSecretKey }}
 {{- end }}
-{{- if include "switch.decisionBedrockEnabled" . }}
-- name: DECISION_BEDROCK_ENABLED
-  value: "true"
-{{- end }}
 {{- with .Values.switchCore.decision.timeoutSeconds }}
 - name: DECISION_TIMEOUT_SECONDS
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerFailures }}
+- name: DECISION_BREAKER_FAILURES
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.decision.breakerCooloffSeconds }}
+- name: DECISION_BREAKER_COOLOFF_S
+  value: {{ . | quote }}
+{{- end }}
+{{- $defaultRouting := .Values.switchCore.decision.defaultRouting }}
+{{- if and (not $defaultRouting) (eq (toString .Values.switchCore.decision.autoRouteDefaultOn) "false") }}
+{{- $defaultRouting = "follow_ups" }}
+{{- end }}
+{{- with $defaultRouting }}
+{{- if not (has . (list "auto_route" "follow_ups" "mentions_only")) }}
+{{- fail (printf "switchCore.decision.defaultRouting must be auto_route, follow_ups or mentions_only. Got %q." .) }}
+{{- end }}
+- name: DECISION_DEFAULT_ROUTING
   value: {{ . | quote }}
 {{- end }}
 {{- if not (or .Values.gateway.enabled .Values.switchCore.serveDashboard) }}
@@ -1032,6 +1033,8 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
   value: {{ required "switchCore.smtp.from is required when smtp.enabled" .from | quote }}
 - name: GATEWAY_INVITE_EMAILS_PER_DAY
   value: {{ .emailsPerDayPerWorkspace | quote }}
+- name: GATEWAY_EMAIL_CONFIRMATIONS_PER_DAY
+  value: {{ .emailConfirmationsPerDay | quote }}
 {{- if and .username .usernameFromSecret }}
 {{- fail "switchCore.smtp.username and switchCore.smtp.usernameFromSecret are mutually exclusive: set one." }}
 {{- end }}
@@ -1055,10 +1058,16 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- end }}
 - name: GATEWAY_COOKIE_SECURE
   value: {{ .Values.switchCore.cookieSecure | quote }}
+{{- $forwardedAllowIps := .Values.switchCore.forwardedAllowIps | default "127.0.0.1" }}
+{{- if has "*" (splitList "," (nospace $forwardedAllowIps)) }}
+{{- fail "switchCore.forwardedAllowIps must not be \"*\": it would let any caller forge its client address. Name the ingress or load balancer's source CIDR(s)." }}
+{{- end }}
+- name: FORWARDED_ALLOW_IPS
+  value: {{ $forwardedAllowIps | quote }}
 - name: SWITCH_LOG_LEVEL
   value: {{ .Values.switchCore.logLevel | default "INFO" | quote }}
 - name: LOG_FORMAT
-  value: {{ .Values.switchCore.logging.format | quote }}
+  value: {{ .Values.switchCore.logging.format | default "json" | quote }}
 - name: LOG_LEVEL
   value: {{ .Values.switchCore.logging.rootLevel | quote }}
 - name: TENANT_ID
@@ -1077,8 +1086,10 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
   value: {{ .Values.switchCore.telemetry.endpoint | quote }}
 - name: TELEMETRY_SNAPSHOT_INTERVAL_HOURS
   value: {{ .Values.switchCore.telemetry.snapshotIntervalHours | quote }}
+{{- with .Values.switchCore.telemetry.environment }}
 - name: TELEMETRY_ENVIRONMENT
-  value: {{ .Values.switchCore.telemetry.environment | quote }}
+  value: {{ . | quote }}
+{{- end }}
 - name: TELEMETRY_INTERNAL
   value: {{ .Values.switchCore.telemetry.internal | quote }}
 {{- end }}
@@ -1093,6 +1104,10 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
 {{- if .Values.switchCore.frontendBaseUrl }}
 - name: FRONTEND_BASE_URL
   value: {{ .Values.switchCore.frontendBaseUrl | quote }}
+{{- end }}
+{{- if .Values.switchCore.trustAppUrl }}
+- name: TRUST_APP_URL
+  value: {{ .Values.switchCore.trustAppUrl | quote }}
 {{- end }}
 {{- if .Values.switchCore.gatewayPublicUrl }}
 - name: GATEWAY_PUBLIC_URL
@@ -1156,6 +1171,13 @@ this one. Drop it once the oldest supported image reads ID_SERVER_NAME. */}}
   value: {{ required "switchCore.teamsApp.termsUrl is required when switchCore.teamsApp.enabled" .Values.switchCore.teamsApp.termsUrl | quote }}
 {{- with .Values.switchCore.teamsApp.name }}
 - name: TEAMS_APP_NAME
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.switchCore.teamsApp.partnerId }}
+{{- if not (kindIs "string" .) }}
+{{- fail "switchCore.teamsApp.partnerId must be a string: quote it in a values file, or pass it with --set-string, since a bare number can lose its digits" }}
+{{- end }}
+- name: TEAMS_APP_PARTNER_ID
   value: {{ . | quote }}
 {{- end }}
 {{- if eq .Values.switchCore.teamsApp.credential "secret" }}
@@ -1255,13 +1277,27 @@ to Microsoft (a federated credential, so no secret) is mounted.
 {{- end }}
 
 {{/*
+The wait-for init containers' own security context. They run as the user
+their pod runs as (its securityContext), so they need no image user of their
+own: busybox's nc and wget work as anyone.
+*/}}
+{{- define "switch.waitSecurityContext" -}}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+{{- end }}
+
+{{/*
 Wait-for init container template.
 Usage: {{ include "switch.waitFor" (dict "name" "postgres" "host" (include "switch.postgresHost" .) "port" "5432") }}
 */}}
 {{- define "switch.waitFor" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until nc -z {{ .host }} {{ .port }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
@@ -1270,8 +1306,9 @@ Usage: {{ include "switch.waitForHttp" (dict "name" "gateway" "url" "http://host
 */}}
 {{- define "switch.waitForHttp" -}}
 - name: wait-for-{{ .name }}
-  image: busybox:1.36
+  image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
   command: ["sh", "-c", "until wget -q --spider {{ .url }}; do echo 'waiting for {{ .name }}...'; sleep 2; done"]
+  {{- include "switch.waitSecurityContext" . | nindent 2 }}
 {{- end }}
 
 {{/*
@@ -1346,7 +1383,9 @@ render instead of a pod.
 */}}
 {{- define "switch.organizationDirectoryEnv" -}}
 {{- $directory := .Values.switchCore.organizationDirectory }}
-{{- $changes := list $directory.membersServiceUrl $directory.workosClientId $directory.workosRedirectUrl | compact }}
+{{- if $directory.workosRedirectUrl }}
+{{- fail "switchCore.organizationDirectory.workosRedirectUrl is gone: member changes use the admin's own sign-in, so there is no second sign-in to come back to. Remove it, and its redirect URI from the AuthKit application." }}
+{{- end }}
 {{- if not (has $directory.mode (list "local" "workos")) }}
 {{- fail (printf "switchCore.organizationDirectory.mode must be local or workos. Got %q." $directory.mode) }}
 {{- end }}
@@ -1354,28 +1393,38 @@ render instead of a pod.
 {{- if not .Values.switchCore.oidc.enabled }}
 {{- fail "switchCore.organizationDirectory.mode workos needs switchCore.oidc.enabled, against the same WorkOS environment: the sign-in is what names the person there." }}
 {{- end }}
-{{- if ne .Values.switchCore.signup.mode "invite_only" }}
-{{- fail "switchCore.organizationDirectory.mode workos needs switchCore.signup.mode invite_only: a customer's organization is linked by an operator, not created by whoever signs up." }}
+{{- if ne (include "switch.signInProvider" .) "workos" }}
+{{- fail "switchCore.organizationDirectory.mode workos needs switchCore.signIn.provider workos: people sign in through the WorkOS environment's AuthKit, as in every product that shares it." }}
 {{- end }}
-{{- if and $changes (lt (len $changes) 3) }}
-{{- fail "switchCore.organizationDirectory.membersServiceUrl, workosClientId and workosRedirectUrl are set together, or not at all." }}
+{{- if eq .Values.switchCore.signup.mode "default_tenant" }}
+{{- fail "switchCore.organizationDirectory.mode workos cannot be combined with switchCore.signup.mode default_tenant; use invite_only or open." }}
 {{- end }}
 - name: ORGANIZATION_DIRECTORY
   value: "workos"
+{{- with $directory.membersServiceUrl }}
+- name: MEMBERS_SERVICE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- else if or $directory.membersServiceUrl $directory.workosClientId }}
+{{- fail "switchCore.organizationDirectory.membersServiceUrl and workosClientId are for mode workos." }}
+{{- end }}
+{{- include "switch.workosEnv" . }}
+{{- end }}
+
+{{/*
+WORKOS_API_KEY and WORKOS_CLIENT_ID, for sign-in through AuthKit and for
+organizations kept in WorkOS alike.
+*/}}
+{{- define "switch.workosEnv" -}}
+{{- if include "switch.workosApiKeyRequired" . }}
 - name: WORKOS_API_KEY
   valueFrom:
     secretKeyRef:
       name: {{ include "switch.secretName" . }}
       key: WORKOS_API_KEY
-{{- if $changes }}
-- name: MEMBERS_SERVICE_URL
-  value: {{ $directory.membersServiceUrl | quote }}
-- name: WORKOS_CLIENT_ID
-  value: {{ $directory.workosClientId | quote }}
-- name: WORKOS_REDIRECT_URL
-  value: {{ $directory.workosRedirectUrl | quote }}
 {{- end }}
-{{- else if $changes }}
-{{- fail "switchCore.organizationDirectory.membersServiceUrl, workosClientId and workosRedirectUrl are for mode workos." }}
+{{- with include "switch.workosClientId" . }}
+- name: WORKOS_CLIENT_ID
+  value: {{ . | quote }}
 {{- end }}
 {{- end }}

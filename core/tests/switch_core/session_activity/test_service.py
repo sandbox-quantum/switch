@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from switch_core.addressing import owner_only_policy
 from switch_core.db.models import AgentSessionActivityItem, ApprovalRequest, TenantUsage
+from switch_core.session_activity import service as activity_service
 from switch_core.session_activity.service import (
     ApprovalOption,
     PlatformPerson,
@@ -200,6 +201,32 @@ async def _tokens_counted(session_factory) -> list[tuple[str, str, int]]:
         return sorted(tuple(row) for row in rows)
 
 
+async def test_models_past_the_hourly_bound_are_counted_under_one_name(
+    service, session_factory, monkeypatch
+):
+    monkeypatch.setattr(activity_service, "MAX_MODELS_PER_AGENT_PER_HOUR", 2)
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn("turn-1", 1, "completed", [_spend("a", 1), _spend("b", 2)]),
+    )
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_turn(
+            "turn-2", 1, "completed", [_spend("a", 3), _spend("c", 4), _spend("d", 5)]
+        ),
+    )
+    assert await _tokens_counted(session_factory) == [
+        ("input_tokens", activity_service.OTHER_MODELS, 9),
+        ("input_tokens", "a", 4),
+        ("input_tokens", "b", 2),
+        ("output_tokens", activity_service.OTHER_MODELS, 2),
+        ("output_tokens", "a", 2),
+        ("output_tokens", "b", 1),
+    ]
+
+
 async def test_a_turns_tokens_are_counted_once_when_it_first_ends(
     service, session_factory
 ):
@@ -217,6 +244,21 @@ async def test_a_turns_tokens_are_counted_once_when_it_first_ends(
         ("output_tokens", "big", 1),
         ("output_tokens", "small", 1),
     ]
+
+
+@pytest.mark.parametrize("cluster", [True, False])
+async def test_a_late_running_report_reopens_an_ended_turn_only_without_a_box_cluster(
+    service, monkeypatch, cluster
+):
+    """With a box cluster, an ended turn stays ended, since the restart sweep
+    may have closed it for a box that went away. Without one (v1 machines and
+    desktop on a server with no boxes), a later revision is taken as before."""
+    from switch_core import box_cluster
+
+    monkeypatch.setattr(box_cluster, "_process_on", cluster)
+    await service.report_item(AGENT, SESSION, **_turn("turn-1", 1, "completed"))
+    moved = await service.report_item(AGENT, SESSION, **_turn("turn-1", 2, "running"))
+    assert moved is (not cluster)
 
 
 async def test_usage_on_a_turn_that_has_not_ended_is_refused(service):
@@ -251,6 +293,11 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
     [
         ({"kind": "tool.exploded"}, "Unknown activity kind"),
         ({"kind": "user-message", "subagent": True}, "Only tool activity"),
+        ({"delivery": "steered"}, "Only a person's message says how it was delivered"),
+        (
+            {"kind": "user-message", "status": "completed", "delivery": "sideways"},
+            "Only a person's message says how it was delivered",
+        ),
         ({"status": "running"}, "not a status"),
         ({"item_id": "turn"}, "Only the turn's own row"),
         ({"kind": "turn", "status": "running"}, "Only the turn's own row"),
@@ -828,6 +875,27 @@ async def test_a_room_control_takes_the_agents_addressing_policy(
             "guarded", room, PlatformPerson(stranger), doing="stop it"
         )
     assert error.value.code == "NOT_AUTHORIZED"
+
+
+async def test_a_message_sent_mid_turn_keeps_how_it_was_delivered(service):
+    values = _step(
+        item_id="user-correction",
+        kind="user-message",
+        status="completed",
+        title="",
+        delivery="steered",
+    )
+    assert await service.report_item(AGENT, SESSION, **values)
+    assert await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="user-plain", kind="user-message", status="completed"),
+    )
+    rows = {
+        row.item_id: row for row in await service.turn_items(AGENT, SESSION, "turn-1")
+    }
+    assert rows["user-correction"].delivery == "steered"
+    assert rows["user-plain"].delivery is None
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):

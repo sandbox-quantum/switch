@@ -1,20 +1,25 @@
-import { useQuery } from '@tanstack/react-query';
-import { Info } from 'lucide-react';
-import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
-import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
-import { rpc } from '@renderer/lib/ipc';
-import { type BaseModalProps, useModalContext } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import type { LinkCode, LinkedIdentity } from '@shared/core/switch-servers/switch-servers';
+} from '@switch-console/chat-ui/primitives/dialog';
+import { useQuery } from '@tanstack/react-query';
+import { Info, X } from 'lucide-react';
+import { observer } from 'mobx-react-lite';
+import { useState } from 'react';
+import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
+import { rpc } from '@renderer/lib/ipc';
+import { type BaseModalProps, useModalContext } from '@renderer/lib/modal/modal-provider';
+import {
+  DEFAULT_DIRECTORY_SEARCH_HINT,
+  type LinkCode,
+  type LinkedIdentity,
+} from '@shared/core/switch-servers/switch-servers';
 import { AccountLinkConfirmation, type AccountLinkTarget } from './account-link-confirmation';
 import { BridgeIdentitySearch } from './bridge-identity-search';
+import { accountName } from './link-accounts-prose';
 import { linkedIdentityOn } from './messaging-apps-warning';
 import { useMyIdentities } from './use-my-identities';
 
@@ -29,6 +34,13 @@ type ClaimIdentityModalArgs = {
    * before links had to be confirmed — rather than on the search. A fresh code
    * is asked for on open, since the server keeps none to show again. */
   confirm?: AccountLinkTarget;
+  /** The code the claim behind `confirm` came back with, shown rather than
+   * replaced by a new one (which would send the account a second prompt). */
+  confirmCode?: LinkCode | null;
+  /** Whether to offer chatting with switch-buddy in the app once linked.
+   * False where the next step is that hand-off itself (switch-buddy's own
+   * setup cards). */
+  offerBuddy: boolean;
 };
 
 type Props = BaseModalProps<{ identity: LinkedIdentity }> & ClaimIdentityModalArgs;
@@ -54,6 +66,8 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
   workspaceId,
   bridgeId,
   confirm,
+  confirmCode,
+  offerBuddy,
   onSuccess,
   onClose,
 }: Props) {
@@ -65,7 +79,8 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
   const [waiting, setWaiting] = useState<{
     target: AccountLinkTarget;
     code: LinkCode | null;
-  } | null>(confirm ? { target: confirm, code: null } : null);
+  } | null>(confirm ? { target: confirm, code: confirmCode ?? null } : null);
+  const [linked, setLinked] = useState<LinkedIdentity | null>(null);
 
   const bridgesQuery = useQuery({
     queryKey: ['remote-bridges', workspaceId],
@@ -88,8 +103,28 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
   if (waiting !== null) {
     return (
       <>
-        <DialogHeader showCloseButton={false}>
-          <DialogTitle>Confirm your {platform} account</DialogTitle>
+        <DialogHeader
+          showCloseButton={false}
+          actions={
+            // Once linked, closing reports the link as Done does: the
+            // confirmation may offer switch-buddy in place of Done.
+            linked !== null && (
+              <button
+                type="button"
+                aria-label="Close"
+                className="bg-transparent p-0 text-foreground-tertiary-muted hover:bg-transparent hover:text-foreground-tertiary"
+                onClick={() => onSuccess({ identity: linked })}
+              >
+                <X className="size-4" />
+              </button>
+            )
+          }
+        >
+          <DialogTitle>
+            {linked !== null
+              ? `Your ${platform} account is linked`
+              : `Confirm your ${platform} account`}
+          </DialogTitle>
         </DialogHeader>
         <DialogContentArea className="pt-0">
           <AccountLinkConfirmation
@@ -100,20 +135,26 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
             bridgeDisplayName={bridgeDisplayName}
             target={waiting.target}
             initialCode={waiting.code}
-            onConfirmed={(identity) => onSuccess({ identity })}
+            doneLabel="Done"
+            offerBuddyOn={offerBuddy ? selectedBridge : null}
+            onConfirmed={setLinked}
+            onDone={(identity) => onSuccess({ identity })}
             // Back to the search when it was reached from there — the likeliest
             // reason to cancel is having picked the wrong account.
             onCancelled={() => (confirm ? onClose() : setWaiting(null))}
             onStartAgain={() => setWaiting(null)}
           />
         </DialogContentArea>
-        <DialogFooter>
-          {/* Closing is not cancelling: a pending link waits, and the app's row
-              on the server page offers a new code for it. */}
-          <Button variant="outline" onClick={onClose} disabled={hasActiveCloseGuard}>
-            Close
-          </Button>
-        </DialogFooter>
+        {/* Once linked, the confirmation's own button and the corner are the way out. */}
+        {linked === null && (
+          <DialogFooter>
+            {/* Closing is not cancelling: a pending link waits, and the app's row
+                on the server page offers a new code for it. */}
+            <Button variant="outline" onClick={onClose} disabled={hasActiveCloseGuard}>
+              Close
+            </Button>
+          </DialogFooter>
+        )}
       </>
     );
   }
@@ -140,7 +181,7 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
               <Info className="mt-0.5 size-3.5 shrink-0 text-foreground-muted" />
               <span>
                 You are already linked to{' '}
-                <span className="font-medium">{alreadyLinked.externalUsername}</span> on{' '}
+                <span className="font-medium">{accountName(alreadyLinked)}</span> on{' '}
                 {alreadyLinked.bridgeDisplayName}. Linking another account here keeps that one too —
                 search for it to unlink it, or use that app&apos;s row on the server page.
               </span>
@@ -153,6 +194,9 @@ export const ClaimIdentityModal = observer(function ClaimIdentityModal({
             bridgeDisplayName={bridgeDisplayName}
             platform={bridgePlatformLabel(selectedBridge?.type ?? '')}
             directorySearchSupported={selectedBridge?.directorySearchSupported ?? true}
+            directorySearchHint={
+              selectedBridge?.directorySearchHint ?? DEFAULT_DIRECTORY_SEARCH_HINT
+            }
             autoFocus
             onClaimed={(identity) => onSuccess({ identity })}
             onConfirmationNeeded={(target, code) => setWaiting({ target, code })}

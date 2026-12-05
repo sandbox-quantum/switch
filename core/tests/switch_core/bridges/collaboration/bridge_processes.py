@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -23,6 +24,8 @@ from sqlalchemy.pool import NullPool
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.bridge_signals import BridgeSignals
+from switch_core.bridges.collaboration.collaboration_core import CONNECTION_NOTICE
+from switch_core.bridges.collaboration.inbound_limits import DEFAULT_INBOUND_LIMITS
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
@@ -82,6 +85,7 @@ from tests.routing import router_on
 TIMEOUT = 10.0
 CHAT = "fakechat"
 LOUD_CHAT = "loudchat"
+READING_CHAT = "readingchat"
 CHANNEL = "C1"
 
 
@@ -93,6 +97,25 @@ class Platform:
         self.posts: list[tuple[str, str, str]] = []
         # How many of the next posts the platform refuses.
         self.refusing = 0
+        # Channels told they are connected to Switch, kept apart from `posts`
+        # because these tests are about what is relayed.
+        self.connection_notices: list[str] = []
+        # Everything said in the channel, and when, as a history call reads it.
+        self.history: list[tuple[datetime, InboundMessage]] = []
+        # Which copy of the bridge read back, and from when, once it was done.
+        self.read_backs: list[tuple[Chat, datetime]] = []
+        # Whether a connection that opens is live at once; when not, its
+        # events reach it once a test says so.
+        self.live = True
+        # A shared connection the bridge joins already up, listening before its
+        # adapter has started.
+        self.up_before_start = False
+        # When set, a read-back waits for it before it reads, and says so.
+        self.read_back_gate: asyncio.Event | None = None
+        self.reading_back = asyncio.Event()
+        # When set, an adapter that has opened its connection waits for it
+        # before its start returns, as Discord's does while it syncs commands.
+        self.start_gate: asyncio.Event | None = None
 
     async def say(self, *, user_id: str, text: str, ref: str) -> None:
         """Someone writes in the channel. Every open connection hears it, as
@@ -101,8 +124,24 @@ class Platform:
         async with asyncio.timeout(TIMEOUT):
             while not self.listening:
                 await asyncio.sleep(0.01)
+        post = inbound_post(user_id=user_id, text=text, ref=ref)
+        self.history.append((datetime.now(UTC), post))
         for chat in list(self.listening):
-            await chat.hear(inbound_post(user_id=user_id, text=text, ref=ref))
+            await chat.hear(post)
+
+    def say_unheard(self, *, user_id: str, text: str, ref: str) -> None:
+        """Someone writes in the channel while no connection is open."""
+        assert not self.listening
+        self.history.append(
+            (datetime.now(UTC), inbound_post(user_id=user_id, text=text, ref=ref))
+        )
+
+    def say_undelivered(self, *, user_id: str, text: str, ref: str) -> None:
+        """Someone writes in the channel while a connection that just opened
+        is not yet delivered to, as Slack's Socket Mode is for about a second."""
+        self.history.append(
+            (datetime.now(UTC), inbound_post(user_id=user_id, text=text, ref=ref))
+        )
 
     async def command(self, *, user_id: str, command: str, ref: str) -> None:
         """Someone types a command in the channel, heard like a post."""
@@ -199,6 +238,9 @@ class Chat(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
+        if content == CONNECTION_NOTICE:
+            self.platform.connection_notices.append(channel_id)
+            return f"notice-{len(self.platform.connection_notices)}"
         return await self.platform.receive(channel_id, sender_name, content)
 
     async def update_message(self, *a: Any, **k: Any) -> Any:
@@ -236,6 +278,42 @@ class Chat(PlatformAdapter):
 
     def translate_inbound(self, raw: Any) -> str:
         return str(raw)
+
+
+class ReadingChat(Chat):
+    """A platform that sends nothing again to a connection that was not open,
+    as Discord and Mattermost do, whose adapter reads its history back."""
+
+    async def start(
+        self,
+        on_message: Callable[[InboundMessage], Awaitable[None]],
+        on_command: Callable[[InboundCommand], Awaitable[None]],
+        on_agent_joined: Callable[[InboundAgentJoin], Awaitable[None]],
+        on_user_joined: Callable[[InboundUserJoin], Awaitable[None]],
+        on_app_joined: Callable[[InboundAppJoin], Awaitable[None]],
+    ) -> None:
+        await super().start(
+            on_message, on_command, on_agent_joined, on_user_joined, on_app_joined
+        )
+        if self.platform.start_gate is not None:
+            await self.platform.start_gate.wait()
+
+    def listening(self) -> bool:
+        if self.platform.up_before_start:
+            return self.platform.live
+        return self in self.platform.listening and self.platform.live
+
+    async def read_back(self, since: datetime, channel_ids: Collection[str]) -> int:
+        self.platform.reading_back.set()
+        if self.platform.read_back_gate is not None:
+            await self.platform.read_back_gate.wait()
+        handed = 0
+        for said_at, post in list(self.platform.history):
+            if said_at > since and post.channel_id in channel_ids:
+                await self.hear(post)
+                handed += 1
+        self.platform.read_backs.append((self, since))
+        return handed
 
 
 class LoudChat(Chat):
@@ -296,6 +374,11 @@ def bridge_config() -> Any:
     config.keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     config.agent_media_max_bytes = 1 << 20
     config.id_server_name = "test"
+    config.bridge_inbound_files_max = DEFAULT_INBOUND_LIMITS.files_per_message
+    config.bridge_inbound_downloads_max = DEFAULT_INBOUND_LIMITS.downloads_at_once
+    config.bridge_people_max = None
+    config.bridge_auto_rooms_max = None
+    config.outbound_policy.check_url = AsyncMock(return_value=None)
     return config
 
 
@@ -341,7 +424,7 @@ async def process_on(
     factory = ClientFactory(
         client_store=ClientStore(),
         session_factory=session_factory,
-        config=MagicMock(),
+        config=MagicMock(extra_rooms_at_once=4),
         room_store=RoomStore(),
         message_store=MessageStore(),
         usage_store=UsageStore(),
@@ -395,6 +478,7 @@ async def process_on(
     )
     bridges.register_adapter(CHAT, Chat, ChatConfig)
     bridges.register_adapter(LOUD_CHAT, LoudChat, ChatConfig)
+    bridges.register_adapter(READING_CHAT, ReadingChat, ChatConfig)
     bridges._room_service = RoomService(
         provisioning=provisioning,
         room_store=RoomStore(),

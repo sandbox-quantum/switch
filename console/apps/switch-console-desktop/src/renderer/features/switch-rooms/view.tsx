@@ -1,21 +1,26 @@
+import { ChatPanel } from '@switch-console/chat-ui/components/chat-panel';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { DoorOpen, ExternalLink } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useLayoutEffect, useRef } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
-import { ChatPanel } from '@renderer/features/chats/components/chat-panel';
 import {
   ConsoleChatRedirect,
   opensAsConsoleChat,
 } from '@renderer/features/chats/console-chat-redirect';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
+import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { Titlebar } from '@renderer/lib/components/titlebar/Titlebar';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
-import { Button } from '@renderer/lib/ui/button';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { cn } from '@renderer/utils/utils';
 import { RoomConfigurationPanel } from './room-configuration-panel';
 import { roomEmbedSlotStore } from './room-embed-slot';
@@ -197,8 +202,7 @@ const RoomMainPanel = observer(function RoomMainPanel(): React.JSX.Element {
 
 /**
  * The room's conversation beside its side panel: a Console chat drawn here, or
- * a box that `RoomEmbedLayer` lays the messaging app's conversation over —
- * the app itself where it can be drawn inline, otherwise its way out to it.
+ * a box that `RoomEmbedLayer` lays the way out to the messaging app over.
  */
 const RoomConversation = observer(function RoomConversation({ roomId }: { roomId: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -224,8 +228,8 @@ export function embeddedRoomFallbackTab(roomId: string): RoomTab {
 /**
  * A room shown inside another page, as an agent's page shows one beside its
  * column: the same conversation as the room view, which `RoomEmbedLayer` lays
- * over this box, or the same settings — the conversation first when its
- * platform can be drawn here, the settings first when it cannot. Fills its
+ * over this box, or the same settings — the conversation first when it has
+ * one, the settings first when it has none. Fills its
  * parent; the page puts the room's `RoomTabs` and `OpenInMessagingApp` in its
  * own title bar.
  */
@@ -253,9 +257,8 @@ function embeddedTabContent(roomId: string, tab: RoomTab): React.ReactNode {
 export const roomView = {
   WrapView: ({ children }: { children: React.ReactNode; roomId: string }) => <>{children}</>,
   TitlebarSlot: RoomTitlebar,
-  // The conversation itself is drawn by RoomEmbedLayer, which is mounted above
-  // the view switch so its <webview> survives navigating away and back. This
-  // panel only ever holds the room's other side.
+  // A bridged room's conversation notice is drawn by RoomEmbedLayer, mounted
+  // above the view switch; this panel holds the room's other side.
   MainPanel: RoomMainPanel,
   canActivate: (params: unknown): GuardResult => {
     const roomId =
@@ -263,7 +266,7 @@ export const roomView = {
         ? (params as { roomId?: unknown }).roomId
         : undefined;
     if (typeof roomId !== 'string') {
-      return { ok: false, redirect: 'home' };
+      return homeRedirect();
     }
     return { ok: true };
   },

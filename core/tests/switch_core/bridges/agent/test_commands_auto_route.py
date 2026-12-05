@@ -1,5 +1,5 @@
-"""`!auto-route`: a room's switch for decision routing, against real
-Postgres."""
+"""`!auto-route`: an alias setting a room's routing to Auto-route or
+Follow-ups, and the room's triage agent, against real Postgres."""
 
 from __future__ import annotations
 
@@ -10,13 +10,18 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent import commands
-from switch_core.bridges.agent.commands import COMMANDS_BY_NAME, _cmd_auto_route
+from switch_core.bridges.agent.commands import (
+    COMMANDS_BY_NAME,
+    _cmd_auto_route,
+    _cmd_help,
+)
 from switch_core.bridges.collaboration.own_app_setup import slack_manifest
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
     ApiKey,
     Client,
+    DecisionSettings,
     Room,
     TenantMember,
     User,
@@ -24,14 +29,26 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
-from switch_core.db.stores.room_store import (
-    AUTO_ROUTE_FALLBACK_KEY,
+from switch_core.db.stores.room_store import AUTO_ROUTE_FALLBACK_KEY, RoomStore
+from switch_core.decision.routing import (
     AUTO_ROUTE_ON_KEY,
-    RoomStore,
+    ROUTING_KEY,
+    RoomRouting,
+    RoutingMode,
+    room_routing_in,
 )
 from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.addressing import SenderPrincipal
 from switch_core.transport import RoomRef
+
+
+async def _older_releases_none(
+    store: DecisionSettingsStore, session: AsyncSession, tenant_id: str
+) -> DecisionSettings:
+    """A workspace an older release turned auto-route off in (AI agent) (`none`), as
+    the store reads it before the migration rewrites it: the CHECK keeps the
+    value out of this schema."""
+    return DecisionSettings(tenant_id=tenant_id, backend="none")
 
 
 async def _user(
@@ -69,8 +86,8 @@ def _host(
     session_factory: async_sessionmaker[AsyncSession],
     room_id: str,
     *,
-    flag: bool = True,
     endpoint: bool = True,
+    default_routing: RoutingMode = RoutingMode.FOLLOW_UPS,
     sender: str | None = None,
 ) -> tuple[SimpleNamespace, list[str]]:
     """A command host for `room_id`. The command's sender is the Switch user
@@ -101,16 +118,16 @@ def _host(
         _agent_store=AgentStore(),
         # Not `_addressing`: the Switch app's command consumer has no
         # resolver of its own, so the command builds one from its stores
-        # (`_command_resolver`, stubbed below to resolve to `sender`).
+        # (AI agent) (`_command_resolver`, stubbed below to resolve to `sender`).
         _fake_resolve_sender=_resolve_sender,
         _decision_availability=DecisionAvailability(
-            enabled=flag,
             server=ServerDefault(
                 endpoint_url="http://decision.test/decide" if endpoint else None,
                 api_key=None,
-                bedrock_enabled=False,
+                endpoint_allowed=True,
             ),
             store=DecisionSettingsStore(),
+            default_routing=default_routing,
         ),
     )
     return host, posted
@@ -133,9 +150,18 @@ async def _run(host: SimpleNamespace, args: str) -> None:
     await _cmd_auto_route(host, RoomRef(room_id="!t:test"), event, False)  # type: ignore[arg-type]
 
 
-async def _on(session_factory: async_sessionmaker[AsyncSession], room_id: str) -> bool:
+async def _choice(
+    session_factory: async_sessionmaker[AsyncSession], room_id: str
+) -> RoomRouting | None:
     async with session_factory() as session:
-        return await RoomStore().auto_route_on(session, room_id)
+        room = await session.get(Room, room_id)
+        assert room is not None
+        return room_routing_in(room.metadata_)
+
+
+async def _on(session_factory: async_sessionmaker[AsyncSession], room_id: str) -> bool:
+    choice = await _choice(session_factory, room_id)
+    return choice is not None and choice.mode is RoutingMode.AUTO_ROUTE
 
 
 def test_is_a_room_command_the_switch_app_runs() -> None:
@@ -145,14 +171,29 @@ def test_is_a_room_command_the_switch_app_runs() -> None:
 
 
 def test_the_slack_manifest_lists_it() -> None:
-    commands = {c["command"]: c for c in slack_manifest()["features"]["slash_commands"]}
+    manifest = slack_manifest({})
+    commands = {c["command"]: c for c in manifest["features"]["slash_commands"]}
 
     assert "/auto-route" in commands
     assert commands["/auto-route"]["usage_hint"] == "<state>"
 
 
+async def test_help_lists_it() -> None:
+    posted: list[str] = []
+
+    async def _reply_command(_room_id: str, body: str, **_kw: object) -> None:
+        posted.append(body)
+
+    host = SimpleNamespace(feature_flags={}, reply_command=_reply_command)
+    event = SimpleNamespace(command="help", args="", thread_id=None)
+
+    await _cmd_help(host, RoomRef(room_id="!t:test"), event, False)  # type: ignore[arg-type]
+
+    assert "`!auto-route`" in posted[-1]
+
+
 class TestAutoRouteCommand:
-    async def test_off_by_default(
+    async def test_shows_the_room_s_routing(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         room_id = await _room(session_factory)
@@ -160,7 +201,9 @@ class TestAutoRouteCommand:
 
         await _run(host, "")
 
-        assert "Automatic routing is **off**" in posted[-1]
+        assert posted[-1].startswith(
+            "Routing here is **Follow-ups** (the server default)"
+        )
         assert not await _on(session_factory, room_id)
 
     async def test_on_then_off(
@@ -170,22 +213,58 @@ class TestAutoRouteCommand:
         host, posted = _host(session_factory, room_id)
 
         await _run(host, "on")
-        assert "Automatic routing is **on**" in posted[-1]
+        assert posted[-1].startswith(
+            "Routing here is now **Auto-route** (this room's own choice)"
+        )
         assert await _on(session_factory, room_id)
         async with session_factory() as session:
             room = await RoomStore().get(session, room_id)
             assert room is not None
             assert room.metadata_ == {
                 "created_by_kind": "user",
+                ROUTING_KEY: {"mode": "auto_route", "agent_id": None},
                 AUTO_ROUTE_ON_KEY: True,
             }
 
         await _run(host, "")
-        assert "Automatic routing is **on**" in posted[-1]
+        assert posted[-1].startswith("Routing here is **Auto-route**")
 
         await _run(host, "OFF")
-        assert "Automatic routing is **off**" in posted[-1]
-        assert not await _on(session_factory, room_id)
+        assert posted[-1].startswith("Routing here is now **Follow-ups**")
+        assert await _choice(session_factory, room_id) == RoomRouting(
+            RoutingMode.FOLLOW_UPS, None
+        )
+
+    async def test_auto_route_by_default_where_the_server_says_so(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(
+            session_factory, room_id, default_routing=RoutingMode.AUTO_ROUTE
+        )
+
+        await _run(host, "")
+
+        assert posted[-1].startswith(
+            "Routing here is **Auto-route** (the server default)"
+        )
+        assert await _choice(session_factory, room_id) is None
+
+    async def test_off_holds_against_the_server_default(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        host, posted = _host(
+            session_factory, room_id, default_routing=RoutingMode.AUTO_ROUTE
+        )
+
+        await _run(host, "off")
+        assert posted[-1].startswith("Routing here is now **Follow-ups**")
+
+        await _run(host, "")
+        assert posted[-1].startswith(
+            "Routing here is **Follow-ups** (this room's own choice)"
+        )
 
     async def test_anything_else_gets_the_usage(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -198,18 +277,6 @@ class TestAutoRouteCommand:
         assert posted[-1].startswith("Usage: `!auto-route on`")
         assert not await _on(session_factory, room_id)
 
-    @pytest.mark.parametrize("args", ["", "on", "off"])
-    async def test_with_the_flag_off_it_says_so_and_changes_nothing(
-        self, session_factory: async_sessionmaker[AsyncSession], args: str
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id, flag=False)
-
-        await _run(host, args)
-
-        assert "Automatic routing isn't switched on in Switch" in (posted[-1])
-        assert not await _on(session_factory, room_id)
-
     async def test_on_without_a_decision_service_says_who_can_fix_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -219,24 +286,17 @@ class TestAutoRouteCommand:
         await _run(host, "on")
 
         assert posted[-1].startswith("Auto-route needs a decision service.")
-        assert "Switch Console → Admin → Decision routing" in posted[-1]
+        assert "Switch Console → Settings → Message routing" in posted[-1]
         assert "Nothing was changed" in posted[-1]
         assert not await _on(session_factory, room_id)
 
     async def test_on_where_the_workspace_chose_none_is_refused(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         room_id = await _room(session_factory)
-        async with session_factory() as session:
-            await DecisionSettingsStore().save(
-                session,
-                TENANT_ZERO_ID,
-                backend="none",
-                endpoint=None,
-                api_key_encrypted=None,
-                threshold=None,
-            )
-            await session.commit()
+        monkeypatch.setattr(DecisionSettingsStore, "get", _older_releases_none)
         host, posted = _host(session_factory, room_id)
 
         await _run(host, "on")
@@ -253,13 +313,14 @@ class TestAutoRouteCommand:
         unavailable, posted = _host(session_factory, room_id, endpoint=False)
 
         await _run(unavailable, "")
-        assert "Automatic routing is **on**" in posted[-1]
+        assert posted[-1].startswith("Routing here is **Auto-route**")
         assert (
-            "It can't act right now: Auto-route needs a decision service" in posted[-1]
+            "can't act here right now, so the room works as Follow-ups: "
+            "Auto-route needs a decision service" in posted[-1]
         )
 
         await _run(unavailable, "off")
-        assert "Automatic routing is **off**" in posted[-1]
+        assert posted[-1].startswith("Routing here is now **Follow-ups**")
         assert not await _on(session_factory, room_id)
 
 
@@ -334,7 +395,7 @@ class TestTheTriageAgent:
             assert room.metadata_[AUTO_ROUTE_FALLBACK_KEY] == agents["triage"].id
 
         await _run(host, "fallback")
-        assert "go to **triage**" in posted[-1]
+        assert "go to **triage (AI agent)**" in posted[-1]
         await _run(host, "on")
         assert "the room's triage agent" in posted[-1]
 
@@ -342,7 +403,7 @@ class TestTheTriageAgent:
         assert "no longer has a triage agent" in posted[-1]
         assert await _fallback(session_factory, room_id) is None
 
-    async def test_a_member_turns_it_on_and_off(
+    async def test_a_member_cannot_turn_it_on_or_off_but_may_see_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         room_id = await _room(session_factory)
@@ -350,12 +411,14 @@ class TestTheTriageAgent:
         host, posted = _host(session_factory, room_id, sender=member)
 
         await _run(host, "on")
-        assert "Automatic routing is **on**" in posted[-1]
-        assert await _on(session_factory, room_id)
-
-        await _run(host, "off")
-        assert "Automatic routing is **off**" in posted[-1]
+        assert posted[-1] == (
+            "Only the room's owner, a room admin or a workspace admin can change "
+            "this room's settings. Nothing was changed."
+        )
         assert not await _on(session_factory, room_id)
+
+        await _run(host, "")
+        assert posted[-1].startswith("Routing here is **Follow-ups**")
 
     async def test_a_member_cannot_name_or_clear_it_but_may_see_it(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -367,7 +430,7 @@ class TestTheTriageAgent:
 
         await _run(host, "fallback @triage")
         assert posted[-1].startswith(
-            "Only the room's owner or a workspace admin can name or clear"
+            "Only the room's owner, a room admin or a workspace admin can change"
         )
         assert "Nothing was changed" in posted[-1]
         assert await _fallback(session_factory, room_id) is None
@@ -375,11 +438,13 @@ class TestTheTriageAgent:
         owner, _ = _host(session_factory, room_id)
         await _run(owner, "fallback @triage")
         await _run(host, "fallback off")
-        assert posted[-1].startswith("Only the room's owner or a workspace admin")
+        assert posted[-1].startswith(
+            "Only the room's owner, a room admin or a workspace admin"
+        )
         assert await _fallback(session_factory, room_id) == agents["triage"].id
 
         await _run(host, "fallback")
-        assert "go to **triage**" in posted[-1]
+        assert "go to **triage (AI agent)**" in posted[-1]
 
     async def test_a_workspace_admin_may_name_it(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -406,19 +471,23 @@ class TestTheTriageAgent:
         assert "No agent named `nobody` in this room" in posted[-1]
         assert await _fallback(session_factory, room_id) is None
 
-    async def test_the_assigned_agent_is_refused(
+    async def test_the_one_agent_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         room_id = await _room(session_factory)
         agents = await _agents(session_factory, room_id)
         async with session_factory() as session:
-            await RoomStore().set_main_agent(session, room_id, agents["helper"].id)
+            await RoomStore().set_routing(
+                session,
+                room_id,
+                RoomRouting(RoutingMode.ONE_AGENT, agents["helper"].id),
+            )
             await session.commit()
         host, posted = _host(session_factory, room_id)
 
         await _run(host, "fallback @helper")
 
-        assert "assigned agent" in posted[-1]
+        assert "this room's one agent" in posted[-1]
         assert "Nothing was changed" in posted[-1]
         assert await _fallback(session_factory, room_id) is None
 
@@ -433,3 +502,51 @@ class TestTheTriageAgent:
 
         assert posted[-1].startswith("Usage: `!auto-route on`")
         assert "`!auto-route fallback @agent`" in posted[-1]
+
+
+class TestOneAgentOrAutoRoute:
+    """A room has one mode: Auto-route replaces One agent, and a room left
+    with both older switches set from before reads as One agent."""
+
+    async def test_on_replaces_the_one_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        agents = await _agents(session_factory, room_id)
+        async with session_factory() as session:
+            await RoomStore().set_routing(
+                session,
+                room_id,
+                RoomRouting(RoutingMode.ONE_AGENT, agents["helper"].id),
+            )
+            await session.commit()
+        host, posted = _host(session_factory, room_id)
+
+        await _run(host, "on")
+
+        assert posted[-1].startswith("Routing here is now **Auto-route**")
+        assert await _choice(session_factory, room_id) == RoomRouting(
+            RoutingMode.AUTO_ROUTE, None
+        )
+
+    async def test_a_room_with_both_older_switches_reads_as_one_agent(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        room_id = await _room(session_factory)
+        agents = await _agents(session_factory, room_id)
+        async with session_factory() as session:
+            room = await session.get(Room, room_id)
+            assert room is not None
+            room.metadata_ = {
+                "auto_route_on": True,
+                "main_agent_id": agents["helper"].id,
+            }
+            await session.commit()
+        host, posted = _host(session_factory, room_id)
+
+        await _run(host, "")
+        assert posted[-1].startswith("Routing here is **One agent (helper)**")
+
+        await _run(host, "off")
+        assert posted[-1].startswith("Routing here is now **Follow-ups**")
+        assert not await _on(session_factory, room_id)

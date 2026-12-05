@@ -382,6 +382,70 @@ class TestTwoProcesses:
 
         assert [conn.rooms for conn in held] == [set(), {kept.id}]
 
+    async def test_the_recheck_asks_nothing_of_a_tenant_whose_agents_are_not_held(
+        self, session_factory: SessionFactory, statement_counts: StatementCounts
+    ) -> None:
+        """An agent held here belongs to one tenant, so the re-check of every
+        other tenant has no agent to look up and runs nothing."""
+        there = process_on(session_factory)
+        room = await make_room(session_factory)
+        agent, client = await make_agent(session_factory, "elsewhere")
+        await add_member(session_factory, room, client, agent=agent)
+        there.connections.controllers.bind(
+            Binding(
+                agent_id=agent.id,
+                controller_id="controller-1",
+                tenant_id="another-tenant",
+                controller_name="machine",
+                running=True,
+            )
+        )
+        presence = there.connections.controllers
+        presence.rooms_read(agent.id, {room.id}, presence.room_mark())
+
+        with statement_counts.scope("recheck") as recheck:
+            await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
+
+        assert recheck.count == 0
+
+    async def test_the_recheck_names_its_agents_in_batches(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        session_factory: SessionFactory,
+        statement_counts: StatementCounts,
+    ) -> None:
+        """However many agents this process holds, no one query names more
+        than `RECHECK_AGENTS_PER_QUERY` of them, and every batch is repaired."""
+        monkeypatch.setattr(router_module, "RECHECK_AGENTS_PER_QUERY", 1)
+        there = process_on(session_factory)
+        left = await make_room(session_factory, "left")
+        held = []
+        for name in ("first", "second", "third"):
+            agent, client = await make_agent(session_factory, name)
+            await add_member(session_factory, left, client, agent=agent)
+            conn = there.connections.open(
+                agent_id=agent.id,
+                connection_id=f"held-{name}",
+                scope="single",
+                delivery_filter="all",
+                spawn_capable=False,
+                position={OWN_EVENTS: 0},
+                declaration=ClientDeclaration(speaks=PROTOCOL_VERSION),
+                expected_generation=None,
+            )
+            there.connections.claim_room(conn, left.id)
+            held.append(conn)
+            async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+                await RoomStore().remove_client(session, client.id, left.id)
+                await session.commit()
+
+        with statement_counts.scope("recheck") as recheck:
+            await there.router.recheck_agent_rooms(TENANT_ZERO_ID)
+
+        assert [conn.rooms for conn in held] == [set(), set(), set()]
+        lookups = [s for s in recheck.statements if "client_rooms" in s]
+        assert len(lookups) == 3
+
     async def test_a_post_given_up_on_is_decided_once_by_two_sweeps(
         self, monkeypatch: pytest.MonkeyPatch, session_factory: SessionFactory
     ) -> None:

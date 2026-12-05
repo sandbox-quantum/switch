@@ -1,6 +1,9 @@
+import {
+  agentAvatarUrlForName,
+  agentAvatarUrlForNewAgent,
+} from '@switch-console/chat-ui/model/agent-avatar';
 import type { PluginFs } from '@switch-console/core/agents/plugins';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { agentAvatarUrlForName } from '@shared/core/agents/agent-avatar';
 import { agentSettingsRelativePath } from './switch-settings-paths';
 
 const inspectRemoteDir = vi.hoisted(() => vi.fn());
@@ -55,6 +58,7 @@ const h = vi.hoisted(() => {
     repoAgents,
     writeDefinition,
     agentNameTaken: vi.fn(async () => state.nameTaken),
+    ignored: vi.fn(async (_relPath: string) => 'outside-git'),
     registerAgentIdentity: vi.fn(async () => ({
       kind: 'created' as const,
       id: 'sw-1',
@@ -73,6 +77,7 @@ vi.mock('./createAgent', () => ({ createAgent: h.createAgent }));
 vi.mock('./agent-workdir-fs', () => ({
   resolveWorkdirFsFor: vi.fn(async () => ({
     fs: h.state.workdir as PluginFs,
+    ignored: h.ignored,
     close: vi.fn(),
   })),
 }));
@@ -95,8 +100,17 @@ vi.mock('@main/core/locations/location-manager', () => ({
   locationManager: { openLocation: vi.fn(async () => {}) },
 }));
 vi.mock('./agent-events', () => ({ agentEvents: { _emit: vi.fn() } }));
-vi.mock('@main/core/telemetry/telemetry-service', () => ({ trackEvent: vi.fn() }));
-vi.mock('@main/lib/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('@main/core/telemetry/telemetry-service', () => ({
+  trackEvent: vi.fn(),
+  trackEventAt: vi.fn(),
+}));
+vi.mock('@main/core/switch-servers/server-kind', () => ({
+  serverKindById: vi.fn(async () => 'external'),
+}));
+vi.mock('@main/lib/logger', () => {
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => log };
+  return { log };
+});
 vi.mock('@main/db/client', () => ({
   db: {
     select: () => ({
@@ -117,7 +131,13 @@ vi.mock('@main/core/workspaces/workspaces-store', () => ({
 const mockServer = vi.hoisted(() => ({ id: 'srv-1', url: 'https://switch.example.com' }));
 
 const { addAgent } = await import('./add-agent');
-const { trackEvent } = await import('@main/core/telemetry/telemetry-service');
+const { trackEvent, trackEventAt } = await import('@main/core/telemetry/telemetry-service');
+
+/** The `agent_created` a failure reported, once the read of its server has settled. */
+async function reportedCreate(): Promise<unknown[]> {
+  await vi.waitFor(() => expect(trackEventAt).toHaveBeenCalled());
+  return vi.mocked(trackEventAt).mock.calls[0]!;
+}
 
 function params(overrides: Record<string, unknown> = {}) {
   return {
@@ -155,6 +175,7 @@ describe('addAgent', () => {
     // `clearAllMocks` resets call records but not implementations: without a
     // default, whichever test last set one decides the answer for the rest.
     inspectRemoteDir.mockResolvedValue({ dir: '/repo', status: 'directory' });
+    h.ignored.mockResolvedValue('outside-git');
   });
 
   it('refuses a remote directory whose parent is missing, before minting (CHOO-1416)', async () => {
@@ -252,6 +273,23 @@ describe('addAgent', () => {
     expect(await fs.read('.switch/agents/.gitignore')).toBe('*\n');
   });
 
+  it('refuses, before minting, a directory whose repository tracks the credentials file', async () => {
+    h.state.workdir = fakeFs({ '.switch/agents/.gitignore': '# keep\n' });
+    h.ignored.mockResolvedValue('not-ignored');
+
+    const result = await addAgent(params());
+
+    expect(result).toEqual({
+      kind: 'error',
+      message: expect.stringContaining('git rm --cached .switch/agents/codex-agent.json'),
+    });
+    expect(h.ignored).toHaveBeenCalledWith('.switch/agents/codex-agent.json');
+    expect(h.registerAgentIdentity).not.toHaveBeenCalled();
+    expect(await h.state.workdir.read('.switch/agents/codex-agent.json')).toBeNull();
+    // Console's own gitignore went in ahead of asking, as it would for the token.
+    expect(await h.state.workdir.read('.switch/agents/.gitignore')).toBe('*\n');
+  });
+
   it('registers under the gateway known-agent type derived from the provider', async () => {
     await addAgent(params());
     expect(h.registerAgentIdentity).toHaveBeenCalledWith(
@@ -321,11 +359,19 @@ describe('addAgent', () => {
     });
   });
 
-  it('falls back to the name-generated avatar when nothing was chosen and the server allows it', async () => {
+  it('falls back to the new-agent avatar when nothing was chosen and the server allows it', async () => {
     await addAgent(params({ iconUrl: null }));
     expect(h.registerAgentIdentity).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ iconUrl: agentAvatarUrlForName('codex-agent') })
+      expect.objectContaining({ iconUrl: agentAvatarUrlForNewAgent('codex-agent') })
+    );
+  });
+
+  it('never registers a new agent with its name in the icon URL', async () => {
+    await addAgent(params({ iconUrl: null }));
+    expect(h.registerAgentIdentity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ iconUrl: expect.not.stringContaining('codex-agent') })
     );
   });
 
@@ -412,6 +458,7 @@ describe('addAgent', () => {
   describe('what it reports', () => {
     beforeEach(() => {
       vi.mocked(trackEvent).mockClear();
+      vi.mocked(trackEventAt).mockClear();
     });
 
     it('reports a creation that failed, with the reason as a code', async () => {
@@ -422,13 +469,19 @@ describe('addAgent', () => {
 
       await addAgent(params({ entryPoint: 'command_palette' }));
 
-      expect(trackEvent).toHaveBeenCalledWith('agent_created', {
-        agent_type: 'codex',
-        location: 'local',
-        outcome: 'failure',
-        failure_reason: 'unauthenticated',
-        entry_point: 'command_palette',
-      });
+      expect(await reportedCreate()).toEqual([
+        'agent_created',
+        {
+          agent_type: 'codex',
+          location: 'local',
+          outcome: 'failure',
+          failure_reason: 'unauthenticated',
+          entry_point: 'command_palette',
+          server_kind: 'external',
+        },
+        expect.any(Number),
+        { serverId: 'srv-1' },
+      ]);
     });
 
     it('reports a refusal that happens before anything is minted', async () => {
@@ -436,10 +489,10 @@ describe('addAgent', () => {
 
       await addAgent(params({ entryPoint: 'sidebar' }));
 
-      expect(trackEvent).toHaveBeenCalledWith(
-        'agent_created',
-        expect.objectContaining({ outcome: 'failure', failure_reason: 'name_conflict' })
-      );
+      expect((await reportedCreate())[1]).toMatchObject({
+        outcome: 'failure',
+        failure_reason: 'name_conflict',
+      });
     });
 
     it('describes a remote failure as remote, from what was asked for', async () => {
@@ -452,10 +505,10 @@ describe('addAgent', () => {
       // `failure_reason` too: `location: 'remote'` alone is also what a preflight
       // refusal reports, so asserting it by itself would pass without ever
       // reaching `registerAgentIdentity`.
-      expect(trackEvent).toHaveBeenCalledWith(
-        'agent_created',
-        expect.objectContaining({ location: 'remote', failure_reason: 'unauthenticated' })
-      );
+      expect((await reportedCreate())[1]).toMatchObject({
+        location: 'remote',
+        failure_reason: 'unauthenticated',
+      });
     });
 
     it('reports a failure that arrives as a throw, after the identity was minted', async () => {
@@ -468,12 +521,13 @@ describe('addAgent', () => {
         'UNIQUE constraint failed'
       );
 
-      expect(trackEvent).toHaveBeenCalledWith('agent_created', {
+      expect((await reportedCreate())[1]).toEqual({
         agent_type: 'codex',
         location: 'local',
         outcome: 'failure',
         failure_reason: 'error',
         entry_point: 'agent_page',
+        server_kind: 'external',
       });
     });
 
@@ -484,8 +538,9 @@ describe('addAgent', () => {
 
       await expect(addAgent(params())).rejects.toThrow();
 
-      expect(vi.mocked(trackEvent).mock.calls).toHaveLength(1);
-      expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toContain('secret-project');
+      await reportedCreate();
+      expect(vi.mocked(trackEventAt).mock.calls).toHaveLength(1);
+      expect(JSON.stringify(vi.mocked(trackEventAt).mock.calls)).not.toContain('secret-project');
     });
 
     it('reports nothing itself when the agent is created', async () => {
@@ -494,6 +549,7 @@ describe('addAgent', () => {
       await addAgent(params());
 
       expect(trackEvent).not.toHaveBeenCalled();
+      expect(trackEventAt).not.toHaveBeenCalled();
     });
 
     it('never puts the failure message in the payload', async () => {

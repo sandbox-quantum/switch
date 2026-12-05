@@ -258,6 +258,32 @@ async def test_set_default_does_not_demote_another_tenants_default(
 
 
 @pytest.mark.asyncio
+async def test_set_default_another_tenants_bridge_raises(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot nominate another tenant's bridge as default."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_default(session, other_bridge)
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge_row = await store.get(other_session, other_bridge)
+        assert other_bridge_row is not None
+        assert other_bridge_row.is_default is False
+
+
+@pytest.mark.asyncio
 async def test_get_all_and_get_active_return_only_the_bound_tenants_bridges(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -303,6 +329,43 @@ async def test_get_active_leaves_out_the_bound_tenants_inactive_bridges(
 
 
 @pytest.mark.asyncio
+async def test_get_and_get_many_return_only_the_bound_tenants_bridges(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot retrieve another tenant's bridge by id via get or get_many."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        own_bridge = await _make_bridge(session)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        own_row = await store.get(session, own_bridge)
+        assert own_row is not None
+        assert own_row.id == own_bridge
+        assert await store.get(session, other_bridge) is None
+        assert [
+            b.id for b in await store.get_many(session, [own_bridge, other_bridge])
+        ] == [own_bridge]
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_row = await store.get(other_session, other_bridge)
+        assert other_row is not None
+        assert other_row.id == other_bridge
+        assert await store.get(other_session, own_bridge) is None
+        assert [
+            b.id
+            for b in await store.get_many(other_session, [own_bridge, other_bridge])
+        ] == [other_bridge]
+
+
+@pytest.mark.asyncio
 async def test_listing_bridges_with_no_tenant_bound_raises(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -310,9 +373,93 @@ async def test_listing_bridges_with_no_tenant_bound_raises(
     with no_tenant():
         async with session_factory() as session:
             with pytest.raises(TenantNotBoundError):
+                await store.get(session, "any-id")
+            with pytest.raises(TenantNotBoundError):
+                await store.get_many(session, ["any-id"])
+            with pytest.raises(TenantNotBoundError):
                 await store.get_all(session)
             with pytest.raises(TenantNotBoundError):
                 await store.get_active(session)
+            with pytest.raises(TenantNotBoundError):
+                await store.get_default(session)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_default(session, "any-id")
+            with pytest.raises(TenantNotBoundError):
+                await store.update_status(session, "any-id", "inactive")
+            with pytest.raises(TenantNotBoundError):
+                await store.set_agent_greetings_enabled(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_channel_creation_enabled(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.set_preconfigured(session, "any-id", False)
+            with pytest.raises(TenantNotBoundError):
+                await store.merge_connection_config(session, "any-id", {})
+            with pytest.raises(TenantNotBoundError):
+                await store.set_service_url(session, "any-id", "https://example.com")
+            with pytest.raises(TenantNotBoundError):
+                await store.set_channel_team(session, "any-id", "chan", "team")
+            with pytest.raises(TenantNotBoundError):
+                await store.replace_team(
+                    session, "any-id", expected=None, team_id="team"
+                )
+            with pytest.raises(TenantNotBoundError):
+                await store.delete(session, "any-id")
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_config_mutation_raises(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A tenant cannot mutate another tenant's bridge configuration."""
+    store = CollaborationBridgeStore()
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await _make_bridge(session)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.merge_connection_config(
+                session, other_bridge, {"webhook_url": "https://evil.com"}
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_service_url(session, other_bridge, "https://evil.com")
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_channel_team(
+                session, other_bridge, "19:a@thread.tacv2", "team-evil"
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.replace_team(
+                session, other_bridge, expected=None, team_id="team-evil"
+            )
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.update_status(session, other_bridge, "inactive")
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_agent_greetings_enabled(session, other_bridge, False)
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_channel_creation_enabled(session, other_bridge, False)
+        with pytest.raises(ValueError, match="Bridge not found"):
+            await store.set_preconfigured(session, other_bridge, False)
+
+        # Deleting another tenant's bridge must be a no-op (not delete it)
+        await store.delete(session, other_bridge)
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge_row = await store.get(other_session, other_bridge)
+        assert other_bridge_row is not None
+        assert (
+            other_bridge_row.connection_config is None
+            or "webhook_url" not in other_bridge_row.connection_config
+        )
+        assert other_bridge_row.status == "active"
+        assert other_bridge_row.agent_greetings_enabled is True
 
 
 @pytest.mark.asyncio
@@ -491,3 +638,94 @@ async def test_an_edit_merges_into_what_the_bridge_learned_since_it_was_read(
         assert bridge.connection_config["channel_teams"] == {
             "19:a@thread.tacv2": "team-1"
         }
+
+
+@pytest.mark.asyncio
+async def test_replace_team_stores_a_first_default_team(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    store = CollaborationBridgeStore()
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await store.set_service_url(session, bridge_id, "https://smba.example")
+
+        stored = await store.replace_team(
+            session, bridge_id, expected=None, team_id="team-1"
+        )
+        await session.commit()
+
+    assert stored is not None
+    async with session_factory() as session:
+        bridge = await store.get(session, bridge_id)
+        assert bridge is not None
+        assert bridge.connection_config["team_id"] == "team-1"
+        assert bridge.connection_config["service_url"] == "https://smba.example"
+
+
+@pytest.mark.asyncio
+async def test_replace_team_keeps_a_default_team_already_chosen(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    store = CollaborationBridgeStore()
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await store.merge_connection_config(session, bridge_id, {"team_id": "chosen"})
+
+        stored = await store.replace_team(
+            session, bridge_id, expected=None, team_id="team-1"
+        )
+        await session.commit()
+
+    assert stored is None
+    async with session_factory() as session:
+        bridge = await store.get(session, bridge_id)
+        assert bridge is not None
+        assert bridge.connection_config["team_id"] == "chosen"
+
+
+@pytest.mark.asyncio
+async def test_replace_team_clears_only_the_team_it_was_told_of(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    store = CollaborationBridgeStore()
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await store.merge_connection_config(session, bridge_id, {"team_id": "team-2"})
+
+        assert (
+            await store.replace_team(
+                session, bridge_id, expected="team-1", team_id=None
+            )
+            is None
+        )
+        assert (
+            await store.replace_team(
+                session, bridge_id, expected="team-2", team_id=None
+            )
+            is not None
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        bridge = await store.get(session, bridge_id)
+        assert bridge is not None
+        assert bridge.connection_config["team_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_replace_team_treats_a_cleared_default_as_none(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Leaving the default team stores None rather than dropping the key, and
+    an empty string is no team either."""
+    store = CollaborationBridgeStore()
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await store.merge_connection_config(session, bridge_id, {"team_id": ""})
+
+        stored = await store.replace_team(
+            session, bridge_id, expected=None, team_id="team-1"
+        )
+        await session.commit()
+
+    assert stored is not None

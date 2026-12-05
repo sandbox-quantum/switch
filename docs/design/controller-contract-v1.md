@@ -81,6 +81,7 @@ type Assignment = {
 
 type AgentAssignment = {
   agent_id: string
+  owner_id: string                    // the agent's owner. Absent from servers that predate it
   revision: number                    // bumps on any change to this agent. Used for fencing
   desired_state: "running" | "stopped"
   definition: AgentDefinition
@@ -113,7 +114,7 @@ type Skill = { name: string; content: string }   // installed into the provider'
 
 ## 3. Status (Management)
 
-A full snapshot every time, not a delta. It's sent on every change, and at least every `report_within_s`.
+A full snapshot every time, not a delta. It's sent on every change, and at least every `report_within_s`. While the socket is attached, once a report taken `report_within_s` after it attached went out, the floor is `attached_report_within_s` from `connection_state` instead (ten status intervals; the status interval for a Switch Cloud machine). A report that changes nothing but free disk and memory and its times, from a controller whose socket is attached, is not stored while the stored one is younger than half of `attached_report_within_s`.
 
 ```
 PUT /v1/management/controllers/{id}/status
@@ -154,6 +155,7 @@ type StatusReport = {
   controller: {
     version: string; protocol: 1; assignment_revision: number
     updated_by?: "self" | "console"    // who moves it onto another release: itself, following controller_release, or Switch Console, which runs it and replaces its bundle. Absent from older controllers
+    features?: string[]                // what it can do, since every controller reports the same version: "provider.login.browser" (it runs a provider.login with method "browser"). At most 32, each matching ^[a-z0-9][a-z0-9._-]{0,63}$. Absent from older controllers, which can do none of them
   }
   machine: {
     platform: Platform
@@ -213,8 +215,9 @@ Explicit actions that aren't part of the desired state. Created by the Manager U
 ```
 GET  /v1/management/controllers/{id}/operations?state=pending   → 200 { operations: Operation[] }
 POST /v1/management/operations/{op_id}/claim                    → 200 Operation (with lease) | 409 already_claimed | 410 cancelled
-POST /v1/management/operations/{op_id}/progress  { message: string }          → 204   // optional, renews the lease
+POST /v1/management/operations/{op_id}/progress  OperationProgress            → 204 | 200 { input: { code } }   // optional, renews the lease
 POST /v1/management/operations/{op_id}/result    OperationResult              → 204
+PUT  /v1/management/operations/{op_id}/provider-login  { sealed: SealedLogin } → 200 { provider, revision, key_id, updated_at }   // browser sign-in only
 ```
 
 ```ts
@@ -230,15 +233,26 @@ type Operation = {
 type OperationKind =
   | "agent.start" | "agent.stop" | "agent.restart"          // params: {}
   | "provider.recheck"                                      // params: { provider }
-  | "provider.login"                                        // params: { provider, method: "device_code" | "sealed" }
+  | "provider.login"                                        // params: { provider, method: "browser" | "sealed" }
   | "machine.collect_diagnostics"                           // params: {}
 
+type OperationProgress = {
+  message: string                       // at most 500 characters
+  sign_in?: {                           // a browser sign-in's page, while it runs
+    url: string                         // https only
+    user_code?: string                  // a device code to type on the page (≤ 64 characters)
+    needs_code: boolean                 // the CLI waits for the code the page shows, pasted back
+  }
+}
+
 type OperationResult =
-  | { outcome: "succeeded"; output?: Record<string, unknown> }  // e.g. provider.login → { verification_uri, user_code }
+  | { outcome: "succeeded"; output?: Record<string, unknown> }  // e.g. provider.login → { provider: ProviderStatus }
   | { outcome: "failed"; error: { code: ReasonCode; message: string } }
 ```
 
 Claim leases last 5 minutes and are renewed by `progress`. Every operation reaches a terminal result or expires. Nothing is left pending forever.
+
+Each `progress` replaces the operation's last report, which its owner reads as `progress` on the operation (`GET /gateway/management/operations`); a claim clears it. A `progress` answers `200 { input: { code } }` when the owner sent the operation something since (`POST /gateway/management/operations/{op_id}/sign-in-code`); it is handed over once, and only that it was taken is kept.
 
 ---
 
@@ -253,7 +267,7 @@ GET /agents/{agent_id}/service-grants                auth: controller token acti
   → 200 { grants: ServiceGrant[] }
 
 POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
-  → 200 { token: string, expires_at: Time, expires_in: number, use_until: Time, resources: ServiceResources, grant_revision: number }
+  → 200 { token: string, expires_at: Time | null, expires_in: number | null, use_until: Time, resources: ServiceResources, grant_revision: number }
                                                      // Cache-Control: no-store. Every issuance is recorded
   → 403 grant_missing | not_assigned | forbidden     // forbidden also: the service is switched off on this server
   → 404 connector_not_connected | not_found          // not_found: no such service
@@ -264,6 +278,7 @@ POST /agents/{agent_id}/service-tokens/{service}     auth: as above. No body
 
 - **`expires_in`** is the token's remaining life in seconds, as Core counts it. Time the token from when the answer arrived, not by comparing `expires_at` with your own clock.
 - **`use_until`** is when to ask again: `expires_at`, or an hour after the issue if that is sooner. A token may outlive it (a service whose tokens live longer than an hour), but it is not used past it, so Core's checks run at least hourly. Both fields are additive; a holder that predates them keeps using `expires_at`.
+- **A pasted credential** (a token or keys the owner pasted in place of an OAuth sign-in) has no expiry Core knows: its vendor ends it. `expires_at` and `expires_in` are null, and `use_until`, an hour after the issue, is always present with them; hold the credential until then. Core checks it at the vendor on every issue. A holder from before null expiries refuses such an answer as not a token, so the service fails in its sessions rather than running on a credential it cannot time.
 - **Minted and pass-through tokens.** GitHub's token is minted for the one request and lives at most an hour. A pass-through service hands out its owner's own access token, shared by every agent they grant; it cannot be revoked per agent, and Core renews it while at least 15 minutes remain.
 
 ```ts
@@ -313,15 +328,18 @@ type ServiceResources =
 - **Who gets a token.** Core issues only for an agent that holds a grant to its owner's own connection. A controller must belong to that owner and be bound to the agent (§7); an agent's own key works only while it has no binding.
 - **When grants are read.** The agent's host reads its grants when a session starts. No stream frame announces a change: the agent's watcher reads the grants every 30 seconds while it has live sessions, and restarts a session on its own conversation (once idle) when a service was granted or taken away, or its tools changed. While it holds a token, the host reads the grants again at most every 30 seconds, when a token is asked for, and drops the token once its grant's `revision` is not the token's `grant_revision`, so a widened, narrowed or removed grant reaches running sessions within that. A removed grant also fails the next fetch, and a GitHub token already issued is revoked at once. A pass-through service's token is its owner's own and cannot be revoked alone: a token already handed out stays valid at the vendor until it expires, and while the host cannot read the grants a removed grant stops a running session by `use_until`, within the hour.
 - **`credential.revoked` is not used for grants.** It revokes the controller itself.
-- **Templates and key tokens.** A template's `{token}` is the token as handed out; any other `{name}` is a field of a key service's token. A key service (catalog `adapter: api_key`) hands out its token as compact JSON, `{"public": {...}, "secret": {...}}`: the fields the owner pasted (`secret`) and picked (`public`, the only ones a URL may name). The host renders each server's `url` and `headers`, or a tool's `env`, from it, and redacts every `secret` value on its own as well as the whole token.
+- **Templates and key tokens.** A template's `{token}` is the token as handed out; any other `{name}` is a field of a key service's token. A key service (catalog `adapter: api_key`), and an OAuth service connected with a pasted credential, hands out its token as compact JSON, `{"public": {...}, "secret": {...}}`: the fields the owner pasted (`secret`) and picked (`public`, the only ones a URL may name). The host renders each server's `url` and `headers`, or a tool's `env`, from it, and redacts every `secret` value on its own as well as the whole token.
 - **Where tokens go.** The controller keeps tokens in memory and serves them to a session's tools and helpers. It never writes one to disk, a CLI's arguments or its environment, except GitHub's, which `git` receives from its credential helper and `gh` from its wrapper. A service with `mcp_servers` never reaches the CLI at all: the session's host serves each of them to the CLI on loopback, behind a key made for the run, asks for the token on each call and calls the vendor itself. A service with `cli_tools` is the same: the host serves each tool on loopback, checks every command against `allow`, `deny` and `path_flags`, asks for the token on each run, and runs `binary` itself with the token only in `token_env` of that run's environment.
 
 ### Provider logins (Management)
 
 ```
 GET /v1/management/controllers/{id}/provider-credentials/{provider}
-  → 200 { provider: string, revision: int, sealed: SealedLogin }   // Cache-Control: no-store
+  → 200 { provider: string, revision: int, sealed: SealedLogin, sealed_by: string }   // Cache-Control: no-store; sealed_by: the user who gave it, absent from servers that predate it
   → 404 provider_login_missing
+PUT /v1/management/controllers/{id}/provider-credentials/{provider}  { sealed: SealedLogin, replaces: int }
+  → 200 { provider, revision, key_id, updated_at }   // a box's controller only, with a box cluster
+  → 409 when the login is no longer at revision `replaces` (another given, or withdrawn)
 
 type SealedLogin = {
   alg: "X25519-HKDF-SHA256-A256GCM",
@@ -333,11 +351,12 @@ type SealedLogin = {
 ```
 
 - **The key.** The controller makes an X25519 keypair at enrollment and sends `public_key`. A controller enrolled before then registers it once with `PATCH /v1/management/controllers/{id}` `{ public_key }`. A different key afterwards is refused (409): the machine is enrolled again. A controller that keeps no secrets across starts (its credential handed over by a parent) registers none, and uses only the machine's own logins.
-- **Sealing.** The owner's client (Console) seals `{ kind: "api-key" | "setup-token" | "auth-json" | "vertex", credential }` to that key (a `vertex` login, Claude only, holds `{"v": 1, "project", "region", "credentials"}` as JSON, `credentials` being a Google service account key or `authorized_user` sign-in): an ephemeral X25519 key, `HKDF-SHA256(shared, salt = ephemeral public ‖ controller public, info = "switch provider login v1")`, and AES-256-GCM with `aad = "switch-provider-login-v1\n<controller id>\n<provider>"`. The server checks the envelope's shape and that `key_id` names the machine's current key, stores only the ciphertext, and can never open it. The same construction is in `core/switch_core/management/sealed_logins.py` (checks) and `@switch-console/agent-providers` `sealed-login.ts` (seal and open).
+- **Sealing.** The owner's client (Console) seals `{ kind: "api-key" | "setup-token" | "auth-json" | "vertex", credential }` to that key (a `vertex` login, Claude or Antigravity only, holds `{"v": 1, "project", "region", "credentials"}` as JSON, `credentials` being a Google service account key or `authorized_user` sign-in): an ephemeral X25519 key, `HKDF-SHA256(shared, salt = ephemeral public ‖ controller public, info = "switch provider login v1")`, and AES-256-GCM with `aad = "switch-provider-login-v1\n<controller id>\n<provider>"`. The server checks the envelope's shape and that `key_id` names the machine's current key, stores only the ciphertext, and can never open it. The same construction is in `core/switch_core/management/sealed_logins.py` (checks) and `@switch-console/agent-providers` `sealed-login.ts` (seal and open).
 - **On demand.** The owner gives a machine a login with `PUT /gateway/management/controllers/{id}/provider-logins/{provider}` `{ sealed }`, which answers `{ login: { provider, revision, key_id, updated_at }, operation }`. The operation is `provider.login` `{ provider, method: "sealed", revision }`: the controller fetches the login, opens it, checks the provider signs in with it, and reports `succeeded` with its provider status, or `failed` with `provider_login_missing`, `provider_login_expired` or `internal`. `GET …/provider-logins` lists what was given (never the ciphertext). `DELETE …/provider-logins/{provider}` takes it back and queues `provider.recheck`. Revoking the machine deletes its logins.
+- **Browser sign-in.** The owner has the machine sign a provider in itself with `POST /gateway/management/controllers/{id}/provider-logins/{provider}/browser`, which answers `{ operation }`: `provider.login` `{ provider, method: "browser" }`. Starting another for the same provider there cancels the one running. The controller runs the provider's own sign-in (Claude Code: `claude setup-token`, under a terminal; Codex: `codex login --device-auth`, with a `CODEX_HOME` of its own; OpenCode: `opencode auth login` with its ChatGPT device-code method, under XDG folders of its own; Cursor: `agent login`; Antigravity: `agy acp --login`) and reports `progress` every couple of seconds with `sign_in` once the CLI printed its page. The owner opens `url` in a browser; for Codex and OpenCode they type `user_code` there, for Cursor they only sign in, for Claude Code and Antigravity they paste the code the page shows (for Antigravity, or the page's full address) back with `POST /gateway/management/operations/{op_id}/sign-in-code` `{ code }` (the owner's alone, printable ASCII on one line, once per sign-in, and only while `needs_code`), which the controller types in when its next `progress` answers with it. The CLI ends with a setup token (Claude Code) or an `auth.json` (Codex and OpenCode, read and then removed): the controller seals it to its own key, keeps it with `PUT /v1/management/operations/{op_id}/provider-login` (only while it holds that operation), and then takes it up exactly as a login given on demand, reporting the result the same way. So it outlives the controller and is withdrawn with `DELETE …/provider-logins/{provider}`. Cursor and Antigravity keep the login inside their own CLI (the system keychain, or a file in the user's profile without one), the only place they read such a sign-in from: the controller keeps nothing with Switch, checks the provider, and reports the result; the machine is signed in as if by hand, and is signed out there, not from Switch. The sign-in is ended after 10 minutes, when the operation is cancelled, and when the controller stops; a code the CLI refuses fails it at once with the CLI's words. A cloud device (`kind: "ec2"`) signs in each of the five this way; any other provider is refused (422) and takes a login given on demand instead. There the provider gateway fronts Claude Code's setup token and Codex's and OpenCode's ChatGPT sign-in, so its agents' CLIs never hold those. Cursor's and Antigravity's sign-in runs with a home of its own and the box puts the login files it wrote in its agents' home (`kept-logins.ts` in the controller's box mode), so for those two the agents hold the real login; Switch keeps nothing of it and can't withdraw it.
 - The controller **prefers a local login** (`auth_source: "local"`). It uses a sealed one (`auth_source: "sealed"`) only for a provider it has no local login for, and only once the provider signs in with it. An agent using one gets it with its relay credentials, and is restarted when the login changes or is withdrawn.
 - On Switch EC2, the same sealed logins apply: no KMS is involved.
-- When a CLI refreshes and rotates a login on the machine, the controller doesn't upload it back.
+- When a CLI refreshes and rotates a login on the machine, the controller doesn't upload it back. The one exception is a box's provider gateway, which renews a Codex ChatGPT sign-in itself (its refresh token rotates and is refused once used): it seals each rotation to its own key and keeps it with `PUT …/provider-credentials/{provider}` in place of the revision it came from, so the login outlives the box's controller. A login given or withdrawn since wins (409), as does one another person gave, and a renewal queues no operation. The gateway fronts a login only for agents whose `owner_id` is its `sealed_by`.
 
 ---
 
@@ -429,8 +448,8 @@ After acting, send status.
 - Then it binds the agent to B at revision r+2. B refuses to start a revision older than one it has already applied.
 
 **Machine state.** Read from the recorded connection (§6), not from the status report:
-- `online`: its socket is attached, and the server process holding it is alive (its lease renewed within 15 s, and not stopped).
-- `offline`: it has connected before, and its socket went (closed, a lapsed heartbeat, a takeover not replaced, the server shutting down), or the server process holding it stopped or died. A controller that stops shows offline at once when its socket closes, within about 8 s when its heartbeat lapses with the socket still open, and within 15 s when the process holding its socket died.
+- `online`: its socket is attached, and the server process holding it is alive (its lease renewed within 15 s, and not stopped). Also for up to 15 s after that process shut down, while the controller reattaches to another: a release stops every server process in turn.
+- `offline`: it has connected before, and its socket went (closed, a lapsed heartbeat, a takeover not replaced, the server shutting down and the controller not back within 15 s), or the server process holding it died. A controller that stops shows offline at once when its socket closes, within about 8 s when its heartbeat lapses with the socket still open, and within 15 s when the process holding its socket died or shut down.
 - `unknown`: no connection has ever been recorded for it.
 - `revoked`: its credential is gone.
 
@@ -442,7 +461,7 @@ While it is not online Management:
 The status report carries the details (providers, disk, sessions, agents) and is what placement reads them from.
 
 **Placement checks.** Before binding, Management checks the target. It refuses with a reason if:
-- the controller is not `online`, or its last status is older than 3 × `report_within_s`,
+- the controller is not `online`, or its last status is older than 3 × `attached_report_within_s`,
 - the provider is not installed, or its login is not `ok`,
 - there's no session capacity, or the disk is nearly full.
 

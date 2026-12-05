@@ -1,9 +1,9 @@
+import { PageHeader } from '@switch-console/chat-ui/primitives/page-header';
 import { observer } from 'mobx-react-lite';
 import { useEffect } from 'react';
 import { serverCompatibility } from '@renderer/features/switch-servers/gateway-compatibility-banner';
 import { ManagedServerPage } from '@renderer/features/switch-servers/managed-server-view';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { PageHeader } from '@renderer/lib/components/page-header';
 import { type SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { UpdateCard } from '../components/UpdateCard';
 import { SectionLabel } from './settings-server';
@@ -22,7 +22,7 @@ export const SystemStatusSettingsPage = observer(function SystemStatusSettingsPa
       <PageHeader
         sticky
         title="System status"
-        description="The Switch your agents and rooms run on, and this Console."
+        description="Health and status of your Switch Server and Console."
       />
       {server?.managed ? (
         <ManagedServerPage server={server} embedded />

@@ -1,11 +1,11 @@
-import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@renderer/lib/ui/dialog';
+} from '@switch-console/chat-ui/primitives/dialog';
+import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { ProviderSetup } from './provider-setup';
 import { useThisComputer } from './use-this-computer';
 
@@ -28,7 +28,6 @@ export function BuddySetupModal({
         <ProviderSetup
           serverId={serverId}
           workspaceId={workspaceId}
-          entryPoint="switch_buddy"
           onCreated={onSuccess}
           thisComputer={thisComputer}
         />

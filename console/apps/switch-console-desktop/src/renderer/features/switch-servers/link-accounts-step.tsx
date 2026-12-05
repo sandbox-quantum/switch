@@ -1,3 +1,5 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
 import {
   Check,
@@ -15,9 +17,7 @@ import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon'
 import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type {
   LinkCode,
@@ -27,7 +27,7 @@ import type {
 } from '@shared/core/switch-servers/switch-servers';
 import { AccountLinkConfirmation, type AccountLinkTarget } from './account-link-confirmation';
 import { BridgeIdentitySearch } from './bridge-identity-search';
-import { accountHandle, connectedAppsSummary, LINK_ACCOUNTS_LATER } from './link-accounts-prose';
+import { accountName, connectedAppsSummary, LINK_ACCOUNTS_LATER } from './link-accounts-prose';
 import { orderBridges } from './messaging-apps-order';
 import { linkedIdentityOn } from './messaging-apps-warning';
 import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
@@ -105,7 +105,11 @@ export const LinkAccountsStep = observer(function LinkAccountsStep({
             bridgeDisplayName={bridge.displayName}
             target={waiting.target}
             initialCode={waiting.code}
-            onConfirmed={goBack}
+            doneLabel="Continue"
+            // The first run ends in switch-buddy's chat, which offers it.
+            offerBuddyOn={null}
+            onConfirmed={() => {}}
+            onDone={goBack}
             onCancelled={() => setLinking({ bridge, waiting: null })}
             onStartAgain={() => setLinking({ bridge, waiting: null })}
           />
@@ -120,6 +124,7 @@ export const LinkAccountsStep = observer(function LinkAccountsStep({
               bridgeDisplayName={bridge.displayName}
               platform={platform}
               directorySearchSupported={bridge.directorySearchSupported}
+              directorySearchHint={bridge.directorySearchHint}
               autoFocus
               onClaimed={goBack}
               onConfirmationNeeded={(target, code) =>
@@ -273,13 +278,12 @@ function BridgeLinkRow({
         <span className="truncate text-sm font-medium text-foreground">{bridge.displayName}</span>
         {identities === null ? null : identity !== null ? (
           <span className="truncate font-mono text-xs text-foreground-muted">
-            {accountHandle(identity.externalUsername)}
+            {accountName(identity)}
           </span>
         ) : waiting !== null ? (
           <span className="flex items-center gap-1 truncate text-xs text-foreground-muted">
             <Clock className="size-3 shrink-0" />
-            <span className="font-mono">{accountHandle(waiting.externalUsername)}</span> · Waiting
-            for confirmation
+            <span className="font-mono">{accountName(waiting)}</span> · Waiting for confirmation
           </span>
         ) : (
           <span className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">

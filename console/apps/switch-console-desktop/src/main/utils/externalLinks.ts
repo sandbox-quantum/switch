@@ -1,9 +1,12 @@
 import { shell, type BrowserWindow, type WebContents } from 'electron';
 import { DEEPLINK_SCHEME, handleDeeplinkUrl } from '@main/app/deeplinks';
+import { isAppRendererUrl } from '@main/app/protocol';
 import { getMainWindow } from '@main/app/window';
+import { appService } from '@main/core/app/service';
 import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { externalLinkOpenRequestedChannel } from '@shared/events/appEvents';
+import { isAllowedExternalUrl, isHttpUrl, isWebContentUrl } from './external-url-policy';
 
 /**
  * Ensure any external HTTP(S) links open in the user's default browser
@@ -23,90 +26,79 @@ function requestExternalLinkOpen(url: string) {
   });
 }
 
+type FrameNavigation = { url: string; preventDefault: () => void };
+
 /**
- * Link handling for an embedded `<webview>` guest (the room view's Mattermost).
- *
- * A guest gets none of the main window's handlers, and Electron's default for
- * an unhandled `window.open` is to deny it — so every external link in a
- * message silently did nothing when clicked. Mattermost renders those as
- * `target="_blank"`, which is `window.open`.
- *
- * Three destinations, in order of specificity:
- *
- *  - our own `switchdash://` deeplinks, which agents post into rooms so a human
- *    can jump to the session behind a message. Handled in-process rather than
- *    handed to the OS: the app is already running and is the registered
- *    handler, so a round trip through the shell would at best come back to us.
- *  - the guest's own origin, which moves the pane rather than opening a window.
- *  - anything else http(s), which belongs in the user's browser.
+ * Stop a frame navigating anywhere but web content. A frame pointed at a
+ * custom scheme hands the URL to whichever app the OS registered for it, with
+ * no click and no question asked.
  */
-export function registerGuestLinkHandlers(guest: WebContents) {
-  const guestOrigin = (): string | null => {
-    try {
-      return new URL(guest.getURL()).origin;
-    } catch {
-      return null;
-    }
-  };
+function refuseNonWebNavigation(navigation: FrameNavigation, source: string): void {
+  if (isWebContentUrl(navigation.url)) return;
+  navigation.preventDefault();
+  log.warn('Blocked a navigation with an unsupported scheme', { source, url: navigation.url });
+}
 
-  const isSameOrigin = (url: string): boolean => {
-    const origin = guestOrigin();
-    return origin !== null && (url === origin || url.startsWith(`${origin}/`));
-  };
+/**
+ * Link handling for a window showing a server's own pages: the in-app sign-in.
+ *
+ * The pages are the server's, and through it an identity provider's, so they
+ * get no say over windows or schemes. They open no windows of their own — a
+ * sign-in page could otherwise float a frameless, always-on-top one over every
+ * app — and an http(s) link they would have opened goes to the browser through
+ * the same confirmation as every other link. Navigation is limited by scheme
+ * rather than origin, because a sign-in legitimately crosses to the identity
+ * provider's origin and back.
+ */
+export function registerServerPageLinkHandlers(contents: WebContents): void {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) requestExternalLinkOpen(url);
+    else log.warn('Blocked a window with an unsupported scheme from a server page', { url });
+    return { action: 'deny' };
+  });
+  contents.on('will-frame-navigate', (navigation) => refuseNonWebNavigation(navigation, 'server'));
+  contents.on('will-redirect', (navigation) => refuseNonWebNavigation(navigation, 'server'));
+}
 
-  // Never let the guest spawn a window: it would be chrome-less, unmanaged and
-  // outside the room pane. Every case below therefore denies, having routed the
-  // URL somewhere useful first.
+/**
+ * Link handling for the app's own window. It never opens a window, and every
+ * navigation away from the app is cancelled and routed here: a link to a
+ * Console page or a session moves the app there, an http(s) link goes to the
+ * browser through the confirmation, a link to a messaging app a room's channel
+ * opens in (`isAllowedExternalUrl`) goes to that app, and anything else is
+ * dropped.
+ */
+export function registerExternalLinkHandlers(win: BrowserWindow) {
+  const wc = win.webContents;
+
   const route = (url: string): void => {
     if (url.startsWith(`${DEEPLINK_SCHEME}://`)) {
       handleDeeplinkUrl(url);
       return;
     }
-    if (isSameOrigin(url)) {
-      void guest.loadURL(url);
-      return;
-    }
-    if (/^https?:\/\//i.test(url)) {
+    if (isHttpUrl(url) && !isAppRendererUrl(url)) {
       requestExternalLinkOpen(url);
       return;
     }
-    log.warn('Blocked link with an unsupported scheme from the embedded room view', { url });
-  };
-
-  guest.setWindowOpenHandler(({ url }) => {
-    route(url);
-    return { action: 'deny' };
-  });
-
-  guest.on('will-navigate', (event, url) => {
-    if (isSameOrigin(url)) return;
-    event.preventDefault();
-    route(url);
-  });
-}
-
-export function registerExternalLinkHandlers(win: BrowserWindow, isDev: boolean) {
-  const wc = win.webContents;
-
-  const isInternalAppUrl = (url: string) => {
-    if (isDev) return url.startsWith(process.env.ELECTRON_RENDERER_URL!);
-    return url.startsWith('file://') || /^http:\/\/(127\.0\.0\.1|localhost):\d+(?:\/|$)/i.test(url);
+    if (isAllowedExternalUrl(url)) {
+      appService.openExternal(url).catch((error: unknown) => {
+        log.warn('Failed to open a messaging app link from the app window', { url, error });
+      });
+      return;
+    }
+    log.warn('Blocked a link with an unsupported scheme from the app window', { url });
   };
 
   // Handle window.open and target="_blank"
   wc.setWindowOpenHandler(({ url }) => {
-    if (!isInternalAppUrl(url) && /^https?:\/\//i.test(url)) {
-      requestExternalLinkOpen(url);
-      return { action: 'deny' };
-    }
-    return { action: 'allow' };
+    route(url);
+    return { action: 'deny' };
   });
 
   // Intercept navigations that would leave the app
   wc.on('will-navigate', (event, url) => {
-    if (!isInternalAppUrl(url) && /^https?:\/\//i.test(url)) {
-      event.preventDefault();
-      requestExternalLinkOpen(url);
-    }
+    if (isAppRendererUrl(url)) return;
+    event.preventDefault();
+    route(url);
   });
 }

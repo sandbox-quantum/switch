@@ -1,7 +1,14 @@
+import { Alert, AlertDescription, AlertTitle } from '@switch-console/chat-ui/primitives/alert';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
+import { Field, FieldGroup, FieldLabel } from '@switch-console/chat-ui/primitives/field';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { CircleCheck, Cloud, Globe, Info, Laptop, Server, TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { NewAgentForm } from '@renderer/features/locations/components/add-agent-modal/new-agent-form';
+import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { HostReachabilityNotice } from '@renderer/features/remote-hosts/host-reachability-notice';
 import { UsageDataToggle } from '@renderer/features/telemetry/usage-data-line';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
@@ -11,12 +18,7 @@ import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { type BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { report } from '@renderer/lib/telemetry/report';
-import { Alert, AlertDescription, AlertTitle } from '@renderer/lib/ui/alert';
-import { Button } from '@renderer/lib/ui/button';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import { Field, FieldGroup, FieldLabel } from '@renderer/lib/ui/field';
-import { Input } from '@renderer/lib/ui/input';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import {
   lockHolderSentence,
@@ -26,6 +28,7 @@ import type {
   AddServerChoiceName,
   AddServerStepName,
 } from '@shared/core/switch-servers/add-server-steps';
+import { isUnencryptedRemoteUrl } from '@shared/core/switch-servers/loopback';
 import {
   type ServerApiUrlPropagation,
   type SwitchServer,
@@ -45,6 +48,7 @@ import {
   useServerSignIn,
 } from './server-sign-in';
 import { affectedSentence } from './shared-consoles';
+import { isSwitchCloudServer } from './switch-cloud-origin';
 import { switchServersStore } from './switch-servers-store';
 import { useSwitchCloud } from './use-switch-cloud';
 
@@ -181,7 +185,12 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
   useEffect(() => {
     if (isEdit || reportedOpening.current) return;
     reportedOpening.current = true;
-    report('add_server_step', { step: openedAt, choice: openedWith, first_run: false });
+    report('add_server_step', {
+      step: openedAt,
+      choice: openedWith,
+      first_run: false,
+      rehearsal: false,
+    });
   }, [isEdit, openedAt, openedWith]);
 
   /**
@@ -196,7 +205,12 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
     const nextChoice = CHOICE_FOR_STEP[next] ?? choice;
     setChoice(nextChoice);
     setStep(next);
-    report('add_server_step', { step: next, choice: nextChoice, first_run: false });
+    report('add_server_step', {
+      step: next,
+      choice: nextChoice,
+      first_run: false,
+      rehearsal: false,
+    });
   };
   // The server the wizard just created, and the subject of every step after
   // it. Null in edit mode and on the two managed paths, which is what
@@ -231,7 +245,12 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
     setConnected(server);
     setChoice('cloud');
     setStep(next);
-    report('add_server_step', { step: next, choice: 'cloud', first_run: false });
+    report('add_server_step', {
+      step: next,
+      choice: 'cloud',
+      first_run: false,
+      rehearsal: false,
+    });
   };
 
   const finish = (serverId: string | null) => {
@@ -248,7 +267,7 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
         onLocal={() => goToStep('local')}
         onRemoteHost={() => goToStep('remoteHost')}
         onExternal={() => goToStep('external')}
-        onCloud={enterCloud}
+        onCloud={(server) => void enterCloud(server)}
         onClose={props.onClose}
       />
     );
@@ -284,7 +303,10 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
           initialRunLocation="cloud"
           serverId={connected.id}
           onBack={() => goToStep(connectionsOffered ? 'managedGitHub' : 'choose')}
-          onClose={() => finish(connected.id)}
+          onClose={() => {
+            reportOnboardingAction('agent_step_closed', connected.id);
+            finish(connected.id);
+          }}
         />
       </>
     );
@@ -297,7 +319,10 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
           onContinue={() => goToStep('managedAgent')}
           serverId={connected.id}
           onBack={() => goToStep('choose')}
-          onSkip={() => finish(connected.id)}
+          onSkip={() => {
+            reportOnboardingAction('connections_skipped', connected.id);
+            finish(connected.id);
+          }}
         />
       </>
     );
@@ -348,6 +373,13 @@ export const AddServerModal = observer(function AddServerModal(props: Props) {
 // Step 1 — choose where the server lives
 // ---------------------------------------------------------------------------
 
+/**
+ * Where the new server lives. Switch Cloud is listed last. A build told where
+ * the Cloud is offers it until it has been added (it is one server, and once
+ * added its workspaces are in the switcher); one that names none says it is
+ * coming soon and cannot be chosen; one whose Cloud configuration could not be
+ * read says why, since that means the build or its launch is broken.
+ */
 export const ChooseStep = observer(function ChooseStep({
   onLocal,
   onRemoteHost,
@@ -362,8 +394,6 @@ export const ChooseStep = observer(function ChooseStep({
   onClose: () => void;
 }) {
   const cloud = useSwitchCloud();
-  // Switch Cloud is one server: once it is added, its workspaces are in the
-  // switcher, and offering to add it again would only lead back to it.
   const cloudAdded =
     cloud.kind === 'open' &&
     switchServersStore.servers.some((server) => urlOrigin(server.url) === urlOrigin(cloud.url));
@@ -373,13 +403,19 @@ export const ChooseStep = observer(function ChooseStep({
   });
   const connectToCloud = () => {
     setCloudAttempt({ connecting: true, error: null });
-    switchServersStore.connectToSwitchCloud().then(onCloud, (cause) => {
-      const failure = describeFailure(cause, 'Could not connect to Switch Cloud.');
-      setCloudAttempt({
-        connecting: false,
-        error: failure.detail ? `${failure.headline} ${failure.detail}` : failure.headline,
-      });
-    });
+    switchServersStore.connectToSwitchCloud().then(
+      (server) => {
+        setCloudAttempt({ connecting: false, error: null });
+        onCloud(server);
+      },
+      (cause) => {
+        const failure = describeFailure(cause, 'Could not connect to Switch Cloud.');
+        setCloudAttempt({
+          connecting: false,
+          error: failure.detail ? `${failure.headline} ${failure.detail}` : failure.headline,
+        });
+      }
+    );
   };
 
   return (
@@ -394,21 +430,54 @@ export const ChooseStep = observer(function ChooseStep({
       }
     >
       <div className="grid gap-3">
-        {/* Offered only when this build knows where the Cloud is. A failed read
-            is shown rather than dropped, since it means the build is broken. */}
-        {cloud.kind === 'open' && !cloudAdded && (
+        <ChoiceCard
+          icon={<Laptop className="size-5" />}
+          title="Run a server on this computer"
+          description="Switch Console sets up and runs the Switch server here. No Docker needed. Best for trying Switch out."
+          onClick={onLocal}
+          disabled={cloudAttempt.connecting}
+        />
+        <ChoiceCard
+          icon={<Server className="size-5" />}
+          title="Run or join a server on a remote host"
+          description="Switch Console sets one up over SSH on a host you've onboarded, or joins the one already running there. Stays running when Switch Console is closed."
+          onClick={onRemoteHost}
+          disabled={cloudAttempt.connecting}
+        />
+        <ChoiceCard
+          icon={<Globe className="size-5" />}
+          title="Connect to an existing server"
+          description="Point Switch Console at a Switch server someone else runs, by its address."
+          onClick={onExternal}
+          disabled={cloudAttempt.connecting}
+        />
+        {cloud.kind === 'open' ? (
+          !cloudAdded && (
+            <ChoiceCard
+              icon={
+                cloudAttempt.connecting ? (
+                  <Spinner className="size-5" />
+                ) : (
+                  <Cloud className="size-5" />
+                )
+              }
+              title="Connect to Switch Cloud"
+              description={`Sign in to the Switch we run for you at ${new URL(cloud.url).host}.`}
+              onClick={connectToCloud}
+              disabled={cloudAttempt.connecting}
+            />
+          )
+        ) : (
           <ChoiceCard
-            icon={
-              cloudAttempt.connecting ? (
-                <Spinner className="size-5" />
-              ) : (
-                <Cloud className="size-5" />
-              )
-            }
+            icon={<Cloud className="size-5" />}
             title="Connect to Switch Cloud"
-            description={`Sign in to the Switch we run for you at ${new URL(cloud.url).host}.`}
-            onClick={connectToCloud}
-            disabled={cloudAttempt.connecting}
+            badge={cloud.kind === 'failed' ? 'Unavailable' : 'Coming soon'}
+            description={
+              cloud.kind === 'failed'
+                ? 'This build could not read where Switch Cloud is.'
+                : 'Managed hosting for your Switch server and agents. Coming soon - self-host to get started today.'
+            }
+            disabled
           />
         )}
         {cloudAttempt.error && (
@@ -425,24 +494,6 @@ export const ChooseStep = observer(function ChooseStep({
             {cloud.detail && <AlertDescription>{cloud.detail}</AlertDescription>}
           </Alert>
         )}
-        <ChoiceCard
-          icon={<Laptop className="size-5" />}
-          title="Run a server on this computer"
-          description="Switch Console sets up and runs the Switch server here. No Docker needed. Best for trying Switch out."
-          onClick={onLocal}
-        />
-        <ChoiceCard
-          icon={<Server className="size-5" />}
-          title="Run or join a server on a remote host"
-          description="Switch Console sets one up over SSH on a host you've onboarded, or joins the one already running there. Stays running when Switch Console is closed."
-          onClick={onRemoteHost}
-        />
-        <ChoiceCard
-          icon={<Globe className="size-5" />}
-          title="Connect to an existing server"
-          description="Point Switch Console at a Switch server someone else runs, by its address."
-          onClick={onExternal}
-        />
       </div>
     </WizardFrame>
   );
@@ -452,14 +503,18 @@ export function ChoiceCard({
   icon,
   title,
   description,
+  badge,
   onClick,
   disabled = false,
 }: {
   icon: React.ReactNode;
   title: string;
   description: string;
-  onClick: () => void;
-  /** While the choice is already being acted on. */
+  /** A short note beside the title, such as "Coming soon". */
+  badge?: string;
+  /** Absent for a choice that cannot be made. */
+  onClick?: () => void;
+  /** While the choice is already being acted on, or when it is not open. */
   disabled?: boolean;
 }) {
   return (
@@ -467,11 +522,19 @@ export function ChoiceCard({
       type="button"
       onClick={onClick}
       disabled={disabled}
+      aria-disabled={disabled || undefined}
       className="bg-card hover:border-border-hover flex items-start gap-3 rounded-lg border border-border p-4 text-left hover:bg-background-tertiary-2 disabled:pointer-events-none disabled:opacity-60"
     >
       <span className="mt-0.5 text-foreground-muted">{icon}</span>
       <span className="space-y-1">
-        <span className="block text-sm font-medium text-foreground">{title}</span>
+        <span className="flex items-center gap-2">
+          <span className="text-sm font-medium text-foreground">{title}</span>
+          {badge && (
+            <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground-muted">
+              {badge}
+            </span>
+          )}
+        </span>
         <span className="block text-xs text-foreground-muted">{description}</span>
       </span>
     </button>
@@ -529,7 +592,7 @@ export const LocalSetupStep = observer(function LocalSetupStep({
   const dockerUnavailable = docker && !docker.available ? docker : null;
   const idle = !running && !starting;
   // A server set up on Docker before native mode existed still needs Docker to
-  // start; a native one (every new install) needs it only for Mattermost.
+  // start; a native one (every new install) does not.
   const native = store.runtime === 'native';
   const needsDocker = store.runtime === 'docker';
   const canStart = running || (store.runtime !== null && (!needsDocker || dockerReady));
@@ -604,8 +667,7 @@ export const LocalSetupStep = observer(function LocalSetupStep({
             <p className="text-xs font-medium text-foreground-muted">Starting will:</p>
             <ul className="space-y-1.5 text-xs text-foreground-muted">
               <SetupStepItem>Set up PostgreSQL and the Switch server</SetupStepItem>
-              <SetupStepItem>Run them in the background on this computer</SetupStepItem>
-              <SetupStepItem>{mattermostStep(docker, store.mattermost)}</SetupStepItem>
+              <SetupStepItem>Run them on this computer while Switch Console is open</SetupStepItem>
               <SetupStepItem>
                 Register it as your active server, ready to onboard an agent
               </SetupStepItem>
@@ -618,7 +680,7 @@ export const LocalSetupStep = observer(function LocalSetupStep({
             <p className="text-xs font-medium text-foreground-muted">Starting will:</p>
             <ul className="space-y-1.5 text-xs text-foreground-muted">
               <SetupStepItem>Pull the Switch images from GHCR if needed</SetupStepItem>
-              <SetupStepItem>Run Postgres, Mattermost and Switch in Docker</SetupStepItem>
+              <SetupStepItem>Run Postgres and Switch in Docker</SetupStepItem>
               <SetupStepItem>
                 Register it as your active server, ready to onboard an agent
               </SetupStepItem>
@@ -720,23 +782,6 @@ function StartOver({ disabled, onConfirm }: { disabled: boolean; onConfirm: () =
       </div>
     </div>
   );
-}
-
-/**
- * What starting does about Mattermost beside a server that otherwise needs no
- * Docker. Mattermost only ships as a container image, so it runs wherever
- * Docker answers, unless it was turned off for this server, and the list says
- * which, so chat being there or not is never a surprise.
- */
-function mattermostStep(
-  docker: { available: true } | { available: false; detail: string } | null,
-  enabled: boolean
-): string {
-  if (docker === null) return 'Run Mattermost for team chat if Docker is available';
-  if (!docker.available)
-    return 'Skip Mattermost for team chat, which needs Docker. You can connect a messaging app later';
-  if (!enabled) return 'Skip Mattermost, which is turned off for this server';
-  return 'Run Mattermost in Docker for team chat, downloading its image the first time';
 }
 
 /**
@@ -1142,6 +1187,11 @@ export function RemoteStackNotice({
 // Step 2c — external server form (connect by URL; also the edit form)
 // ---------------------------------------------------------------------------
 
+/** Whether two addresses are the same, ignoring a trailing slash. */
+function sameAddress(a: string, b: string | null): boolean {
+  return b !== null && a.replace(/\/+$/, '') === b.trim().replace(/\/+$/, '');
+}
+
 function looksLikeUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -1199,14 +1249,22 @@ export const ExternalServerStep = observer(function ExternalServerStep({
   const [url, setUrl] = useState(initialUrl ?? existing?.url ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unencryptedConfirmed, setUnencryptedConfirmed] = useState(false);
 
   const trimmedName = name.trim();
   const trimmedUrl = url.trim();
   const urlValid = looksLikeUrl(trimmedUrl);
+  // Asked only of an address being set: one already saved was confirmed then.
+  const savedUrl = isEdit ? initialUrl : (existing?.url ?? null);
+  const needsUnencryptedConfirm =
+    urlValid && isUnencryptedRemoteUrl(trimmedUrl) && !sameAddress(trimmedUrl, savedUrl);
   // In edit mode the name is owned by the separate Rename action, and on first
   // run it comes from the address, so neither shows the field or requires it.
   const asksForName = !isEdit && !firstRun;
-  const isValid = (!asksForName || trimmedName.length > 0) && urlValid;
+  const isValid =
+    (!asksForName || trimmedName.length > 0) &&
+    urlValid &&
+    (!needsUnencryptedConfirm || unencryptedConfirmed);
   const submittedName = firstRun && urlValid ? nameFromUrl(trimmedUrl) : trimmedName;
 
   const urlMessage =
@@ -1223,7 +1281,12 @@ export const ExternalServerStep = observer(function ExternalServerStep({
     setSubmitting(true);
     setError(null);
     if (savedId) {
-      const result = await switchServersStore.updateServer(savedId, submittedName, trimmedUrl);
+      const result = await switchServersStore.updateServer(
+        savedId,
+        submittedName,
+        trimmedUrl,
+        needsUnencryptedConfirm && unencryptedConfirmed
+      );
       if (!result) {
         setError(switchServersStore.errorText ?? 'Could not save the server.');
         setSubmitting(false);
@@ -1235,7 +1298,11 @@ export const ExternalServerStep = observer(function ExternalServerStep({
         return;
       }
     } else {
-      const saved = await switchServersStore.addServer(submittedName, trimmedUrl);
+      const saved = await switchServersStore.addServer(
+        submittedName,
+        trimmedUrl,
+        needsUnencryptedConfirm && unencryptedConfirmed
+      );
       if (!saved) {
         setError(switchServersStore.errorText ?? 'Could not add the server.');
         setSubmitting(false);
@@ -1245,7 +1312,17 @@ export const ExternalServerStep = observer(function ExternalServerStep({
       return;
     }
     onSuccess();
-  }, [isValid, isEdit, savedId, submittedName, trimmedUrl, onSuccess, onConnected]);
+  }, [
+    isValid,
+    isEdit,
+    savedId,
+    submittedName,
+    trimmedUrl,
+    needsUnencryptedConfirm,
+    unencryptedConfirmed,
+    onSuccess,
+    onConnected,
+  ]);
 
   // First run is asked before the saved row, because a page that goes on to the
   // sign-in must not offer "Save changes" — the user stepped back to fix an
@@ -1317,7 +1394,10 @@ export const ExternalServerStep = observer(function ExternalServerStep({
           <FieldLabel>Server address</FieldLabel>
           <Input
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              setUnencryptedConfirmed(false);
+            }}
             placeholder="https://switch.example.com"
             autoFocus={isEdit || firstRun}
             onKeyDown={(e) => {
@@ -1330,6 +1410,27 @@ export const ExternalServerStep = observer(function ExternalServerStep({
           {urlMessage && <p className="mt-1 text-xs text-destructive">{urlMessage}</p>}
           {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
         </Field>
+        {needsUnencryptedConfirm && (
+          <Alert variant="destructive">
+            <TriangleAlert className="size-4" />
+            <AlertTitle>This address is not encrypted</AlertTitle>
+            <AlertDescription className="flex flex-col gap-2">
+              <span>
+                Your password, your session and your agents&rsquo; tokens would cross the network in
+                the clear, where anyone between you and the server can read them. Use the
+                server&rsquo;s https address if it has one.
+              </span>
+              <label className="flex cursor-pointer items-start gap-2 text-foreground">
+                <Checkbox
+                  checked={unencryptedConfirmed}
+                  onCheckedChange={(checked) => setUnencryptedConfirmed(checked === true)}
+                  className="mt-0.5"
+                />
+                <span>Connect without encryption anyway</span>
+              </label>
+            </AlertDescription>
+          </Alert>
+        )}
         {firstRun && (
           <Alert>
             <Info className="size-4" />
@@ -1368,6 +1469,7 @@ export const SignInStep = observer(function SignInStep({
 }) {
   const signIn = useServerSignIn(server.id);
   const signingUp = signIn.mode === 'signUp';
+  const cloud = isSwitchCloudServer(server);
   const canUsePassword = signingUp || (signIn.config?.passwordLoginEnabled ?? false);
   const canUseOidc = signIn.config?.oidcEnabled ?? false;
 
@@ -1377,16 +1479,31 @@ export const SignInStep = observer(function SignInStep({
   };
 
   // One const for the footer's Back and the pager's back arrow that repeats it.
-  const goBack = signIn.submitting ? null : onBack;
+  // Live while the browser is signing in: going back gives that sign-in up.
+  const waitingOnBrowser =
+    signIn.oidcWaiting !== undefined && (signIn.config?.oidcBrowserHandoff ?? false);
+  const goBack =
+    signIn.submitting && !waitingOnBrowser
+      ? null
+      : () => {
+          signIn.cancelOidc();
+          onBack();
+        };
 
   return (
     <WizardFrame
-      title={signingUp ? `Create an account on ${server.name}` : `Sign in to ${server.name}`}
+      title={
+        signingUp
+          ? `Create an account on ${server.name}`
+          : cloud
+            ? 'Sign in or sign up for Switch Cloud'
+            : `Sign in to ${server.name}`
+      }
       subtitle={null}
       pager={{ pageName: 'Sign in', onBack: goBack, onNext: null }}
       footer={
         <>
-          <Button variant="outline" onClick={onBack} disabled={goBack === null}>
+          <Button variant="outline" onClick={goBack ?? undefined} disabled={goBack === null}>
             Back
           </Button>
           {canUsePassword ? (
@@ -1418,6 +1535,7 @@ export const SignInStep = observer(function SignInStep({
       )}
       <ServerSignInFields
         signIn={signIn}
+        cloud={cloud}
         idPrefix="connect-server-sign-in"
         serverUrl={server.url}
         onSignedIn={onSignedIn}

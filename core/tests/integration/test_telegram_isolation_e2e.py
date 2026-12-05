@@ -140,6 +140,7 @@ async def _world(harness: Harness) -> tuple[_World, MessagingInstallService]:
         webhook_url=f"{_ORIGIN}/messaging/telegram/events",
         webhook_secret=_SECRET,
         on_connected=attach,
+        feature_flags={},
     )
     await app_client.start()
     installers = MessagingInstallerRegistry()
@@ -458,6 +459,8 @@ async def test_a_room_cannot_be_bound_to_another_organisations_chat(
                 internal.room.id,
                 bridge_id=bridge_a,
                 external_channel_id=str(chat_b["id"]),
+                acting_user_id=None,
+                acting_is_admin=True,
             )
 
     assert str(chat_b["id"]) not in await _scoped(

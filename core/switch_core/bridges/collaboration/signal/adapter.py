@@ -58,6 +58,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
 )
+from switch_core.outbound import OutboundPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +363,12 @@ class SignalAdapter(PlatformAdapter):
             ) from exc
 
     @classmethod
-    async def verify_credentials(cls, connection_config: dict[str, object]) -> None:
+    async def verify_credentials(
+        cls,
+        connection_config: dict[str, object],
+        *,
+        outbound_policy: OutboundPolicy,
+    ) -> None:
         config = SignalConnectionConfig.model_validate(connection_config)
         try:
             async with cls._client(config, timeout=10.0) as client:
@@ -650,9 +656,7 @@ class SignalAdapter(PlatformAdapter):
             size = int(item.get("size") or 0)
             if size > self._max_attachment_bytes:
                 failures.append(
-                    AttachmentFailure(
-                        filename=name, reason="It is larger than Switch accepts."
-                    )
+                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
                 )
                 continue
             try:
@@ -666,18 +670,12 @@ class SignalAdapter(PlatformAdapter):
                     )
                 data = base64.b64decode(encoded, validate=True)
             except (BridgeOperationError, binascii.Error, httpx.TransportError) as exc:
-                failures.append(
-                    AttachmentFailure(
-                        filename=name,
-                        reason=f"Could not download it from Signal: {exc}",
-                    )
-                )
+                logger.warning("Could not download Signal attachment %s: %s", name, exc)
+                failures.append(AttachmentFailure.not_downloaded(name, "Signal"))
                 continue
             if len(data) > self._max_attachment_bytes:
                 failures.append(
-                    AttachmentFailure(
-                        filename=name, reason="It is larger than Switch accepts."
-                    )
+                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
                 )
                 continue
             fetched.append(
@@ -728,7 +726,11 @@ class SignalAdapter(PlatformAdapter):
         A reply in a thread quotes the thread's root. A long reply goes as
         several messages; the ref is the first one's.
         """
-        body = f"**{sender_name}:** {content}" if sender_name else content
+        body = (
+            f"**{(await self.agent_rendering(sender_name)).body_label}:** {content}"
+            if sender_name
+            else content
+        )
         first: str | None = None
         for index, piece in enumerate(split_message(body)):
             text, styles = to_signal_text(piece)
@@ -767,7 +769,8 @@ class SignalAdapter(PlatformAdapter):
         """
         text = self.rich_fallback_text(content)
         try:
-            await self._edit(channel_id, message_ref, f"**{agent_name}:** {text}")
+            label = (await self.agent_rendering(agent_name)).body_label
+            await self._edit(channel_id, message_ref, f"**{label}:** {text}")
         except Exception as error:
             raise RichContentFailed(
                 f"Signal could not update message {message_ref} in {channel_id}: {error}",
@@ -874,8 +877,9 @@ class SignalAdapter(PlatformAdapter):
             )
         safe_name = re.sub(r"[;,]", "_", filename)
         uri = f"data:{mimetype};filename={safe_name};base64,{base64.b64encode(data).decode()}"
+        label = (await self.agent_rendering(sender_name)).body_label
         text, styles = to_signal_text(
-            f"**{sender_name}:** {caption}" if caption else f"**{sender_name}**"
+            f"**{label}:** {caption}" if caption else f"**{label}**"
         )
         params: dict[str, Any] = {
             "message": text,

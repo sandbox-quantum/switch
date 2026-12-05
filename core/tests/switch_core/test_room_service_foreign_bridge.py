@@ -51,7 +51,7 @@ class _FakeProvisioning:
     async def invite_to_room(self, room_id: str, user_id: str) -> None:
         return None
 
-    async def kick_user(self, room_id: str, user_id: str) -> None:
+    async def kick_user(self, room_id: str, user_id: str, **_kwargs: object) -> None:
         return None
 
 
@@ -101,6 +101,9 @@ class _RecordingCollaborationCore:
     def end_provisioning(self, external_channel_id: str) -> None:
         return None
 
+    async def announce_connection(self, channel_id: str) -> None:
+        return None
+
     def add_room_mapping(self, *args: Any) -> None:
         self.calls.append("add_room_mapping")
 
@@ -115,9 +118,17 @@ class _FakeLifecycle:
     def get(self, bridge_id: str) -> Any:
         return self._bridges.get(bridge_id)
 
+    def typed_commands(self, bridge_type, connection_config):
+        return {}
+
+    def channel_creation_blocker(
+        self, bridge_type: str, connection_config: object
+    ) -> str | None:
+        return None
+
 
 class _NoRunningClients:
-    def get_by_agent_id(self, agent_id: str) -> Any:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> Any:
         return None
 
     def get_by_type(self, client_type: str, tenant_id: str) -> list[Any]:
@@ -220,7 +231,13 @@ async def test_link_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.link_bridge_to_room(own.room.id, bridge_a, "channel_public")
+            await svc.link_bridge_to_room(
+                own.room.id,
+                bridge_a,
+                "channel_public",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
     assert core_a.calls == []
 
 
@@ -231,7 +248,12 @@ async def test_change_bridge_refuses_another_tenants_bridge(setup: Any) -> None:
             RoomCreateConfig(name="r", description="d", internal_only=True)
         )
         with pytest.raises(ValueError, match="Bridge not found"):
-            await svc.change_bridge(own.room.id, bridge_id=bridge_a)
+            await svc.change_bridge(
+                own.room.id,
+                bridge_id=bridge_a,
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
     assert core_a.calls == []
 
 

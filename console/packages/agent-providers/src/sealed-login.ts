@@ -44,7 +44,7 @@ export type SealedLogin = z.infer<typeof sealedLoginSchema>;
 
 /**
  * What is sealed: a login as Switch's provider connections hold one. A
- * `vertex` login (Claude only) holds a `VertexLogin` as JSON.
+ * `vertex` login (Claude or Antigravity) holds a `VertexLogin` as JSON.
  */
 export const providerLoginSchema = z
   .strictObject({
@@ -70,6 +70,16 @@ export function generateSealingKeyPair(): SealingKeyPair {
 /** The id a sealed login names its controller's key by: the first 16 hex digits of its SHA-256. */
 export function sealingKeyId(publicKey: string): string {
   return createHash('sha256').update(rawKey(publicKey, 'public key')).digest('hex').slice(0, 16);
+}
+
+/**
+ * A key's fingerprint as people compare it: the first 128 bits of its SHA-256,
+ * in eight groups of four hex digits. Console shows it where a login is given,
+ * and the controller's `status` and `sealing-key` print the same.
+ */
+export function sealingKeyFingerprint(publicKey: string): string {
+  const hex = createHash('sha256').update(rawKey(publicKey, 'public key')).digest('hex');
+  return (hex.slice(0, 32).match(/.{4}/g) ?? []).join(' ');
 }
 
 export function sealProviderLogin(input: {

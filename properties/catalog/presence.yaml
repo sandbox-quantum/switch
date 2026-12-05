@@ -4,7 +4,9 @@ properties:
     statement: >
       A connection reads as online only while the process holding it holds its
       process lease, so a crashed process's connections read as lost within the
-      lease's lifetime.
+      lease's lifetime. The one exception is a machine's connection whose
+      process shut down cleanly: it reads online for `MOVE_GRACE` while the
+      machine reattaches to another process.
     kind: safety
     formality: semi-formal
     levels: [code, system]

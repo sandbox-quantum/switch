@@ -7,9 +7,9 @@ whatever credentials go with it.
 
 `OutboundPolicy` decides which addresses may be reached: any public address,
 plus the private hosts and networks an operator lists in
-`OUTBOUND_ALLOWED_PRIVATE_HOSTS` (a bundled Mattermost, a tailnet server, a
-server on `localhost` in development). Link-local addresses, which include the
-metadata endpoints, are refused even when listed.
+`OUTBOUND_ALLOWED_PRIVATE_HOSTS` (a Mattermost on the same network, a tailnet
+server, a server on `localhost` in development). Link-local addresses, which
+include the metadata endpoints, are refused even when listed.
 
 The check is made on the resolved addresses, not on the hostname, so a public
 name pointing at a private address is caught. `guarded_async_client` goes
@@ -23,6 +23,7 @@ import asyncio
 import ipaddress
 import re
 import socket
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -187,19 +188,27 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.AsyncNetworkStream:
         addresses = await self._policy.resolve(host, port)
+        # `timeout` bounds the whole connect, not each address: a name with
+        # several unreachable addresses would otherwise take that long once
+        # per address, outlasting whoever is waiting for the answer.
+        deadline = None if timeout is None else time.monotonic() + timeout
         failure: Exception | None = None
         for address in addresses:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                break
             try:
                 return await self._inner.connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=remaining,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
-        assert failure is not None
+        if failure is None:
+            raise httpcore.ConnectTimeout(f"connecting to {host} timed out")
         raise failure
 
     async def connect_unix_socket(

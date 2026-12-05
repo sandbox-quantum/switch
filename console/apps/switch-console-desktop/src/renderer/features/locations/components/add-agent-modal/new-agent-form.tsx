@@ -1,6 +1,19 @@
+import { policyHasDeadRule } from '@switch-console/chat-ui/components/addressing-policy-editor';
+import {
+  NewAgentFooter,
+  NewAgentHeader,
+  RunLocationField,
+  type RunLocationEntry,
+  type RunLocationIconKind,
+  RunLocationLine,
+} from '@switch-console/chat-ui/components/new-agent-form';
+import { newAgentMessage } from '@switch-console/chat-ui/model/ask-buddy-messages';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
+import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
+import { Input } from '@switch-console/chat-ui/primitives/input';
 import type { RepoAgentAttributes } from '@switch-console/core/agents/plugins';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cloud, Monitor, Server } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isMachineAsleep } from '@renderer/features/cloud-agents/cloud-machine-state';
@@ -19,7 +32,6 @@ import {
   useRemoteHostReadiness,
 } from '@renderer/features/remote-hosts/host-readiness-notice';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
-import { policyHasDeadRule } from '@renderer/features/switch-servers/addressing-policy-editor';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { ProviderConnectionStatus } from '@renderer/lib/components/provider-connection-status';
@@ -30,28 +42,10 @@ import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useModalContext, useShowModal } from '@renderer/lib/modal/modal-provider';
 import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
-import { Button } from '@renderer/lib/ui/button';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
-import {
-  DialogContentArea,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/lib/ui/dialog';
-import { Field, FieldLabel } from '@renderer/lib/ui/field';
-import { Input } from '@renderer/lib/ui/input';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@renderer/lib/ui/select';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 import { log } from '@renderer/utils/logger';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
-import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
   describeRemoteDirRefusal,
   isAbsoluteMachineDir,
@@ -59,7 +53,10 @@ import {
 } from '@shared/core/remote-hosts/remote-dir';
 import type { UiEntryPoint } from '@shared/core/telemetry/reporting';
 import { AgentAdvancedConfig } from './agent-advanced-config';
+import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
+import { cloudBoxesFull } from './cloud-boxes-full';
+import { cloudFailureLine, cloudWaitLine, ensurePollDelay, offlineCloudLine } from './cloud-wait';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -89,7 +86,7 @@ export type NewAgentFormProps = {
   onBack: (() => void) | null;
   entryPoint: UiEntryPoint;
   serverId: string | null;
-  /** Where the agent runs at first: this computer, Switch cloud, or one of the server's machines. */
+  /** Where the agent runs at first: this computer, Switch Cloud, or one of the server's machines. */
   initialRunLocation: 'local' | 'cloud' | MachineRunLocation;
 };
 
@@ -117,6 +114,7 @@ export const NewAgentForm = observer(function NewAgentForm({
 }: NewAgentFormProps) {
   const queryClient = useQueryClient();
   const [submitState, setSubmitState] = useState<'idle' | 'creating'>('idle');
+  const [createdName, setCreatedName] = useState<string | null>(null);
   const { navigate } = useNavigate();
   const { setCloseGuard } = useModalContext();
   const showAddServerModal = useShowModal('addServerModal');
@@ -146,7 +144,7 @@ export const NewAgentForm = observer(function NewAgentForm({
   // Ahead of `pickState.serverId`, which only catches up a tick later (see the
   // effect below) — the icon form needs the server as early as possible so its
   // own privacy check has the least time to run against a stale answer.
-  const form = useConfigureAgentForm(selectedServerId);
+  const form = useConfigureAgentForm(selectedServerId, pickState.providerId);
   // Running in the cloud is offered where the server's flag offers it, and can
   // be chosen only where the server says this workspace can claim a machine:
   // its cloud machine list is null where it cannot, and undefined until read.
@@ -156,12 +154,12 @@ export const NewAgentForm = observer(function NewAgentForm({
   const cloudAvailable = cloudOffered && Array.isArray(cloudMachines.data);
   const cloudNotSetUp = cloudOffered && cloudMachines.data === null;
   // A sleeping machine is not listed as a machine of its own, so the Switch
-  // cloud entry says it is there: choosing it wakes it.
+  // Cloud entry says it is there: choosing it wakes it.
   const cloudAsleep =
     Array.isArray(cloudMachines.data) &&
     cloudMachines.data.some((machine) => isMachineAsleep(machine, Date.now()));
   const isCloudRun = runHost === 'cloud';
-  // Why the form moved off Switch cloud by itself, said under the picker.
+  // Why the form moved off Switch Cloud by itself, said under the picker.
   const [cloudFallback, setCloudFallback] = useState<string | null>(null);
 
   // On a server with agent management the server lists where agents can run:
@@ -183,22 +181,38 @@ export const NewAgentForm = observer(function NewAgentForm({
   });
   const serverMachines = askForMachines ? (machinesQuery.data ?? null) : null;
   const management = serverMachines !== null;
-  // Choosing Switch cloud claims the owner's cloud machine and starts it. Once
+  // Choosing Switch Cloud claims the owner's cloud machine and starts it. Once
   // its agent controller has enrolled and is online, the agent is placed on it
-  // like on any machine.
+  // like on any machine. A failed claim is asked again, less often each time,
+  // until the server refuses it for good (`ensurePollDelay`).
+  const ensureFailures = useRef(0);
   const cloudMachineQuery = useQuery({
     queryKey: ['cloud-machine-ensure', selectedServerId],
-    queryFn: () => rpc.switchServers.ensureCloudMachine(selectedServerId!),
+    queryFn: async () => {
+      try {
+        const claimed = await rpc.switchServers.ensureCloudMachine(selectedServerId!);
+        ensureFailures.current = 0;
+        return claimed;
+      } catch (error) {
+        ensureFailures.current += 1;
+        throw error;
+      }
+    },
     enabled: isCloudRun && !!selectedServerId,
     retry: false,
-    refetchInterval: (query) => (query.state.data ? 5000 : false),
+    refetchInterval: (query) =>
+      ensurePollDelay({
+        hasData: query.state.data !== undefined,
+        error: query.state.error,
+        failuresInARow: ensureFailures.current,
+      }),
   });
   const cloudController = isCloudRun
     ? (serverMachines?.find(
         (candidate) => candidate.id === cloudMachineQuery.data?.controller_id
       ) ?? null)
     : null;
-  // An online cloud machine is listed as a machine of its own; the Switch cloud
+  // An online cloud machine is listed as a machine of its own; the Switch Cloud
   // entry is what claims or starts one.
   const cloudMachineListed = !!serverMachines?.some(
     (candidate) => candidate.cloud && candidate.state === 'online'
@@ -209,10 +223,20 @@ export const NewAgentForm = observer(function NewAgentForm({
     ? (serverMachines?.find((candidate) => candidate.id === machineId) ?? null)
     : null;
   const isRemoteRun = runHost !== LOCAL_RUN_LOCATION && !isCloudRun && !isMachineRun;
+  // The owner's cloud machine, chosen as a machine and gone offline (asleep, say):
+  // said as its machine card says it, rather than as a computer of theirs.
+  const offlineCloud =
+    serverMachine?.cloud && serverMachine.state !== 'online'
+      ? offlineCloudLine(
+          cloudMachines.data?.find((candidate) => candidate.controller_id === serverMachine.id) ??
+            null,
+          Date.now()
+        )
+      : null;
   // The trigger has to say the host's name, not the value behind it: the value
   // for this machine is the sentinel "local", which is not what it is called.
   const runLocationLabel = isCloudRun
-    ? 'Switch cloud'
+    ? 'Switch Cloud'
     : isMachineRun
       ? serverMachine
         ? machineLabel(serverMachine)
@@ -220,6 +244,17 @@ export const NewAgentForm = observer(function NewAgentForm({
       : isRemoteRun
         ? (onboardedHosts.find((h) => h.sshHost === runHost)?.name ?? runHost)
         : 'This computer';
+  const runLocationIcon: RunLocationIconKind = isCloudRun
+    ? 'cloud'
+    : isMachineRun
+      ? serverMachine?.local?.kind === 'this-computer'
+        ? 'monitor'
+        : serverMachine?.cloud
+          ? 'cloud'
+          : 'server'
+      : isRemoteRun
+        ? 'server'
+        : 'monitor';
 
   // An agent always binds to the active (scoped) server — the user does not pick
   // one here. Ensure the server list + active id are loaded when the modal opens
@@ -248,7 +283,13 @@ export const NewAgentForm = observer(function NewAgentForm({
     () => new Set((remoteAgents.data ?? []).map((a) => a.name)),
     [remoteAgents.data]
   );
-  const nameTaken = form.nameIsValid && takenNames.has(form.agentName);
+  const nameTaken = isAgentNameTaken({
+    name: form.agentName,
+    nameIsValid: form.nameIsValid,
+    takenNames,
+    creating: submitState === 'creating',
+    createdName,
+  });
 
   // A managed server is only reachable from certain run locations, so constrain
   // the picker to them: a remote-managed server from this computer or its own
@@ -266,6 +307,52 @@ export const NewAgentForm = observer(function NewAgentForm({
       ),
     [onboardedHosts, targetKind, targetHost]
   );
+  // Icons and the right-hand kind, because the list mixes sorts of thing: the
+  // server's machines, this machine, Switch Cloud, and hosts reached over SSH.
+  // The names alone do not say which is which.
+  const runLocationEntries: RunLocationEntry[] = [
+    ...(serverMachines
+      ? machineRunLocations(serverMachines).map((option) => ({ ...option, truncate: true }))
+      : []),
+    ...(serverMachines && thisComputerIsMachine(serverMachines)
+      ? []
+      : [
+          {
+            value: LOCAL_RUN_LOCATION,
+            label: 'This computer',
+            tag: 'local',
+            icon: 'monitor' as const,
+            truncate: false,
+          },
+        ]),
+    ...(cloudOffered && !cloudMachineListed
+      ? [
+          {
+            value: 'cloud',
+            label: 'Switch Cloud',
+            tag: cloudAvailable
+              ? cloudAsleep
+                ? 'asleep, wakes when chosen'
+                : 'preview'
+              : cloudNotSetUp
+                ? 'not set up on this server'
+                : 'checking…',
+            icon: 'cloud' as const,
+            disabled: !cloudAvailable,
+            truncate: false,
+          },
+        ]
+      : []),
+    ...allowedHosts
+      .filter((host) => !(serverMachines && sshHostIsMachine(serverMachines, host.sshHost)))
+      .map((host) => ({
+        value: host.sshHost,
+        label: host.name,
+        tag: 'ssh',
+        icon: 'server' as const,
+        truncate: true,
+      })),
+  ];
   const runLocationConstrained = targetServer?.managed ?? false;
   // If the current choice falls outside what the target server allows (e.g. the
   // server changed), snap back to local.
@@ -280,7 +367,7 @@ export const NewAgentForm = observer(function NewAgentForm({
     }
   }, [allowedHosts, runHost]);
 
-  // Switch cloud was chosen (or preset) on a server that turns out not to run
+  // Switch Cloud was chosen (or preset) on a server that turns out not to run
   // cloud machines: run here instead, and say why rather than leave the form
   // unable to add the agent.
   useEffect(() => {
@@ -370,12 +457,20 @@ export const NewAgentForm = observer(function NewAgentForm({
   });
   const machine = isCloudRun || isMachineRun ? undefined : machineQuery.data;
   const managedRun = isMachineRun || machine?.management === true;
+  // A limit, not a failure: said under Switch Cloud in the neutral style, with no retry.
+  const cloudFull = isCloudRun ? cloudBoxesFull(cloudMachineQuery.error) : null;
+  const cloudFailure =
+    isCloudRun && !cloudFull && cloudMachineQuery.error
+      ? cloudFailureLine(cloudMachineQuery.error)
+      : null;
   const machineReason = isCloudRun
-    ? cloudMachineQuery.error
-      ? failureText(cloudMachineQuery.error, 'Your cloud machine could not be started.')
-      : cloudMachineQuery.data
-        ? cloudStartingText(cloudMachineQuery.data)
-        : null
+    ? cloudFull
+      ? cloudFull.line
+      : cloudFailure
+        ? cloudFailure
+        : cloudMachineQuery.data
+          ? cloudWaitLine(cloudMachineQuery.data, Date.now())
+          : null
     : askForMachines && machinesQuery.isPending
       ? 'Checking whether this server runs managed agents…'
       : askForMachines && machinesQuery.error
@@ -384,7 +479,9 @@ export const NewAgentForm = observer(function NewAgentForm({
           ? serverMachine === null
             ? 'Choose a machine.'
             : serverMachine.state !== 'online'
-              ? `${serverMachine.name} is offline. Start its controller, or choose another machine.`
+              ? offlineCloud
+                ? offlineCloud.line
+                : `${serverMachine.name} is offline. Start its controller, or choose another machine.`
               : null
           : (machineDisabledReason({
               checking: !!workspaceId && machineQuery.isPending,
@@ -600,7 +697,8 @@ export const NewAgentForm = observer(function NewAgentForm({
           dir: trimmedRemoteDir || null,
           model: managedSettingsRef.current.model,
           advancedConfig: managedSettingsRef.current.advancedConfig,
-          // A Switch cloud machine runs every agent as a user of its own.
+          // A Switch Cloud machine runs every agent in a process of its own; on a
+          // box they all share one OS user and disk.
           isolation: serverMachine.cloud ? 'isolated' : 'shared',
         });
         if (created.kind !== 'created') {
@@ -610,6 +708,7 @@ export const NewAgentForm = observer(function NewAgentForm({
           return;
         }
         registered = true;
+        setCreatedName(form.agentName);
         // Always set: "Anyone" is no policy, and Switch creates an agent
         // owner-only.
         await rpc.workspaces.updateAddressingPolicy({
@@ -649,6 +748,7 @@ export const NewAgentForm = observer(function NewAgentForm({
         return;
       }
       registered = true;
+      setCreatedName(form.agentName);
       if (result.agent.switchAgentId && result.agent.workspaceId) {
         await rpc.workspaces.updateAddressingPolicy({
           workspaceId: result.agent.workspaceId,
@@ -686,65 +786,40 @@ export const NewAgentForm = observer(function NewAgentForm({
   return (
     <ModalLayout
       header={
-        <DialogHeader showCloseButton={submitState === 'idle'}>
-          <DialogTitle>New agent</DialogTitle>
-          {targetServerId && (
-            <button
-              type="button"
-              disabled={submitState !== 'idle'}
-              onClick={() => {
-                onClose();
-                navigate('templates', { serverId: targetServerId, kind: 'agent' });
-              }}
-              className="w-fit cursor-pointer text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground disabled:cursor-default disabled:opacity-50"
-            >
-              Or start from a template
-            </button>
-          )}
-        </DialogHeader>
+        <NewAgentHeader
+          closable={submitState === 'idle'}
+          askBuddy={
+            targetServerId
+              ? {
+                  serverId: targetServerId,
+                  message: () =>
+                    newAgentMessage({ name: form.agentName, description: form.description }),
+                  onClose,
+                }
+              : null
+          }
+        />
       }
       footer={
-        <DialogFooter>
-          {isRemoteRun && hostReadiness.checking && (
-            <span className="mr-auto self-center text-xs text-foreground-muted">
-              Waiting for {runLocationLabel}…
-            </span>
-          )}
-          {onBack && (
-            <Button variant="outline" onClick={onBack} disabled={submitState !== 'idle'}>
-              Back
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={onClose}
-            disabled={submitState !== 'idle'}
-          >
-            Cancel
-          </Button>
-          <TooltipProvider delay={150}>
-            <Tooltip>
-              {/* Span, not button, carries the tooltip: a disabled button emits no pointer events. */}
-              <TooltipTrigger
-                render={
-                  <span className="inline-flex">
-                    <ConfirmButton
-                      type="button"
-                      onClick={() => void handleCreate()}
-                      disabled={!canSubmit}
-                    >
-                      {submitState === 'creating' ? 'Adding…' : 'Add agent'}
-                    </ConfirmButton>
-                  </span>
+        <NewAgentFooter
+          startFromTemplate={
+            targetServerId
+              ? () => {
+                  onClose();
+                  navigate('templates', { serverId: targetServerId, kind: 'agent' });
                 }
-              />
-              {disabledReason !== null && (
-                <TooltipContent side="top">{disabledReason}</TooltipContent>
-              )}
-            </Tooltip>
-          </TooltipProvider>
-        </DialogFooter>
+              : null
+          }
+          waitingFor={isRemoteRun && hostReadiness.checking ? runLocationLabel : null}
+          onBack={onBack}
+          onCancel={onClose}
+          idle={submitState === 'idle'}
+          creating={submitState === 'creating'}
+          canSubmit={canSubmit}
+          disabledReason={disabledReason}
+          onCreate={() => void handleCreate()}
+          ConfirmButton={ConfirmButton}
+        />
       }
     >
       <DialogContentArea
@@ -754,87 +829,25 @@ export const NewAgentForm = observer(function NewAgentForm({
       >
         <AgentIdentityFields form={form} serverId={pickState.serverId} nameTaken={nameTaken} />
 
-        <Field>
-          <FieldLabel>Run location</FieldLabel>
-          {/* Icons and the right-hand kind, because the list mixes two sorts of
-              thing: this machine, and hosts reached over SSH. The names alone
-              do not say which is which. */}
-          <Select value={runHost} onValueChange={(v) => setRunHost(v ?? LOCAL_RUN_LOCATION)}>
-            <SelectTrigger className="w-full">
-              <SelectValue>
-                {isCloudRun ? (
-                  <Cloud className="size-4 text-foreground-muted" />
-                ) : isMachineRun ? (
-                  serverMachine?.local?.kind === 'this-computer' ? (
-                    <Monitor className="size-4 text-foreground-muted" />
-                  ) : serverMachine?.cloud ? (
-                    <Cloud className="size-4 text-foreground-muted" />
-                  ) : (
-                    <Server className="size-4 text-foreground-muted" />
-                  )
-                ) : isRemoteRun ? (
-                  <Server className="size-4 text-foreground-muted" />
-                ) : (
-                  <Monitor className="size-4 text-foreground-muted" />
-                )}
-                <span className="truncate">{runLocationLabel}</span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {serverMachines &&
-                machineRunLocations(serverMachines).map((option) => (
-                  <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-                    {option.icon === 'monitor' ? (
-                      <Monitor className="size-4 text-foreground-muted" />
-                    ) : option.icon === 'cloud' ? (
-                      <Cloud className="size-4 text-foreground-muted" />
-                    ) : (
-                      <Server className="size-4 text-foreground-muted" />
-                    )}
-                    <span className="flex-1 truncate">{option.label}</span>
-                    <span className="text-xs text-foreground-muted">{option.tag}</span>
-                  </SelectItem>
-                ))}
-              {!(serverMachines && thisComputerIsMachine(serverMachines)) && (
-                <SelectItem value={LOCAL_RUN_LOCATION}>
-                  <Monitor className="size-4 text-foreground-muted" />
-                  <span className="flex-1">This computer</span>
-                  <span className="text-xs text-foreground-muted">local</span>
-                </SelectItem>
-              )}
-              {cloudOffered && !cloudMachineListed && (
-                <SelectItem value="cloud" disabled={!cloudAvailable}>
-                  <Cloud className="size-4 text-foreground-muted" />
-                  <span className="flex-1">Switch cloud</span>
-                  <span className="text-xs text-foreground-muted">
-                    {cloudAvailable
-                      ? cloudAsleep
-                        ? 'asleep, wakes when chosen'
-                        : 'preview'
-                      : cloudNotSetUp
-                        ? 'not set up on this server'
-                        : 'checking…'}
-                  </span>
-                </SelectItem>
-              )}
-              {allowedHosts
-                .filter(
-                  (host) => !(serverMachines && sshHostIsMachine(serverMachines, host.sshHost))
-                )
-                .map((host) => (
-                  <SelectItem key={host.sshHost} value={host.sshHost}>
-                    <Server className="size-4 text-foreground-muted" />
-                    <span className="flex-1 truncate">{host.name}</span>
-                    <span className="text-xs text-foreground-muted">ssh</span>
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
+        <RunLocationField
+          value={runHost}
+          onValueChange={(v) => setRunHost(v ?? LOCAL_RUN_LOCATION)}
+          selected={{ icon: runLocationIcon, label: runLocationLabel }}
+          entries={runLocationEntries}
+        >
+          {cloudFull && (
+            <RunLocationLine icon="cloud" status>
+              <strong>{cloudFull.title}</strong>
+              <br />
+              {cloudFull.line}
+              <br />
+              {cloudFull.helper}
+            </RunLocationLine>
+          )}
           {cloudFallback && !isCloudRun && (
-            <p className="flex items-start gap-1.5 text-xs text-foreground-muted" role="status">
-              <Cloud className="mt-0.5 size-3.5 shrink-0" />
-              <span>{cloudFallback}</span>
-            </p>
+            <RunLocationLine icon="cloud" status>
+              {cloudFallback}
+            </RunLocationLine>
           )}
           {!isCloudRun && !management && runLocationConstrained && (
             <p className="text-xs text-foreground-muted">
@@ -857,18 +870,21 @@ export const NewAgentForm = observer(function NewAgentForm({
             />
           )}
           {isMachineRun && serverMachine && (
-            <p className="flex items-start gap-1.5 text-xs text-foreground-muted">
-              {serverMachine.cloud ? (
-                <Cloud className="mt-0.5 size-3.5 shrink-0" />
-              ) : (
-                <Server className="mt-0.5 size-3.5 shrink-0" />
+            <RunLocationLine icon={serverMachine.cloud ? 'cloud' : 'server'} status={false}>
+              {serverMachine.state === 'online'
+                ? `Runs as a managed agent on ${serverMachine.name}.`
+                : machineReason}
+              {offlineCloud?.wake && cloudAvailable && (
+                <Button
+                  variant="link"
+                  size="xs"
+                  className="ml-1 h-auto px-0"
+                  onClick={() => setRunHost('cloud')}
+                >
+                  Wake it
+                </Button>
               )}
-              <span>
-                {serverMachine.state === 'online'
-                  ? `Runs as a managed agent on ${serverMachine.name}.`
-                  : machineReason}
-              </span>
-            </p>
+            </RunLocationLine>
           )}
           {!isCloudRun && (machineQuery.error || (askForMachines && machinesQuery.error)) && (
             <p className="text-xs text-destructive">{machineReason}</p>
@@ -885,7 +901,7 @@ export const NewAgentForm = observer(function NewAgentForm({
               onNavigateAway={onClose}
             />
           )}
-        </Field>
+        </RunLocationField>
 
         {/* The host still gates what comes below it: with it unreachable, or
             missing its own prerequisites, we cannot know which providers it
@@ -944,11 +960,15 @@ export const NewAgentForm = observer(function NewAgentForm({
           />
         )}
 
-        {isCloudRun && machineReason && (
-          <p className="flex items-start gap-1.5 text-xs text-foreground-muted" role="status">
-            <Cloud className="mt-0.5 size-3.5 shrink-0" />
-            <span>{machineReason}</span>
+        {cloudFailure && (
+          <p role="alert" className="text-xs text-destructive">
+            {cloudFailure}
           </p>
+        )}
+        {isCloudRun && machineReason && !cloudFull && !cloudFailure && (
+          <RunLocationLine icon="cloud" status>
+            {machineReason}
+          </RunLocationLine>
         )}
 
         {canConfigureAgent && !!pickState.providerId && managedRun && pickState.serverId && (
@@ -1032,14 +1052,3 @@ export const NewAgentForm = observer(function NewAgentForm({
     </ModalLayout>
   );
 });
-
-/** What the form says while the owner's cloud machine is not ready to take an agent yet. */
-function cloudStartingText(machine: CloudMachine): string {
-  if (machine.state === 'error')
-    return machine.error ?? 'Your cloud machine needs attention. Retry it from Your Agents.';
-  if (machine.desired_state === 'stopped')
-    return 'Your cloud machine is stopped. Start it from Your Agents, then add the agent.';
-  return machine.controller_id === null
-    ? 'Starting your cloud machine for this workspace. If it already runs agents in another workspace, it restarts once to join this one. This takes a few minutes…'
-    : 'Waiting for your cloud machine to come online…';
-}

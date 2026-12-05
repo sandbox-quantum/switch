@@ -62,6 +62,7 @@ beforeEach(() => {
     oidcProviderLabel: null,
     oidcLoginOptions: [],
     oidcBrowserHandoff: false,
+    testAccountResetEnabled: false,
     signupEnabled: true,
   });
   switchServers.getConnectionStatus.mockResolvedValue({
@@ -93,6 +94,7 @@ const Harness = observer(function Harness({
   return (
     <ServerSignInFields
       signIn={signIn}
+      cloud={false}
       idPrefix="test"
       onSignedIn={onSignedIn}
       passwordSubmit={

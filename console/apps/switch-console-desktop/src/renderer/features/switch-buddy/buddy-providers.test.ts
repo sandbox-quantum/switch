@@ -18,9 +18,11 @@ function machine(providers: OwnedMachine['providers']): OwnedMachine {
     state: 'online',
     providers,
     acceptsLogins: false,
+    browserSignIn: false,
     cloud: false,
     workspacesDir: null,
     os: 'linux',
+    lastSeenAt: null,
     local: { kind: 'this-computer' },
   };
 }

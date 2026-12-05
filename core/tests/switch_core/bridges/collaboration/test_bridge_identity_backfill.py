@@ -29,11 +29,26 @@ class _FakeAdapter:
     def set_channel_rename_handler(self, handler: Any) -> None:
         pass
 
+    def set_user_left_handler(self, handler: Any) -> None:
+        pass
+
+    def set_member_sync_hooks(self, **hooks: Any) -> None:
+        pass
+
     def set_agent_presentation_resolver(self, resolver: Any) -> None:
+        pass
+
+    def set_interaction_handler(self, handler: Any) -> None:
         pass
 
     def set_activity_resolver(self, resolver: Any) -> None:
         pass
+
+    def set_takeback_handlers(self, **handlers: Any) -> None:
+        return None
+
+    def set_reaction_handler(self, handler: Any) -> None:
+        return None
 
     async def start(self, **kwargs: Any) -> None:
         self.started = True
@@ -53,6 +68,11 @@ def _core(provision: Any) -> tuple[CollaborationCore, _FakeAdapter]:
     core._identities_owed = set()  # type: ignore[attr-defined]
     core._agent_view = None  # type: ignore[attr-defined]
     core._channel_type_refresh_task = None  # type: ignore[attr-defined]
+    core._connection_notice_task = None  # type: ignore[attr-defined]
+    core._member_sync_tasks = set()  # type: ignore[attr-defined]
+    core._member_sync_pending = {}  # type: ignore[attr-defined]
+    core._member_sync_everything = False  # type: ignore[attr-defined]
+    core._member_sync_running = False  # type: ignore[attr-defined]
 
     async def _noop() -> None:
         return None
@@ -61,6 +81,7 @@ def _core(provision: Any) -> tuple[CollaborationCore, _FakeAdapter]:
     core._load_existing_human_actors = _noop  # type: ignore[assignment]
     core._ensure_channel_captures = _noop  # type: ignore[assignment]
     core._refresh_channel_types = _noop  # type: ignore[assignment]
+    core._run_connection_notices = _noop  # type: ignore[assignment]
     core._handle_channel_migrated = None  # type: ignore[attr-defined]
     core._agent_presentation = None  # type: ignore[attr-defined]
     core._handle_inbound_message = None  # type: ignore[attr-defined]
@@ -263,4 +284,103 @@ async def test_a_shared_bridge_provisions_once_attached_rather_than_at_start() -
     adapter.attach_shared_connection(object())
     await asyncio.wait_for(done.wait(), timeout=1)
     assert runs == 1
+    await core.stop()
+
+
+class _NoticeAdapter(_SharedAdapter):
+    """A shared bridge whose posts fail until it is attached, as Discord's do."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.posts: list[str] = []
+
+    async def admin_message(self, channel_id: str, content: str) -> str:
+        if self.connection is None:
+            raise RuntimeError("not attached to the shared connection yet")
+        self.posts.append(channel_id)
+        return f"ts-{channel_id}"
+
+
+class _NoticeSession:
+    def __init__(self, store: _NoticeStore) -> None:
+        self._store = store
+        self.claimed: list[str] = []
+
+    async def __aenter__(self) -> _NoticeSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def commit(self) -> None:
+        self._store.told.update(self.claimed)
+
+    async def rollback(self) -> None:
+        self.claimed.clear()
+
+
+class _NoticeStore:
+    def __init__(self, owed: list[str]) -> None:
+        self.owed = owed
+        self.told: set[str] = set()
+
+    async def unannounced_channels(self, session: Any, bridge_id: str) -> list[str]:
+        return [c for c in self.owed if c not in self.told]
+
+    async def claim(
+        self, session: _NoticeSession, bridge_id: str, channel: str
+    ) -> bool:
+        if channel in self.told:
+            return False
+        session.claimed.append(channel)
+        return True
+
+
+async def test_a_shared_bridge_tells_owed_channels_once_attached_rather_than_at_start(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started before the shared connection is up, every owed channel's notice
+    would fail to post, each logged, and stay owed until the next start."""
+    from switch_core.bridges.collaboration import collaboration_core
+
+    monkeypatch.setattr(collaboration_core, "CONNECTION_NOTICE_SPACING_SECONDS", 0)
+
+    async def _provision() -> None:
+        return None
+
+    core, _ = _core(_provision)
+    adapter = _NoticeAdapter()
+    store = _NoticeStore(["C1", "C2"])
+    core._adapter = adapter  # type: ignore[assignment]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_tenant_id = "tenant-1"  # type: ignore[attr-defined]
+    core._channel_connection_notice_store = store  # type: ignore[attr-defined]
+    core._session_factory = lambda: _NoticeSession(store)  # type: ignore[attr-defined]
+    del core._run_connection_notices  # the real one, not `_core`'s stub
+    member_passes = 0
+
+    async def _live_channel_ids() -> list[str]:
+        nonlocal member_passes
+        member_passes += 1
+        return []
+
+    core._live_channel_ids = _live_channel_ids  # type: ignore[method-assign]
+
+    with caplog.at_level("INFO"):
+        await core.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+    assert "Could not tell" not in caplog.text
+    assert adapter.posts == []
+    assert member_passes == 0
+    assert core._connection_notice_task is None
+
+    adapter.attach_shared_connection(object())
+    task = core._connection_notice_task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1)
+    assert adapter.posts == ["C1", "C2"]
+    assert store.told == {"C1", "C2"}
+    assert member_passes == 1
+    assert "Could not tell" not in caplog.text
     await core.stop()

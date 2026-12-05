@@ -27,6 +27,7 @@ from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.dependencies import get_protocol, get_telemetry
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.keys import Keyring
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.trust.client import NullTrustClient
@@ -42,6 +43,7 @@ def _telemetry() -> TelemetryService:
         telemetry_environment="prod",
         telemetry_internal=False,
         deployment_kind="self_hosted",
+        pseudonyms=Pseudonyms(bytes(32)),
     )
 
 
@@ -77,12 +79,28 @@ def _config() -> Any:
         agent_auth_cache_ttl_seconds = 1
         agent_auth_cache_max_entries = 16
         agent_open_limit = 8
+        request_max_bytes = 4 * 1024 * 1024
+        upload_max_bytes = 64 * 1024 * 1024
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None
+        quota_agents_per_user = 100
+        quota_agents_per_workspace = 500
+        quota_subagents_per_agent = 100
+        quota_rooms_per_workspace = 5000
+        quota_rooms_per_user_per_hour = 100
+        quota_api_keys_per_user = 50
+        quota_controllers_per_user = 20
+        quota_enrollment_codes_per_user = 10
         oauth_verify_issuer = True
         id_server_name = "test"
         service_connections_enabled = True
+        db_pool_size = 30
+        db_max_overflow = 10
+        agent_pool_share = 0.5
+        agent_requests_per_caller = 4
+        agent_unknown_token_lookups = 4
+        agent_open_caller_share = 0.5
 
     return _Config()
 

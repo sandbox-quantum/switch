@@ -1,11 +1,5 @@
 import type { CurrentTenant, Session } from "./api";
-import {
-  AGENT_MANAGEMENT,
-  type FeatureFlagKey,
-  type FeatureFlags,
-  ORGANIZATION_CONNECTOR_APPS,
-  SERVICE_CONNECTIONS,
-} from "./featureFlags";
+import { AGENT_MANAGEMENT, type FeatureFlagKey, type FeatureFlags, HOSTED_AGENTS } from "./featureFlags";
 
 /** What the signed-in person may do across the dashboard, from the server's
  * own answers: the session, the current workspace and the deployment's
@@ -29,6 +23,19 @@ export interface Capabilities {
    * retention window and erasing people's data, which take an admin
    * membership of the caller's, as deleting it does. */
   canManageDataProtection: boolean;
+  /** The current workspace's own `members_from_directory`. Its
+   * organization's members come from a directory, so its workspace and its
+   * members are not changed here. */
+  membersFromDirectory: boolean;
+  /** The session's `can_manage_connector_apps`: setting up the deployment's
+   * connector apps, which the operator may, and the admins of its only
+   * organization while it has no other. */
+  canManageConnectorApps: boolean;
+  /** The session's `connector_apps_in_dashboard`: whether the deployment's
+   * connector apps are set up in the dashboard, by the admins of its one
+   * organization, rather than with the server's command; null from a server
+   * that does not say. Whom to send someone who may not set them up. */
+  connectorAppsInDashboard: boolean | null;
   features: FeatureFlags;
 }
 
@@ -44,6 +51,9 @@ export function capabilitiesOf(
     inOrganization: (session?.tenant?.organization_id ?? null) !== null,
     canDeleteWorkspace: tenant?.can_delete ?? false,
     canManageDataProtection: tenant?.can_manage_data_protection ?? false,
+    membersFromDirectory: tenant?.members_from_directory ?? false,
+    canManageConnectorApps: session?.can_manage_connector_apps ?? false,
+    connectorAppsInDashboard: session?.connector_apps_in_dashboard ?? null,
     features,
   };
 }
@@ -69,9 +79,6 @@ export const workspaceAdmins: Rule = (caps) =>
     ? ALLOWED
     : notPermitted("Only this workspace's admins can open this page.");
 
-export const operators: Rule = (caps) =>
-  caps.isOperator ? ALLOWED : notPermitted("Only the platform operator can open this page.");
-
 export const inOrganization: Rule = (caps) =>
   caps.inOrganization ? ALLOWED : notPermitted("This workspace belongs to no organization.");
 
@@ -92,6 +99,12 @@ export const organizationAdminsOnly: Rule = (caps) => {
   return caps.administersOrganization ? ALLOWED : notPermitted(ONLY_ORGANIZATION_ADMINS);
 };
 
+/** Whoever may set up the deployment's connector apps. */
+export const connectorAppManagers: Rule = (caps) =>
+  caps.canManageConnectorApps
+    ? ALLOWED
+    : notPermitted("Only whoever runs Switch, or an admin of its only organization, can open this page.");
+
 function feature(flag: FeatureFlagKey, what: string): Rule {
   return (caps) =>
     caps.features[flag]
@@ -100,11 +113,16 @@ function feature(flag: FeatureFlagKey, what: string): Rule {
 }
 
 export const agentManagement = feature(AGENT_MANAGEMENT, "Agent management isn't");
-export const serviceConnections = feature(SERVICE_CONNECTIONS, "Connectors aren't");
-export const organizationConnectorApps = feature(
-  ORGANIZATION_CONNECTOR_APPS,
-  "Organization connector apps aren't",
-);
+export const gatewayOnboarding = feature(HOSTED_AGENTS, "Getting started on the web isn't");
+
+/** Allowed when any rule allows; otherwise the first rule's refusal. */
+export function anyOf(first: Rule, ...rest: Rule[]): Rule {
+  return (caps) => {
+    const refusal = first(caps);
+    if (refusal.allowed) return refusal;
+    return rest.some((rule) => rule(caps).allowed) ? ALLOWED : refusal;
+  };
+}
 
 /** Allowed when every rule allows; otherwise the first refusal. */
 export function allOf(...rules: Rule[]): Rule {

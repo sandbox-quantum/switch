@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const getAuthConfig = vi.hoisted(() => vi.fn());
 const getConnectionStatus = vi.hoisted(() => vi.fn());
@@ -396,7 +397,7 @@ describe('adding the first server', () => {
     addServer.mockResolvedValue(server('a'));
     listServers.mockResolvedValue([server('a')]);
     installIsEmpty.mockResolvedValue(false);
-    await store.addServer('a', 'https://a.example.com');
+    await store.addServer('a', 'https://a.example.com', false);
 
     expect(store.installIsEmpty).toBe(false);
   });
@@ -663,6 +664,68 @@ describe('a server that cannot be reached', () => {
   });
 });
 
+describe('why a server cannot be reached', () => {
+  const unreachable = () =>
+    new RpcError({
+      __switchConsoleRpcError: true,
+      code: 'GatewayError',
+      message: "Can't reach api.srv-a.example.com: the address doesn't resolve (ENOTFOUND).",
+      data: { kind: 'network' },
+    });
+
+  it('keeps the reason the sign-in read gave', async () => {
+    const store = newStore([server('srv-a')]);
+    getAuthConfig.mockRejectedValueOnce(unreachable());
+
+    await store.ensureAuthConfig('srv-a');
+
+    expect(store.authConfigFailure('srv-a')).toBe(
+      "Can't reach api.srv-a.example.com: the address doesn't resolve (ENOTFOUND)."
+    );
+    expect(store.unreachableReason('srv-a')).toBe(store.authConfigFailure('srv-a'));
+  });
+
+  it('keeps the reason the status read gave', async () => {
+    const store = newStore([server('srv-a')]);
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+
+    await store.refreshStatus('srv-a');
+
+    expect(store.unreachableReason('srv-a')).toMatch(/doesn't resolve/);
+  });
+
+  it('tells a redirect apart from no answer at all', async () => {
+    const store = newStore([server('srv-a')]);
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+    await store.refreshStatus('srv-a');
+    expect(store.unreachableKind('srv-a')).toBe('no-answer');
+
+    getConnectionStatus.mockRejectedValueOnce(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        code: 'RedirectedAddressError',
+        message:
+          'srv-a.example.com only answers over https. Enter the address as https://srv-a.example.com.',
+        data: {},
+      })
+    );
+    await store.refreshStatus('srv-a');
+    expect(store.unreachableKind('srv-a')).toBe('not-switch');
+  });
+
+  it('forgets the reason once the server answers', async () => {
+    const store = newStore([server('srv-a')]);
+    getAuthConfig.mockRejectedValueOnce(unreachable());
+    getConnectionStatus.mockRejectedValueOnce(unreachable());
+    await store.refreshServer('srv-a');
+
+    await store.refreshServer('srv-a');
+
+    expect(store.unreachableReason('srv-a')).toBeNull();
+    expect(store.authConfigFailure('srv-a')).toBeNull();
+  });
+});
+
 /**
  * The switcher, the sidebar and the sessions under it all read the active
  * workspace, so "servers exist but none is active" is a state the UI cannot
@@ -717,7 +780,7 @@ describe('keeping a server active', () => {
     addServer.mockResolvedValue(created);
     listServers.mockResolvedValue([created]);
 
-    await store.addServer('New', created.url);
+    await store.addServer('New', created.url, false);
 
     expect(store.activeServerId).toBe('srv-new');
   });
@@ -732,7 +795,7 @@ describe('keeping a server active', () => {
     addServer.mockResolvedValue(created);
     listServers.mockResolvedValue([server('srv-a'), created]);
 
-    await store.addServer('B', created.url);
+    await store.addServer('B', created.url, false);
 
     expect(store.activeServerId).toBe('srv-a');
   });

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+from collections import deque
 from collections.abc import AsyncGenerator
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, cast
 
@@ -23,6 +26,8 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
+from switch_core.body_limit import PartTooLarge, PostTooLarge, read_parts
+from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.api.schemas import (
     BulkRegisterResult,
     ConnectionPlacementsRequest,
@@ -35,14 +40,6 @@ from switch_core.bridges.agent.api.schemas import (
     HistoryResponse,
     ParticipantInfo,
     ParticipantsResponse,
-    PostLlmResponseRequest,
-    PostLlmResponseResponse,
-    PostToolResultRequest,
-    PostToolResultResponse,
-    PreLlmRequestRequest,
-    PreLlmRequestResponse,
-    PreToolCallRequest,
-    PreToolCallResponse,
     RegisterAgentRequest,
     RegisterAgentResponse,
     RegisterKnownAgentBulkRequest,
@@ -64,6 +61,7 @@ from switch_core.bridges.agent.dependencies import (
     get_protocol,
     get_session,
 )
+from switch_core.bridges.agent.long_polls import held_long_poll
 from switch_core.bridges.agent.protocol import positions
 from switch_core.bridges.agent.protocol.agent_connections import (
     HEARTBEAT_INTERVAL_SECONDS,
@@ -83,7 +81,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
     evicted_session_warning,
 )
 from switch_core.bridges.agent.protocol.agent_core import AgentCore, AgentExistsError
-from switch_core.bridges.agent.protocol.event_buffer import TICKET_FLOOR, Reader
+from switch_core.bridges.agent.protocol.event_buffer import (
+    TICKET_FLOOR,
+    Reader,
+    transient_failure,
+)
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS, Position
 from switch_core.bridges.agent.protocol.stream import (
     KEEPALIVE,
@@ -91,19 +93,25 @@ from switch_core.bridges.agent.protocol.stream import (
     encode_ws,
     event_frames,
 )
+from switch_core.bridges.agent.protocol.types import ReportRefused
 from switch_core.bridges.agent.registration_bootstrap import (
     BOOTSTRAP_KEY_TYPE,
     REGISTRATION_KEY_TYPES,
+    acting_owner_id,
     resolve_registration_owner_id,
 )
 from switch_core.budgets import BudgetExceeded
 from switch_core.config import SwitchConfig
-from switch_core.content_disposition import content_disposition
+from switch_core.content_disposition import untrusted_file_headers
 from switch_core.db.models import Agent
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.delivery.fan_out import ReachRefused
+from switch_core.delivery.send_limits import MessageTooLong, SendRateLimited
+from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.known_agents import known_agent
 from switch_core.observability.catalogue import AGENT_CONNECTIONS_REFUSED
 from switch_core.observability.metrics import metrics
+from switch_core.quotas import QuotaExceeded, require_agent_room
 from switch_core.request_validation import public_errors
 from switch_core.trust.client import GuardrailBlockedError
 from switch_core.version import switch_core_version
@@ -218,6 +226,7 @@ async def register_agent_endpoint(
             metadata=req.metadata or None,
             owner_id=owner_id,
             overwrite=req.overwrite,
+            current_api_key=req.current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -239,6 +248,7 @@ async def _register_known(
     options_raw: dict,
     parent_agent_id: str | None,
     overwrite: bool,
+    current_api_key: str | None,
     owner_id: str,
     protocol: AgentCore,
 ) -> tuple[str, str]:
@@ -280,6 +290,7 @@ async def _register_known(
             owner_id=owner_id,
             parent_agent_id=parent_agent_id,
             overwrite=overwrite,
+            current_api_key=current_api_key,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
@@ -292,11 +303,17 @@ async def _register_known(
 
 
 async def _require_own_parent(
-    session: AsyncSession, protocol: AgentCore, parent_agent_id: str, owner_id: str
+    session: AsyncSession,
+    protocol: AgentCore,
+    parent_agent_id: str,
+    owner_id: str,
+    parent_api_key: str | None,
 ) -> Agent:
     """Load the parent a registration names, refusing one the registering
     user does not own: a child inherits its parent's name and settings, so
-    naming someone else's agent would read and impersonate it."""
+    naming someone else's agent would read and impersonate it. A parent added
+    with the shared registration token also needs `parent_api_key`, its own
+    key, since every holder of that token owns it on record."""
     parent = await protocol.agent_store.get(session, parent_agent_id)
     if parent is None:
         raise HTTPException(
@@ -306,6 +323,16 @@ async def _require_own_parent(
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register agents under it.",
+        )
+    shared = await acting_owner_id(session, parent) is None
+    if shared and not await protocol.is_current_key(session, parent, parent_api_key):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "The parent agent was added with the shared registration token, "
+                "so registering agents under it needs its current API key "
+                "(parent_api_key)."
+            ),
         )
     return parent
 
@@ -318,7 +345,9 @@ async def register_known_agent_endpoint(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RegisterAgentResponse:
     if req.parent_agent_id is not None:
-        await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+        await _require_own_parent(
+            session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+        )
         # Not held across registration, which opens its own session.
         await session.commit()
     agent_id, api_key = await _register_known(
@@ -330,6 +359,11 @@ async def register_known_agent_endpoint(
         options_raw=req.options,
         parent_agent_id=req.parent_agent_id,
         overwrite=req.overwrite,
+        current_api_key=(
+            req.current_api_key
+            if req.current_api_key is not None
+            else req.parent_api_key
+        ),
         owner_id=owner_id,
         protocol=protocol,
     )
@@ -353,7 +387,9 @@ async def register_known_agents_bulk_endpoint(
     if not req.subagents:
         raise HTTPException(status_code=400, detail="No subagents provided")
 
-    parent = await _require_own_parent(session, protocol, req.parent_agent_id, owner_id)
+    parent = await _require_own_parent(
+        session, protocol, req.parent_agent_id, owner_id, req.parent_api_key
+    )
 
     # Subagents inherit the parent's operational settings unless the caller
     # overrides them: they should run in the same channels mode and use the
@@ -398,6 +434,18 @@ async def register_known_agents_bulk_endpoint(
                     + ". Pass overwrite=true to re-register."
                 ),
             )
+    # The whole batch against the quota, so it is refused before any is made.
+    new = [
+        name
+        for _, name, _ in derived
+        if await protocol.agent_store.get_by_name(session, name) is None
+    ]
+    try:
+        await require_agent_room(
+            session, protocol.quotas, owner_id, parent.id, len(new)
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Not held across registration, which opens its own session and calls every bridge.
     await session.commit()
@@ -422,6 +470,7 @@ async def register_known_agents_bulk_endpoint(
             options_raw=options,
             parent_agent_id=req.parent_agent_id,
             overwrite=req.overwrite,
+            current_api_key=req.parent_api_key,
             owner_id=owner_id,
             protocol=protocol,
         )
@@ -486,12 +535,17 @@ async def send_message(
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
 ) -> dict[str, object]:
-    logger.debug("Recieved message from agent %s: %s", agent.name, req.content)
+    logger.debug(
+        "Received message from agent %s for room %s (%d characters)",
+        agent.id,
+        req.room_id,
+        len(req.content),
+    )
     try:
         sent = await protocol.send_message(agent.id, req.room_id, req.content)
-    except BudgetExceeded as e:
+    except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except GuardrailBlockedError as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -528,15 +582,10 @@ async def download_media(
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
 
-    headers = {}
-    if filename:
-        headers["Content-Disposition"] = content_disposition(
-            "inline", filename, "attachment"
-        )
     return Response(
         content=data,
         media_type=content_type or "application/octet-stream",
-        headers=headers,
+        headers=untrusted_file_headers(filename, content_type, "attachment"),
     )
 
 
@@ -570,13 +619,34 @@ async def upload_media(
         raise HTTPException(
             status_code=400, detail="no file provided (expected 'file' or 'files')"
         )
+    max_files = protocol.config.agent_media_max_files
+    if len(uploads) > max_files:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{len(uploads)} files in one post, over the limit of "
+            f"{max_files} (AGENT_MEDIA_MAX_FILES); send them in several posts",
+        )
+    try:
+        contents = await read_parts(
+            uploads,
+            part_limit=protocol.config.agent_media_max_bytes,
+            total_limit=protocol.config.media_max_bytes_per_post,
+        )
+    except PartTooLarge as e:
+        raise HTTPException(
+            status_code=400, detail=f"attachment {e} (AGENT_MEDIA_MAX_BYTES)"
+        ) from e
+    except PostTooLarge as e:
+        raise HTTPException(
+            status_code=400, detail=f"{e} (MEDIA_MAX_BYTES_PER_POST)"
+        ) from e
     payload = [
         (
-            await upload.read(),
+            data,
             upload.filename or "attachment",
             upload.content_type or "application/octet-stream",
         )
-        for upload in uploads
+        for data, upload in zip(contents, uploads, strict=True)
     ]
     try:
         result = await protocol.send_media(
@@ -586,9 +656,9 @@ async def upload_media(
             caption=caption,
             thread_id=thread_id,
         )
-    except BudgetExceeded as e:
+    except (BudgetExceeded, SendRateLimited) as e:
         raise HTTPException(status_code=429, detail=str(e)) from e
-    except GuardrailBlockedError as e:
+    except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -693,7 +763,9 @@ async def update_status(
     if req.detail:
         try:
             feedback = await protocol.update_status(agent.id, req.room_id, req.detail)
-        except GuardrailBlockedError as e:
+        except SendRateLimited as e:
+            raise HTTPException(status_code=429, detail=str(e)) from e
+        except (GuardrailBlockedError, MessageTooLong, ReachRefused) as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
@@ -744,7 +816,7 @@ async def poll_events(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
     accept: Annotated[str | None, Header()] = None,
     connection_id: Annotated[str | None, Query()] = None,
     scope: Annotated[str, Query()] = "single",
@@ -786,6 +858,38 @@ async def poll_events(
     return EventResponse(events=events)
 
 
+async def _member_rooms_only(
+    protocol: AgentCore, agent: Agent, position: Position
+) -> Position:
+    """`position` without the rooms the agent is not a member of.
+
+    A client's position keeps every room it has read, including ones it has
+    since left or that were deleted, and sends them all again when it
+    reconnects, so such a room is left out rather than refused: refusing it
+    would refuse that client's every reconnect. Left out, it is neither stored
+    with the connection nor copied into the tickets minted from it.
+    """
+    named = {
+        room for source in position if (room := positions.room_of(source)) is not None
+    }
+    if not named:
+        return position
+    outside = named - await protocol.member_room_ids(agent.id)
+    if not outside:
+        return position
+    logger.warning(
+        "Agent %s opened its stream at a position naming %d room(s) it is not a "
+        "member of; they are left out of the position",
+        agent.id,
+        len(outside),
+    )
+    return {
+        source: seq
+        for source, seq in position.items()
+        if positions.room_of(source) not in outside
+    }
+
+
 async def _resolve_start_position(
     protocol: AgentCore,
     agent: Agent,
@@ -818,12 +922,15 @@ async def _resolve_start_position(
         if start_at == "head":
             return {OWN_EVENTS: await buffer.head(agent.tenant_id, agent.id)}, None
         try:
-            position = positions.parse(start_at)
+            position = positions.parse(
+                start_at, max_entries=protocol.config.agent_position_max_entries
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=400,
                 detail=f"start_at must be 'head' or a position: {exc}",
             ) from exc
+        position = await _member_rooms_only(protocol, agent, position)
         if OWN_EVENTS not in position:
             position[OWN_EVENTS] = await buffer.head(agent.tenant_id, agent.id)
         return position, None
@@ -1154,19 +1261,28 @@ async def connection_socket(
     )
     loop = asyncio.get_running_loop()
     next_ping = loop.time() + HEARTBEAT_INTERVAL_SECONDS
+    close_code, close_reason = 1000, None
     try:
         # One writer: a WebSocket must not be sent to from two tasks at once,
         # so frames and pings both go out from this loop.
         while not pump.done() or not outbox.empty():
             if pongs.done():
-                refusal = pongs.result()
-                if refusal is not None:
+                ended = pongs.result()
+                if isinstance(ended, Misbehaved):
+                    logger.warning(
+                        "[STREAM] agent=%s connection=%s closing its socket: %s",
+                        agent.id,
+                        conn.id,
+                        ended.reason,
+                    )
+                    close_code, close_reason = ended.code, ended.reason
+                elif ended is not None:
                     await websocket.send_json(
                         {
                             "event": "evicted",
                             "data": {
-                                "code": getattr(refusal, "code", "closed"),
-                                "reason": str(refusal),
+                                "code": getattr(ended, "code", "closed"),
+                                "reason": str(ended),
                                 "room_id": None,
                             },
                         }
@@ -1208,7 +1324,13 @@ async def connection_socket(
                 exc_info=failure,
             )
         try:
-            await websocket.close(code=1011 if failure is not None else 1000)
+            if failure is not None:
+                # A stream that gave up on the database closes as a restart
+                # does, so its client comes back at its spread-out restart
+                # pace rather than with every other agent at once.
+                await websocket.close(code=1012 if transient_failure(failure) else 1011)
+            else:
+                await websocket.close(code=close_code, reason=close_reason)
         except RuntimeError:
             pass  # the client closed it first
 
@@ -1229,27 +1351,104 @@ async def _pump_frames(
         await frames.aclose()
 
 
+# The largest frame a client may send on its connection socket. A client sends
+# only pongs, and a pong carries its position: a number for each room it reads,
+# so it grows with the agent's rooms. This allows for thousands of them.
+# Uvicorn's own limit (16 MiB) is left alone: it covers every socket, the
+# controller's included, whose calls carry whole documents.
+MAX_INBOUND_FRAME_BYTES = 1024 * 1024
+# A client answers each ping with one pong and sends nothing else. Many more
+# frames than that in a minute, or more than a few that are not pongs, is a
+# client that is broken or abusing the socket, and it is closed.
+INBOUND_WINDOW_SECONDS = 60.0
+MAX_INBOUND_FRAMES_PER_WINDOW = 120
+MAX_STRAY_FRAMES_PER_WINDOW = 10
+
+# Close codes for a client closed for what it sent (RFC 6455, 7.4.1).
+_CLOSE_UNSUPPORTED_DATA = 1003
+_CLOSE_POLICY_VIOLATION = 1008
+_CLOSE_MESSAGE_TOO_BIG = 1009
+
+
+@dataclass(frozen=True)
+class Misbehaved:
+    """A client closed for what it sent on its socket: the close code, and why."""
+
+    code: int
+    reason: str
+
+
+def _frame_bytes(frame: str | bytes) -> int:
+    """The frame's size in bytes, or a lower bound once that is over the limit
+    (a character is at least one byte), so an oversized frame is never encoded
+    just to be measured."""
+    if isinstance(frame, bytes) or len(frame) > MAX_INBOUND_FRAME_BYTES:
+        return len(frame)
+    return len(frame.encode())
+
+
+def _one_too_many(times: deque[float], now: float, limit: int) -> bool:
+    """Count a frame at `now` and say whether the window now holds more than
+    `limit`."""
+    times.append(now)
+    while times and times[0] <= now - INBOUND_WINDOW_SECONDS:
+        times.popleft()
+    return len(times) > limit
+
+
 async def _receive_pongs(
     websocket: WebSocket,
     protocol: AgentCore,
     agent_id: str,
     connection_id: str,
     generation: int,
-) -> ConnectionError_ | None:
-    """Turn each pong into a beat, until the client goes or a beat is refused.
+) -> ConnectionError_ | Misbehaved | None:
+    """Turn each pong into a beat, until the client goes, a beat is refused,
+    or the client sends what no client should.
 
     Returns the refusal, so the socket can say which one before it closes:
     `taken_over` is final for this client, the rest are recovered by
-    reconnecting. Returns None when the client simply went away.
+    reconnecting. Returns `Misbehaved` for a frame over the size limit, one
+    that is not JSON, or more frames (or stray frames) than the window allows.
+    Returns None when the client simply went away.
     """
+    loop = asyncio.get_running_loop()
+    frames: deque[float] = deque()
+    strays: deque[float] = deque()
     while True:
         try:
-            message = await websocket.receive_json()
-        except (WebSocketDisconnect, ValueError, RuntimeError):
-            # Gone, or sent something that is not JSON: either way no more
-            # beats are coming on this socket.
+            message = await websocket.receive()
+        except RuntimeError:
             return None
-        if not isinstance(message, dict) or message.get("type") != "pong":
+        if message["type"] == "websocket.disconnect":
+            return None
+        text = message.get("text")
+        frame = text if text is not None else message.get("bytes") or b""
+        if _frame_bytes(frame) > MAX_INBOUND_FRAME_BYTES:
+            return Misbehaved(
+                _CLOSE_MESSAGE_TOO_BIG,
+                f"sent a frame over {MAX_INBOUND_FRAME_BYTES} bytes",
+            )
+        if text is None:
+            return Misbehaved(_CLOSE_UNSUPPORTED_DATA, "sent a binary frame")
+        now = loop.time()
+        if _one_too_many(frames, now, MAX_INBOUND_FRAMES_PER_WINDOW):
+            return Misbehaved(
+                _CLOSE_POLICY_VIOLATION,
+                f"sent more than {MAX_INBOUND_FRAMES_PER_WINDOW} frames in "
+                f"{INBOUND_WINDOW_SECONDS:.0f} seconds",
+            )
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return Misbehaved(_CLOSE_UNSUPPORTED_DATA, "sent a frame that is not JSON")
+        if not isinstance(parsed, dict) or parsed.get("type") != "pong":
+            if _one_too_many(strays, now, MAX_STRAY_FRAMES_PER_WINDOW):
+                return Misbehaved(
+                    _CLOSE_POLICY_VIOLATION,
+                    f"sent more than {MAX_STRAY_FRAMES_PER_WINDOW} frames that "
+                    f"are not pongs in {INBOUND_WINDOW_SECONDS:.0f} seconds",
+                )
             continue
         try:
             _record_beat(protocol, agent_id, connection_id, generation)
@@ -1529,11 +1728,11 @@ async def poll_notifications(
     agent_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     """Long-poll the agent's notification stream across all its rooms.
 
-    Returns notifiable events only (addressed messages and the room_join
+    Returns notifiable events only (addressed messages and the room_join / room_leave
     events the agent listens for). Backed by a separate queue, so it never
     drains the per-room event queues live session pollers consume. Used by the
     auto_session watcher to decide when to spawn a session.
@@ -1550,7 +1749,7 @@ async def poll_room_events(
     room_id: str,
     agent: Annotated[Agent, Depends(get_agent_from_scope)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
-    timeout: Annotated[float, Query()] = 10,
+    timeout: Annotated[float, Depends(held_long_poll)],
 ) -> EventResponse | Response:
     try:
         events = await protocol.poll_room_events(agent.id, room_id, timeout=timeout)
@@ -1664,115 +1863,16 @@ async def report_events(
 
     try:
         await protocol.report_events(agent.id, req.room_id, req.events)
+    except ReportRefused as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except SendRateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
 
     return Response(status_code=202)
-
-
-# Mediation endpoints
-
-
-@router.post("/{agent_id}/mediation/pre-tool-call")
-async def pre_tool_call(
-    agent_id: str,
-    req: PreToolCallRequest,
-    agent: Annotated[Agent, Depends(get_agent_from_scope)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> PreToolCallResponse:
-    if agent.id != agent_id:
-        raise HTTPException(status_code=403, detail="Not authorized for this agent")
-
-    try:
-        result = await protocol.pre_tool_call(
-            agent.id,
-            req.room_id,
-            req.tool_name,
-            req.arguments,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
-
-    return PreToolCallResponse(verdict=result["verdict"], reason=result["reason"])  # type: ignore[arg-type]
-
-
-@router.post("/{agent_id}/mediation/pre-llm-request")
-async def pre_llm_request(
-    agent_id: str,
-    req: PreLlmRequestRequest,
-    agent: Annotated[Agent, Depends(get_agent_from_scope)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> PreLlmRequestResponse:
-    if agent.id != agent_id:
-        raise HTTPException(status_code=403, detail="Not authorized for this agent")
-
-    try:
-        result = await protocol.pre_llm_request(
-            agent.id,
-            req.room_id,
-            req.model,
-            req.messages,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
-
-    return PreLlmRequestResponse(verdict=result["verdict"], reason=result["reason"])  # type: ignore[arg-type]
-
-
-@router.post("/{agent_id}/mediation/post-tool-result")
-async def post_tool_result(
-    agent_id: str,
-    req: PostToolResultRequest,
-    agent: Annotated[Agent, Depends(get_agent_from_scope)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> PostToolResultResponse:
-    if agent.id != agent_id:
-        raise HTTPException(status_code=403, detail="Not authorized for this agent")
-
-    try:
-        result = await protocol.post_tool_result(
-            agent.id,
-            req.room_id,
-            req.tool_name,
-            req.result,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
-
-    return PostToolResultResponse(verdict=result["verdict"])  # type: ignore[arg-type]
-
-
-@router.post("/{agent_id}/mediation/post-llm-response")
-async def post_llm_response(
-    agent_id: str,
-    req: PostLlmResponseRequest,
-    agent: Annotated[Agent, Depends(get_agent_from_scope)],
-    protocol: Annotated[AgentCore, Depends(get_protocol)],
-) -> PostLlmResponseResponse:
-    if agent.id != agent_id:
-        raise HTTPException(status_code=403, detail="Not authorized for this agent")
-
-    try:
-        result = await protocol.post_llm_response(
-            agent.id,
-            req.room_id,
-            req.model,
-            req.response,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
-
-    return PostLlmResponseResponse(verdict=result["verdict"])  # type: ignore[arg-type]
 
 
 # Feature flag endpoints
@@ -1787,9 +1887,14 @@ async def list_feature_flags(
 
     Any authenticated agent may read them. Flags are set at deploy time
     (`FEATURE_FLAGS_ENABLED`); nothing can change them through the API.
+    Without a box cluster, hosted agents' own flags are left out, so the list
+    is as before boxes, as the gateway's is.
     """
+    boxes = box_cluster_on()
     return FeatureFlagListResponse(
         flags=[
-            FeatureFlagInfo(key=k, enabled=v) for k, v in config.feature_flags.items()
+            FeatureFlagInfo(key=k, enabled=v)
+            for k, v in config.feature_flags.items()
+            if boxes or k not in BOX_CLUSTER_ONLY_FLAGS
         ]
     )

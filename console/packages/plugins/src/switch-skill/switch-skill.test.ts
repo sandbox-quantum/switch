@@ -22,7 +22,7 @@ describe('switch skill', () => {
 
   it("describes each workspace's decision service, the room notice and the triage agent", () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
-    expect(text).toContain('Switch Console → Admin → Decision routing');
+    expect(text).toContain('Switch Console → Settings → Message routing');
     expect(text).toContain('Auto-route is unavailable right now; tag an agent to reach it.');
     expect(text).toContain('`!auto-route fallback @agent`');
     expect(text).toContain('`!auto-route fallback off`');
@@ -36,11 +36,31 @@ describe('switch skill', () => {
     );
   });
 
-  it('says who may turn auto-route on or off, and who may name the triage agent', () => {
+  it('describes the four routing modes and the commands that set them', () => {
     const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
-    expect(text).toContain('Anyone who can post in the room may turn it on or off');
+    for (const mode of ['**Follow-ups**', '**Auto-route**', '**Mentions only**', '**One agent**']) {
+      expect(text).toContain(mode);
+    }
+    expect(text).toContain('`!routing auto|follow-ups|mentions|one-agent @agent|default`');
+    expect(text).toContain("A room that has not chosen a mode follows its workspace's default");
+    expect(text).toContain('`!follow-ups off` Mentions only');
+    expect(text).toContain('`!assign-agent @name` sets One agent');
+  });
+
+  it('says who may change the routing mode, and who may name the triage agent', () => {
+    const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
     expect(text).toContain(
-      "The room's owner or a workspace admin can name a triage agent for those messages"
+      "Changing it is for the room's owner, a room admin or a workspace admin"
     );
+    expect(text).toContain(
+      "The room's owner, a room admin or a workspace admin can name a triage agent for those messages"
+    );
+  });
+
+  it('says auto-route needs a decision service, and not to suggest it where it is missing', () => {
+    const text = SWITCH_SKILL_CONTEXT.replace(/\s+/g, ' ');
+    expect(text).toContain('Auto-route needs a decision service');
+    expect(text).toContain('`!auto-route` answers "Unknown command"');
+    expect(text).toMatch(/so don't suggest it, and offer tagging the agent/);
   });
 });

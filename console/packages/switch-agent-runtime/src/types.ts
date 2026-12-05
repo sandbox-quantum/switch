@@ -52,11 +52,12 @@ export interface MessagePayload {
   /**
    * Which follow-the-conversation rule delivered a message that named nobody:
    * a reply in a thread the agent spoke or was tagged in last, the sender's
-   * next message in an exchange with the agent, or the agent being the room's
-   * assigned agent. Absent when the message named the agent, was routed, or
+   * next message in an exchange with the agent, the agent being the room's
+   * One agent, or the room's only agent with one person in it. Absent when
+   * the message named the agent, was routed, or
    * came from a server that predates it.
    */
-  follow_up?: 'thread_follow_up' | 'channel_follow_up' | 'main_agent' | null;
+  follow_up?: 'thread_follow_up' | 'channel_follow_up' | 'main_agent' | 'one_to_one' | null;
 }
 
 export interface CommandPayload {

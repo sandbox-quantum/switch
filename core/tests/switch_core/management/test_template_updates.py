@@ -67,7 +67,7 @@ def harness(session_factory: async_sessionmaker[AsyncSession]) -> Iterator[Harne
     harness = build_harness(session_factory)
     harness.protocol.config.feature_flags = {  # type: ignore[attr-defined]
         "agent_management": True,
-        "switch_buddy": True,
+        "additional_agent_providers": True,
     }
     previous = op_context._protocol
     op_context.init_operations_protocol(harness.protocol)
@@ -108,7 +108,7 @@ def _released_as_served(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _buddy() -> OfficialTemplate:
-    buddy = official_template(BUDDY_ID, True, switch_buddy=True)
+    buddy = official_template(BUDDY_ID)
     assert buddy is not None
     return buddy
 
@@ -133,8 +133,6 @@ def _updates(harness: Harness) -> TemplateUpdates:
         session_factory=harness.session_factory,
         management=harness.management.service,
         protocol=harness.protocol,
-        agent_management=True,
-        switch_buddy=True,
     )
 
 

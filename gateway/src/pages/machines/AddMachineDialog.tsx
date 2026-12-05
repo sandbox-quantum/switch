@@ -1,5 +1,4 @@
-import ContentCopy from "@mui/icons-material/ContentCopy";
-import DoneOutline from "@mui/icons-material/DoneOutline";
+import { Check, Copy } from "lucide-react";
 import {
   Alert,
   Box,
@@ -46,12 +45,15 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
       </Typography>
       <Tooltip title={copied ? "Copied!" : label}>
         <IconButton size="small" aria-label={label} onClick={copy}>
-          {copied ? <DoneOutline fontSize="small" color="success" /> : <ContentCopy fontSize="small" />}
+          {copied ? <Check size={18} style={{ color: "var(--mui-palette-success-main)" }} /> : <Copy size={18} />}
         </IconButton>
       </Tooltip>
     </Stack>
   );
 }
+
+/** Said when Switch refuses other devices without giving its reason. */
+const NO_REMOTE_DEVICES = "Other devices can't reach this Switch, so none can be added here.";
 
 /**
  * Issues a one-time enrollment code and shows the commands that install a
@@ -59,6 +61,10 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
  * once: closing the dialog discards it, and a new open issues a new one. The
  * optional name and description go into the commands, so the machine enrolls
  * with them.
+ *
+ * Where Switch says no other device could reach it (Switch Console runs it,
+ * or its public address is a loopback one), the dialog says why and shows no
+ * command or code, since none of them could work.
  */
 export default function AddMachineDialog({
   open,
@@ -78,6 +84,11 @@ export default function AddMachineDialog({
     description.trim().length > MAX_MACHINE_DESCRIPTION
       ? `At most ${MAX_MACHINE_DESCRIPTION} characters.`
       : null;
+
+  // A server from before `remote_devices` says nothing, and gets the commands.
+  const refusal =
+    enrollment?.remote_devices?.supported === false ? enrollment.remote_devices : null;
+  const refused = refusal !== null;
 
   useEffect(() => {
     if (!open) return;
@@ -102,15 +113,18 @@ export default function AddMachineDialog({
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle>Add a device</DialogTitle>
       <DialogContent>
-        <DialogContentText sx={{ mb: 2 }}>
-          Run the agent controller on the device that should run your agents (a laptop, a
-          desktop or your own VM). Enroll it once with the code below; it then runs whatever agents
-          you place on it here. It needs Linux or macOS with Node 22.13 or later, and the CLI of
-          each provider your agents use (such as <code>claude</code> or <code>codex</code>),
-          signed in as the user the controller runs as.
-        </DialogContentText>
+        {!refused && (
+          <DialogContentText sx={{ mb: 2 }}>
+            Run the agent controller on the device that should run your agents (a laptop, a
+            desktop or your own VM). Enroll it once with the code below; it then runs whatever
+            agents you place on it here. It needs Linux or macOS with Node 22.13 or later, and the
+            CLI of each provider your agents use (such as <code>claude</code> or <code>codex</code>),
+            signed in as the user the controller runs as.
+          </DialogContentText>
+        )}
         {error && <Alert severity="error">Could not issue an enrollment code: {error}</Alert>}
         {!error && !enrollment && <CircularProgress size={24} />}
+        {refusal && <Alert severity="warning">{refusal.reason ?? NO_REMOTE_DEVICES}</Alert>}
         {enrollment && (
           <Stack spacing={2}>
             <Stack spacing={2}>

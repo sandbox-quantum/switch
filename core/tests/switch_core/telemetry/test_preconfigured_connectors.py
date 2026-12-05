@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.lifecycle_service import (
 )
 from switch_core.db.models import CollaborationBridge
 from switch_core.telemetry.deployment import claim_milestone
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
     _make_bridge,
@@ -161,6 +162,32 @@ class TestTheConnectorAPersonAdds:
         ]
         assert milestone["bridge_platform"] == "slack"
 
+    async def test_it_is_claimed_while_telemetry_is_off(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """So switching telemetry on later does not report, as the first, a
+        connector a person added long before."""
+        service, sink = _service_with_telemetry(session_factory, installed_at=INSTALLED)
+        service._telemetry = TelemetryService(
+            sink=sink,  # type: ignore[arg-type]
+            enabled=False,
+            client_id="deployment-uuid",
+            version=None,
+            telemetry_environment="prod",
+            telemetry_internal=False,
+            deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
+            session_factory=session_factory,
+            installed_at=INSTALLED,
+        )
+        slack = f"slack-{uuid.uuid4().hex[:8]}"
+        _running(service, slack, preconfigured=False)
+
+        await service._report_connector_up(slack, "slack", INSTALLED)
+
+        assert sink.sent == []
+        assert await claim_milestone(session_factory, "first_connector_added") is False
+
     async def test_a_second_one_is_not_the_first(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -269,6 +296,7 @@ class TestRegisteringRecordsTheFlag:
             telemetry_environment="prod",
             telemetry_internal=False,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         )
         service._session_factory = session_factory
         service._client_lifecycle.create_client = AsyncMock(  # type: ignore[method-assign]

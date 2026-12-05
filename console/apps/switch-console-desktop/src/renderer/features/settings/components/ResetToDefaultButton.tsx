@@ -1,7 +1,12 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@switch-console/chat-ui/primitives/tooltip';
 import { RotateCcw } from 'lucide-react';
 import React from 'react';
-import { Button } from '@renderer/lib/ui/button';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/lib/ui/tooltip';
 
 interface ResetToDefaultButtonProps {
   /** Optional label shown in the tooltip: "Reset to default: <label>" */
@@ -24,19 +29,21 @@ export const ResetToDefaultButton: React.FC<ResetToDefaultButtonProps> = ({
   return (
     <TooltipProvider delay={150}>
       <Tooltip>
-        <TooltipTrigger>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="text-muted-foreground h-7 w-7 shrink-0 hover:text-foreground"
-            onClick={onReset}
-            disabled={disabled}
-            aria-label="Reset to default"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </Button>
-        </TooltipTrigger>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground h-7 w-7 shrink-0 hover:text-foreground"
+              onClick={onReset}
+              disabled={disabled}
+              aria-label="Reset to default"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </Button>
+          }
+        />
         <TooltipContent side="top">
           {defaultLabel !== undefined ? `Reset to default: ${defaultLabel}` : 'Reset to default'}
         </TooltipContent>

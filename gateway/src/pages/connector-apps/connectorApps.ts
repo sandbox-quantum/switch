@@ -5,7 +5,12 @@
  * Labels follow what Google and GitHub call things, so the operator can copy
  * values across.
  */
-import type { ConnectorApp, ConnectorAppField, ConnectorAppImpact } from "../../data/api";
+import type {
+  ConnectorApp,
+  ConnectorAppField,
+  ConnectorAppImpact,
+  ConnectorAppScope,
+} from "../../data/api";
 
 export type CardState = "ready" | "not_set_up" | "configured" | "attention";
 
@@ -49,6 +54,10 @@ export interface SecretField {
 
 const GOOGLE = "google-workspace";
 const AIRTABLE = "airtable";
+const BIGQUERY = "bigquery";
+const GITLAB = "gitlab";
+const SALESFORCE = "salesforce";
+const ASANA = "asana";
 
 export function vendorName(app: Pick<ConnectorApp, "slug" | "kind" | "name">): string {
   if (app.kind === "github_app") return "GitHub";
@@ -238,9 +247,26 @@ export function usedBy(app: ConnectorApp): string {
   return `Used by ${peopleIn(app)}`;
 }
 
+/** "Contents", "Contents and Pull requests", "A, B and C". */
+function joined(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/** What a GitHub App short of the write permissions means; null for any other app. */
+export function readOnlySentence(app: Pick<ConnectorApp, "read_only" | "lacks_write">): string | null {
+  if (!app.read_only) return null;
+  return `Agents can read only: the App lacks ${joined(app.lacks_write)} write. Write grants are refused.`;
+}
+
 /** Google's choice of who may connect; it changes only the instructions. */
 export function asksWhoConnects(app: Pick<ConnectorApp, "slug">): boolean {
   return app.slug === GOOGLE;
+}
+
+/** Whether step 1 offers to turn its Setup steps into links to the person's own org. */
+export function asksForOrgAddress(app: Pick<ConnectorApp, "slug">): boolean {
+  return app.slug === SALESFORCE;
 }
 
 export function audienceText(audience: Audience): string {
@@ -270,11 +296,42 @@ function present(value: string | null): string[] {
   return value === null ? [] : [value];
 }
 
+// A Salesforce org's own name, as its URLs carry it: "acme", or
+// "acme--uat.sandbox" and "acme-dev-ed.develop" for the other kinds of org.
+const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|sandbox|scratch|demo|patch|trailblaze))?$/;
+const SALESFORCE_HOST =
+  /^(.+?)\.(?:my\.salesforce\.com|lightning\.force\.com|my\.salesforce-setup\.com)$/;
+
+/**
+ * The base of an org's Setup pages, read from any address of that org a
+ * person pastes (or its My Domain name alone), or null when it isn't one.
+ * Only `https://<org>.lightning.force.com` is ever built, so a pasted address
+ * never decides where a link goes beyond naming the org.
+ */
+export function salesforceSetupBase(address: string): string | null {
+  let host = address.trim().toLowerCase();
+  if (host === "") return null;
+  if (host.includes("/")) {
+    try {
+      host = new URL(host.includes("://") ? host : `https://${host}`).hostname;
+    } catch {
+      return null;
+    }
+  }
+  const org = SALESFORCE_HOST.exec(host)?.[1] ?? host;
+  return SALESFORCE_ORG.test(org) ? `https://${org}.lightning.force.com` : null;
+}
+
+function salesforceLink(base: string | null, label: string, page: string): Instruction["link"] {
+  return base === null ? null : { label, href: `${base}/lightning/setup/${page}` };
+}
+
 /** Step 1 of setting up: creating the app at the vendor, one page at a time. */
 export function setupInstructions(
   app: ConnectorApp,
   audience: Audience,
   publicUrl: string | null,
+  salesforceAddress = "",
 ): Instruction[] {
   const redirect = app.redirect_uri;
   if (app.kind === "github_app")
@@ -313,6 +370,88 @@ export function setupInstructions(
         items: [],
       },
     ];
+  if (app.slug === SALESFORCE) {
+    const setup = salesforceSetupBase(salesforceAddress);
+    return [
+      {
+        text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
+        copy: [],
+        link: salesforceLink(setup, "Open the MCP page", "McpServer/home"),
+        items: [],
+      },
+      {
+        text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
+        copy: [],
+        link: salesforceLink(setup, "Open New External Client App", "ManageExternalClientApplication/create"),
+        items: [],
+      },
+      {
+        text: "Under API (Enable OAuth Settings), tick Enable OAuth.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      redirectStep(
+        "In Callback URL, enter this:",
+        app.redirect_uris,
+      ),
+      {
+        text: "Under OAuth Scopes, add exactly these:",
+        copy: [],
+        link: null,
+        items: scopeRows(app.scopes),
+      },
+      {
+        text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
+        copy: [],
+        link: salesforceLink(setup, "Open External Client App Manager", "ManageExternalClientApplication/home"),
+        items: [],
+      },
+    ];
+  }
+  if (app.slug === BIGQUERY)
+    return [
+      {
+        text: "In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.",
+        copy: [],
+        link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
+        items: [],
+      },
+      {
+        text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.",
+        copy: [],
+        link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
+        items: [],
+      },
+      {
+        text: "Under Clients, create a client of type Web application.",
+        copy: [],
+        link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
+        items: [],
+      },
+      redirectStep(
+        "Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:",
+        app.redirect_uris,
+      ),
+      {
+        text: "Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
   if (app.slug === AIRTABLE)
     return [
       {
@@ -345,6 +484,28 @@ export function setupInstructions(
       },
       {
         text: "Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+    ];
+  if (app.slug === ASANA)
+    return [
+      {
+        text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
+        copy: [],
+        link: { label: "Open the developer console", href: "https://app.asana.com/0/my-apps" },
+        items: [],
+      },
+      redirectStep("Under Redirect URLs, add each of these, exactly:", app.redirect_uris),
+      {
+        text: "Under Manage distribution, choose the workspaces whose members will connect, or Any workspace. A person outside them is refused at sign-in.",
+        copy: [],
+        link: null,
+        items: [],
+      },
+      {
+        text: "MCP apps have no scopes to choose. Copy the app's Client ID and Client secret.",
         copy: [],
         link: null,
         items: [],
@@ -389,12 +550,16 @@ export function setupInstructions(
         items: [],
       },
     ];
-  return [
+  const steps = [
     redirectStep(
       `Register an OAuth client for Switch at ${app.name}, with ${app.redirect_uris.length > 1 ? "these redirect URIs" : "this redirect URI"}:`,
       app.redirect_uris,
     ),
   ];
+  // A vendor refuses a sign-in that asks for a scope its app lacks.
+  if (app.scopes.length > 0)
+    steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes });
+  return steps;
 }
 
 export const UPDATE_SECRET_NOTE = "Nobody is disconnected.";
@@ -407,24 +572,65 @@ export function switchWarning(app: ConnectorApp, impact: ConnectorAppImpact): st
   if (app.kind === "github_app")
     lines.push("They will also need to choose their repositories again.");
   lines.push(
-    `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid for up to an hour.`,
+    `If the old app's secret leaked, also delete it at ${vendorName(app)}: tokens already handed to agents stay valid until they expire.`,
   );
   return lines;
 }
 
-export function removeWarning(app: ConnectorApp): string {
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** What removing an app does, before it is removed: the one sentence that
+ * says where people stand afterwards, and what it touches, counted. Removing
+ * revokes nothing: the connections and the grants on them are kept, and
+ * work again once their people reconnect. */
+export function removeImpact(
+  app: ConnectorApp,
+  scope: ConnectorAppScope,
+): { lead: string; lines: string[] } {
   const name = app.name;
-  if (app.server_app === true) {
-    const back = `Your workspaces go back to Switch's ${name} app.`;
-    if (app.connected_members === 0) return back;
-    const people =
-      app.connected_members === 1 ? "The 1 person" : `The ${app.connected_members} people`;
-    return `${back} ${people} connected now must reconnect.`;
+  const fallsBack = scope === "organization" && app.server_app === true;
+  const lead = fallsBack
+    ? `Your workspaces go back to Switch's ${name} app.`
+    : scope === "organization"
+      ? `Nobody in your organization can connect ${name} until your organization sets up an app again.`
+      : `Nobody can connect ${name} until an app is set up again.`;
+  const lines: string[] = [];
+  if (app.connected_members === 0) {
+    lines.push(`Nobody is connected through it, so nobody has to reconnect.`);
+    return { lead, lines };
   }
-  if (app.connected_members === 0) return `Nobody will be able to connect ${name}.`;
-  const people =
-    app.connected_members === 1 ? "the 1 person" : `the ${app.connected_members} people`;
-  return `Nobody will be able to connect ${name}, and ${people} connected now lose it. They can still disconnect.`;
+  lines.push(
+    fallsBack
+      ? `${counted(app.workspaces, "workspace moves", "workspaces move")} to Switch's app.`
+      : `${counted(app.workspaces, "workspace loses", "workspaces lose")} ${name}.`,
+  );
+  const one = app.connected_members === 1;
+  lines.push(
+    fallsBack
+      ? `${counted(app.connected_members, "connected account", "connected accounts")} must reconnect before ${one ? "it works" : "they work"} again.`
+      : `${counted(app.connected_members, "connected account stops", "connected accounts stop")} working. ${one ? "It" : "They"} can still be disconnected.`,
+  );
+  if (app.agent_grants > 0)
+    lines.push(
+      `${counted(app.agent_grants, "agent grant stops", "agent grants stop")} working until ${app.agent_grants === 1 ? "its owner reconnects" : "their owners reconnect"}. The grants themselves are kept.`,
+    );
+  return { lead, lines };
+}
+
+/** "Set up by Ada, 1 Oct 2026", or "Set up 1 Oct 2026 · changed by Ada, 15 Oct 2026"
+ * once someone saved it again; null for an app not saved here. */
+export function setUpLine(
+  app: Pick<ConnectorApp, "created_at" | "updated_at" | "updated_by_name">,
+  format: (iso: string) => string,
+): string | null {
+  if (app.created_at === null) return null;
+  const setUp = format(app.created_at);
+  const changed = app.updated_at === null ? setUp : format(app.updated_at);
+  const by = app.updated_by_name;
+  if (changed === setUp) return by ? `Set up by ${by}, ${setUp}` : `Set up ${setUp}`;
+  return by ? `Set up ${setUp} · changed by ${by}, ${changed}` : `Set up ${setUp} · changed ${changed}`;
 }
 
 export interface Confirmation {
@@ -435,6 +641,11 @@ export interface Confirmation {
 
 /** What the operator confirms before the check, because asking the vendor cannot show it. */
 export function confirmBeforeCheck(app: Pick<ConnectorApp, "slug">): Confirmation | null {
+  if (app.slug === ASANA)
+    return {
+      label: "I chose MCP app as its type, and its distribution includes our workspaces.",
+      why: "Asana refuses a sign-in through an API app, or from a workspace the app isn't distributed to, and no check can see either.",
+    };
   if (app.slug !== AIRTABLE) return null;
   return {
     label: "I've filled in its support details in Builder Hub.",
@@ -451,6 +662,10 @@ const HELM_VALUES: Record<string, string> = {
   github: "switchCore.githubConnectionsSecret and switchCore.githubAppPrivateKeyPath",
   [GOOGLE]: "switchCore.googleWorkspaceClientSecret",
   [AIRTABLE]: "switchCore.airtableClientSecret",
+  [BIGQUERY]: "switchCore.bigqueryClientSecret",
+  [GITLAB]: "switchCore.gitlabClientSecret",
+  [SALESFORCE]: "switchCore.salesforceClientSecret",
+  [ASANA]: "switchCore.asanaClientSecret",
 };
 
 /** Moving off configuration: copy in, remove the configuration, restart. */

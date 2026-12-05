@@ -15,7 +15,9 @@ import {
   moveChecklist,
   peopleIn,
   primaryAction,
+  readOnlySentence,
   removeWarning,
+  salesforceSetupBase,
   secretSummary,
   sentBackTo,
   setupInstructions,
@@ -54,6 +56,8 @@ function app(overrides: Partial<ConnectorApp> = {}): ConnectorApp {
     needs_public_url: true,
     scopes: [],
     setup_blocked: null,
+    read_only: false,
+    lacks_write: [],
     install_url: null,
     updated_by_name: 'Ada',
     updated_at: '2026-10-15T10:00:00Z',
@@ -144,7 +148,7 @@ describe('card state', () => {
 
 describe('set-up blocked by the server', () => {
   const BLOCKED =
-    'GitHub needs GATEWAY_PUBLIC_URL to be an https address, to send people back to Switch.';
+    'GitHub needs GATEWAY_PUBLIC_URL to be an https address, or a loopback http one (localhost, 127.0.0.1 or ::1), to send people back to Switch.';
 
   it("is the card's one sentence, with Set up as the fix", () => {
     const github = {
@@ -254,7 +258,7 @@ describe('wording', () => {
   it("warns before switching apps, GitHub's repositories included", () => {
     expect(switchWarning(app(), { connected_members: 12, workspaces: 3 })).toEqual([
       'Everyone connected through the current app (12 people in 3 workspaces) will need to reconnect, and their agents lose Google Workspace until they do.',
-      "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid for up to an hour.",
+      "If the old app's secret leaked, also delete it at Google: tokens already handed to agents stay valid until they expire.",
     ]);
     expect(switchWarning(GITHUB, { connected_members: 2, workspaces: 1 })).toContain(
       'They will also need to choose their repositories again.'
@@ -392,6 +396,20 @@ describe('Airtable, and an app that sends people back to Switch Console', () => 
     expect(texts.at(-1)).toMatch(/support email, privacy policy URL and terms of service URL/);
   });
 
+  it("lists the scopes to give another vendor's app, and none when it asks for none", () => {
+    const scopes = ['mcp', 'read_api', 'read_user', 'api'];
+    const scoped = app({ ...AIRTABLE, slug: 'example', name: 'Example', scopes });
+    const steps = setupInstructions(scoped, 'internal', PUBLIC_URL);
+    expect(steps.map((s) => s.text)).toEqual([
+      'Register an OAuth client for Switch at Example, with this redirect URI:',
+      'Give it exactly these scopes:',
+    ]);
+    expect(steps[1]!.items).toEqual(scopes);
+    expect(setupInstructions(app({ ...scoped, scopes: [] }), 'internal', PUBLIC_URL)).toHaveLength(
+      1
+    );
+  });
+
   it('an app that sends people back to Switch Console needs no public URL, and raises no banner', () => {
     expect(changeBlocked(LOOPBACK, null)).toBe(false);
     expect(changeBlocked(NONE, null)).toBe(true);
@@ -415,6 +433,19 @@ describe('Airtable, and an app that sends people back to Switch Console', () => 
   it("names Airtable's Helm value when moving off configuration", () => {
     expect(moveChecklist(app({ ...AIRTABLE, source: 'configuration' }))[1]!.text).toBe(
       "Remove AIRTABLE_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.airtableClientSecret."
+    );
+  });
+
+  it("names GitLab's Helm value when moving off configuration", () => {
+    const gitlab = app({
+      ...AIRTABLE,
+      slug: 'gitlab',
+      name: 'GitLab',
+      source: 'configuration',
+      configuration_variables: ['GITLAB_CLIENT_CONFIG_PATH'],
+    });
+    expect(moveChecklist(gitlab)[1]!.text).toBe(
+      "Remove GITLAB_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.gitlabClientSecret."
     );
   });
 
@@ -460,6 +491,35 @@ describe('a tile', () => {
     // Checking and moving off configuration are the profile's.
     expect(tileAction(app(), null)).toBeNull();
     expect(tileAction(CONFIGURED, null)).toBeNull();
+  });
+});
+
+describe('a GitHub App that lets agents read only', () => {
+  const READ_ONLY = app({ ...GITHUB, read_only: true, lacks_write: ['Contents', 'Pull requests'] });
+
+  it('names what it lacks to write, and that write grants are refused', () => {
+    expect(readOnlySentence(READ_ONLY)).toBe(
+      'Agents can read only: the App lacks Contents and Pull requests write. Write grants are refused.'
+    );
+    expect(readOnlySentence(app({ ...GITHUB, read_only: true, lacks_write: ['Contents'] }))).toBe(
+      'Agents can read only: the App lacks Contents write. Write grants are refused.'
+    );
+    expect(readOnlySentence(GITHUB)).toBeNull();
+  });
+
+  it('says so on its tile, which is still ready: the operator chose it', () => {
+    expect(tileStanding(READ_ONLY, null)).toBe(readOnlySentence(READ_ONLY));
+    expect(cardState(READ_ONLY, null)).toBe('ready');
+    // What needs doing comes first.
+    expect(tileStanding(READ_ONLY, 'GitHub refused the key.')).toBe('GitHub refused the key.');
+  });
+
+  it('reads a server older than this as one whose App can write', () => {
+    const { read_only, lacks_write, ...older } = READ_ONLY;
+    void read_only;
+    void lacks_write;
+    const parsed = connectorAppSchema.parse(older);
+    expect([parsed.read_only, parsed.lacks_write]).toEqual([false, []]);
   });
 });
 
@@ -525,5 +585,178 @@ describe("an app's details", () => {
       ['Sent back to', PUBLIC_URL],
       ['Need to reconnect', '2 people'],
     ]);
+  });
+});
+
+const BIGQUERY_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/bigquery/flows/callback`;
+
+/** BigQuery's Web client lists Switch Console's listener and Core's callback. */
+const BIGQUERY = app({
+  ...AIRTABLE,
+  slug: 'bigquery',
+  name: 'BigQuery',
+  configuration_variables: ['BIGQUERY_CLIENT_CONFIG_PATH'],
+  redirect_uri: LOOPBACK_REDIRECTS[0]!,
+  redirect_uris: [...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK],
+  needs_public_url: true,
+  scopes: [
+    'openid',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/bigquery',
+  ],
+});
+
+describe('BigQuery', () => {
+  it('walks Google Cloud and Google Auth Platform, with every redirect URI', () => {
+    const steps = setupInstructions(BIGQUERY, 'internal', PUBLIC_URL);
+    expect(steps.map((s) => s.link?.href ?? null)).toEqual([
+      'https://console.cloud.google.com/projectcreate',
+      'https://console.cloud.google.com/auth/branding',
+      'https://console.cloud.google.com/auth/clients',
+      null,
+      null,
+    ]);
+    expect(steps.flatMap((s) => s.copy)).toEqual([...LOOPBACK_REDIRECTS, BIGQUERY_CALLBACK]);
+    expect(steps.map((s) => s.text).join(' ')).toMatch(/type Web application/);
+    expect(steps[1]!.text).toMatch(/ends each sign-in after 7 days/);
+    expect(steps.at(-1)!.text).toMatch(
+      /BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer/
+    );
+  });
+
+  it('names its Helm value when moving off configuration', () => {
+    expect(moveChecklist(app({ ...BIGQUERY, source: 'configuration' }))[1]!.text).toBe(
+      "Remove BIGQUERY_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.bigqueryClientSecret."
+    );
+  });
+});
+
+const SALESFORCE_CALLBACK = `${PUBLIC_URL}/gateway/service-connections/salesforce/flows/callback`;
+
+const SALESFORCE = app({
+  ...AIRTABLE,
+  slug: 'salesforce',
+  name: 'Salesforce',
+  configuration_variables: ['SALESFORCE_CLIENT_CONFIG_PATH'],
+  redirect_uri: SALESFORCE_CALLBACK,
+  redirect_uris: [SALESFORCE_CALLBACK],
+  needs_public_url: true,
+  scopes: ['mcp_api', 'refresh_token', 'openid'],
+});
+
+describe('Salesforce', () => {
+  it('walks Setup: the MCP server, the External Client App, its callback, scopes and security', () => {
+    const steps = setupInstructions(SALESFORCE, 'internal', null);
+    expect(steps[0]!.text).toMatch(
+      /activate SObject Mutations\. Leave SObject All and SObject Deletes off/
+    );
+    expect(steps.flatMap((s) => s.copy)).toEqual([SALESFORCE_CALLBACK]);
+    expect(steps.find((s) => s.text === 'Under OAuth Scopes, add exactly these:')?.items).toEqual([
+      'mcp_api',
+      'refresh_token',
+      'openid',
+    ]);
+    expect(steps.some((s) => /JWT\)-based access tokens/.test(s.text))).toBe(true);
+    expect(steps.some((s) => /Set app-specific token timeout and pick 2 Hours/.test(s.text))).toBe(
+      true
+    );
+    expect(new Set(steps.map((s) => s.text)).size).toBe(steps.length);
+  });
+
+  it('links its Setup steps to the org whose address is pasted', () => {
+    const base = 'https://acme.lightning.force.com/lightning/setup';
+    const links = setupInstructions(
+      SALESFORCE,
+      'internal',
+      null,
+      'https://acme.my.salesforce.com/home'
+    )
+      .map((s) => s.link?.href)
+      .filter(Boolean);
+    expect(links).toEqual([
+      `${base}/McpServer/home`,
+      `${base}/ManageExternalClientApplication/create`,
+      `${base}/ManageExternalClientApplication/home`,
+    ]);
+    expect(setupInstructions(SALESFORCE, 'internal', null).every((s) => s.link === null)).toBe(
+      true
+    );
+  });
+
+  it('reads the org from any of its addresses, and from nothing else', () => {
+    for (const address of [
+      'acme',
+      'acme.my.salesforce.com',
+      'https://acme.lightning.force.com/lightning/page/home',
+      'ACME.my.salesforce-setup.com/lightning/setup/SetupOneHome/home',
+    ])
+      expect(salesforceSetupBase(address)).toBe('https://acme.lightning.force.com');
+    expect(salesforceSetupBase('acme-dev-ed.develop.my.salesforce.com')).toBe(
+      'https://acme-dev-ed.develop.lightning.force.com'
+    );
+    expect(salesforceSetupBase('acme--uat.sandbox.lightning.force.com')).toBe(
+      'https://acme--uat.sandbox.lightning.force.com'
+    );
+    for (const address of [
+      '',
+      '  ',
+      'https://evil.example.com',
+      'acme.my.salesforce.com.evil.example',
+      'a b',
+      'javascript:alert(1)',
+    ])
+      expect(salesforceSetupBase(address)).toBeNull();
+  });
+
+  it('needs the public URL: sign-ins come back to the server', () => {
+    expect(changeBlocked(SALESFORCE, null)).toBe(true);
+    expect(changeBlocked(SALESFORCE, PUBLIC_URL)).toBe(false);
+  });
+
+  it('names its Helm value when moving off configuration', () => {
+    expect(moveChecklist(app({ ...SALESFORCE, source: 'configuration' }))[1]!.text).toBe(
+      "Remove SALESFORCE_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.salesforceClientSecret."
+    );
+  });
+});
+
+const ASANA_REDIRECTS = [
+  ...[39231, 39232, 39233].map((port) => `http://127.0.0.1:${port}/switch-services/callback`),
+  `${PUBLIC_URL}/gateway/service-connections/asana/flows/callback`,
+];
+
+const ASANA = app({
+  ...AIRTABLE,
+  slug: 'asana',
+  name: 'Asana',
+  configuration_variables: ['ASANA_CLIENT_CONFIG_PATH'],
+  redirect_uri: ASANA_REDIRECTS[0]!,
+  redirect_uris: ASANA_REDIRECTS,
+  scopes: [],
+});
+
+describe('Asana', () => {
+  it("walks Asana's developer console: an MCP app, every redirect, its distribution", () => {
+    const steps = setupInstructions(ASANA, 'internal', PUBLIC_URL);
+    expect(steps[0]!.link).toEqual({
+      label: 'Open the developer console',
+      href: 'https://app.asana.com/0/my-apps',
+    });
+    expect(steps[0]!.text).toMatch(/choose MCP app as its type/);
+    expect(steps.flatMap((s) => s.copy)).toEqual(ASANA_REDIRECTS);
+    expect(steps.map((s) => s.text).join(' ')).toMatch(/Manage distribution/);
+    expect(steps.every((s) => s.items.length === 0)).toBe(true);
+  });
+
+  it('asks the operator to confirm the app type and distribution, which no check can see', () => {
+    expect(confirmBeforeCheck(ASANA)?.label).toBe(
+      'I chose MCP app as its type, and its distribution includes our workspaces.'
+    );
+  });
+
+  it("names Asana's Helm value when moving off configuration", () => {
+    expect(moveChecklist(app({ ...ASANA, source: 'configuration' }))[1]!.text).toBe(
+      "Remove ASANA_CLIENT_CONFIG_PATH from the server's configuration. For Helm, that is switchCore.asanaClientSecret."
+    );
   });
 });

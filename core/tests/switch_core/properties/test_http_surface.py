@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -122,6 +123,8 @@ async def _seed_other_workspace(
         OTHER_TENANT,
         session_version=0,
         auth_time=datetime.now(UTC),
+        session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
     return {"cookie": f"switch_auth={token}"}, user_id
 

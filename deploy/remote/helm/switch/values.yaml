@@ -14,8 +14,7 @@ global:
   # the endpoint and any load balancer stop routing to it while its replacement
   # is already serving, and the roll answers no requests with 502/503s. Only
   # rendered on Kubernetes 1.30+ (the native `sleep` lifecycle action); 0 turns
-  # it off. Mattermost rolls with Recreate, where there is no replacement to
-  # drain to, so it gets no hook. switch-core gets none either: with more than
+  # it off. switch-core gets none: with more than
   # one replica it drains itself after SIGTERM, leaving readiness and serving
   # on for a few seconds once it has handed its work over.
   preStopSleepSeconds: 5
@@ -86,6 +85,33 @@ ingress:
     - /api/messages
     - /api/teams/notifications
 
+# ── Network policies ──────────────────────────────────────────────────────────
+# NetworkPolicies that admit to each pod only who needs it. They need a CNI
+# that enforces NetworkPolicy; without one they are accepted and ignored. The
+# decision service has its own (decision.networkPolicy).
+#
+# The in-cluster Postgres (postgresql.mode: managed) admits only this
+# release's switch-core and migration Jobs, on 5432.
+#
+# switch-core and the gateway serve people, agents and webhooks
+# from outside the cluster, through whatever ingress controller or load
+# balancer you run, which the chart cannot name. So they get a policy only
+# once `ingressFrom` names who reaches them: then each admits, on the ports it
+# serves, those peers and the release's own pods that call it, and nothing
+# else. Left empty they get none, rather than one admitting everyone, which
+# would only widen a stricter policy of your own in the namespace. Kubelet
+# probes come from the node, which CNIs admit by default.
+networkPolicy:
+  enabled: true
+  # NetworkPolicyPeer entries: your ingress controller's pods, a load
+  # balancer's address ranges, and wherever your agents connect from. E.g.
+  #   ingressFrom:
+  #     - namespaceSelector:
+  #         matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+  #       podSelector:
+  #         matchLabels: {app.kubernetes.io/name: ingress-nginx}
+  ingressFrom: []
+
 # ── Secrets ───────────────────────────────────────────────────────────────────
 # Two ways to supply secrets:
 #
@@ -101,10 +127,9 @@ ingress:
 #        postgresql.owner.existingSecret is set),
 #      AGENT_REGISTRATION_TOKEN, SECRET_KEYS, GATEWAY_ADMIN_EMAIL,
 #      GATEWAY_ADMIN_PASSWORD (unless switchCore.oidc.enabled with
-#        passwordLoginEnabled false, and Mattermost off),
+#        passwordLoginEnabled false),
 #      JWT_SECRET_KEY (optional, legacy — see secrets.jwtSecretKey),
-#      CONTROLLER_TOKEN_SECRET (with the agent_management feature flag on),
-#      MATTERMOST_ADMIN_PASSWORD + MATTERMOST_USER_PASSWORD (if mattermost.enabled),
+#      CONTROLLER_TOKEN_SECRET,
 #      GATEWAY_OIDC_CLIENT_SECRET (if switchCore.oidc.enabled),
 #      WORKOS_API_KEY (if switchCore.organizationDirectory.mode is workos).
 secrets:
@@ -136,22 +161,21 @@ secrets:
   # under secretKeys. Remove it afterwards.
   jwtSecretKey: ""
   gatewayAdminEmail: ""
-  # Required while password login is on (or with Mattermost); may be left
-  # empty with switchCore.oidc.passwordLoginEnabled false.
+  # Required while password login is on; may be left empty with
+  # switchCore.oidc.passwordLoginEnabled false.
   gatewayAdminPassword: ""
-  mattermostAdminPassword: ""
-  mattermostUserPassword: ""
-  # Signs agent controllers' access tokens (required with "agent_management" in
-  # switchCore.featureFlags.enabled), at least 32 characters. Kept apart from
-  # secretKeys so rotating either never invalidates the other. Generate one
-  # with: openssl rand -hex 32
+  # Signs agent controllers' access tokens. Required, at least 32 characters.
+  # Kept apart from secretKeys so rotating either never invalidates the other.
+  # Generate one with: openssl rand -hex 32
   controllerTokenSecret: ""
-  # Gateway OIDC client secret (required when switchCore.oidc.enabled).
+  # Gateway OIDC client secret (required when switchCore.oidc.enabled with
+  # switchCore.signIn.provider oidc).
   gatewayOidcClientSecret: ""
-  # WorkOS API key (required when switchCore.organizationDirectory.mode is
-  # workos). With member changes on, it must belong to the AuthKit application
-  # in organizationDirectory.workosClientId: WorkOS exchanges that
-  # application's sign-ins only with its own key.
+  # WorkOS API key (required when switchCore.signIn.provider is workos or
+  # switchCore.organizationDirectory.mode is workos). With sign-in through
+  # AuthKit or member changes on, it must belong to the AuthKit application in
+  # signIn.workosClientId or organizationDirectory.workosClientId: WorkOS
+  # exchanges that application's sign-ins only with its own key.
   workosApiKey: ""
   # SMTP relay password for invitation e-mails (required when
   # switchCore.smtp.enabled and a username is set, either way below).
@@ -218,6 +242,32 @@ switchCore:
   # Without it, Airtable shows as not set up.
   airtableClientSecret: ""
   # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # Web OAuth client of a Google app for the BigQuery connection, registered
+  # with the redirect URIs http://127.0.0.1:<port>/switch-services/callback
+  # for ports 39231 to 39235, where Switch Console takes the sign-in back, and
+  # <gatewayPublicUrl>/gateway/service-connections/bigquery/flows/callback.
+  # Without it or one saved under Connectors, BigQuery shows as not set up.
+  bigqueryClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # GitLab OAuth application for the GitLab connection, with the scopes mcp,
+  # read_user and api, and the redirect URI
+  # https://<public URL>/gateway/service-connections/gitlab/flows/callback.
+  # Without it or one saved under Connectors, GitLab shows as not set up.
+  gitlabClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
+  # External Client App for the Salesforce connection (its consumer key and
+  # secret), with the scopes mcp_api, refresh_token and openid, and the
+  # callback URL
+  # https://<public URL>/gateway/service-connections/salesforce/flows/callback.
+  # Without it or one saved under Connectors, Salesforce shows as not set up.
+  salesforceClientSecret: ""
+  # Asana MCP app for the Asana connection, with the redirect URLs
+  # https://<public URL>/gateway/service-connections/asana/flows/callback and
+  # http://127.0.0.1:<port>/switch-services/callback for ports 39231, 39232
+  # and 39233, distributed to the workspaces whose members will connect.
+  # Without it or one saved under Connectors, Asana shows as not set up.
+  asanaClientSecret: ""
+  # Existing Secret with client.json ({"client_id", "client_secret"}): the
   # Web OAuth client of an internal Google app, for the Google Workspace
   # connection. Register <gatewayPublicUrl>/gateway/service-connections/google-workspace/flows/callback
   # as its redirect URI. Without it or one saved under Connectors, Google
@@ -225,17 +275,74 @@ switchCore:
   googleWorkspaceClientSecret: ""
   hostedControllerSecret: ""
   # How many cloud machines may run at once; 0 means this server cannot run
-  # them. Cloud machines run the agent controller, so above 0 this needs the
-  # "agent_management" feature flag. The "hosted_agents" flag is what offers
-  # them in Switch Console.
+  # them. The "hosted_agents" flag is what offers them in Switch Console.
   hostedLaunchCapacity: 0
   hostedDiskRetentionDays: 7
   hostedIdleStopMinutes: 30
+  # No longer read: switch-core runs hosted agents (a box per person on a
+  # shared cluster) only when the hosted controller config carries the box
+  # operator's provisioner_token. Kept so values that set it still render.
+  hostedBoxProvisioning: false
+  # How many boxes switch-core asks for per minute (1-60), and how
+  # many may exist at once (1-10000). Empty uses switch-core's defaults (5
+  # and 50).
+  hostedProvisionsPerMinute: ""
+  hostedBoxCeiling: ""
+  # Passed only with hostedControllerSecret set. The warm pool: how
+  # many boxes wait, made ahead, for the next person's first start (0-50).
+  # 0 by default, so a server sets its pool on purpose.
+  # Spare boxes count towards hostedLaunchCapacity and hostedBoxCeiling (empty:
+  # switch-core's 50), so the chart refuses to render unless each is at
+  # least the pool plus 2. 0 or empty makes none. Each spare is a running box,
+  # so the pool is a standing cost: size it to how many new people arrive.
+  # And the most live machines serving one workspace (0-100, 0 for no limit;
+  # spares count against no workspace until they're bound to a person).
+  # Empty uses switch-core's default (0).
+  hostedPoolSize: 0
+  hostedLaunchCapacityPerWorkspace: ""
+  # The most live boxes one person may have, one per workspace (1-100). Empty
+  # uses switch-core's default (8).
+  hostedBoxesPerPerson: ""
+  # The Hosted area for Switch operators. Each is an existing Secret,
+  # mounted as a single file (subPath, mode 0400), because switch-core
+  # refuses a key or operator list that is a link or that anyone else can
+  # read. A subPath mount doesn't pick up changes to the Secret: restart
+  # switch-core after changing either.
+  # Secret with keyed-id.key: the key that turns ids into the keyed ids the
+  # Hosted area shows (VISIBILITY_KEYED_ID_KEY_PATH). Needed on a server with
+  # a box cluster; with no key, the Hosted area's pages say they're
+  # unavailable.
+  visibilityKeyedIdKeySecret: ""
+  # The key's version, prefixed to every keyed id ("k1", "k2", ...). Empty
+  # uses switch-core's default, k1. Change it when the key changes.
+  visibilityKeyedIdKeyVersion: ""
+  # Secret with operators.json, {"operators": [user ids]}: who is a Switch
+  # operator (VISIBILITY_OPERATORS_PATH). Without it nobody is.
+  visibilityOperatorsSecret: ""
   image: switch-core:latest
   # Empty: IfNotPresent when the image is pinned by digest (as in a published
   # chart), Always otherwise. Set it to override.
   imagePullPolicy: ""
   logLevel: INFO
+
+  # Every pod that runs the switch-core image: the server and its migrate init
+  # container, and the migration Job. The image's user is 10001. The root
+  # filesystem is read-only; /tmp, where uploads spool, is an emptyDir. The
+  # pods mount no ServiceAccount token: switch-core never calls the Kubernetes
+  # API, and workload identity (IRSA, EKS Pod Identity, Azure) and the Teams
+  # app's federated credential mount tokens of their own.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
 
   # The ServiceAccount switch-core runs as: one of its own, never the
   # namespace's `default`, which every pod that names no account shares.
@@ -249,10 +356,12 @@ switchCore:
     name: ""
     annotations: {}
 
-  # Logging. "text" is for reading in a terminal; "json" is what a log pipeline
-  # wants, and the only format that carries the context fields as fields — the
-  # tenant, and the request, agent and user a line belongs to — rather than
-  # inside the message. Set format: json anywhere the logs are collected.
+  # Logging. "json" is what a log pipeline wants, and the only format that
+  # carries the context fields as fields — the tenant, and the request, agent
+  # and user a line belongs to — rather than inside the message; the security
+  # event stream (`switch.event` = `security.*`) is only filterable in it.
+  # "text" is for reading in a terminal; set format: text only where nobody
+  # collects the logs.
   #
   # tenantId is a deployment-wide constant while Switch serves one organisation
   # per deployment. Setting it per deployment is what lets one pipeline hold
@@ -267,7 +376,7 @@ switchCore:
   # The decision service (decision.enabled) follows format, rootLevel and
   # environment too, under the service name switch-decision.
   logging:
-    format: text
+    format: json
     rootLevel: INFO
     tenantId: default
     environment: ""
@@ -323,9 +432,10 @@ switchCore:
     # How often the usage snapshot is collected and sent.
     snapshotIntervalHours: 24
     # Which Amplitude project the usage lands in: prod, staging, dev or local.
-    # Leave it at prod unless this is one of Flint's own non-production
+    # Empty sends prod from a released image and dev from a development build
+    # (a `.dev` version). Set it only for one of Flint's own non-production
     # deployments; anything else is refused at startup.
-    environment: prod
+    environment: ""
     # Whether this is one of Flint's own deployments, so staff usage can be
     # told from adoption. Leave it false on any other deployment.
     internal: false
@@ -348,6 +458,10 @@ switchCore:
   # Empty while serveDashboard is on, links to the dashboard use
   # gatewayPublicUrl, and a sign-in lands back on the host that set its cookie.
   frontendBaseUrl: ""
+  # Switch Trust's web app, which the dashboard's product switcher opens.
+  # Empty: the public one (https://app.switchagents.ai). Set it where this
+  # deployment pairs with another Trust, a staging one say.
+  trustAppUrl: ""
   # Public origin (scheme + host, no path) of the gateway HTTP API itself, used
   # to build the switchdash:// deeplink HTTP redirect so the "Open in Switch
   # Console" link is clickable on Discord, Telegram and other http-only
@@ -365,12 +479,35 @@ switchCore:
   # gateway is served over HTTPS (ALB / Tailscale); keep false only for plain-HTTP
   # local dev.
   cookieSecure: true
+  # Who may tell switch-core a request's real client address, through
+  # X-Forwarded-For: comma-separated IPs or CIDRs, which must be exactly the
+  # source address ranges of the gateway's pods and of the ingress or load
+  # balancer in front of switch-core (the pod CIDR an ingress controller
+  # connects from, or the subnets an ALB does). The gateway appends the
+  # address that connected to it to the header it received; switch-core
+  # reads the header from the right and takes the first address not in this
+  # list, so name only proxies that write the header themselves. A hop that
+  # rewrites the source address without writing it (a node forwarding for
+  # kube-proxy, a layer-4 load balancer) must stay out, or what a client
+  # wrote to its left is believed. The access log, sign-in events, the
+  # refusal breaker and the per-address sign-in and sign-up limits use the
+  # address this resolves. Left at 127.0.0.1 behind an ingress, every
+  # request arrives with a private address: the per-address limits then do
+  # not apply (the per-email ones still do), and switch-core says so once at
+  # start-up. "*" is refused: it would let any caller forge its address.
+  forwardedAllowIps: "127.0.0.1"
   # Allow email+password self sign-up on the gateway login page. Takes effect
   # only while signup.mode is default_tenant, where a new account joins the
-  # deployment's one pre-existing workspace.
+  # deployment's one pre-existing workspace, or open, where it joins none and
+  # the web dashboard has it create one. Addresses are not verified, so keep
+  # it to test servers until they are.
   signupEnabled: false
   # Most users created per rolling hour, counting every way a user is created.
   signupMaxPerHour: 20
+  # Test and canary servers only: lets a person wipe their own account and
+  # everything they alone own (Account → Reset test account), and start
+  # onboarding over. Irreversible; leave off anywhere people keep real data.
+  allowTestAccountReset: false
   # Gateway OIDC login (bring-your-own IdP, e.g. Okta). Disabled by default;
   # set enabled=true and supply issuerUrl/clientId (plus
   # secrets.gatewayOidcClientSecret) to gate the gateway behind OIDC. Provider
@@ -381,6 +518,8 @@ switchCore:
     issuerUrl: ""
     clientId: ""
     scopes: "openid profile email"
+    # The sign-in button's label ("Continue with …"). With signIn.provider
+    # workos the default "OIDC" is shown as "SSO".
     providerLabel: "OIDC"
     # One sign-in button per entry instead of one labelled providerLabel. Each
     # sends its params with the authorization request, so a provider that
@@ -396,8 +535,30 @@ switchCore:
     # authorization server, which reports false for every directory-provisioned
     # user and offers no way to change that.
     requireEmailVerified: true
-    # Set false to disable password login entirely (OIDC-only).
-    passwordLoginEnabled: true
+    # Switch's own email and password form. Unset: off when
+    # organizationDirectory.mode is workos (WorkOS holds every password there),
+    # on otherwise. A value that is set wins.
+    passwordLoginEnabled: null
+  # How single sign-on works once oidc.enabled turns it on
+  # (docs/old/GATEWAY_OIDC_SETUP.md).
+  #   oidc   — the generic OIDC client: oidc.issuerUrl, oidc.clientId,
+  #            oidc.scopes and secrets.gatewayOidcClientSecret, against any
+  #            provider
+  #   workos — WorkOS AuthKit's own sign-in, through the AuthKit application in
+  #            workosClientId with secrets.workosApiKey. Switch holds the
+  #            person's AuthKit session, which every application in the WorkOS
+  #            environment shares: signing out of Switch ends it, and one ended
+  #            at WorkOS ends the Switch session on it. Needs oidc.redirectUrl;
+  #            leave oidc.issuerUrl, oidc.clientId and oidc.loginOptions empty,
+  #            since AuthKit's page offers the ways to sign in.
+  # oidc.redirectUrl, providerLabel, requireEmailVerified and
+  # passwordLoginEnabled apply to both.
+  signIn:
+    provider: oidc
+    # The AuthKit application people sign in through (provider workos). A
+    # client id, not a secret. Member changes use the same application, so
+    # organizationDirectory.workosClientId, if set too, must match.
+    workosClientId: ""
   # Where someone signing in through the IdP for the first time lands. Who may
   # sign in at all is the IdP's decision; this decides what they get.
   #   default_tenant — joined to the deployment's one pre-existing workspace
@@ -420,28 +581,28 @@ switchCore:
   # Who keeps the record of organizations and their members
   # (docs/old/workos-directory.md).
   #   local  — this server, in its own tables
-  #   workos — the WorkOS environment behind the OIDC sign-in, read with
-  #            secrets.workosApiKey. Needs oidc.enabled against that
-  #            environment and signup.mode invite_only.
+  #   workos — the WorkOS environment behind the sign-in, read with
+  #            secrets.workosApiKey. Needs oidc.enabled with signIn.provider
+  #            workos (AuthKit) against that environment, and signup.mode
+  #            invite_only or open. With membersServiceUrl, an organization
+  #            someone creates is created in WorkOS too and linked; without,
+  #            it is Switch's own until an operator links it.
   organizationDirectory:
     mode: local
     # Member changes made from Switch to a linked organization, sent to the
     # service the WorkOS environment's members are changed through, with the
-    # admin's own WorkOS token. All three or none; workos mode only.
+    # admin's own WorkOS token, renewed from their sign-in; workos mode only.
     membersServiceUrl: ""
-    # The AuthKit application admins sign in to for that token.
+    # The AuthKit application people sign in through. Leave it empty:
+    # signIn.workosClientId names it, and this, if set, must match.
     workosClientId: ""
-    # Its callback, <gatewayPublicUrl>/gateway/auth/workos/callback, registered
-    # on that application.
-    workosRedirectUrl: ""
   # Answer a person with several workspaces and none selected with a 409 that
   # lists them, rather than a 403. The gateway UI does not need it; turn it on
   # once every API client authenticating against this deployment handles it.
   tenantChoiceEnabled: false
   # Agent management: managed agents, and the agent controllers (Switch Console,
-  # or switch-agent-controller on a user's own machine) that run them. Turned on
-  # by the "agent_management" feature flag (featureFlags.enabled below). Needs
-  # secrets.controllerTokenSecret, and `/v1` routed to switch-core
+  # or switch-agent-controller on a user's own machine) that run them. Always
+  # on. Needs secrets.controllerTokenSecret, and `/v1` routed to switch-core
   # (ingress.agentApiPaths does by default).
   agentManagement:
     # How often a controller must report; one silent for three of these is
@@ -450,8 +611,6 @@ switchCore:
   # Follow the conversation: a person's message that names nobody can reach the
   # agent they are talking to (a thread it owns, their next message in a
   # channel exchange with it that nobody interrupted, a room's assigned agent).
-  # Turned on by the "follow_the_conversation" feature flag
-  # (featureFlags.enabled below).
   followTheConversation:
     # A channel exchange counts only while every gap in it (request to answer,
     # answer to the next message) is within this many seconds; after a break,
@@ -459,10 +618,9 @@ switchCore:
     # 1 to 3600.
     windowSeconds: 300
   # Auto-route's server default: the decision service switch-core asks who
-  # should answer an untagged message in a room with auto-route on (the
-  # "decision_routing" feature flag, featureFlags.enabled below). Every
-  # workspace that has not chosen its own backend in Switch Console's Decision
-  # routing settings uses it. With decision.enabled (below) the chart runs the
+  # should answer an untagged message in an Auto-route room. Every
+  # workspace uses it, unless (not on Switch Cloud) it set its own endpoint in
+  # Switch Console's Settings → Message routing. With decision.enabled (below) the chart runs the
   # service itself and points switch-core at it; leave endpointUrl empty then.
   # Set endpointUrl instead to use a decision service run elsewhere.
   decision:
@@ -475,12 +633,27 @@ switchCore:
     apiKey:
       existingSecret: ""
       existingSecretKey: token
-    # DECISION_BEDROCK_ENABLED: workspaces may choose Claude Haiku on Amazon
-    # Bedrock, which runs inside the decision service on its own AWS
-    # credentials. With decision.enabled, decision.bedrock.enabled sets this.
-    bedrockEnabled: false
-    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default.
+    # DECISION_TIMEOUT_SECONDS; empty keeps switch-core's default, 7 s: the
+    # decision service's own 6 s deadline (DECISION_DEADLINE_S) plus about a
+    # second for the queue and the network. Keep it above that deadline.
     timeoutSeconds: ""
+    # DECISION_BREAKER_FAILURES and DECISION_BREAKER_COOLOFF_S: after this many
+    # decisions in a row get no answer from the decision service, each
+    # switch-core pod stops asking for this many seconds, and auto-route rooms
+    # follow the follow-up rules meanwhile, with no notice. Empty keeps
+    # switch-core's defaults, 5 failures and 300 s.
+    breakerFailures: ""
+    breakerCooloffSeconds: ""
+    # DECISION_DEFAULT_ROUTING: the routing mode of every room that has not
+    # chosen its own (`!routing`, or the room's routing in Console or the
+    # dashboard) in a workspace that has not set a default: auto_route,
+    # follow_ups or mentions_only. Empty keeps switch-core's default:
+    # auto_route where switch-core has a decision service (decision.enabled or
+    # endpointUrl), follow_ups where it has none.
+    defaultRouting: ""
+    # Deprecated, replaced by defaultRouting: false, with defaultRouting
+    # empty, sets it to follow_ups.
+    autoRouteDefaultOn: null
   # The agent controller release switch-core tells every controller to run
   # (CONTROLLER_RELEASE_VERSION / _URL / _SHA256), except Switch Console's own,
   # which updates with Console. A controller that runs
@@ -498,21 +671,24 @@ switchCore:
     # The package's SHA-256, 64 lowercase hex characters.
     sha256: ""
   # Private hosts switch-core may reach at a URL a tenant or agent supplied —
-  # a Mattermost server, an agent icon. Hostnames or CIDRs.
-  # Anything else that is not a public address is refused, and link-local and
-  # cloud metadata addresses are refused even when listed. The bundled
-  # Mattermost (mattermost.enabled) is added automatically.
+  # a Mattermost server, an agent icon. Hostnames or CIDRs. Anything else that
+  # is not a public address is refused, and link-local and cloud metadata
+  # addresses are refused even when listed.
   outbound:
     allowedPrivateHosts: []
   # Feature flags turned on for this deployment (FEATURE_FLAGS_ENABLED), e.g.
   # ["ecosystem.show_owners"]. Every other flag is off, and no one can change
   # them while the server runs. An unknown flag stops switch-core at startup.
-  # Known flags: ecosystem.show_owners, agent_management, switch_cloud,
-  # hosted_agents, service_connections, agent_chats, follow_the_conversation,
-  # switch_buddy, buddy_slack_handoff, decision_routing,
+  # Known flags: ecosystem.show_owners, switch_cloud, hosted_agents,
   # additional_messaging_platforms (WhatsApp, Google Chat, Zulip, Signal,
-  # Matrix, Rocket.Chat, Webex), gateway_v2
-  # (development and staging only until the new dashboard layout is finished).
+  # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
+  # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
+  # Droid, Cline, Junie) and hosted_awake_budgets (hosted agents v2).
+  # agent_chats, group_chats, agent_management, service_connections,
+  # follow_the_conversation, decision_routing, switch_buddy,
+  # buddy_slack_handoff, organization_connector_apps and gateway_chats are
+  # still accepted but always on. gateway_onboarding (getting started from
+  # the dashboard) is still accepted and is on exactly when hosted_agents is.
   featureFlags:
     enabled: []
   # Catalog services turned off on this server, each with the reason people
@@ -528,6 +704,28 @@ switchCore:
   # people must reconnect. An unknown service or profile stops switch-core at
   # startup. Empty: full scopes.
   serviceAccessProfiles: {}
+  # Where a connector's sign-ins come back, for one that can come back either
+  # way (Atlassian, Datadog, Linear) (SERVICE_SIGN_IN_REDIRECT), e.g.
+  # {"atlassian": "core"}. Unset, it comes back the first way the service's
+  # entry lists: "loopback" for Atlassian and Datadog, "core" for Linear where
+  # GATEWAY_PUBLIC_URL is set. "loopback" is Switch Console on the person's
+  # computer; "core" is <GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback,
+  # which an Atlassian or Datadog admin must allow-list first. Changing it registers a new
+  # client at the vendor, so everyone reconnects that service once. A service
+  # or way the catalog does not list stops switch-core at startup. Restart all
+  # replicas together to change it. With more than one replica, a chart
+  # upgrade is a rolling update, so upgrade with replicaCount 0, then upgrade
+  # again with your count; otherwise people may have to reconnect more than
+  # once.
+  serviceSignInRedirect: {}
+  # Whether a connector that takes a credential pasted in place of its sign-in
+  # also offers one that never expires, such as API and application keys, and
+  # hands it to agents (ALLOW_NON_EXPIRING_KEYS). Off, such keys are not
+  # offered, and a connection made with one while this was on must be
+  # reconnected another way. A never-expiring key can only be revoked at the
+  # vendor: disconnecting it or removing a grant forgets it in Switch but
+  # leaves it working.
+  allowNonExpiringKeys: false
   # Invitation e-mails. When enabled, an invitation addressed to an e-mail is
   # sent there through this SMTP relay (SES SMTP, Postmark, a company relay —
   # anything that speaks SMTP). Off, the invitation is still created and the
@@ -553,6 +751,11 @@ switchCore:
     # open anyone can create a workspace, so this keeps the relay from being used
     # to mail arbitrary addresses. Operators are exempt.
     emailsPerDayPerWorkspace: 50
+    # Email-confirmation links the whole server may send per 24 hours, across
+    # every account. Each account is limited on its own as well (5 a day, and
+    # none after 10 go unanswered); this bounds what many accounts signed up
+    # with other people's addresses could send.
+    emailConfirmationsPerDay: 500
   # Public origin every distributed messaging app (Slack, Discord, Teams,
   # Telegram) is reached on — scheme + host, https, no path. Required when any
   # of them is enabled, and add /messaging to ingress.agentApiPaths as well. Earlier
@@ -624,12 +827,16 @@ switchCore:
     # Shown to the admin approving the app, and required in its package.
     privacyUrl: ""
     termsUrl: ""
-    # The app's name in Teams, up to 30 characters; empty means "Agent
-    # Switch". Name each non-production environment's app (for example
-    # "Agent Switch (dev)"), so an organisation that approves more than one
+    # The app's name in Teams, up to 30 characters; empty means "Switch
+    # Rooms". Name each non-production environment's app (for example
+    # "Switch Rooms (dev)"), so an organisation that approves more than one
     # can tell them apart. Set it before the first approval: Teams takes a
     # new name only with a newer app package.
     name: ""
+    # The publisher's Microsoft partner ID from Partner Center, up to 10
+    # digits, once publisher verification is done; empty leaves it out of
+    # the app package. Quote it (or use --set-string), so it stays a string.
+    partnerId: ""
 
   # The distributed Telegram app: one bot we register whose groups a customer
   # claims with a link from Switch, never seeing a token — as opposed to a
@@ -738,10 +945,9 @@ switchCore:
   # published here is the bad case — the cards carry buttons, and every press
   # fails. Enable this, or clear the address; do not leave the two disagreeing.
   #
-  # Any Mattermost inside the cluster needs only the Service port below, and
-  # the one this chart deploys is also told to accept that address when this is
-  # enabled — Mattermost refuses to call a private host it has not been given,
-  # so a server you manage yourself needs that entry adding even in-cluster.
+  # A Mattermost inside the cluster needs only the Service port below, plus
+  # that address in its AllowedUntrustedInternalConnections — Mattermost
+  # refuses to call a private host it has not been given.
   # `helm install` prints the callback_base_url to configure on the bridge. A
   # Mattermost OUTSIDE the cluster needs a route you own as well: this is a
   # port switch-core binds, not necessarily a published host port, and the
@@ -841,6 +1047,20 @@ gateway:
   # Empty: IfNotPresent when the image is pinned by digest (as in a published
   # chart), Always otherwise. Set it to override.
   imagePullPolicy: ""
+  # nginx as its own user (101), which the image runs as: the root filesystem
+  # is read-only, with emptyDirs for its cache and its pid file (/tmp).
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    fsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
   replicaCount: 1
   service:
     type: ClusterIP
@@ -863,6 +1083,14 @@ retainTuwunelData: true
 # Must match what the volume was created with. Shrinking a PVC is rejected.
 retainedTuwunelDataSize: 10Gi
 
+# ── Retained Mattermost disk ──────────────────────────────────────────────────
+# The chart no longer deploys Mattermost. An upgrade that finds its old volume
+# keeps it (annotated keep). Renderers without cluster access (helm template,
+# Argo CD, Flux) cannot find it and would prune it: set true there to keep it.
+retainMattermostData: false
+# Must match what the volume was created with (the old mattermost.persistence.size).
+retainedMattermostDataSize: 2Gi
+
 # ── Client identity ───────────────────────────────────────────────────────────
 # The server half of every client id (@localpart:<serverName>). Nothing is
 # contacted at it — it is a naming scheme, not an address — but the ids are
@@ -870,38 +1098,6 @@ retainedTuwunelDataSize: 10Gi
 # account.
 clientIdentity:
   serverName: "switch.local"
-
-# ── Mattermost ───────────────────────────────────────────────────────────────
-mattermost:
-  enabled: true
-  # Pinned for reproducibility (floating :latest makes installs non-deterministic
-  # and can silently jump major versions). Mattermost does not support
-  # downgrades, so bump this deliberately. Requires >= v10.2 (see the API post
-  # deletion setting below).
-  image: mattermost/mattermost-team-edition:11.8.3
-  imagePullPolicy: IfNotPresent
-  adminUser: admin
-  teamName: switch
-  regularUser: user
-  siteUrl: ""
-  # User-facing Mattermost URL, used to build channel deeplinks (the
-  # mattermost:// links surfaced in Switch Console). Distinct from the internal
-  # cluster address Switch connects to. Empty → falls back to the internal URL.
-  publicUrl: ""
-  maxUsersPerTeam: 1000
-  replicaCount: 1
-  service:
-    type: ClusterIP
-    port: 8065
-  persistence:
-    size: 2Gi
-  resources:
-    requests:
-      memory: "256Mi"
-      cpu: "250m"
-    limits:
-      memory: "512Mi"
-      cpu: "500m"
 
 # ── Decision service (auto-route) ─────────────────────────────────────────────
 # The service switch-core asks who should answer an untagged message in a room
@@ -921,8 +1117,6 @@ mattermost:
 # second): it requests nvidia.com/gpu, so the cluster needs the NVIDIA device
 # plugin and a GPU node; point nodeSelector/tolerations at it. Strands Decider
 # 4B also requests 24Gi of memory, so the node needs 32 GiB (a g6.2xlarge).
-# Turn on the "decision_routing" and "follow_the_conversation" feature flags
-# (switchCore.featureFlags.enabled) for auto-route to be offered in rooms.
 decision:
   enabled: false
   image: switch-decision:latest
@@ -940,6 +1134,11 @@ decision:
   model: ""
   # DECISION_CONFIDENCE_THRESHOLD; empty keeps the service's default (0.6).
   confidenceThreshold: ""
+  # DECISION_MIN_LEAD. Set (e.g. "0.05"), a model that scores every option
+  # (Strands, llama.cpp) picks its top agent when it leads the next option,
+  # another agent or "none", by at least this much, and confidenceThreshold no
+  # longer applies to it. Empty keeps the threshold.
+  minLead: ""
   # Claude Haiku on Amazon Bedrock as a per-workspace choice. Sets
   # DECISION_BEDROCK_ENABLED on the service and on switch-core. Bedrock is
   # called with the pod's AWS credentials: on EKS, an IAM role allowing
@@ -1020,7 +1219,7 @@ decision:
           memory: "28Gi"
           nvidia.com/gpu: 1
     llamacpp:
-      image: ghcr.io/ggml-org/llama.cpp:server-cuda
+      image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:d68ec493c0ff9105ddfe2e909fff304117bc6e1fffbbd8d94182bd455983c264
       imagePullPolicy: IfNotPresent
       port: 8300
       # DECISION_MODEL unless `model` above is set.
@@ -1050,7 +1249,7 @@ decision:
         file: Qwen3.5-4B-Q4_K_M.gguf
         # Hex SHA-256 of the file. Empty skips the check (not recommended).
         sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
-        downloaderImage: curlimages/curl:8.11.1
+        downloaderImage: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
       # llama.cpp's /health is 503 until the model is loaded (seconds).
       startupProbe:
         periodSeconds: 5
@@ -1091,14 +1290,6 @@ decision:
     existingSecret: ""
     existingSecretKey: token
 
-# ── Setup Job ─────────────────────────────────────────────────────────────────
-setup:
-  image: setup:latest
-  # Empty: IfNotPresent when the image is pinned by digest (as in a published
-  # chart), Always otherwise. Set it to override.
-  imagePullPolicy: ""
-  backoffLimit: 5
-
 # ── PostgreSQL ────────────────────────────────────────────────────────────────
 postgresql:
   # managed  -> this chart runs an in-cluster Postgres StatefulSet (below).
@@ -1107,8 +1298,8 @@ postgresql:
   #             connects to postgresql.external.* instead.
   mode: managed
 
-  # TLS mode for connecting to Postgres, applied to BOTH switch-core (asyncpg)
-  # and Mattermost. libpq/asyncpg values: disable | allow | prefer | require |
+  # TLS mode for connecting to Postgres, applied to switch-core (asyncpg).
+  # libpq/asyncpg values: disable | allow | prefer | require |
   # verify-ca | verify-full. Keep "disable" for the in-cluster managed DB;
   # managed cloud databases generally require "require" or stricter.
   sslMode: disable
@@ -1123,7 +1314,7 @@ postgresql:
   #
   # Supply it inline as `contents` (rendered into a chart-managed ConfigMap) or
   # name a ConfigMap you already have — not both. It is mounted into
-  # switch-core, the migration Job and Mattermost, all of which connect.
+  # switch-core and the migration Job, both of which connect.
   #
   # verify-full additionally checks the hostname, so external.host must be the
   # name the certificate was issued for — for RDS the instance endpoint, not a
@@ -1142,7 +1333,7 @@ postgresql:
   # past the server's TTL loses its connection — so under-sizing this shows up
   # as fleet-wide agent disconnects, not as database errors.
   # size + maxOverflow must stay under Postgres max_connections, remembering
-  # Mattermost and Keycloak share the same instance. The pool is per pod: every
+  # anything else sharing the same instance. The pool is per pod: every
   # replica holds its own, plus four LISTEN connections (and one for the
   # database sampler when metrics are exported), and a rolling deploy of
   # several replicas runs one extra pod. switch-core adds this up at boot
@@ -1238,14 +1429,6 @@ postgresql:
   # next release that carries a migration. Set owner.username at the same time
   # you repoint external.username, not afterwards.
   #
-  # Setting it also decides what Mattermost connects as. In existing mode the
-  # chart has one username value for both roles, so Mattermost follows
-  # external.username unless an owner is configured — onto the restricted role,
-  # which has no rights in the "mattermost" database and cannot create or
-  # migrate its schema. With owner.username set, Mattermost uses the owner and
-  # switch-core alone uses the restricted role. See switch.mattermostDbUser in
-  # templates/_helpers.tpl.
-  #
   # mode: managed can create the runtime role itself (see
   # postgresql.managed.runtimeUsername, templates/postgresql/configmap-init.yaml
   # for fresh installs and templates/switch-core/create-runtime-role-job.yaml
@@ -1286,7 +1469,7 @@ postgresql:
   requireRestrictedRole: true
 
   # ── mode: existing ──────────────────────────────────────────────────────────
-  # Only used when mode=existing. The `switch` and `mattermost` databases and
+  # Only used when mode=existing. The `switch` database and
   # the user must already exist; the password comes from the Secret above.
   external:
     host: ""
@@ -1295,8 +1478,26 @@ postgresql:
     database: switch
 
   # ── mode: managed ───────────────────────────────────────────────────────────
-  image: postgres:16-alpine
+  image: postgres:16-alpine@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
   imagePullPolicy: IfNotPresent
+  # The image's postgres user (70 in the Alpine image; 999 in the Debian
+  # one), which owns the data directory: a volume first started by an older
+  # release, as root, was handed to it then. Also the create-runtime-role
+  # Job's. The root filesystem is read-only; the socket directory and /tmp
+  # are emptyDirs.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
   database: switch
   persistence:
     size: 10Gi

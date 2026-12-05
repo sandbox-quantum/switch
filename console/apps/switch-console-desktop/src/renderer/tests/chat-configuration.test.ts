@@ -1,8 +1,12 @@
+import type { ChatSummary } from '@switch-console/chat-ui/contracts/chats';
+import { withChatHost } from '@switch-console/chat-ui/testing';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { runInAction } from 'mobx';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chatMembersQueryKey } from '@renderer/features/chats/chat-people';
+import { rememberBuddyChat, rememberedBuddy } from '@renderer/features/switch-buddy/buddy-chat';
 import {
   addAllToChat,
   addLabel,
@@ -12,7 +16,8 @@ import {
 } from '@renderer/features/switch-rooms/room-add-participants';
 import { RoomConfigurationPanel } from '@renderer/features/switch-rooms/room-configuration-panel';
 import { RoomSidePanel } from '@renderer/features/switch-rooms/room-side-panel';
-import type { ChatSummary } from '@shared/core/chats/chats';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const chat = vi.hoisted(() => ({ current: null as ChatSummary | null }));
@@ -66,27 +71,31 @@ function render(canManage: boolean, panel: 'side' | 'configuration' | 'add' = 's
     createElement(
       QueryClientProvider,
       { client },
-      panel === 'side'
-        ? createElement(RoomSidePanel, { roomId: 'r' })
-        : panel === 'configuration'
-          ? createElement(RoomConfigurationPanel, { roomId: 'r' })
-          : createElement(ChatAddParticipantPanel, {
-              serverId: 's',
-              workspaceId: null,
-              chat: chat.current,
-              memberIds: new Set(['u1', 'u2']),
-              onAddedPeople: () => {},
-            })
+      withChatHost(
+        panel === 'side'
+          ? createElement(RoomSidePanel, { roomId: 'r' })
+          : panel === 'configuration'
+            ? createElement(RoomConfigurationPanel, { roomId: 'r' })
+            : createElement(ChatAddParticipantPanel, {
+                serverId: 's',
+                workspaceId: null,
+                chat: chat.current,
+                memberIds: new Set(['u1', 'u2']),
+                onAddedPeople: () => {},
+              })
+      )
     )
   );
 }
 
-describe('a group chat’s participant column', () => {
-  it('lists the chat’s agents and people, with adding and a menu per member for a manager', () => {
+describe("a group chat's participant column", () => {
+  it("lists the chat's agents and people, with adding and a menu per member for a manager", () => {
     const html = render(true);
     expect(html).toContain('Helper');
     expect(html).toContain('Bob');
-    expect(html).toContain('aria-label="Add participants"');
+    // Its own button, not the + beside Agents, which reads as agents only.
+    expect(html).toMatch(/<button[^>]*>(?:(?!<\/button>).)*Add participants<\/button>/);
+    expect(html).not.toContain('aria-label="Add agents"');
     expect(html).not.toContain('aria-label="Add people"');
     expect(html).toContain('aria-label="Helper in this room"');
     expect(html).toContain('aria-label="Bob in this room"');
@@ -94,11 +103,15 @@ describe('a group chat’s participant column', () => {
     expect(html).not.toContain('aria-label="Alice in this room"');
   });
 
+  it('names each agent by its unique name beside a display name that differs', () => {
+    expect(render(true)).toContain('Helper<span class="text-foreground-passive"> @helper</span>');
+  });
+
   it('offers no adding to a manager while the server does not offer group chats', () => {
     flags.group_chats = false;
     try {
       const html = render(true);
-      expect(html).not.toContain('aria-label="Add participants"');
+      expect(html).not.toContain('Add participants');
       expect(html).toContain('aria-label="Bob in this room"');
     } finally {
       flags.group_chats = true;
@@ -108,7 +121,7 @@ describe('a group chat’s participant column', () => {
   it('shows the participants without controls to someone who cannot manage', () => {
     const html = render(false);
     expect(html).toContain('Bob');
-    expect(html).not.toContain('aria-label="Add participants"');
+    expect(html).not.toContain('Add participants');
     expect(html).not.toContain('in this room"');
   });
 });
@@ -123,7 +136,7 @@ describe('adding to a group chat', () => {
   });
 });
 
-describe('a group chat’s configuration', () => {
+describe("a group chat's configuration", () => {
   it('leaves who is in the chat to the participant column, and keeps Leave room', () => {
     const html = render(false, 'configuration');
     expect(html).not.toContain('Group chat in Switch Console');
@@ -162,19 +175,80 @@ describe('group chat people', () => {
     expect(html).not.toMatch(/Bob<\/span><span[^>]*>/);
     expect(html).not.toContain('>person<');
   });
+});
 
-  it('offers the invite to someone who may invite, and says who to ask otherwise', () => {
-    const can = renderToStaticMarkup(
-      createElement(InviteHint, { workspaceId: 'w', canInvite: true })
-    );
-    expect(can).toContain('Invite them to the workspace');
-    expect(can).toContain('<button');
-    const cannot = renderToStaticMarkup(
-      createElement(InviteHint, { workspaceId: 'w', canInvite: false })
-    );
-    expect(cannot).toContain('Ask a workspace admin to invite them.');
-    expect(cannot).not.toContain('<button');
-  });
+describe('workspace invitations from a chat', () => {
+  afterEach(() =>
+    runInAction(() => {
+      workspacesStore.workspaces = [];
+      switchServersStore.servers = [];
+      switchServersStore.statuses.clear();
+    })
+  );
+
+  it.each([
+    ['admin', 'user', false, true],
+    ['member', 'admin', false, true],
+    ['member', 'user', false, false],
+    ['admin', 'user', true, false],
+    ['member', 'admin', true, false],
+  ] as const)(
+    'handles workspace role %s, account role %s, local %s',
+    (role, accountRole, local, allowed) => {
+      runInAction(() => {
+        workspacesStore.workspaces = [
+          {
+            id: 'w',
+            serverId: 's',
+            name: 'Workspace',
+            tenantId: 'tenant',
+            slug: 'workspace',
+            role,
+            organizationId: null,
+            organizationName: null,
+            organizationRole: null,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+        switchServersStore.servers = [
+          {
+            id: 's',
+            name: 'Server',
+            url: 'https://switch.example.com',
+            dashboardUrl: null,
+            managed: local,
+            managementKind: local ? 'local' : null,
+            sshHost: null,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ];
+        switchServersStore.statuses.set('s', {
+          serverId: 's',
+          connected: true,
+          user: {
+            id: 'u',
+            name: 'Viewer',
+            email: 'viewer@example.com',
+            role: accountRole,
+            server: null,
+          },
+        });
+      });
+      const html = renderToStaticMarkup(
+        createElement(InviteHint, { serverId: 's', workspaceId: 'w' })
+      );
+      expect(html.includes('Invite them to the workspace')).toBe(allowed);
+      expect(html.includes('<button')).toBe(allowed);
+      if (local) {
+        expect(html).toContain('This server runs on your computer.');
+        expect(html).not.toContain('Ask a workspace admin');
+      } else if (!allowed) {
+        expect(html).toContain('Ask a workspace admin to invite them.');
+      }
+    }
+  );
 });
 
 describe('addToChat', () => {
@@ -204,6 +278,33 @@ describe('addToChat', () => {
       members: [{ userId: 'u2', name: 'Bob', isOwner: false }],
     });
     expect(api.addMember).toHaveBeenCalledWith({ serverId: 's', roomId: 'r', userId: 'u2' });
+  });
+
+  it('stops counting a chat opened as the buddy’s as one once anyone is added', async () => {
+    const api = {
+      addAgent: vi.fn(async () => chat.current!),
+      addMember: vi.fn(async () => [{ userId: 'u2', name: 'Bob', isOwner: false }]),
+    };
+    const now = Date.now();
+    rememberBuddyChat('s', 'buddy-room', 'buddy', now);
+    rememberBuddyChat('s', 'buddy-room-2', 'buddy', now);
+
+    await addToChat(api, 's', 'buddy-room', {
+      kind: 'person',
+      id: 'u2',
+      name: 'Bob',
+      detail: 'bob@example.com',
+    });
+    await addToChat(api, 's', 'buddy-room-2', {
+      kind: 'agent',
+      id: 'a1',
+      name: 'helper',
+      iconUrl: null,
+      detail: 'Agent · Claude Code',
+    });
+
+    expect(rememberedBuddy('s', 'buddy-room', now)).toBeNull();
+    expect(rememberedBuddy('s', 'buddy-room-2', now)).toBeNull();
   });
 });
 

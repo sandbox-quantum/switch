@@ -24,17 +24,20 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
-import aiohttp
-import httpx
 from sqlalchemy import exc as sa_exc
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import messaging_platforms
+from switch_core.archived_workspace import is_archived
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.error_kind import NETWORK_EXCEPTIONS
+from switch_core.bridges.collaboration.inbound_limits import InboundLimits
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint, CallbackIngress
 from switch_core.bridges.collaboration.models import (
     BridgeConnectionConfig,
@@ -46,6 +49,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.webhooks import (
     BridgeWebhookTarget,
+    WebhookBridgeArchived,
     WebhookBridgeStopped,
     WebhookBridgeUnknown,
     webhook_url,
@@ -57,10 +61,14 @@ from switch_core.clients.workspace_consumer import (
     WorkspaceConsumerConfig,
 )
 from switch_core.config import SwitchConfig
-from switch_core.db.models import CollaborationBridge
+from switch_core.db.audit import AuditAction
+from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingInstall
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
+from switch_core.db.stores.channel_connection_notice_store import (
+    ChannelConnectionNoticeStore,
+)
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
@@ -71,12 +79,16 @@ from switch_core.deeplinks import gateway_url_warning
 from switch_core.outbound import OutboundURLRefused
 from switch_core.provisioning import Provisioning
 from switch_core.telemetry import TelemetryService, emit_safely
-from switch_core.telemetry.ages import UNKNOWN_AGE, age_days, seconds_since
+from switch_core.telemetry.ages import age_days, seconds_since
+from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.deployment import (
+    CONNECTOR_ADDED_PREFIX,
     claim_milestone,
     milestone_claimed,
     seconds_since_install,
 )
+from switch_core.telemetry.milestones import reach
+from switch_core.telemetry.service import emit_safely_as
 from switch_core.telemetry.snapshot import normalise_platform
 from switch_core.tenant_context import current_tenant_id, no_tenant
 from switch_core.transport.cursors import ConsumerCursors, CursorWriter
@@ -138,6 +150,13 @@ def _log_refusal(bridge_id: str, exc: BridgeStartRefused, *, holder: bool) -> No
         )
 
 
+class BridgeWorkspaceArchived(ValueError):
+    """A bridge not started because its workspace is archived. Not a failed
+    attempt: it starts again, from the same row, once the workspace is
+    restored. A new bridge refused this way is not kept, as any refused at
+    its first start is."""
+
+
 class _RefusedBefore(BridgeStartRefused):
     """A start not attempted, because a guard refused this bridge here before
     from the same version of its row.
@@ -166,28 +185,6 @@ def _started_from(bridge: CollaborationBridge) -> str:
             default=str,
         ).encode()
     ).hexdigest()
-
-
-# Reaching the platform failed outright, in the transports Switch itself
-# depends on: aiohttp (Slack's Socket Mode, Teams' inbound listener) and httpx
-# (Teams' token exchange and Graph calls). A platform whose SDK has a transport
-# of its own names those exceptions in its adapter's `classify_failure`.
-#
-# Each library's own base class for "the transport failed", not the individual
-# leaves. A timeout is the case that makes this worth stating: `ConnectTimeout`
-# is a `TimeoutException` rather than a `ConnectError` in httpx, and
-# `ServerTimeoutError` is not a `ClientOSError` in aiohttp — so a list of
-# leaves classifies a refusal as `network` and the timeout beside it as
-# `unknown`, which are the two outcomes an operator most needs to tell apart.
-_NETWORK_EXCEPTIONS = (
-    aiohttp.ClientConnectionError,
-    httpx.TransportError,
-    # The two builtins, for a failure that reaches here without a library's
-    # name on it: `asyncio.wait_for` raises the first, and a raw socket
-    # connect the second.
-    TimeoutError,
-    ConnectionError,
-)
 
 
 # Waits before each try at a bridge that crashed on a passing failure: doubling
@@ -249,7 +246,7 @@ def _failure_reason(
         if claimed is not None:
             return claimed
 
-    if isinstance(exc, _NETWORK_EXCEPTIONS):
+    if isinstance(exc, NETWORK_EXCEPTIONS):
         return "network"
 
     if isinstance(exc, BridgeOperationError):
@@ -336,6 +333,11 @@ class CollaborationBridgeLifecycleService:
         self._workspace_cursors: dict[str, ConsumerCursors] = {}
         # What each running bridge was started from (`_started_from`).
         self._started_rows: dict[str, str] = {}
+        # Rows a running bridge here is writing into its own config as an edit
+        # (`_write_default_team`), as `_started_from` will read them once
+        # committed: a re-check that reads one before the write has recorded
+        # it as started from restarts nothing.
+        self._rows_being_written: dict[str, str] = {}
         # Quiet copies being started in the background after a hand-over.
         self._quiet_starts: dict[str, asyncio.Task[None]] = {}
         # One start or stop of a bridge at a time. A bridge is started and
@@ -355,6 +357,10 @@ class CollaborationBridgeLifecycleService:
         # Why the last take-over of each bridge failed to start it, for
         # `register` to raise: the ownership logs the failure and goes on.
         self._failed_take_overs: dict[str, Exception] = {}
+        # When each bridge taken over here last ran elsewhere
+        # (`Fence.unheld_since`), for its start to read back what was said
+        # while no process listened.
+        self._read_back_from: dict[str, datetime] = {}
         # The version of its row (`_started_from`) each bridge a start guard
         # refused here was read from: not tried again here until it changes,
         # or the bridge is restarted (`_RefusedBefore`).
@@ -406,6 +412,8 @@ class CollaborationBridgeLifecycleService:
         # leaves these out: a bundled connector coming up is a deployment
         # booting, not someone connecting their platform.
         self._preconfigured: set[str] = set()
+        # How each bridge was connected and by whom (`_who_connected`).
+        self._connected_by: dict[str, tuple[str, str | None]] = {}
         # Reached the platform, as opposed to merely started.
         self._connected: set[str] = set()
         # bridge_id -> the host resource it holds exclusively while running
@@ -505,6 +513,7 @@ class CollaborationBridgeLifecycleService:
             raise WebhookBridgeUnknown(f"no bridge {bridge_id}")
         async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._bridge_store.get(session, bridge_id)
+            archived = await is_archived(session, tenant_id)
         if bridge is None:
             raise WebhookBridgeUnknown(f"no bridge {bridge_id} in its tenant")
         adapter_cls = self._adapter_registry.get(bridge.type)
@@ -514,6 +523,10 @@ class CollaborationBridgeLifecycleService:
             )
         adapter = self.get_adapter(bridge_id)
         if adapter is None:
+            if archived:
+                raise WebhookBridgeArchived(
+                    f"{bridge.type} bridge {bridge_id} is in an archived workspace"
+                )
             raise WebhookBridgeStopped(
                 f"{bridge.type} bridge {bridge_id} is not running"
             )
@@ -561,16 +574,17 @@ class CollaborationBridgeLifecycleService:
         """Tell a running bridge that one of its people was erased. A bridge
         that is not running has nothing in memory, and loads from the database
         when it starts."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         if bridge is not None:
             await bridge.forget_human(external_user_id, transport_user_id)
 
     def get_adapter(self, bridge_id: str) -> PlatformAdapter | None:
-        """The live adapter for a running bridge, or None if it isn't running.
+        """The live adapter for a running bridge, if it is the bound tenant's,
+        or None if it isn't running.
 
         Used to ask a platform for a channel deeplink without the caller having
         to know the platform specifics."""
-        bridge = self._bridges.get(bridge_id)
+        bridge = self.get(bridge_id)
         return bridge.adapter if bridge is not None else None
 
     def add_bridge_starting_listener(
@@ -706,6 +720,21 @@ class CollaborationBridgeLifecycleService:
             return None
         return adapter_cls.editable_config_keys(connection_config)
 
+    def channel_creation_blocker(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """Why a bridge cannot create a channel yet, though its platform can
+        and an admin allows it; None when nothing is missing.
+
+        The adapter class decides — see `PlatformAdapter.channel_creation_blocker`.
+        An unknown type has no adapter to ask, and is reported as missing
+        nothing, as `supports_channel_creation` reports it capable.
+        """
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None:
+            return None
+        return adapter_cls.channel_creation_blocker(connection_config)
+
     def supports_private_channels(self, bridge_type: str) -> bool:
         """Whether this platform can make a private channel for a new room.
 
@@ -747,6 +776,36 @@ class CollaborationBridgeLifecycleService:
         if adapter_cls is None:
             return True
         return adapter_cls.supports_directory_search
+
+    def typed_commands(
+        self, bridge_type: str, connection_config: Mapping[str, object]
+    ) -> dict[str, str]:
+        """The commands a person is told to type, spelled for this platform,
+        with `{agent}` and `{code}` where the caller fills in the argument.
+        See `PlatformAdapter.typed_command`."""
+        adapter_cls = self._adapter_registry.get(bridge_type)
+        if adapter_cls is None:
+            raise ValueError(
+                f"No adapter is registered for bridge type {bridge_type!r}"
+            )
+        return {
+            "invite-agent": adapter_cls.typed_command(
+                "invite-agent", "@{agent}", connection_config
+            ),
+            "link-account": adapter_cls.typed_command(
+                "link-account", "{code}", connection_config
+            ),
+        }
+
+    def directory_search_hint(self, bridge_id: str, bridge_type: str) -> str:
+        """What a bridge's account search can find a person by, as its
+        placeholder: the running adapter's own answer, which can depend on
+        what the connection was granted, else the platform's."""
+        adapter = self.get_adapter(bridge_id)
+        if adapter is not None:
+            return adapter.account_search_hint()
+        adapter_cls = self._adapter_registry.get(bridge_type) or PlatformAdapter
+        return adapter_cls.directory_search_hint
 
     def link_code_instructions(
         self, bridge_type: str, connection_config: Mapping[str, object], code: str
@@ -824,7 +883,9 @@ class CollaborationBridgeLifecycleService:
             raise BridgeStartRefused(f"Bridge {bridge_id}: {exc}") from exc
         adapter_cls = self._adapter_registry.get(bridge_type)
         if adapter_cls is not None:
-            await adapter_cls.verify_credentials(connection_config)
+            await adapter_cls.verify_credentials(
+                connection_config, outbound_policy=self._config.outbound_policy
+            )
 
     async def start_all(self) -> None:
         # Every tenant's active bridges, read one tenant at a time. Which
@@ -847,7 +908,7 @@ class CollaborationBridgeLifecycleService:
         bridges: list[CollaborationBridge] = []
         for tenant_id in await all_tenant_ids(self._session_factory):
             async with tenant_session(self._session_factory, tenant_id) as session:
-                bridges.extend(await self._bridge_store.get_active(session))
+                bridges.extend(await self._serving(session, tenant_id))
 
         logger.info("Wanting %d collaboration bridges", len(bridges))
         for bridge in bridges:
@@ -1072,7 +1133,9 @@ class CollaborationBridgeLifecycleService:
         # would otherwise be stored, reported as success, and only surface later
         # as an unrelated-looking error. Failing here also avoids leaving an
         # orphan client identity behind for a bridge that was never viable.
-        await adapter_cls.verify_credentials(connection_config)
+        await adapter_cls.verify_credentials(
+            connection_config, outbound_policy=self._config.outbound_policy
+        )
 
         workspace_consumer_record = await self._client_lifecycle.create_client(
             client_type="bridge",
@@ -1213,6 +1276,7 @@ class CollaborationBridgeLifecycleService:
         adapter_cls: type[PlatformAdapter] | None = None
         fence = self._owned.fence(bridge_id)
         active = fence is not None
+        read_back_from = self._read_back_from.pop(bridge_id, None)
         # Before the first statement that can fail, so a bridge that never gets
         # past reading its own row still reports how long that took.
         self._connect_started[bridge_id] = time.monotonic()
@@ -1231,8 +1295,17 @@ class CollaborationBridgeLifecycleService:
                 raise ValueError(f"Bridge not found: {bridge_id}")
             async with tenant_session(self._session_factory, tenant_id) as session:
                 bridge = await self._bridge_store.get(session, bridge_id)
+                archived = await is_archived(session, tenant_id)
             if bridge is None:
                 raise ValueError(f"Bridge not found: {bridge_id}")
+            # Before the row is recorded as started from, and not as a
+            # refusal remembered: once the workspace is restored, the same row
+            # starts it.
+            if archived:
+                raise BridgeWorkspaceArchived(
+                    f"Bridge {bridge_id} is in an archived workspace, so it does "
+                    "not run until the workspace is restored"
+                )
             # Recorded before anything can fail: a re-check started from the
             # same row does not try again what failed here, as one process
             # tried a failing bridge once until it was edited or restarted.
@@ -1304,6 +1377,7 @@ class CollaborationBridgeLifecycleService:
             adapter.set_bridge_id(bridge_id)
             adapter.set_session_factory(self._session_factory)
             adapter.set_outbound_policy(self._config.outbound_policy)
+            adapter.set_feature_flags(self._config.feature_flags)
             adapter.set_service_url_persister(
                 lambda service_url: self._persist_service_url(
                     bridge_id, tenant_id, service_url
@@ -1314,12 +1388,18 @@ class CollaborationBridgeLifecycleService:
                     bridge_id, tenant_id, channel_id, team_id
                 )
             )
+            adapter.set_default_team_writer(
+                lambda expected, team_id: self._write_default_team(
+                    bridge_id, tenant_id, expected, team_id
+                )
+            )
             adapter.set_holder_relay(
                 lambda request: self._relay_to_holder(bridge_id, request)
             )
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
+            adapter.set_dashboard_base_url(self._config.dashboard_base_url)
 
             callback_endpoint = self._callback_ingress.endpoint_for(
                 bridge.type, bridge_id
@@ -1353,6 +1433,7 @@ class CollaborationBridgeLifecycleService:
                 room_store=self._room_store,
                 external_user_store=self._external_user_store,
                 bridge_message_map_store=self._bridge_message_map_store,
+                channel_connection_notice_store=ChannelConnectionNoticeStore(),
                 agent_store=self._agent_store,
                 client_store=self._client_store,
                 room_service=self._room_service,
@@ -1366,8 +1447,15 @@ class CollaborationBridgeLifecycleService:
                 session_activity_service=self._session_activity_service,
                 connections=self._connections,
                 active=active,
+                telemetry=self._telemetry,
                 trust_client=self._trust_client,
             )
+
+            collaboration_core.set_inbound_limits(
+                InboundLimits.from_config(self._config)
+            )
+            if active and read_back_from is not None:
+                collaboration_core.read_back_from(read_back_from)
 
             # Only where this process holds the bridge: everywhere else the
             # bridge relays nothing out, and its rooms are read by the holder.
@@ -1436,6 +1524,10 @@ class CollaborationBridgeLifecycleService:
                 # Not an attempt: reported, and counted, when it was refused.
                 self._connect_started.pop(bridge_id, None)
                 raise
+            if isinstance(exc, BridgeWorkspaceArchived):
+                # Not an attempt either: closed on purpose, not failing.
+                self._connect_started.pop(bridge_id, None)
+                raise
             if isinstance(exc, BridgeStartRefused):
                 refused_from = self._started_rows.get(bridge_id)
                 if refused_from is not None:
@@ -1473,6 +1565,7 @@ class CollaborationBridgeLifecycleService:
 
         Called from inside the adapter's own task, which binds nothing, so the
         bridge's tenant is carried here explicitly rather than inherited."""
+        await self._config.outbound_policy.check_url(service_url)
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.set_service_url(session, bridge_id, service_url)
             await session.commit()
@@ -1487,6 +1580,56 @@ class CollaborationBridgeLifecycleService:
                 session, bridge_id, channel_id, team_id
             )
             await session.commit()
+
+    async def _write_default_team(
+        self,
+        bridge_id: str,
+        tenant_id: str,
+        expected: str | None,
+        team_id: str | None,
+    ) -> bool:
+        """Change a bridge's default team as it joins or leaves teams, unless
+        it was changed meanwhile; whether it was (used by the Teams adapter).
+
+        Unlike what a bridge learns from traffic, this is an edit: every other
+        process rebuilds its copy from the new row, so a channel created
+        through any of them goes where the default team now says. The copy
+        that made the change already runs with it, so the row it now runs from
+        is recorded as the one it started from, and the re-check leaves it
+        running, including one that reads the row while it is being written."""
+        written: str | None = None
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                bridge = await self._bridge_store.replace_team(
+                    session, bridge_id, expected=expected, team_id=team_id
+                )
+                if bridge is not None:
+                    written = _started_from(bridge)
+                    self._rows_being_written[bridge_id] = written
+                await session.commit()
+                # Only a copy still started here runs with the change; one
+                # stopped meanwhile is started from the row when it next is.
+                if written is not None and bridge_id in self._started_rows:
+                    self._started_rows[bridge_id] = written
+        finally:
+            self._rows_being_written.pop(bridge_id, None)
+        if written is None:
+            logger.info(
+                "Collaboration bridge %s's default team was not changed from %s "
+                "to %s: it had been changed meanwhile",
+                bridge_id,
+                expected,
+                team_id,
+            )
+            return False
+        logger.info(
+            "Collaboration bridge %s's default team is now %s (was %s)",
+            bridge_id,
+            team_id,
+            expected,
+        )
+        self._announce(bridge_id)
+        return True
 
     async def _record_bridge_memberships(
         self, bridge_id: str, tenant_id: str, client_id: str
@@ -1504,15 +1647,13 @@ class CollaborationBridgeLifecycleService:
         bridge carries change while it is stopped.
         """
         async with tenant_session(self._session_factory, tenant_id) as session:
-            rooms = await self._room_store.get_by_bridge(session, bridge_id)
-            added = 0
-            for room in rooms:
-                members = await self._room_store.get_client_ids(session, room.id)
-                if client_id in members:
-                    continue
-                await self._room_store.add_client(session, client_id, room.id)
-                added += 1
+            missing = await self._room_store.bridge_rooms_without_client(
+                session, bridge_id, client_id
+            )
+            for room_id in missing:
+                await self._room_store.add_client(session, client_id, room_id)
             await session.commit()
+        added = len(missing)
         if added:
             logger.info(
                 "Recorded bridge %s as a member of %d room(s) it carries",
@@ -1677,7 +1818,7 @@ class CollaborationBridgeLifecycleService:
         """
         self._connect_failures[bridge_id] = self._connect_failures.get(bridge_id, 0) + 1
 
-    def _connect_duration_ms(self, bridge_id: str) -> float:
+    def _connect_duration_ms(self, bridge_id: str) -> float | None:
         """How long this bridge's connect attempt took, in whole milliseconds.
 
         Spent on read: an attempt has exactly one outcome, and the next one
@@ -1685,13 +1826,14 @@ class CollaborationBridgeLifecycleService:
         clock, so an NTP step mid-connect cannot produce a negative number or
         an hour that never passed.
 
-        `-1` when no reading was taken, which should not happen — every path to
-        an outcome goes through `start()` — but reporting `0` would assert the
-        connect was instantaneous, which is the one thing it certainly was not.
+        None, which leaves the property off the event, when no reading was
+        taken. That should not happen — every path to an outcome goes through
+        `start()` — but reporting `0` would assert the connect was
+        instantaneous, which is the one thing it certainly was not.
         """
         started = self._connect_started.pop(bridge_id, None)
         if started is None:
-            return UNKNOWN_AGE
+            return None
         return round((time.monotonic() - started) * 1000)
 
     async def _report_connector_up(
@@ -1702,13 +1844,15 @@ class CollaborationBridgeLifecycleService:
         `bridge_connected` fires every time, so a flapping bridge shows up.
         `connector_added` fires only on the first ever connect.
         `first_connector_added` is the first connector a *person* added: a
-        preconfigured one never claims it, or the bundled Mattermost would
-        take it seconds after install on every deployment that ships one.
+        preconfigured one never claims it, or a bundled connector would take
+        it seconds after install on every deployment that ships one.
         """
         preconfigured = bridge_id in self._preconfigured
-        emit_safely(
+        kind, person = await self._who_connected(bridge_id, preconfigured)
+        emit_safely_as(
             self._telemetry,
             "bridge_connected",
+            Attribution(source=current_attribution().source, person=person),
             {
                 "bridge": "collaboration",
                 "bridge_platform": normalise_platform(platform),
@@ -1726,32 +1870,56 @@ class CollaborationBridgeLifecycleService:
         # about is setup that went unmeasured, and reporting it the day
         # telemetry is switched on would report the connector's whole age.
         first_connect = await claim_milestone(
-            self._session_factory, f"connector_added:{bridge_id}"
+            self._session_factory, f"{CONNECTOR_ADDED_PREFIX}{bridge_id}"
         )
-        # `enabled`, not just `is not None`: off is a real service with a
-        # discarding sink.
-        if self._telemetry is None or not self._telemetry.enabled:
+        if self._telemetry is None:
             return
-        if not first_connect:
-            # This bridge has reported, but the deployment-wide milestone may
-            # not have. `emit_milestone` is itself once-ever.
+        if first_connect:
+            self._report_connector_added(
+                bridge_id,
+                platform,
+                configured_at,
+                preconfigured=preconfigured,
+                connection_kind=kind,
+                person=person,
+            )
             if not preconfigured:
-                await self._telemetry.emit_milestone(
-                    "first_connector_added",
-                    bridge_platform=normalise_platform(platform),
+                reach(
+                    self._telemetry,
+                    self._session_factory,
+                    person=person,
+                    milestone="messaging_app_connected",
+                    route="none",
+                    source=current_attribution().source,
                 )
-            return
+        # Claimed while telemetry is off too, so switching it on later does
+        # not report a connector added long before. Once-ever, so a bridge
+        # that already reported still asks, in case the deployment-wide claim
+        # was lost.
+        if not preconfigured:
+            await self._telemetry.emit_milestone(
+                "first_connector_added", bridge_platform=normalise_platform(platform)
+            )
 
-        elapsed_since_install = seconds_since_install(self._telemetry.installed_at)
-        emit_safely(
+    def _report_connector_added(
+        self,
+        bridge_id: str,
+        platform: str,
+        configured_at: object,
+        *,
+        preconfigured: bool,
+        connection_kind: str,
+        person: str | None,
+    ) -> None:
+        assert self._telemetry is not None
+        emit_safely_as(
             self._telemetry,
             "connector_added",
+            Attribution(source=current_attribution().source, person=person),
             {
                 "bridge_platform": normalise_platform(platform),
-                # -1 where the deployment has no install clock, which is
-                # distinguishable from "took no time" in a way that 0 is not.
-                "seconds_since_install": (
-                    elapsed_since_install if elapsed_since_install is not None else -1.0
+                "seconds_since_install": seconds_since_install(
+                    self._telemetry.installed_at
                 ),
                 "seconds_since_configured": seconds_since(configured_at),
                 "is_preconfigured": preconfigured,
@@ -1761,12 +1929,68 @@ class CollaborationBridgeLifecycleService:
                 "failed_attempts_before_success": self._connect_failures.pop(
                     bridge_id, 0
                 ),
+                "connection_kind": connection_kind,
             },
         )
-        if not preconfigured:
-            await self._telemetry.emit_milestone(
-                "first_connector_added", bridge_platform=normalise_platform(platform)
+
+    async def _who_connected(
+        self, bridge_id: str, preconfigured: bool
+    ) -> tuple[str, str | None]:
+        """How a bridge was connected, and the person who connected it: the
+        installer of the official app, or whoever registered the workspace's
+        own app (its audit event), or nobody for one the setup step added.
+        Kept per bridge, since neither changes; read only while reporting.
+        A lookup that fails reports `unknown` and nobody."""
+        if preconfigured:
+            return "preconfigured", None
+        known = self._connected_by.get(bridge_id)
+        if known is not None:
+            return known
+        if self._telemetry is None or not self._telemetry.enabled:
+            return "unknown", None
+        try:
+            tenant_id = await tenant_of_collaboration_bridge(
+                self._session_factory, bridge_id
             )
+            if tenant_id is None:
+                return "unknown", None
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                installer = (
+                    await session.execute(
+                        select(MessagingInstall.installed_by_user_id)
+                        .where(MessagingInstall.bridge_id == bridge_id)
+                        .order_by(MessagingInstall.installed_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                registrar = (
+                    None
+                    if installer is not None
+                    else (
+                        await session.execute(
+                            select(AuditEvent.actor_user_id)
+                            .where(
+                                AuditEvent.action == AuditAction.BRIDGE_CREATED,
+                                AuditEvent.target_id == bridge_id,
+                            )
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                )
+        except Exception:
+            logger.warning(
+                "Could not read who connected bridge %s; its events say unknown.",
+                bridge_id,
+                exc_info=True,
+            )
+            return "unknown", None
+        found: tuple[str, str | None] = (
+            ("official_app", installer)
+            if installer is not None
+            else ("own_app", registrar)
+        )
+        self._connected_by[bridge_id] = found
+        return found
 
     def note_preconfigured(self, bridge_id: str, preconfigured: bool) -> None:
         """Follow a change to the row without a restart. Only a bridge this
@@ -1882,7 +2106,16 @@ class CollaborationBridgeLifecycleService:
         self._refused_rows.pop(bridge_id, None)
         self._newer(bridge_id, self._stamp())
         await self.stop(bridge_id, reason="restart")
-        await self.start(bridge_id)
+        try:
+            await self.start(bridge_id)
+        except BridgeWorkspaceArchived:
+            # An edit stored in an archived workspace, by an organization
+            # admin who may still enter it: it takes effect on restore.
+            logger.info(
+                "Collaboration bridge %s stays stopped: its workspace is archived",
+                bridge_id,
+            )
+            return
         logger.info("Restarted collaboration bridge %s", bridge_id)
         self._announce_restart(bridge_id)
 
@@ -1921,6 +2154,8 @@ class CollaborationBridgeLifecycleService:
         the listening one. Called by the ownership with the hold in place."""
         logger.info("Taking over collaboration bridge %s", bridge_id)
         self._failed_take_overs.pop(bridge_id, None)
+        if fence.unheld_since is not None:
+            self._read_back_from[bridge_id] = fence.unheld_since
         try:
             await self.start(bridge_id)
         except BridgeStartRefused as exc:
@@ -1932,6 +2167,10 @@ class CollaborationBridgeLifecycleService:
         except Exception as exc:
             self._failed_take_overs[bridge_id] = exc
             raise
+        finally:
+            # Read back by the start just made, or by none: never by a later
+            # one, after what it would read from is long past.
+            self._read_back_from.pop(bridge_id, None)
 
     async def _hand_over(self, bridge_id: str) -> None:
         """This process no longer holds the bridge: stop listening, finish the
@@ -2020,8 +2259,19 @@ class CollaborationBridgeLifecycleService:
         bridge: CollaborationBridge | None = None
         if tenant_id is not None:
             async with tenant_session(self._session_factory, tenant_id) as session:
-                bridge = await self._bridge_store.get(session, bridge_id)
+                # An archived workspace's bridge reads as one removed: stopped
+                # and let go of here, and started again from its row once the
+                # workspace is restored.
+                if not await is_archived(session, tenant_id):
+                    bridge = await self._bridge_store.get(session, bridge_id)
         await self._reconcile_row(bridge_id, bridge, stamp)
+
+    async def reconcile_and_announce(self, bridge_id: str) -> None:
+        """`reconcile_bridge` here, then the same in every other process: for
+        a change to the bridge's workspace, such as archiving it, rather than
+        to its own row."""
+        await self.reconcile_bridge(bridge_id)
+        self._announce(bridge_id)
 
     async def reconcile_all(self) -> None:
         """`reconcile_bridge` for every bridge stored or running here, reading
@@ -2059,7 +2309,9 @@ class CollaborationBridgeLifecycleService:
     async def _serving(
         self, session: AsyncSession, tenant_id: str
     ) -> list[CollaborationBridge]:
-        """The tenant's active bridges."""
+        """The tenant's active bridges, or none while it is archived."""
+        if await is_archived(session, tenant_id):
+            return []
         return await self._bridge_store.get_active(session)
 
     async def _reconcile_row(
@@ -2101,7 +2353,12 @@ class CollaborationBridgeLifecycleService:
             # Starting in the background, from the row as it reads then.
             return
         started_from = self._started_rows.get(bridge_id)
-        if started_from == _started_from(bridge):
+        current = _started_from(bridge)
+        if started_from == current:
+            return
+        if started_from is not None and self._rows_being_written.get(bridge_id) == (
+            current
+        ):
             return
         if started_from is None:
             logger.info(
@@ -2143,6 +2400,23 @@ class CollaborationBridgeLifecycleService:
                     exc_info=True,
                 )
 
+    async def recheck_all_rooms(self) -> None:
+        """The periodic re-check of every bridge running here: each maps its
+        rooms again only when they read differently from its last mapping."""
+        for bridge_id in sorted(self._bridges):
+            bridge = self._bridges.get(bridge_id)
+            if bridge is None:
+                continue
+            try:
+                await bridge.recheck_channel_map()
+            except Exception:
+                logger.warning(
+                    "Could not map collaboration bridge %s's rooms again; "
+                    "retrying at the next re-check",
+                    bridge_id,
+                    exc_info=True,
+                )
+
     def agents_changed(
         self, tenant_id: str, client_ids: frozenset[str] | None = None
     ) -> None:
@@ -2168,11 +2442,26 @@ class CollaborationBridgeLifecycleService:
         dependents go before the clients or the foreign keys refuse. The
         clients are stopped before it opens; see `delete_record` for why.
         """
+        tenant_id = await tenant_of_collaboration_bridge(
+            self._session_factory, bridge_id
+        )
+        if tenant_id is None:
+            raise ValueError(f"Bridge not found: {bridge_id}")
+        bound = current_tenant_id()
+        if bound is not None and bound != tenant_id:
+            logger.warning(
+                "Refused to remove bridge %s from tenant %s: it belongs to tenant %s",
+                bridge_id,
+                bound,
+                tenant_id,
+            )
+            raise ValueError(f"Bridge not found: {bridge_id}")
+
         # The durable record, not `self._connected`: that is empty until a
         # connect succeeds *in this process*, so a connector that worked for
         # months and was down at removal would report "never connected".
         was_connected = await milestone_claimed(
-            self._session_factory, f"connector_added:{bridge_id}"
+            self._session_factory, f"{CONNECTOR_ADDED_PREFIX}{bridge_id}"
         )
         running = self._bridges.get(bridge_id)
         if running is not None:
@@ -2196,7 +2485,7 @@ class CollaborationBridgeLifecycleService:
         self._newer(bridge_id, self._stamp())
         await self._owned.drop(bridge_id)
         await self.stop(bridge_id)
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             bridge = await self._bridge_store.get(session, bridge_id)
             human_actors = await self._external_user_store.get_by_bridge(
                 session, bridge_id
@@ -2208,7 +2497,7 @@ class CollaborationBridgeLifecycleService:
         for client_id in removed:
             await self._client_lifecycle.stop(client_id)
 
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             dependent_rooms = await self._room_store.get_by_bridge(session, bridge_id)
             room_count = len(dependent_rooms)
             if dependent_rooms:

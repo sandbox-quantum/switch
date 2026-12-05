@@ -1,5 +1,21 @@
+import {
+  invitationSummary,
+  joinableSummary,
+  listedInvitations,
+  listedJoinable,
+} from '@switch-console/chat-ui/model/workspace-offers';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronsUpDown, Plus, Search, Server, UserPlus } from 'lucide-react';
+import { Check, ChevronsUpDown, ExternalLink, Plus, Search, Server, UserPlus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { Fragment, useEffect, useState } from 'react';
 import { ChatsOfflineNote } from '@renderer/features/chats/components/chats-offline-note';
@@ -10,17 +26,16 @@ import {
   switcherSections,
 } from '@renderer/features/workspaces/organization-groups';
 import {
+  ConfirmEmailNotice,
+  emailUnverifiedMessage,
   InvitedBadge,
-  invitationSummary,
-  joinableSummary,
   joinableWorkspacesKey,
-  listedInvitations,
-  listedJoinable,
   pendingInvitationsKey,
   useJoinableWorkspaces,
   usePendingInvitations,
 } from '@renderer/features/workspaces/pending-invitations';
 import { WorkspaceAvatar } from '@renderer/features/workspaces/workspace-avatar';
+import { workspaceDisplayName } from '@renderer/features/workspaces/workspace-title';
 import {
   workspaceCreationKey,
   workspacesStore,
@@ -30,33 +45,22 @@ import { useToast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { SwitchConsoleMark } from '@renderer/lib/switch-console-mark';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Spinner } from '@renderer/lib/ui/spinner';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import { cn } from '@renderer/utils/utils';
 import { runsOnThisComputer, type SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import {
-  administersWorkspace,
   type Workspace,
   type WorkspaceUnavailability,
   workspaceUnavailability,
 } from '@shared/core/workspaces/workspaces';
+import { SWITCH_CONSOLE_REPO_URL } from '@shared/urls';
 import { localServerStore } from './local-server-store';
 import { ManagedServerDot } from './managed-server-dot';
 import { remoteServerStore } from './remote-server-store';
 import { serverAvailability } from './server-availability';
 import { serverIcon } from './server-icon';
 import {
-  ServerAvatar,
   ServerDriftIndicator,
   ServerStatusDot,
   serverDrift,
@@ -64,8 +68,9 @@ import {
   serverState,
   serverStatusLabel,
 } from './server-presentation';
+import { switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
-import { type SwitchCloudAvailability, useSwitchCloud } from './use-switch-cloud';
+import { administersWorkspaceById } from './workspace-admin';
 
 /**
  * A server this Console does not run, said only when something is wrong with
@@ -85,48 +90,15 @@ const ServerProblemDot = observer(function ServerProblemDot({ server }: { server
 });
 
 /**
- * Whether the sidebar shows servers rather than workspaces.
- *
- * Workspaces are a Switch Cloud idea, so a build that cannot reach the Cloud
- * keeps the server list it had before them. A server row opens one workspace
- * on that server; any others the account has there are not offered from the
- * sidebar on such a build. A build whose Cloud configuration could not be read
- * keeps the workspace menu, so the broken configuration stays visible.
- */
-export function showsServers(cloud: SwitchCloudAvailability['kind']): boolean {
-  return cloud === 'reading' || cloud === 'closed';
-}
-
-/**
- * The workspace a server row opens: the one the window is already in when it
- * is on that server, otherwise the first that can be opened. Null when there is
- * none to open, with the first workspace's reason when there is one to give.
- */
-export function serverRowWorkspace(
-  workspaces: Workspace[],
-  activeId: string | null
-): { workspace: Workspace | null; unavailable: WorkspaceUnavailability | null } {
-  const active = workspaces.find((w) => w.id === activeId);
-  if (active) return { workspace: active, unavailable: null };
-  const open = workspaces.find((w) => workspaceUnavailability(w, workspaces.length) === null);
-  if (open) return { workspace: open, unavailable: null };
-  const first = workspaces[0];
-  return {
-    workspace: null,
-    unavailable: first ? workspaceUnavailability(first, workspaces.length) : null,
-  };
-}
-
-/**
- * The switcher at the top of the sidebar: the workspace, or on a build without
- * Switch Cloud the server, that the window is scoped to.
+ * The switcher at the top of the sidebar: the workspace the window is scoped
+ * to, under the server hosting it. Workspaces are a server's, not Switch
+ * Cloud's, so every build shows them, whether or not it can reach the Cloud.
  *
  * With nothing to switch between it collapses to the one action that leads
  * anywhere.
  */
 export const WorkspaceSwitcher = observer(function WorkspaceSwitcher() {
   const store = switchServersStore;
-  const cloud = useSwitchCloud();
 
   useEffect(() => {
     void store.init();
@@ -146,11 +118,7 @@ export const WorkspaceSwitcher = observer(function WorkspaceSwitcher() {
 
   if (!active || !activeServer) return <NoServerYet />;
 
-  return showsServers(cloud.kind) ? (
-    <ServerMenu activeServer={activeServer} />
-  ) : (
-    <WorkspaceMenu active={active} activeServer={activeServer} />
-  );
+  return <WorkspaceMenu active={active} activeServer={activeServer} />;
 });
 
 const NoServerYet = observer(function NoServerYet() {
@@ -169,148 +137,6 @@ const NoServerYet = observer(function NoServerYet() {
         </button>
       )}
     </div>
-  );
-});
-
-/** One row per server, as the sidebar had before workspaces. */
-const ServerMenu = observer(function ServerMenu({ activeServer }: { activeServer: SwitchServer }) {
-  const store = switchServersStore;
-  const { navigate } = useNavigate();
-  const showAddServerModal = useShowModal('addServerModal');
-  const ActiveIcon = serverIcon(activeServer);
-
-  return (
-    <div className="px-2">
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              aria-label="Switch server"
-              className="flex w-full items-center gap-[10px] rounded-lg px-2 py-1.5 text-left hover:bg-[var(--sel-soft)]"
-            >
-              <ServerAvatar server={activeServer} size="md" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {activeServer.name}
-                </span>
-                <span className="flex items-center gap-1.5 text-xs text-foreground-muted">
-                  <ActiveIcon className="size-3 shrink-0" />
-                  {activeServer.managed ? (
-                    <>
-                      <span className="truncate">{serverPlacementLabel(activeServer)}</span>
-                      <ManagedServerDot server={activeServer} size={6} />
-                    </>
-                  ) : (
-                    <ServerProblemDot server={activeServer} />
-                  )}
-                  <ChatsOfflineNote server={activeServer} />
-                </span>
-              </span>
-              <ChevronsUpDown className="size-3.5 shrink-0 text-foreground-muted" />
-            </button>
-          }
-        />
-        <DropdownMenuContent align="start" className="min-w-72">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="text-xs font-medium text-foreground-passive">
-              Servers
-            </DropdownMenuLabel>
-            {store.servers.map((server) => (
-              <ServerMenuItem
-                key={server.id}
-                server={server}
-                active={server.id === activeServer.id}
-              />
-            ))}
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => showAddServerModal({})}>
-            <Plus className="size-4" />
-            Add server
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {/* The welcome screen is what the app opens with before any server
-              exists; once one does, this is how it stays reachable. */}
-          <DropdownMenuItem onClick={() => navigate('home')}>
-            <SwitchConsoleMark size={16} />
-            About Switch
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
-});
-
-/**
- * A server, opened by switching to its one workspace.
- *
- * A server with no workspace has not finished registering, and one whose only
- * workspace this account has lost cannot be opened; both stay listed, disabled
- * and saying why, for the same reasons the workspace menu keeps such rows.
- */
-const ServerMenuItem = observer(function ServerMenuItem({
-  server,
-  active,
-}: {
-  server: SwitchServer;
-  active: boolean;
-}) {
-  const { navigate } = useNavigate();
-  const { toast } = useToast();
-  const Icon = serverIcon(server);
-  const placement = serverPlacementLabel(server);
-  const drift = serverDrift(server);
-  const { workspace, unavailable } = serverRowWorkspace(
-    workspacesStore.onServer(server.id),
-    workspacesStore.activeId
-  );
-  const reason = unavailable
-    ? UNAVAILABLE_REASON[unavailable](server.name)
-    : !workspace
-      ? 'This server has not finished being set up.'
-      : undefined;
-
-  return (
-    <DropdownMenuItem
-      aria-current={active ? 'true' : undefined}
-      className={cn(active && 'bg-[var(--sel)]')}
-      disabled={reason !== undefined}
-      title={reason}
-      onClick={() => {
-        if (!workspace) return;
-        const dormant = serverAvailability(server.id) === 'dormant';
-        void workspacesStore
-          .setActive(workspace.id)
-          .then(() => navigate(dormant ? 'managedServer' : 'server', { serverId: server.id }))
-          .catch(() => {
-            toast({
-              title: 'Could not switch server',
-              description: `${server.name} is still there; the app stayed where it was.`,
-              variant: 'destructive',
-            });
-          });
-      }}
-    >
-      <ServerAvatar server={server} size="md" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">{server.name}</span>
-        <span className="flex min-w-0 items-center gap-1.5 text-xs text-foreground-muted">
-          <Icon className="size-3 shrink-0" />
-          {server.managed ? (
-            <ManagedServerDot server={server} size={6} />
-          ) : (
-            <ServerProblemDot server={server} />
-          )}
-          {(placement || unavailable) && (
-            <span className="shrink-0 rounded bg-background-tertiary px-1 py-px text-[10px] font-medium tracking-wide text-foreground-muted uppercase">
-              {unavailable ? UNAVAILABLE_BADGE[unavailable] : placement}
-            </span>
-          )}
-        </span>
-      </span>
-      {drift && !server.managed && <ServerDriftIndicator drift={drift} />}
-    </DropdownMenuItem>
   );
 });
 
@@ -341,7 +167,6 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
   activeServer: SwitchServer;
 }) {
   const store = switchServersStore;
-  const { navigate } = useNavigate();
   const showAddServerModal = useShowModal('addServerModal');
   const [query, setQuery] = useState('');
 
@@ -349,6 +174,10 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
     active.tenantId === null &&
     serverAvailability(activeServer.id) === 'available' &&
     workspacesStore.hasNoMembership(activeServer.id);
+  const activeName = workspaceDisplayName(active, activeServer);
+  // Named after its server, the line under it says where the server runs instead.
+  const serverLine =
+    activeName === activeServer.name ? serverPlacementLabel(activeServer) : activeServer.name;
   const anyMatch =
     query.trim() === '' ||
     store.servers.some(
@@ -367,13 +196,16 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
               aria-label="Switch workspace"
               className="flex w-full items-center gap-[10px] rounded-[9px] px-2 py-1.5 text-left hover:bg-[var(--sel-soft)] data-[popup-open]:bg-[var(--sel-soft)]"
             >
-              <WorkspaceAvatar name={active.name} size="md" active />
+              <WorkspaceAvatar name={activeName} size="md" active />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {noWorkspaceYet ? 'No workspace yet' : active.name}
+                <span
+                  className="block truncate text-sm font-medium text-foreground"
+                  title={noWorkspaceYet ? undefined : activeName}
+                >
+                  {noWorkspaceYet ? 'No workspace yet' : activeName}
                 </span>
                 <span className="flex items-center gap-1.5 text-xs text-foreground-muted">
-                  <span className="truncate">{activeServer.name}</span>
+                  {serverLine && <span className="truncate">{serverLine}</span>}
                   {activeServer.managed ? (
                     <ManagedServerDot server={activeServer} size={6} />
                   ) : (
@@ -400,6 +232,7 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
               No workspace or server matches “{query.trim()}”.
             </div>
           )}
+          <CloudConfigurationProblem />
           <DropdownMenuSeparator className="mx-1 my-1.5 h-[0.5px] bg-[var(--hair)]" />
           {/* Create organization and Invite live with the server and the
               workspace they act on, so only what belongs to no server is left
@@ -408,14 +241,34 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
             <Server className="size-4" />
             Add server…
           </DropdownMenuItem>
-          {/* The welcome screen is what the app opens with before any server
-              exists; once one does, this is how it stays reachable. */}
-          <DropdownMenuItem className={ACTION_ROW} onClick={() => navigate('home')}>
-            <SwitchConsoleMark size={16} />
-            About Switch
+          <DropdownMenuItem
+            className={ACTION_ROW}
+            onClick={() =>
+              openExternalUrl(SWITCH_CONSOLE_REPO_URL, 'Could not open the repository')
+            }
+          >
+            <ExternalLink className="size-4" />
+            Switch on GitHub
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+  );
+});
+
+/**
+ * Said where the servers are listed when this build's Switch Cloud setting
+ * cannot be read: the Cloud's server then shows as an ordinary one, with no
+ * Cloud mark, and this is the only place that says why.
+ */
+const CloudConfigurationProblem = observer(function CloudConfigurationProblem() {
+  void switchCloudStore.load();
+  const cloud = switchCloudStore.availability;
+  if (cloud.kind !== 'failed') return null;
+  return (
+    <div role="alert" className="px-[9px] py-1.5 text-xs text-[var(--fg-dim)]">
+      <span className="font-medium text-foreground">{cloud.headline}</span>
+      {cloud.detail && <span className="mt-0.5 block break-words">{cloud.detail}</span>}
     </div>
   );
 });
@@ -502,6 +355,7 @@ const ServerWorkspaceGroup = observer(function ServerWorkspaceGroup({
       creation={NO_CREATION}
       invitations={NO_OFFERS.invitations}
       joinable={NO_OFFERS.joinable}
+      unconfirmed={null}
       invitationsFailed={false}
       joinableFailed={false}
     />
@@ -563,6 +417,7 @@ function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer
       creation={creation}
       invitations={listedInvitations(invitations.data)}
       joinable={listedJoinable(joinable.data)}
+      unconfirmed={emailUnverifiedMessage(invitations.data, joinable.data)}
       invitationsFailed={invitations.isError}
       joinableFailed={joinable.isError}
     />
@@ -575,6 +430,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation,
   invitations,
   joinable,
+  unconfirmed,
   invitationsFailed,
   joinableFailed,
 }: {
@@ -583,6 +439,9 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation: Creation;
   invitations: PendingInvitation[];
   joinable: JoinableWorkspace[];
+  /** The server's message while it won't list what the account's address
+   * opens until the address is confirmed, or null. */
+  unconfirmed: string | null;
   invitationsFailed: boolean;
   joinableFailed: boolean;
 }) {
@@ -740,6 +599,14 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
               );
             })
           )}
+          {unconfirmed !== null &&
+            whole && (
+              // Not a menu item: its button sends the link, and the menu stays
+              // open to say it went.
+              <div className="px-2 py-1.5">
+                <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact />
+              </div>
+            )}
           {invitationsFailed && (
             <div className="px-2 py-1.5 text-xs text-foreground-muted">
               Could not check for invitations to your address.
@@ -874,7 +741,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   const canInvite =
     !dormant &&
     unavailable === null &&
-    administersWorkspace(workspace) &&
+    administersWorkspaceById(workspace.id) &&
     !runsOnThisComputer(server);
 
   return (
@@ -960,7 +827,20 @@ const PendingInvitationCount = observer(function PendingInvitationCount({
 });
 
 function PendingInvitationCountBadge({ serverId }: { serverId: string }) {
-  const count = listedInvitations(usePendingInvitations(serverId).data).length;
+  const invitations = usePendingInvitations(serverId).data;
+  if (invitations?.kind === 'email_unverified') {
+    // Invitations to the address may be waiting, but the server won't say
+    // until it is confirmed: the menu says how.
+    return (
+      <span
+        aria-label="Confirm your email address to see invitations"
+        className="bg-primary text-primary-foreground flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold"
+      >
+        !
+      </span>
+    );
+  }
+  const count = listedInvitations(invitations).length;
   if (count === 0) return null;
   return (
     <span
@@ -985,7 +865,7 @@ function PendingInvitationMenuItem({
 
   return (
     <DropdownMenuItem
-      title={invitationSummary(invitation)}
+      title={invitationSummary(invitation.invitedBy, invitation.role)}
       className={WORKSPACE_ROW}
       data-testid="pending-invitation-item"
       onClick={() => {
@@ -1027,7 +907,7 @@ function JoinableWorkspaceMenuItem({
 
   return (
     <DropdownMenuItem
-      title={joinableSummary(offer)}
+      title={joinableSummary(offer.domain)}
       className={WORKSPACE_ROW}
       data-testid="joinable-workspace-item"
       onClick={() => {

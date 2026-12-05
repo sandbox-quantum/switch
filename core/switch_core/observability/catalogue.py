@@ -86,6 +86,57 @@ HTTP_REQUEST_DURATION = _spec(
     "route",
     "method",
 )
+# A gateway request answered without being served, because its caller
+# (`caller`, 429), the budget of requests without a session (`anonymous`, 503)
+# or the process (`process`, 503) had as many requests running as it may for
+# longer than the request could wait, or because its body had not arrived in
+# time once it had its turn (`slow_body`, 408) (`gateway/admission.py`).
+GATEWAY_TURNED_AWAY = _spec(
+    "switch.http.gateway_turned_away",
+    "sum",
+    "{request}",
+    "Gateway requests answered without being served, because their caller "
+    "(`caller`), the budget of requests without a session (`anonymous`) or "
+    "the process (`process`) had as many running as it may for longer than "
+    "they could wait, or because their body did not arrive in time "
+    "(`slow_body`).",
+    "reason",
+)
+
+# The long-lived gateway streams this process holds, by `kind` (`chat_events`,
+# `chat_activity`, `changes`), counted from when each is accepted
+# (`gateway/stream_caps.py`).
+GATEWAY_STREAMS_OPEN = _spec(
+    "switch.http.gateway_streams.open",
+    "gauge",
+    "{stream}",
+    "Long-lived gateway streams (chats feed, activity feed, change notices) "
+    "this process holds, by kind.",
+    "kind",
+)
+# A long-lived gateway stream refused: its caller already held as many of that
+# `kind` as it may, all opened too recently to close (`caller`, 429), or the
+# process held as many streams as it may (`process`, 503).
+GATEWAY_STREAMS_TURNED_AWAY = _spec(
+    "switch.http.gateway_streams.turned_away",
+    "sum",
+    "{stream}",
+    "Long-lived gateway streams refused, because their caller (`caller`) or "
+    "the process (`process`) already held as many as it may.",
+    "kind",
+    "reason",
+)
+# A caller's oldest stream of a `kind`, closed to make room for a newer one of
+# theirs past `GATEWAY_STREAMS_PER_CALLER`.
+GATEWAY_STREAMS_CLOSED_FOR_NEWER = _spec(
+    "switch.http.gateway_streams.closed_for_newer",
+    "sum",
+    "{stream}",
+    "Long-lived gateway streams closed because their caller opened a newer one "
+    "of the same kind past the limit.",
+    "kind",
+)
+
 # A caller that kept repeating a refused request, answered 429 from memory
 # (`refusal_breaker.py`). `route` is the template of the route that refused it.
 HTTP_REFUSALS_THROTTLED = _spec(
@@ -232,6 +283,42 @@ SEND_FAILURES = _spec(
     "kind",
     "actor",
 )
+# The files the workspaces store (`delivery/media_limits.py`), as each was
+# last measured at a post with files in this process. No workspace is named:
+# the one past the threshold is named in the log.
+MEDIA_STORED_BYTES_LARGEST = _spec(
+    "switch.media.stored_bytes_largest",
+    "gauge",
+    "By",
+    "The most file bytes one workspace stores, as last measured at a post "
+    "with files. Compare with WORKSPACE_MEDIA_QUOTA_BYTES.",
+)
+MEDIA_WORKSPACES_NEAR_QUOTA = _spec(
+    "switch.media.workspaces_near_quota",
+    "gauge",
+    "{workspace}",
+    "Workspaces storing at least 80% of WORKSPACE_MEDIA_QUOTA_BYTES in files, "
+    "as last measured at a post with files. Each is named in a warning log "
+    "line when it crosses.",
+)
+# A message or room command a person or an agent sent that was refused before
+# it reached the router (`delivery/send_limits.py`). `reason` is `too_long` or
+# `rate_limited`; `actor` is `human` or `agent`.
+MESSAGES_REFUSED = _spec(
+    "switch.messages.refused",
+    "sum",
+    "{message}",
+    "Messages and room commands a person or an agent sent that were refused "
+    "before they were written: `reason:too_long` for one longer than "
+    "MAX_MESSAGE_CHARS, `reason:rate_limited` for one sent faster than one "
+    "sender's allowance (MESSAGE_RATE_BURST, MESSAGE_RATE_PER_SECOND), and "
+    "for a post's files `reason:media_post_too_large`, "
+    "`reason:media_rate_limited` or `reason:media_quota` "
+    "(`delivery/media_limits.py`). The sender is told why. `actor` is who "
+    "sent it: human or agent.",
+    "reason",
+    "actor",
+)
 DELIVERY_FAILURES = _spec(
     "switch.messages.delivery_failures",
     "sum",
@@ -372,10 +459,16 @@ BRIDGE_ERRORS = _spec(
     "switch.bridge.errors",
     "sum",
     "{error}",
-    "Bridge operations that raised, by direction.",
+    "Bridge operations that raised, by direction and `kind`: `auth` (the "
+    "credentials invalid or revoked, a 401), `forbidden` (the credentials "
+    "accepted but this chat or action refused: a 403, a bot removed from a "
+    "chat, a missing scope), `rate_limited`, `not_found` (the channel or chat "
+    "gone), `network` (unreachable, timed out), `platform_error` (a 5xx) or "
+    "`other`.",
     "bridge",
     "platform",
     "direction",
+    "kind",
 )
 BRIDGES_RUNNING = _spec(
     "switch.bridges.running",
@@ -494,6 +587,18 @@ AGENT_OPENS_DEFERRED = _spec(
     "because this process was opening as many as it takes at once. By route: "
     "agent_socket, agent_event_stream, controller_open, controller_socket.",
     "route",
+)
+AGENT_REQUESTS_TURNED_AWAY = _spec(
+    "switch.agent.requests_turned_away",
+    "sum",
+    "{request}",
+    "Agent bridge requests answered at once without being served "
+    "(`bridges/agent/admission.py`): their caller (`caller`) or the process "
+    "(`process`) had as many running as it may for longer than they could "
+    "wait, their agent held as many long polls as it may (`long_poll`), or "
+    "the process was looking up as many unknown tokens as it may "
+    "(`token_lookup`).",
+    "reason",
 )
 AGENT_CONNECTIONS_EXPIRED = _spec(
     "switch.agent.connections_expired",
@@ -652,9 +757,29 @@ RUNTIME_GC_PAUSE = _spec(
 # Auto-route asks a decision backend which agent, if any, should answer a
 # person's untagged message (`decision/client.py`, `delivery/router.py`).
 # `backend` is the kind of backend that was asked — `server_default`,
-# `endpoint`, `haiku_anthropic`, `haiku_bedrock` or `machine` — never which
-# endpoint, workspace or machine: those are per tenant and live in the decision
-# record the router logs for each message.
+# `endpoint`, `haiku_anthropic`, `haiku_bedrock`, `self_hosted`, `gemini` or
+# `machine` — never which endpoint, workspace or machine: those are per tenant
+# and live in the decision record the router logs for each message. `model` is
+# the model that answered, as the server's own decision service names it
+# (`gemini-decision-1`, `claude-haiku-5-5`, ...; for `gemini`, the fallback's
+# model when the fallback answered): a workspace's own endpoint is
+# `workspace_endpoint` whatever it says, a decision with no answer is
+# `unknown`, and a name that is not plain, or past the few a process keeps, is
+# `other`
+# (`decision.client.MAX_MODEL_LABELS`). `backend` says who was asked, `model`
+# what answered: the server default is one backend whichever model it runs.
+#
+# `fallback` and `answered_by` come from the server's decision service's
+# answer. `fallback` is its fallback outcome: `not_needed` (the default model
+# answered before the fallback started), `won` (the fallback answered first),
+# `lost` (the fallback started but the default answered first),
+# `primary_failed` (the default failed and the fallback answered), `none` (no
+# fallback is configured for the default), or `unknown` (no answer, a
+# workspace's own endpoint, or a service that does not say). `answered_by` is
+# the service's backend that answered (`bedrock_openai`, `bedrock`,
+# `systemone`, ...; `other` for a name Switch does not know, `unknown` when
+# there is no answer or the service does not say, `workspace_endpoint` for a
+# workspace's own endpoint).
 DECISION_LATENCY_BOUNDS_MS: tuple[float, ...] = (
     25.0,
     50.0,
@@ -678,9 +803,14 @@ DECISION_REQUESTS = _spec(
     "{decision}",
     "Decisions asked of a backend, by backend and outcome: `agent` (it picked "
     "one), `none` (it picked nobody, or its pick fell below the threshold) or "
-    "`failed` (no usable answer).",
+    "`failed` (no usable answer). `model` is the model that answered, "
+    "`answered_by` the decision service's backend that answered it, and "
+    "`fallback` whether its fallback was needed and who won.",
     "backend",
+    "model",
     "outcome",
+    "fallback",
+    "answered_by",
 )
 DECISION_FAILURES = _spec(
     "switch.decision.failures",
@@ -688,8 +818,9 @@ DECISION_FAILURES = _spec(
     "{failure}",
     "Decisions that got no usable answer, by backend and reason (`timeout`, "
     "`unreachable`, `error_status`, `bad_answer`, `key_unreadable`, "
-    "`endpoint_refused`).",
+    "`endpoint_refused`). `model` is `unknown` unless an answer came back.",
     "backend",
+    "model",
     "reason",
 )
 # What a failed answer said went wrong behind the service, from the fixed
@@ -701,8 +832,11 @@ DECISION_BACKEND_ERRORS = _spec(
     "{error}",
     "Failed answers by what the backend said went wrong behind it: the model "
     "server unreachable, timing out or erroring, the model not loaded, "
-    "credentials missing, the upstream refusing, or `unknown`.",
+    "credentials missing, the upstream refusing, the model provider throttling "
+    "the service (`throttled`), or `unknown`. No answer came "
+    "back, so `model` is `unknown` (or `workspace_endpoint`).",
     "backend",
+    "model",
     "kind",
 )
 DECISION_DURATION = _spec(
@@ -713,6 +847,7 @@ DECISION_DURATION = _spec(
     "request, failures included. Compare with switch.decision.model_time: the "
     "gap is the network and the backend's queue.",
     "backend",
+    "model",
     bounds=DECISION_LATENCY_BOUNDS_MS,
 )
 DECISION_MODEL_TIME = _spec(
@@ -722,6 +857,7 @@ DECISION_MODEL_TIME = _spec(
     "How long the backend says its model took for an answered decision. "
     "Missing for an endpoint that does not say.",
     "backend",
+    "model",
     bounds=DECISION_LATENCY_BOUNDS_MS,
 )
 DECISION_CONFIDENCE = _spec(
@@ -731,6 +867,7 @@ DECISION_CONFIDENCE = _spec(
     "The backend's confidence in each answered decision, 0 to 1, for setting "
     "the threshold: how many answers fall just under it.",
     "backend",
+    "model",
     bounds=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0),
 )
 # One per undecided message, however it ended — the one place every path meets
@@ -778,6 +915,140 @@ DECISION_NOTICES = _spec(
     '"Auto-route is unavailable" notices posted to rooms (at most one an hour '
     "per room).",
 )
+# What happened to a person's message that tagged nobody, once per message,
+# wherever the router settled it (`decision/untagged.py`): sent for a decision
+# (`decided`), delivered by a rule (`follow_up`, `one_to_one`, `one_agent`),
+# or not routed, with why: small talk, no text, a file with no caption, a
+# room in Mentions only, or an auto-route room whose decisions the kill switch
+# or the breaker held back (`gate_closed`).
+DECISION_UNTAGGED = _spec(
+    "switch.decision.untagged",
+    "sum",
+    "{message}",
+    "People's untagged messages by what happened to them: `decided`, "
+    "`follow_up`, `one_to_one`, `one_agent`, `skipped_small_talk`, "
+    "`skipped_empty`, `skipped_file_without_text`, `mentions_only` or "
+    "`gate_closed` (auto-route held back by the kill switch or the breaker).",
+    "outcome",
+)
+# Per process: each replica has its own breaker (`decision/gate.py`), so read
+# with max to see whether any replica's is open.
+DECISION_BREAKER_OPEN = _spec(
+    "switch.decision.breaker_open",
+    "gauge",
+    "1",
+    "1 while this process's decision breaker is open or half-open after "
+    "repeated failures: auto-route rooms follow the follow-up rules and no "
+    "decision is requested. 0 when closed.",
+)
+# Read from the database by every replica, so every replica reports the same
+# value once it has re-read it (within about ten seconds): read with max.
+DECISION_KILLSWITCH_OFF = _spec(
+    "switch.decision.killswitch_off",
+    "gauge",
+    "1",
+    "1 while the operator has turned auto-route off server-wide "
+    "(`switch-auto-route off`), 0 otherwise.",
+)
+
+# ── Rooms ────────────────────────────────────────────────────────────────────
+# Sampled from the database every minute by each replica that routes by
+# decision (`decision/routing_gauge.py`), so every replica reports the same
+# server-wide value: read with max, not sum. `mode` is the room's routing
+# (`auto_route`, `follow_ups`, `mentions_only`, `one_agent`); `source` says
+# whether the room chose it (`own`) or follows its workspace's default
+# (`workspace_default`) or the server's (`server_default`). Archived rooms are
+# not counted.
+ROOMS_ROUTING = _spec(
+    "switch.rooms.routing",
+    "gauge",
+    "{room}",
+    "Rooms by routing mode, and whether each chose it or follows a default. "
+    "Every replica reports the same value: read with max, not sum.",
+    "mode",
+    "source",
+)
+
+# ── WorkOS directory mirror ──────────────────────────────────────────────────
+# Reported only by the process running the mirror (`workos_mirror.py`), and
+# only under `ORGANIZATION_DIRECTORY=workos`: no reading means nobody runs it.
+# Read with max, which also covers the moment a hold changes hands.
+WORKOS_CURSOR_AGE = _spec(
+    "switch.workos.cursor_age",
+    "gauge",
+    "s",
+    "Seconds since a pass of the WorkOS mirror last read the membership events "
+    "through. Grows while passes fail, WorkOS refuses where the mirror reads "
+    "from, or an event keeps failing, so a removal made in WorkOS waits. Up to "
+    "30 s is normal.",
+)
+WORKOS_RECHECK_OLDEST_AGE = _spec(
+    "switch.workos.recheck.oldest_age",
+    "gauge",
+    "s",
+    "Seconds the longest-waiting organization has been in the WorkOS mirror's "
+    "full recheck, checked on every pass after a change for it failed. 0 when "
+    "none waits.",
+)
+WORKOS_FULL_CHECK_AGE = _spec(
+    "switch.workos.full_check.age",
+    "gauge",
+    "s",
+    "Seconds since the WorkOS mirror last finished checking every linked "
+    "organization's members in full, which it does when it starts and once a "
+    "day.",
+)
+WORKOS_ORGANIZATION_DELETED = _spec(
+    "switch.workos.organization_deleted",
+    "sum",
+    "{organization}",
+    "WorkOS organizations deleted while a Switch organization followed them. "
+    "The Switch organization keeps its members, rooms and agents, and is left "
+    "for an operator to remove.",
+)
+# `stage` is `sign_in` (a member signing in) or `daily_check` (the mirror's
+# full check of every linked organization).
+WORKOS_WORKSPACE_SETUP_FAILED = _spec(
+    "switch.workos.workspace_setup_failed",
+    "sum",
+    "{failure}",
+    "Linked organizations whose workspace setup failed: making their Default "
+    "workspace, or adding their members to their workspaces.",
+    "stage",
+)
+WORKOS_LINK_FAILED = _spec(
+    "switch.workos.link_failed",
+    "sum",
+    "{failure}",
+    "WorkOS organizations that sign-in could not read or link.",
+)
+
+
+# ── Data retention and erasure ───────────────────────────────────────────────
+# Reported only by a process running the sweeps (`retention/service.py`,
+# `retention/erasure.py`), from when each loop starts. Every replica runs
+# them, each over every workspace, so read the age with max: the worst
+# replica's is the one that says a sweep is stuck. `job` is `messages`,
+# `media`, `leftovers`, `audit_history` or `erasure`.
+RETENTION_LAST_SUCCESS_AGE = _spec(
+    "switch.retention.last_success_age",
+    "gauge",
+    "s",
+    "Seconds since a data retention or erasure job last completed a pass with "
+    "no failure, by `job`; since the loop started if none has yet. Retention "
+    "passes run hourly and erasure every few seconds, so a reading well past "
+    "that interval is a job that keeps failing.",
+    "job",
+)
+RETENTION_FAILURES = _spec(
+    "switch.retention.failures",
+    "sum",
+    "{run}",
+    "Data retention or erasure passes that failed, by `job`: counted once per "
+    "pass, however many workspaces failed in it. The traceback is in the log.",
+    "job",
+)
+
 
 # ── Health ───────────────────────────────────────────────────────────────────
 # One series per dependency, so a dashboard shows which one broke.
@@ -789,12 +1060,555 @@ HEALTH_CHECK = _spec(
     "check",
 )
 
+# ── Hosted agents ────────────────────────────────────────────────────────────
+# Read from what cloud machines' controllers already send Core (their status
+# reports) and from the hosted controller service's calls. Only cloud machines
+# count, never a laptop or an SSH host. No id of any kind is an attribute, and
+# every value is a word from a fixed set mapped in `observability/hosted.py`,
+# never a report's text. The gauges are reported by one process only, the one
+# holding the hosted metrics advisory lock, so several Core processes don't
+# each report every machine. `backend` is the kind of cloud machine, from the
+# machine row: `vm` for a v1 machine and `box` for a box. The
+# series with no `backend` are reported by boxes only.
+HOSTED_AGENTS = _spec(
+    "switch.hosted.agents",
+    "gauge",
+    "{agent}",
+    "Agents on cloud machines, by the process state and session state each "
+    "machine last reported. Reports older than 3 minutes are left out. A v1 "
+    "machine reports no session state, so its `session` is always `none`.",
+    "process",
+    "session",
+    "backend",
+)
+HOSTED_AGENTS_STOPPED = _spec(
+    "switch.hosted.agents_stopped",
+    "gauge",
+    "{agent}",
+    "Agents on cloud machines that are crashed or failed, by reason: "
+    "`out_of_memory`, `crash_loop`, and any other reason `other`.",
+    "reason",
+    "backend",
+)
+HOSTED_AGENT_RESTARTS_10M = _spec(
+    "switch.hosted.agent_restarts_10m",
+    "gauge",
+    "{restart}",
+    "Agent restarts on hosted boxes in the last 10 minutes, summed over every "
+    "agent's reported count.",
+)
+HOSTED_SESSIONS = _spec(
+    "switch.hosted.sessions",
+    "gauge",
+    "{session}",
+    "Sessions on cloud machines: `running` now, and the `max` the machines "
+    "allow. Running over max is how full the machines are.",
+    "kind",
+    "backend",
+)
+HOSTED_WAITING_FOR_ROOM = _spec(
+    "switch.hosted.waiting_for_room",
+    "gauge",
+    "{session}",
+    "Sessions on hosted boxes waiting for room to start, summed over every "
+    "agent's reported count.",
+)
+HOSTED_BOXES_VALVE_MEMORY = _spec(
+    "switch.hosted.boxes_valve_memory",
+    "gauge",
+    "{box}",
+    "Hosted boxes whose valve reports a memory problem: `unprotected` (it has "
+    "never read the box's memory) or `failing` (its readings fail).",
+    "state",
+)
+HOSTED_BOX_MEMORY_USED = _spec(
+    "switch.hosted.box_memory_used",
+    "histogram",
+    "%",
+    "How full a cloud machine's memory was, per status report: 100 × (total − "
+    "available) ÷ total, once per machine report (a machine serving several "
+    "workspaces counts once). The max and p95 show the fullest machines.",
+    "backend",
+    bounds=(25.0, 50.0, 60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 92.0, 95.0, 98.0),
+)
+HOSTED_BOX_ANON_MEMORY = _spec(
+    "switch.hosted.box_anon_memory",
+    "histogram",
+    "By",
+    "A hosted box's anonymous memory (`AnonPages`), per status report, where "
+    "the box sends it.",
+    bounds=tuple(float(2**n) for n in range(27, 36)),
+)
+HOSTED_GATEWAY = _spec(
+    "switch.hosted.gateway",
+    "gauge",
+    "{count}",
+    "The provider gateway on hosted boxes: `agents` whose login it fronts, "
+    "and calls it `refused` since each controller started.",
+    "kind",
+)
+HOSTED_BOX_EVICTIONS = _spec(
+    "switch.hosted.box_evictions",
+    "sum",
+    "{eviction}",
+    "Hosted boxes pushed off their machine, as the operator reports them.",
+)
+HOSTED_VALVE_PARKS = _spec(
+    "switch.hosted.valve_parks",
+    "sum",
+    "{session}",
+    "Sessions the box valve parked on hosted boxes: the rise in each box's "
+    "since-start count, so a controller restart reads as a reset, not a drop.",
+)
+HOSTED_BOXES_REPORTING = _spec(
+    "switch.hosted.boxes_reporting",
+    "gauge",
+    "{machine}",
+    "Cloud machines that should be running and sent a status report in the "
+    "last 3 minutes. Below switch.hosted.boxes_expected means a machine has "
+    "gone silent.",
+    "backend",
+)
+HOSTED_BOXES_EXPECTED = _spec(
+    "switch.hosted.boxes_expected",
+    "gauge",
+    "{machine}",
+    "Cloud machines that should be running: ready, and wanted running. A "
+    "machine stopped by its owner or for idleness is not expected.",
+    "backend",
+)
+HOSTED_MACHINE_EVENTS = _spec(
+    "switch.hosted.machine_events",
+    "sum",
+    "{event}",
+    "Cloud machine changes, as committed: `requested`, `ready`, `failed`, "
+    "`woken` and `stopped`, at the points where product telemetry reports "
+    "the same change. `reason` is a fixed word (the claim's change, the "
+    "failure, what woke it, why it stopped, or `new` and `restart` for "
+    "ready).",
+    "event",
+    "reason",
+    "backend",
+)
+HOSTED_CLAIM_REFUSED = _spec(
+    "switch.hosted.claim_refused",
+    "sum",
+    "{claim}",
+    "Cloud machine claims refused at a limit. `reason` is a fixed word: "
+    "`workspace_full` (the workspace's `HOSTED_LAUNCH_CAPACITY_PER_WORKSPACE`) or "
+    "`person_full` (the person's `HOSTED_BOXES_PER_PERSON`). "
+    "Never which workspace or person.",
+    "reason",
+)
+HOSTED_POOL_SIZE = _spec(
+    "switch.hosted.pool.size",
+    "gauge",
+    "{box}",
+    "The warm pool's configured size (`HOSTED_POOL_SIZE`), as this Core "
+    "process reads it: 0 is no pool.",
+)
+HOSTED_POOL_BOXES = _spec(
+    "switch.hosted.pool.boxes",
+    "gauge",
+    "{box}",
+    "Warm pool boxes by `state`: `requested` (being made), `waiting` (ready "
+    "for the next person's first start) and `retiring` (for the reaper). "
+    "Never which box.",
+    "state",
+)
+HOSTED_POOL_CLAIMS = _spec(
+    "switch.hosted.pool.claims",
+    "sum",
+    "{claim}",
+    "New boxes with the warm pool on, by `path`: `pool` (a waiting box was "
+    "taken) or `fallback` (none was, so one was made from scratch).",
+    "path",
+)
+HOSTED_POOL_FALLBACKS = _spec(
+    "switch.hosted.pool.fallbacks",
+    "sum",
+    "{claim}",
+    "New boxes with the warm pool on that got no pool box, by `reason`, a "
+    "fixed word (`observability.hosted.POOL_FALLBACKS`): which check sent the "
+    "claim to a box made from scratch. Never who.",
+    "reason",
+)
+HOSTED_POOL_REFILL_SECONDS = _spec(
+    "switch.hosted.pool.refill_seconds",
+    "histogram",
+    "s",
+    "How long a warm pool box took from Core asking for it to the operator "
+    "reporting it made.",
+    bounds=(10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 300.0, 900.0),
+)
+HOSTED_POOL_RETIRED = _spec(
+    "switch.hosted.pool.retired",
+    "sum",
+    "{box}",
+    "Warm pool boxes retired for the reaper, by `reason`: `image`, `age`, "
+    "`size`, `make_failed` or `failed_claim` (a bind that failed before its "
+    "owner was written).",
+    "reason",
+)
+HOSTED_POOL_REAP_REFUSED = _spec(
+    "switch.hosted.pool.reap_refused",
+    "sum",
+    "{report}",
+    "Reaper reports Core refused: a box reported gone that Core never agreed "
+    "to reap (not retiring, not reapable, or its bind reached its owner). "
+    "Should always be 0.",
+)
+HOSTED_OPERATOR_BOXES_LIVE = _spec(
+    "switch.hosted.operator_boxes_live",
+    "gauge",
+    "{box}",
+    "The box operator's live boxes (its box map entries not listed for "
+    "removal), from its report with each claim. Absent until it sends one.",
+)
+HOSTED_OPERATOR_CEILING = _spec(
+    "switch.hosted.operator_ceiling",
+    "gauge",
+    "{box}",
+    "The ceiling the box operator refuses new boxes at, from its report with "
+    "each claim. Absent until it sends one.",
+)
+# The box operator's image update rollout, from the summary it sends with
+# each claim (`observability.hosted.ROLLOUT_STAGES` and friends). Tags are
+# fixed words and a short digest only; absent from an operator that doesn't
+# send the summary.
+HOSTED_ROLLOUT_TARGET = _spec(
+    "switch.hosted.rollout_target",
+    "gauge",
+    "{image}",
+    "1 for the image the box operator is moving boxes to, as the digest's "
+    "first 12 hex characters in `image`, from its report with each claim. "
+    "Absent until it sends one.",
+    "image",
+)
+HOSTED_ROLLOUT_STAGE = _spec(
+    "switch.hosted.rollout_stage",
+    "gauge",
+    "{stage}",
+    "1 for the stage the box operator's image update is at, 0 for the rest, "
+    "by `stage`: `dropped`, `canary`, `ten_percent`, `rest`, `done` (every "
+    "live box on the target) or `idle` (no target, or no boxes). Absent until "
+    "it sends one.",
+    "stage",
+)
+HOSTED_ROLLOUT_BOXES = _spec(
+    "switch.hosted.rollout_boxes",
+    "gauge",
+    "{box}",
+    "Boxes the box operator's image update has moved to the target, by "
+    "`stage` (`dropped`, `canary`, `ten_percent`, `rest`) and `state`: "
+    "`moved` (all of them), `waiting_to_wake` (not woken since) and `ready` "
+    "(woken and ready on the new image). Never which box.",
+    "stage",
+    "state",
+)
+HOSTED_ROLLOUT_BLOCKED = _spec(
+    "switch.hosted.rollout_blocked",
+    "gauge",
+    "{reason}",
+    "1 while the box operator's image update is held up for `reason`, else "
+    "0, every reason every time: `paused` (by its settings), "
+    "`stopped_box_not_ready` (a moved box didn't come ready in time; stopped "
+    "until the target changes), `no_boxes_asleep` (the stage's boxes are all "
+    "awake, and only an asleep box is moved) or `waiting_on_canaries` (no "
+    "canary box has woken ready on the new image yet).",
+    "reason",
+)
+HOSTED_BOX_REMOVALS = _spec(
+    "switch.hosted.box_removals",
+    "sum",
+    "{removal}",
+    "Box removals by `outcome`: `claimed` (the provisioner took one), "
+    "`removed` (confirmed gone), `refused` (a confirmation or a reaper check "
+    "Core didn't back) and `unjustified` (a `box-removals` entry with no "
+    "claim). The last two should always be 0. Never which box.",
+    "outcome",
+)
+HOSTED_RECONCILER_SILENCE = _spec(
+    "switch.hosted.reconciler_silence",
+    "gauge",
+    "s",
+    "Seconds since this Core process last heard from the hosted controller "
+    "service (its machine list poll or an observation), counted from the "
+    "process's start until it first hears. Each process reports its own: the "
+    "minimum over pods is how long the reconciler has been silent.",
+)
+HOSTED_ALERTS_OPEN = _spec(
+    "switch.hosted.alerts_open",
+    "gauge",
+    "{alert}",
+    "Operator alerts open now, by condition. No target: the "
+    "box, machine or service is on the operator's Alerts tab, never here.",
+    "condition",
+)
+HOSTED_PROVIDER_LOGIN_PROBLEMS = _spec(
+    "switch.hosted.provider_login_problems",
+    "gauge",
+    "{provider}",
+    "AI providers installed on cloud machines whose login is `missing` or "
+    "`expired`, by provider (a fixed list, otherwise `other`), so agents on "
+    "them can't run. Reports older than 3 minutes are left out.",
+    "provider",
+    "reason",
+    "backend",
+)
+HOSTED_PROVISION_SECONDS = _spec(
+    "switch.hosted.provision_seconds",
+    "histogram",
+    "s",
+    "How long a new cloud machine took from its claim to its first status "
+    "report. Starts after the first aren't timed.",
+    "backend",
+    bounds=(60.0, 120.0, 180.0, 240.0, 300.0, 420.0, 600.0, 900.0, 1200.0, 1800.0),
+)
+HOSTED_START_SECONDS = _spec(
+    "switch.hosted.start_seconds",
+    "histogram",
+    "s",
+    "A hosted agents v2 box start, timed from the person's first request that "
+    "needs it (the start clock), in stages that add up to `total`: by `case` "
+    "(first_start or wake) and `stage`, both fixed words "
+    "(`observability.hosted.START_CASES` and `START_STAGES`), and `from_pool` "
+    "(`yes`, `no` or `none`). `since_box_request` times a first start from its "
+    "box request instead, which may predate the click (a sign-up); "
+    "`first_reply` and `reply_after_ready` time the agent's first message, from "
+    "the click and from ready, and aren't part of `total`. Never a user, "
+    "workspace or machine.",
+    "case",
+    "stage",
+    "from_pool",
+    bounds=(
+        1.0,
+        2.0,
+        5.0,
+        10.0,
+        15.0,
+        20.0,
+        30.0,
+        45.0,
+        60.0,
+        90.0,
+        120.0,
+        180.0,
+        300.0,
+        600.0,
+    ),
+)
+HOSTED_DISK_USED = _spec(
+    "switch.hosted.disk_used",
+    "histogram",
+    "%",
+    "How full a cloud machine's disk was, per status report (once per "
+    "machine): 100 × (total − free) ÷ total. The max and p95 show the fullest "
+    "machines.",
+    "backend",
+    bounds=(25.0, 50.0, 60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 92.0, 95.0, 98.0),
+)
+HOSTED_BOXES = _spec(
+    "switch.hosted.boxes",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes that have an owner, by `state`: `in_use` (ready "
+    "with a session running), `awake_idle` (ready, no session running), "
+    "`asleep` (wanted stopped: for idleness, by its owner or by an operator), "
+    "`retained`, `starting` (wanted running, not yet ready) and `error`. A box "
+    "being deleted is left out. Warm pool boxes nobody "
+    "owns yet are in switch.hosted.pool.boxes. Never which box.",
+    "state",
+)
+HOSTED_BOXES_BY_AGENTS = _spec(
+    "switch.hosted.boxes_by_agents",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by how many agents each last reported, as a "
+    "bucket word in `agents` (`observability.hosted.AGENT_BUCKETS`). A box "
+    "asleep counts by its last report; one that has never reported is left "
+    "out. Never which box.",
+    "agents",
+)
+HOSTED_BOXES_BY_IMAGE = _spec(
+    "switch.hosted.boxes_by_image",
+    "gauge",
+    "{box}",
+    "Hosted agents v2 boxes by the image their box container runs (asleep: "
+    "the one it wakes on), as the digest's first 12 hex characters in "
+    "`image` (`unknown` when not reported), for following an update across "
+    "boxes. Never which box.",
+    "image",
+)
+HOSTED_AGENTS_PER_BOX_MAX = _spec(
+    "switch.hosted.agents_per_box_max",
+    "gauge",
+    "{agent}",
+    "The most agents any one hosted agents v2 box last reported, counted as "
+    "for switch.hosted.boxes_by_agents.",
+)
+HOSTED_BOX_CPU_USED = _spec(
+    "switch.hosted.box_cpu_used",
+    "histogram",
+    "%",
+    "How busy a hosted agents v2 box's processors were since its previous "
+    "status report, as a share (0 to 100) of the processors it sees, from its "
+    "/proc/stat, per report where the box sends it. The box can make it up: "
+    "for charts only.",
+    bounds=(5.0, 10.0, 25.0, 50.0, 60.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 98.0),
+)
+HOSTED_BOX_START_STEP_SECONDS = _spec(
+    "switch.hosted.box_start_step_seconds",
+    "histogram",
+    "s",
+    "The cluster's own steps in a hosted agents v2 box start, as the box "
+    "scaler read them from the box pod's status, by `case` (first_start or "
+    "wake) and `step` (`observability.hosted.START_STEPS`), both fixed words. "
+    "They sit inside switch.hosted.start_seconds' `box_running` stage and are "
+    "not part of its `total`. Never a user, workspace, machine, pod or node.",
+    "case",
+    "step",
+    bounds=(0.5, 1.0, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0, 300.0),
+)
+HOSTED_ROUTE_REFUSALS = _spec(
+    "switch.hosted.route_refusals",
+    "sum",
+    "{request}",
+    "Requests on the hosted box routes refused with a 4xx or 503 that the "
+    "status class alone can't tell apart, by `route` and `reason`, both fixed "
+    "words (`observability.hosted.REFUSED_ROUTES` and `ROUTE_REFUSALS`) "
+    "chosen by the branch that refused, never the message. 5xx and the "
+    "overall rate are in switch.http.requests.",
+    "route",
+    "reason",
+)
+OBSERVABILITY_SAMPLE_FAILURES = _spec(
+    "switch.observability.sample_failures",
+    "sum",
+    "{failure}",
+    "Samples a background metrics sampler couldn't take, by its fixed name. "
+    "Its own warning never reaches Datadog (the observability package's logs "
+    "are kept out of the export), so this is what shows a broken sampler.",
+    "sampler",
+)
+HOSTED_CLOUD_ERRORS = _spec(
+    "switch.hosted.cloud_errors",
+    "sum",
+    "{error}",
+    "Cloud calls the hosted controller service saw fail, by call "
+    "(`launch`, `start`, `stop`, `terminate`, `volume`, `describe` or `other`) "
+    "and kind (`capacity`, `throttled`, `permission` or `other`). Never the "
+    "cloud's own code or message.",
+    "call",
+    "kind",
+    "backend",
+)
+HOSTED_CONTROLLER_ERRORS = _spec(
+    "switch.hosted.controller_errors",
+    "sum",
+    "{error}",
+    "Errors the hosted controller service hit while it kept running, by kind "
+    "(`cloud`, `core_api`, `state` or `other`), as it reports them to Core.",
+    "kind",
+)
+HOSTED_CONTROLLER_RESTARTS = _spec(
+    "switch.hosted.controller_restarts",
+    "sum",
+    "{restart}",
+    "Agent controllers on cloud machines that restarted: a status report "
+    "naming a new start time for the same controller.",
+    "backend",
+)
+AUTH_SIGN_IN_FAILURES = _spec(
+    "switch.auth.sign_in_failures",
+    "sum",
+    "{failure}",
+    "Password sign-ins refused for a wrong password or an unknown email. No "
+    "attributes: never the email, the account or the caller's address.",
+)
+AUTH_IDENTITY_SESSION_CHECKS = _spec(
+    "switch.auth.identity_session_checks",
+    "sum",
+    "{check}",
+    "Checks of a WorkOS AuthKit session a gateway sign-in stands on, by "
+    "`outcome`: `alive`, `ended` (the session ended there, so the Switch "
+    "session ends too) or `failed` (WorkOS could not be asked; the session is "
+    "kept and asked again later). No account or session id.",
+    "outcome",
+)
+# `limit` is `email` or `client_address`, the sign-in limit that locked
+# (`gateway/login_limits.py`). Email lock-outs coming steadily with no
+# address lock-outs beside them are someone keeping one person out on
+# purpose, which the per-email lock lets anyone who knows the email do.
+AUTH_SIGN_IN_LOCKOUTS = _spec(
+    "switch.auth.sign_in_lockouts",
+    "sum",
+    "{lockout}",
+    "Password sign-in lock-outs, by the limit that locked: `email` (failures "
+    "with one email address, whether or not an account has it) or "
+    "`client_address` (failures from one client address). Counted when the "
+    "failed attempt that reached the limit is refused, never the email, the "
+    "account or the address.",
+    "limit",
+)
+CONTROLLER_CREDENTIAL_REFUSALS = _spec(
+    "switch.controller.credential_refusals",
+    "sum",
+    "{refusal}",
+    "Controller credentials refused with a 401, by reason code and kind of "
+    "route (`agent`, `management`, `controller`, `hosted_controller`, "
+    "`hosted_provisioner`, `hosted_operator` or `other`), never the path or "
+    "any part of the credential. Also `locked_out` "
+    "for a request refused while its address is locked out, and "
+    "`lockout_started` each time an address is locked out for repeated "
+    "refusals.",
+    "reason",
+    "route",
+)
+
+# ── Switch Trust ───────────────────────────────────────────────────────────
+# `reason` is `timeout`, `refused` or `error` (`trust/client.py`).
+TRUST_CHECK_FAILURES = _spec(
+    "switch.trust.check_failures",
+    "sum",
+    "{check}",
+    "Switch Trust checks that did not complete, so the message or file went "
+    "through unchecked with a visible note: `reason:timeout` when Switch Trust "
+    "did not answer within SWITCH_TRUST_TIMEOUT_SECONDS, `reason:refused` when "
+    "it answered with an error status, `reason:error` for anything else (not "
+    "reachable, an answer that could not be read, settings that could not be "
+    "read). A run of timeouts is worth a look: each one lets a message through "
+    "unchecked.",
+    "reason",
+)
+
+# ── Unhandled exceptions ────────────────────────────────────────────────────
+# Recorded by `switch_core.runtime_errors`. `component` is `http`, `websocket`
+# or `task`; `type` is a common exception class by name (a fixed list), or
+# `other`.
+RUNTIME_UNHANDLED_EXCEPTIONS = _spec(
+    "switch.runtime.unhandled_exceptions",
+    "sum",
+    "{exception}",
+    "Exceptions nothing in Core handled, by where they escaped (`http`, "
+    "`websocket` or a background `task`) and the nearest common exception "
+    "class, by name, from a fixed list (anything else `other`). Each "
+    "also writes one `runtime.unhandled_exception` log line beside the full "
+    "stack the server already logs.",
+    "component",
+    "type",
+)
+
 CATALOGUE: dict[str, MetricSpec] = {
     spec.name: spec
     for spec in (
         HTTP_REQUESTS,
         HTTP_REQUEST_DURATION,
         HTTP_REFUSALS_THROTTLED,
+        GATEWAY_TURNED_AWAY,
+        GATEWAY_STREAMS_OPEN,
+        GATEWAY_STREAMS_TURNED_AWAY,
+        GATEWAY_STREAMS_CLOSED_FOR_NEWER,
         DB_POOL_IN_USE,
         DB_POOL_SIZE,
         DB_POOL_OVERFLOW,
@@ -807,6 +1621,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         MESSAGES_SENT,
         MESSAGES_DELIVERED,
         SEND_FAILURES,
+        MESSAGES_REFUSED,
+        MEDIA_STORED_BYTES_LARGEST,
+        MEDIA_WORKSPACES_NEAR_QUOTA,
         DELIVERY_FAILURES,
         OBSERVER_FAILURES,
         DELIVERY_BACKLOG_SKIPPED,
@@ -832,6 +1649,7 @@ CATALOGUE: dict[str, MetricSpec] = {
         AGENT_CONNECTIONS_REFUSED,
         AGENT_CONNECTIONS_EXPIRED,
         AGENT_OPENS_DEFERRED,
+        AGENT_REQUESTS_TURNED_AWAY,
         AGENT_CONNECTIONS_OPENED,
         CONTROLLER_CONNECTIONS,
         AGENTS_CONNECTED,
@@ -856,6 +1674,70 @@ CATALOGUE: dict[str, MetricSpec] = {
         DECISION_PENDING,
         DECISION_PENDING_OLDEST_AGE,
         DECISION_NOTICES,
+        DECISION_UNTAGGED,
+        DECISION_BREAKER_OPEN,
+        DECISION_KILLSWITCH_OFF,
+        ROOMS_ROUTING,
+        WORKOS_CURSOR_AGE,
+        WORKOS_RECHECK_OLDEST_AGE,
+        WORKOS_FULL_CHECK_AGE,
+        WORKOS_ORGANIZATION_DELETED,
+        WORKOS_WORKSPACE_SETUP_FAILED,
+        WORKOS_LINK_FAILED,
+        RETENTION_LAST_SUCCESS_AGE,
+        RETENTION_FAILURES,
         HEALTH_CHECK,
+        HOSTED_AGENTS,
+        HOSTED_AGENTS_STOPPED,
+        HOSTED_AGENT_RESTARTS_10M,
+        HOSTED_SESSIONS,
+        HOSTED_WAITING_FOR_ROOM,
+        HOSTED_BOXES_VALVE_MEMORY,
+        HOSTED_BOX_MEMORY_USED,
+        HOSTED_BOX_ANON_MEMORY,
+        HOSTED_GATEWAY,
+        HOSTED_BOX_EVICTIONS,
+        HOSTED_VALVE_PARKS,
+        HOSTED_BOXES_REPORTING,
+        HOSTED_BOXES_EXPECTED,
+        HOSTED_MACHINE_EVENTS,
+        HOSTED_CLAIM_REFUSED,
+        HOSTED_POOL_SIZE,
+        HOSTED_POOL_BOXES,
+        HOSTED_POOL_CLAIMS,
+        HOSTED_POOL_FALLBACKS,
+        HOSTED_POOL_REFILL_SECONDS,
+        HOSTED_POOL_RETIRED,
+        HOSTED_POOL_REAP_REFUSED,
+        HOSTED_BOX_REMOVALS,
+        HOSTED_OPERATOR_BOXES_LIVE,
+        HOSTED_OPERATOR_CEILING,
+        HOSTED_ROLLOUT_TARGET,
+        HOSTED_ROLLOUT_STAGE,
+        HOSTED_ROLLOUT_BOXES,
+        HOSTED_ROLLOUT_BLOCKED,
+        HOSTED_RECONCILER_SILENCE,
+        HOSTED_ALERTS_OPEN,
+        HOSTED_PROVIDER_LOGIN_PROBLEMS,
+        HOSTED_PROVISION_SECONDS,
+        HOSTED_START_SECONDS,
+        HOSTED_DISK_USED,
+        HOSTED_BOXES,
+        HOSTED_BOXES_BY_AGENTS,
+        HOSTED_BOXES_BY_IMAGE,
+        HOSTED_AGENTS_PER_BOX_MAX,
+        HOSTED_BOX_CPU_USED,
+        HOSTED_BOX_START_STEP_SECONDS,
+        HOSTED_ROUTE_REFUSALS,
+        OBSERVABILITY_SAMPLE_FAILURES,
+        HOSTED_CLOUD_ERRORS,
+        HOSTED_CONTROLLER_ERRORS,
+        HOSTED_CONTROLLER_RESTARTS,
+        AUTH_SIGN_IN_FAILURES,
+        AUTH_IDENTITY_SESSION_CHECKS,
+        AUTH_SIGN_IN_LOCKOUTS,
+        CONTROLLER_CREDENTIAL_REFUSALS,
+        TRUST_CHECK_FAILURES,
+        RUNTIME_UNHANDLED_EXCEPTIONS,
     )
 }

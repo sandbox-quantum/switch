@@ -6,6 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.db.models import CollaborationBridge, require_tenant_id
 
 
+def is_retired_bundled_mattermost(bridge: CollaborationBridge) -> bool:
+    """The Mattermost connector Switch once bundled, retired on upgrade
+    (migration `e5b2c8d4f1a7`): nobody chose it and its server is gone, so it
+    is not listed as one of the workspace's messaging apps."""
+    return (
+        bridge.type == "mattermost"
+        and bridge.preconfigured
+        and bridge.status in ("retiring", "inactive")
+    )
+
+
 class CollaborationBridgeStore:
     async def create(
         self, session: AsyncSession, bridge: CollaborationBridge
@@ -17,7 +28,15 @@ class CollaborationBridgeStore:
     async def get(
         self, session: AsyncSession, bridge_id: str
     ) -> CollaborationBridge | None:
-        return await session.get(CollaborationBridge, bridge_id)
+        """The bridge by id within the bound tenant, or None when it does not
+        exist or belongs to another tenant."""
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalars().one_or_none()
 
     async def get_many(
         self, session: AsyncSession, bridge_ids: Collection[str]
@@ -26,7 +45,10 @@ class CollaborationBridgeStore:
         if not bridge_ids:
             return []
         result = await session.execute(
-            select(CollaborationBridge).where(CollaborationBridge.id.in_(bridge_ids))
+            select(CollaborationBridge).where(
+                CollaborationBridge.id.in_(bridge_ids),
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
         )
         return list(result.scalars().all())
 
@@ -46,6 +68,15 @@ class CollaborationBridgeStore:
             )
         )
         return list(result.scalars().all())
+
+    async def get_listed(self, session: AsyncSession) -> list[CollaborationBridge]:
+        """The bound tenant's bridges as people and agents are shown them:
+        `get_all` without the retired bundled Mattermost."""
+        return [
+            bridge
+            for bridge in await self.get_all(session)
+            if not is_retired_bundled_mattermost(bridge)
+        ]
 
     async def get_active(self, session: AsyncSession) -> list[CollaborationBridge]:
         """The bound tenant's active bridges; scoped as `get_all` is."""
@@ -91,7 +122,13 @@ class CollaborationBridgeStore:
         `get_default` would read *another* tenant's default as "the current
         one" whenever the bound tenant had none of its own yet, and this
         method would then demote a bridge it was never asked about."""
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        result = await session.execute(
+            select(CollaborationBridge).where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
+        )
+        bridge = result.scalars().one_or_none()
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
 
@@ -109,7 +146,7 @@ class CollaborationBridgeStore:
     async def update_status(
         self, session: AsyncSession, bridge_id: str, status: str
     ) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.status = status
@@ -118,7 +155,7 @@ class CollaborationBridgeStore:
     async def set_agent_greetings_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.agent_greetings_enabled = enabled
@@ -128,7 +165,7 @@ class CollaborationBridgeStore:
     async def set_channel_creation_enabled(
         self, session: AsyncSession, bridge_id: str, enabled: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.channel_creation_enabled = enabled
@@ -138,7 +175,7 @@ class CollaborationBridgeStore:
     async def set_preconfigured(
         self, session: AsyncSession, bridge_id: str, preconfigured: bool
     ) -> CollaborationBridge:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        bridge = await self.get(session, bridge_id)
         if bridge is None:
             raise ValueError(f"Bridge not found: {bridge_id}")
         bridge.preconfigured = preconfigured
@@ -181,7 +218,10 @@ class CollaborationBridgeStore:
         # otherwise come back as it was first read, lock or no lock.
         row = await session.execute(
             select(CollaborationBridge)
-            .where(CollaborationBridge.id == bridge_id)
+            .where(
+                CollaborationBridge.id == bridge_id,
+                CollaborationBridge.tenant_id == require_tenant_id(),
+            )
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -218,8 +258,34 @@ class CollaborationBridgeStore:
         bridge.connection_config = config
         await session.flush()
 
+    async def replace_team(
+        self,
+        session: AsyncSession,
+        bridge_id: str,
+        *,
+        expected: str | None,
+        team_id: str | None,
+    ) -> CollaborationBridge | None:
+        """Store ``team_id`` as the bridge's default team (None clears it) if
+        the stored one is ``expected`` (None for no default team).
+
+        The bridge as stored, or None when its default team was something
+        else. Checked under the row lock, so a default team chosen at the same
+        moment is never overwritten."""
+        bridge = await self._locked_for_config_update(session, bridge_id)
+        if ((bridge.connection_config or {}).get("team_id") or None) != expected:
+            return None
+        bridge.connection_config = {
+            **(bridge.connection_config or {}),
+            "team_id": team_id,
+        }
+        await session.flush()
+        return bridge
+
     async def delete(self, session: AsyncSession, bridge_id: str) -> None:
-        bridge = await session.get(CollaborationBridge, bridge_id)
+        """The bridge by id within the bound tenant deleted, if it exists and
+        belongs to the bound tenant."""
+        bridge = await self.get(session, bridge_id)
         if bridge:
             await session.delete(bridge)
             await session.flush()

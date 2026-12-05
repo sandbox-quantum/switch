@@ -1,13 +1,16 @@
+import { oidcSignInButtons } from '@switch-console/chat-ui/model/sign-in-options';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Input } from '@switch-console/chat-ui/primitives/input';
+import { Label } from '@switch-console/chat-ui/primitives/label';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
+import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
-import { Button } from '@renderer/lib/ui/button';
-import { Input } from '@renderer/lib/ui/input';
-import { Label } from '@renderer/lib/ui/label';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import type { SignupMachine, SwitchAuthConfig } from '@shared/core/switch-servers/switch-servers';
 import { SignInProviderLogo } from './sign-in-provider-logo';
 import { loadSwitchCloudOrigin, managedCloudServerId } from './switch-cloud-origin';
@@ -49,6 +52,10 @@ export type ServerSignIn = {
    * this is the only place that failure is visible — `config` may be a stale
    * answer from before the endpoint broke, or null if it never succeeded. */
   configCheckFailed: boolean;
+  /** Why that read failed, while `configCheckFailed` holds: for a server that
+   * cannot be reached, the address and the reason ("Can't reach host: the
+   * address doesn't resolve."). */
+  configFailure: string | null;
   /** Whether a sign-in-options read is in flight right now — checked before
    * `configCheckFailed` so a fresh retry after a failure is not reported as
    * still failing while it is still running. */
@@ -76,6 +83,8 @@ export type ServerSignIn = {
   signInWithOidc: (provider: string | null) => Promise<boolean>;
   /** The sign-in option waiting on the browser, or null; `undefined` for none. */
   oidcWaiting: string | null | undefined;
+  /** Gives up the sign-in this form is waiting on in the browser, if it is
+   * waiting on one. Leaving the form does it too. */
   cancelOidc: () => void;
   /** The email form's action for the current mode; null when not signed in. */
   submitForm: () => Promise<SignedIn | null>;
@@ -96,6 +105,9 @@ function warmCloudMachine(serverId: string): void {
     const flags = await rpc.featureFlags.current(serverId);
     if (!flags.success || !flags.data.flags['hosted_agents']) return;
     rpc.switchServers.ensureCloudMachine(serverId).catch((cause: unknown) => {
+      // Not a failure: the person has as many cloud boxes as they may, and the
+      // new-agent form says so when Switch Cloud is picked here.
+      if (cloudBoxesFull(cause)) return;
       toast({
         title: 'Your cloud machine did not start',
         description: failureText(cause, 'Switch could not start your cloud machine.'),
@@ -123,10 +135,25 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcWaiting, setOidcWaiting] = useState<string | null | undefined>(undefined);
+  // Read when the form goes, where state would be the first render's.
+  const waitingOnBrowser = useRef(false);
 
   useEffect(() => {
     void switchServersStore.ensureAuthConfig(serverId);
   }, [serverId]);
+
+  const cancelOidc = () => {
+    if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+  };
+  // A form left behind (Back, the dialog closed, another page) gives up its
+  // sign-in, which would otherwise finish in the browser with nothing here to
+  // move on, and close the listener the browser comes back to.
+  useEffect(
+    () => () => {
+      if (waitingOnBrowser.current) switchServersStore.cancelOidcLogin(serverId);
+    },
+    [serverId]
+  );
 
   const attempt = async (run: () => Promise<boolean>): Promise<boolean> => {
     setSubmitting(true);
@@ -165,9 +192,12 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   return {
     config: switchServersStore.authConfigFor(serverId),
     configCheckFailed: switchServersStore.authConfigCheckFailed(serverId),
+    configFailure: switchServersStore.authConfigFailure(serverId),
     configChecking: switchServersStore.authConfigChecking(serverId),
     mode,
     setMode: (next) => {
+      if (next !== mode)
+        reportOnboardingAction(next === 'signUp' ? 'sign_up_chosen' : 'sign_in_chosen', serverId);
       setModeState(next);
       setFieldErrors({});
       setError(null);
@@ -185,14 +215,16 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     signInWithPassword,
     signInWithOidc: async (provider) => {
       setOidcWaiting(provider);
+      waitingOnBrowser.current = true;
       try {
         return await attempt(() => switchServersStore.oidcLogin(serverId, provider));
       } finally {
+        waitingOnBrowser.current = false;
         setOidcWaiting(undefined);
       }
     },
     oidcWaiting,
-    cancelOidc: () => switchServersStore.cancelOidcLogin(serverId),
+    cancelOidc,
     submitForm: async () => {
       if (mode === 'signUp') {
         const machine = await signUp();
@@ -232,12 +264,20 @@ function FieldError({ id, message }: { id: string; message: string | undefined }
  */
 export const ServerSignInFields = observer(function ServerSignInFields({
   signIn,
+  cloud,
   idPrefix,
   serverUrl,
   passwordSubmit,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  /**
+   * Whether this is Switch Cloud, where a person new to Switch signs up as
+   * well as signs in, in the browser. Its one button then says where it goes
+   * rather than naming the identity provider behind it, which means nothing
+   * to someone who has never heard of it.
+   */
+  cloud: boolean;
   /** Distinguishes the label/input pairs when two of these are ever on screen. */
   idPrefix: string;
   /** Shown under the password as the address being signed in to. Omit where
@@ -259,16 +299,17 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     if (signIn.submitting) return;
     if (await signIn.signInWithOidc(provider)) onSignedIn({ machine: null });
   };
-  const oidcButtons: { id: string | null; label: string }[] =
-    config && config.oidcLoginOptions.length > 0
-      ? config.oidcLoginOptions
-      : [{ id: null, label: config?.oidcProviderLabel ?? 'SSO' }];
+  const oidcButtons = oidcSignInButtons(
+    config?.oidcLoginOptions ?? [],
+    config?.oidcProviderLabel ?? null
+  );
+  const cloudBrowserButton = cloud && oidcButtons.length === 1 && oidcButtons[0].id === null;
 
   if (!config) {
     return (
       <p className="text-sm text-foreground-muted">
         {signIn.configCheckFailed && !signIn.configChecking
-          ? 'Could not check sign-in options.'
+          ? (signIn.configFailure ?? 'Could not check sign-in options.')
           : 'Checking sign-in options…'}
       </p>
     );
@@ -301,9 +342,14 @@ export const ServerSignInFields = observer(function ServerSignInFields({
               ) : (
                 <SignInProviderLogo id={option.id} label={option.label} />
               )}
-              Continue with {option.label}
+              {cloudBrowserButton ? 'Continue in your browser' : `Continue with ${option.label}`}
             </Button>
           ))}
+          {cloudBrowserButton && signIn.oidcWaiting === undefined && (
+            <p className="text-xs text-foreground-muted">
+              New to Switch Cloud? You create your account there too.
+            </p>
+          )}
           {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
             <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
               <span>Finish signing in in your browser. This page moves on once you're done.</span>

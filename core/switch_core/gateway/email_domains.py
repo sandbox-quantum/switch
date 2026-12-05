@@ -37,9 +37,9 @@ def _read_domains(name: str) -> frozenset[str]:
     return domains
 
 
-PUBLIC_EMAIL_DOMAINS = (
-    _read_domains("free.txt") | _read_domains("disposable.txt") | _NOT_IN_LISTS
-)
+FREE_EMAIL_DOMAINS = _read_domains("free.txt") | _NOT_IN_LISTS
+DISPOSABLE_EMAIL_DOMAINS = _read_domains("disposable.txt")
+PUBLIC_EMAIL_DOMAINS = FREE_EMAIL_DOMAINS | DISPOSABLE_EMAIL_DOMAINS
 
 
 def email_domain(email: str) -> str:
@@ -64,3 +64,21 @@ def join_domain_refusal(domain: str) -> str | None:
             "to it would let anyone with an address there join"
         )
     return None
+
+
+def email_kind(email: str | None) -> str:
+    """What `email`'s domain says about who it is, for product telemetry:
+    `disposable`, `free` (a public mail provider), `work` (any other domain,
+    which an organisation likely controls), or `unknown` for no address. The
+    lists are incomplete, so `work` is a domain neither list names."""
+    if not email:
+        return "unknown"
+    try:
+        domain = email_domain(email)
+    except ValueError:
+        return "unknown"
+    if domain in DISPOSABLE_EMAIL_DOMAINS:
+        return "disposable"
+    if domain in FREE_EMAIL_DOMAINS:
+        return "free"
+    return "work"

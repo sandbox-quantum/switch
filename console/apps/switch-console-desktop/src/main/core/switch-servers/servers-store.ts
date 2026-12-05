@@ -3,6 +3,7 @@ import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { encryptedAppSecretsStore } from '@main/core/secrets/encrypted-app-secrets-store';
 import type { TelemetryServerKind } from '@main/core/telemetry/events';
 import { forgetSessionAccount, recordSessionAccount } from '@main/core/telemetry/internal-account';
+import { forgetServerUserId } from '@main/core/telemetry/server-user-ids';
 import { trackEvent } from '@main/core/telemetry/telemetry-service';
 import { forgetServerSession } from '@main/core/workspaces/workspace-session';
 import {
@@ -17,8 +18,10 @@ import {
 import { db } from '@main/db/client';
 import { type SwitchServerRow, switchServers } from '@main/db/schema';
 import { log } from '@main/lib/logger';
+import { shownServerName } from '@shared/core/switch-servers/switch-cloud';
 import {
   normaliseServerUrl,
+  sameApiEndpoint,
   urlOrigin,
   type AddServerParams,
   type ManagedServerParams,
@@ -28,7 +31,9 @@ import {
   type UpdateServerParams,
 } from '@shared/core/switch-servers/switch-servers';
 import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
+import { clearDashboardWindowSession } from './dashboard-window-sessions';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
+import { deploymentKindOf, forgetServerDeploymentKind } from './server-deployment-kind';
 import { switchCloudEndpoint } from './switch-cloud';
 
 // Keyed to the server, not the workspace: one gateway session cookie covers
@@ -47,7 +52,7 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     : null;
   return {
     id: row.id,
-    name: row.name,
+    name: shownServerName(row, namedCloudUrl()),
     url: row.url,
     dashboardUrl: row.dashboardUrl ?? null,
     managed: row.managed,
@@ -56,6 +61,33 @@ function mapRow(row: SwitchServerRow): SwitchServer {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+/** The unreadable Switch Cloud setting last warned about, so it is said once. */
+let unreadableCloudSetting: string | null = null;
+
+/**
+ * Where this build or run says Switch Cloud is, for naming rows: null when it
+ * names none, and when its setting cannot be read — that is raised wherever
+ * the Cloud is offered, and only warned about here, once, not on every read of
+ * the server list.
+ */
+function namedCloudUrl(): string | null {
+  try {
+    return switchCloudEndpoint()?.url ?? null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (unreadableCloudSetting !== message) {
+      unreadableCloudSetting = message;
+      log.warn(
+        'switch-servers: the Switch Cloud setting cannot be read; servers keep their names',
+        {
+          error: message,
+        }
+      );
+    }
+    return null;
+  }
 }
 
 /** The spelling an address is stored and compared in; see {@link normaliseServerUrl}. */
@@ -257,11 +289,15 @@ export async function ensureManagedServer(
   // Only the insert: this function also runs on every restart of a stack that
   // already exists, and that is not a server being added.
   if (inserted) {
-    trackEvent('server_added', {
-      server_kind: ref.kind === 'remote' ? 'remote_managed' : 'local',
-      outcome: 'success',
-      failure_reason: 'none',
-    });
+    trackEvent(
+      'server_added',
+      {
+        server_kind: ref.kind === 'remote' ? 'remote_managed' : 'local',
+        outcome: 'success',
+        failure_reason: 'none',
+      },
+      { serverId: server.id }
+    );
   }
   return server;
 }
@@ -425,37 +461,59 @@ export async function removeServer(id: string): Promise<void> {
 
   await deleteManagedClaudeCredential(id);
   await deleteSessionCookie(id);
+  await clearDashboardWindowSession(id);
   // Before the delete, while the server's workspaces are still readable.
   await clearActiveWorkspaceOnServer(id);
   // Deleting the server takes its workspaces with it and unlinks their agents,
   // both by foreign key: workspaces cascade, agents are set null.
   await db.delete(switchServers).where(eq(switchServers.id, id));
   forgetServerSession(id);
+  if (server) forgetServerDeploymentKind(server.url);
 
   // Removing an already-absent server is not a server being removed.
   if (server) trackEvent('server_removed', { server_kind: serverKindOf(server) });
 }
 
-/** The reported kind of a server, in the same terms `server_added` uses. */
-export function serverKindOf(server: SwitchServer): TelemetryServerKind {
+/**
+ * The reported kind of a server, in the same terms `server_added` uses. Takes
+ * the three fields it reads, so an address that failed to register can be
+ * described the same way as a row.
+ *
+ * A server that has said which kind it is (`server-deployment-kind.ts`) is
+ * taken at its word: Switch Cloud is `cloud` whichever build reports it, and
+ * any other server it does not run is `external`. Only a server that has not
+ * said is told by its address, as before.
+ */
+export function serverKindOf(
+  server: Pick<SwitchServer, 'managed' | 'managementKind' | 'url'>
+): TelemetryServerKind {
   if (server.managed) return server.managementKind === 'remote' ? 'remote_managed' : 'local';
-  return isSwitchCloud(server.url) ? 'cloud' : 'external';
+  const declared = deploymentKindOf(server.url);
+  if (declared !== null) return declared === 'switch_cloud' ? 'cloud' : 'external';
+  return addressedServerKind(server.url);
 }
 
 /**
- * Whether `url` is Switch Cloud's, as this build or run names it. A build that
- * names no Cloud, or names one it cannot parse, has no Cloud server to count:
- * the misconfiguration surfaces where the Cloud is offered, not here, where it
- * would fail whatever is being reported on.
+ * Switch Cloud when `url` is the Cloud this build or run names, matched by
+ * origin as the interface matches it (`sameApiEndpoint`), and any other server
+ * otherwise. A Cloud named by an address that cannot be read leaves no way to
+ * tell the two apart, so the server is `unknown`: the misconfiguration is
+ * logged here, and surfaces to the user where the Cloud is offered, rather than
+ * failing whatever is being reported on.
  */
-function isSwitchCloud(url: string): boolean {
+function addressedServerKind(url: string): TelemetryServerKind {
   let cloud: ReturnType<typeof switchCloudEndpoint>;
   try {
     cloud = switchCloudEndpoint();
-  } catch {
-    return false;
+  } catch (error) {
+    log.warn('telemetry: Switch Cloud is misconfigured, so a server kind is reported unknown', {
+      event: 'telemetry_server_kind_unknown',
+      error: String(error),
+    });
+    return 'unknown';
   }
-  return cloud !== null && normaliseUrl(cloud.url) === normaliseUrl(url);
+  if (cloud === null) return 'external';
+  return sameApiEndpoint(cloud.url, url) ? 'cloud' : 'external';
 }
 
 /**
@@ -510,5 +568,10 @@ export async function deleteSessionCookie(serverId: string): Promise<void> {
   await encryptedAppSecretsStore.deleteSecret(cookieSecretKey(serverId));
   await forgetSessionAccount(serverId).catch((error: unknown) => {
     log.warn('switch-servers: could not forget whether the account was internal', { error });
+  });
+  await forgetServerUserId(serverId).catch((error: unknown) => {
+    log.warn('switch-servers: could not forget the id the server reported the person under', {
+      error,
+    });
   });
 }

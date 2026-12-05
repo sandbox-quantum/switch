@@ -5,11 +5,27 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import (
     COMMANDS_BY_NAME,
     _cmd_list_aliases,
     _cmd_set_alias,
 )
+from switch_core.room_policy import RoomDecision
+
+
+@pytest.fixture(autouse=True)
+def _room_policy_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Who may change a room is `test_commands_room_permissions`'s; these
+    test what the command does once it may."""
+
+    async def allowed(*_args: object, **_kwargs: object) -> RoomDecision:
+        return RoomDecision(True, None)
+
+    monkeypatch.setattr(commands, "_room_decision", allowed)
+
 
 # Matches a live `@<handle>` mention token (same char class Switch re-parses).
 _MENTION = re.compile(r"@[A-Za-z0-9._-]+")
@@ -81,7 +97,9 @@ def _event(args: str) -> SimpleNamespace:
 def _agent(
     agent_id: str, name: str, display_name: str | None = None
 ) -> SimpleNamespace:
-    return SimpleNamespace(id=agent_id, name=name, display_name=display_name)
+    return SimpleNamespace(
+        id=agent_id, name=name, display_name=display_name, owner_id=None
+    )
 
 
 _AGENTS = {
@@ -133,14 +151,14 @@ class TestAliasCommandsRenderDisplayNames:
         await _cmd_set_alias(
             client, _Room(room_id="!m:x"), _event("@switchdev @boss"), False
         )
-        assert "Switch Dev (`switchdev`)" in posted[0]
+        assert "Switch Dev (AI agent) (`switchdev`)" in posted[0]
 
     async def test_set_alias_without_a_display_name_names_it_once(self) -> None:
         client, posted = _build_client(agents=_AGENTS, aliases={}, role_names=[])
         await _cmd_set_alias(
             client, _Room(room_id="!m:x"), _event("@claude-code.alice @boss"), False
         )
-        assert "**claude-code.alice**" in posted[0]
+        assert "**claude-code.alice (AI agent)**" in posted[0]
         assert "(`claude-code.alice`)" not in posted[0]
 
     async def test_set_alias_display_name_cannot_ping_the_channel(self) -> None:
@@ -178,14 +196,14 @@ class TestAliasCommandsRenderDisplayNames:
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
         # The alias itself stays bare and typeable; the agent gets its label.
-        assert "- `boss` → **Switch Dev (`switchdev`)**" in posted[0]
+        assert "- `boss` → **Switch Dev (AI agent) (`switchdev`)**" in posted[0]
 
     async def test_list_aliases_without_a_display_name_names_it_once(self) -> None:
         client, posted = _build_client(
             agents=_AGENTS, aliases={"a1": "boss"}, role_names=[]
         )
         await _cmd_list_aliases(client, _Room(room_id="!m:x"), _event(""), False)
-        assert "- `boss` → **claude-code.alice**" in posted[0]
+        assert "- `boss` → **claude-code.alice (AI agent)**" in posted[0]
 
     async def test_list_aliases_display_name_cannot_ping_the_channel(self) -> None:
         agents = {"a1": _agent("a1", "switchdev", "@everyone")}

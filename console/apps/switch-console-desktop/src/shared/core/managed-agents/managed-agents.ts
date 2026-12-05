@@ -65,12 +65,15 @@ export type ManagedMachine = {
   state: 'online' | 'offline' | 'unknown' | 'revoked';
 };
 
-/** Whether the machine is the owner's Switch cloud machine: Switch enrolls its controller as kind `ec2`. */
+/** Whether the machine is the owner's Switch Cloud machine: Switch enrolls its controller as kind `ec2`. */
 export function isCloudMachine(machine: Pick<ManagedMachine, 'kind'>): boolean {
   return machine.kind === 'ec2';
 }
 
 /** A provider on a machine, as the machine last reported it. */
+/** `MachineProvider.problem` for a provider whose CLI the machine did not find. */
+export const PROVIDER_NOT_INSTALLED = 'not installed';
+
 export type MachineProvider = {
   /** The Switch definition provider id (`claude`, `codex`, …). */
   provider: string;
@@ -91,27 +94,30 @@ export type MachineProvider = {
  */
 export type ThisComputerReport = { serverId: string; providers: MachineProvider[] };
 
-/**
- * A provider login to give a machine: a key or token typed in, this
- * computer's own sign-in for the provider, read from its file, or (Claude
- * only) Google Vertex AI, with a service account key pasted or picked, or this
- * computer's Google application-default sign-in.
- */
-export type MachineLoginInput =
-  | { source: 'typed'; kind: 'api-key' | 'setup-token'; credential: string }
-  | { source: 'this-computer' }
-  | {
-      source: 'vertex';
-      project: string;
-      region: string;
-      credentials: { from: 'key'; json: string } | { from: 'this-computer' };
-    };
-
 /** How giving a machine a login went: still being taken up, taken up, or why not. */
 export type MachineLoginOutcome =
   | { state: 'pending' }
   | { state: 'succeeded' }
   | { state: 'failed'; code: string; message: string };
+
+/**
+ * The key a login given to a machine would be sealed to, by its fingerprint,
+ * and why Console takes it for the machine's:
+ *
+ * - `verified`: read from the machine itself (`machine`, an SSH host of this
+ *   Console), or the key Console pinned the first time it sealed a login to
+ *   the machine, which Switch still sends (`pinned`);
+ * - `first-use`: no login has been sealed to this machine from here, so the
+ *   key is Switch's word, pinned when a login is given;
+ * - `changed`: Switch sends another key than the one pinned, so no login is
+ *   sealed until the user trusts the new one;
+ * - `refused`: no key here can be the machine's, and why.
+ */
+export type MachineSealingKey =
+  | { state: 'verified'; fingerprint: string; source: 'machine' | 'pinned' }
+  | { state: 'first-use'; fingerprint: string }
+  | { state: 'changed'; fingerprint: string; previousFingerprint: string }
+  | { state: 'refused'; reason: string };
 
 /** What a machine is to this Console: this computer, one of its SSH hosts, or neither. */
 export type MachineLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHost: string } | null;
@@ -120,9 +126,17 @@ export type MachineLocal = { kind: 'this-computer' } | { kind: 'ssh-host'; sshHo
 export type OwnedMachine = ManagedMachine & {
   /** Empty before the machine has reported. */
   providers: MachineProvider[];
-  /** It can be given a provider login sealed to its key: its controller registered one. */
+  /**
+   * It can be given a provider login sealed to its key: its controller
+   * registered one. Never this computer, whose controller keeps none.
+   */
   acceptsLogins: boolean;
-  /** The owner's Switch cloud machine, offered as "Switch cloud" rather than by name. */
+  /**
+   * Its controller signs a provider in through a browser on the machine (the
+   * server's `browser_sign_in`); null from a server too old to say.
+   */
+  browserSignIn: boolean | null;
+  /** The owner's Switch Cloud machine, offered as "Switch Cloud" rather than by name. */
   cloud: boolean;
   /**
    * Where the machine makes agents' workspaces (an agent's is `<workspacesDir>/<name>`);
@@ -131,6 +145,8 @@ export type OwnedMachine = ManagedMachine & {
   workspacesDir: string | null;
   /** Its operating system as it enrolled (`macos`, `linux`, `windows`); null when not known. */
   os: string | null;
+  /** When it last reported its status; null when it never has. */
+  lastSeenAt: string | null;
   local: MachineLocal;
 };
 

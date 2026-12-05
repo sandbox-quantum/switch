@@ -22,7 +22,10 @@ stopped as a process shutting down stops it.
 What is checked, after every step, for the process not holding the connection:
 
 - A read of the database (the rows' `held`, the controller's state) says
-  online exactly while the connection is open and its holder holds its lease.
+  online exactly while the connection is open and its holder holds its lease,
+  or, for a controller, while its holder has shut down less than `MOVE_GRACE`
+  ago: the machine is reattaching elsewhere (`placement.reattaching`). Nothing
+  here moves a stop back, so a stopped holder's controller stays in its grace.
 - A copy may be out of date only until the process has caught up with what
   changed: a connection opened or closed, once its signal is heard; a lease
   that lapsed or was stopped, once the process checks the leases; anything,
@@ -262,12 +265,12 @@ class LeasePresence(RuleBasedStateMachine):
             raise AssertionError(f"waited {WAIT_SECONDS}s for {what}") from None
 
     def _online(self, target: Target) -> bool:
-        """Whether the connection is online: open, and its holder holding."""
-        return (
-            target.open
-            and target.holder is not None
-            and self.processes[target.holder].lease == "held"
-        )
+        """Whether the connection is online: open, and its holder holding, or
+        for a controller, its holder within `MOVE_GRACE` of shutting down."""
+        if not target.open or target.holder is None:
+            return False
+        lease = self.processes[target.holder].lease
+        return lease == "held" or (target.kind == "controller" and lease == "stopped")
 
     def _copy(self, target: Target, number: int) -> bool:
         """Whether this process's copy reads the connection online."""

@@ -1,15 +1,22 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  allowInPolicy,
+  type DevicePolicy,
+  disallowInPolicy,
+  emptyDevicePolicy,
+} from '@switch-console/agent-providers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger } from './log';
-import { planReconcile, reconcile, type ReconcileDeps } from './reconcile';
+import { BOX_PROVIDERS } from './providers';
+import { definitionProblem, planReconcile, reconcile, type ReconcileDeps } from './reconcile';
 import { emptyObservation } from './runtime';
-import type { AgentAssignment, Assignment } from './schemas';
+import { type AgentAssignment, type Assignment, PROVIDERS } from './schemas';
 import type { GivenLogin } from './sealed-logins';
-import { LAUNCH_GRACE_MS } from './status';
+import { LAUNCH_GRACE_MS, mapAgentProcess } from './status';
 import { ControllerStore } from './store';
-import { FakeRuntime } from './testing/fake-runtime';
+import { FakeRuntime, type RuntimeCall } from './testing/fake-runtime';
 
 const RELAY = 'http://127.0.0.1:43210';
 
@@ -50,11 +57,13 @@ let endpoint: string;
 let clock: number;
 let missingProvider: boolean;
 let givenLogin: GivenLogin | null;
+let policy: DevicePolicy | null;
 
 function deps(): ReconcileDeps {
   return {
     store,
     runtime,
+    context: () => ({ dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy }),
     ensureCredentials: async (agentId) => {
       if (runtime.credentials.get(agentId)?.endpoint === endpoint) return false;
       minted.push(agentId);
@@ -76,6 +85,7 @@ function deps(): ReconcileDeps {
 
 beforeEach(() => {
   givenLogin = null;
+  policy = emptyDevicePolicy();
   dir = mkdtempSync(join(tmpdir(), 'controller-reconcile-'));
   store = ControllerStore.open(join(dir, 'controller.db'));
   runtime = new FakeRuntime();
@@ -157,6 +167,7 @@ describe('reconcile', () => {
   });
 
   it('replaces the saved identity when the provider or directory changes', async () => {
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: '/srv/repo' });
     await reconcile(assignment(agent()), deps());
     await reconcile(assignment(agent({ revision: 2 }, { provider: 'codex' })), deps());
     await reconcile(
@@ -308,6 +319,184 @@ describe('reconcile', () => {
     expect(runtime.calls).toEqual([]);
   });
 
+  it('records a directory in the controller’s data directory as invalid, and never starts it', async () => {
+    const directories = [
+      join(dir, 'data'),
+      join(dir, 'data', 'secrets'),
+      join(dir, 'data', 'workspaces', '..', 'agents', 'agent-1'),
+    ];
+    await reconcile(
+      assignment(
+        ...directories.map((directory, index) =>
+          agent({ agent_id: `agent-${index}` }, { name: `scout-${index}`, directory })
+        )
+      ),
+      deps()
+    );
+    for (const index of directories.keys())
+      expect(store.agent(`agent-${index}`)?.failure).toMatchObject({
+        reason: 'definition_invalid',
+        detail: expect.stringContaining('data directory'),
+      });
+    expect(runtime.calls).toEqual([]);
+  });
+
+  it('records a relative directory as invalid, and never starts it', async () => {
+    const directories = [
+      'relative',
+      'relative/dir',
+      '.',
+      '..',
+      '../../../.local/state/switch/agent-controller',
+    ];
+    await reconcile(
+      assignment(
+        ...directories.map((directory, index) =>
+          agent({ agent_id: `agent-${index}` }, { name: `scout-${index}`, directory })
+        )
+      ),
+      deps()
+    );
+    for (const [index, directory] of directories.entries())
+      expect(store.agent(`agent-${index}`)?.failure).toMatchObject({
+        reason: 'definition_invalid',
+        detail: `The working directory '${directory}' is not an absolute path.`,
+      });
+    expect(runtime.calls).toEqual([]);
+  });
+
+  it('starts an agent the server gave a directory in the data directory’s old workspaces folder', async () => {
+    const directory = join(dir, 'data', 'workspaces', 'scout');
+    await reconcile(assignment(agent({}, { directory })), deps());
+    expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 1, failure: null });
+  });
+
+  it('runs an agent asking for bypass with approvals until the device allows it, and again once it no longer does', async () => {
+    const modes = () =>
+      runtime.calls.flatMap((call) =>
+        call.kind === 'launch' ? [call.template.start.input.runtimeMode] : []
+      );
+    const entry = agent({}, { auto_approve: true });
+    await reconcile(assignment(entry), deps());
+    expect(modes()).toEqual(['approval-required']);
+    expect(store.agent('agent-1')).toMatchObject({ appliedRevision: 1, failure: null });
+
+    await reconcile(assignment(entry), deps());
+    expect(modes()).toEqual(['approval-required']);
+
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: true, directory: null });
+    await reconcile(assignment(entry), deps());
+    expect(modes()).toEqual(['approval-required', 'full-access']);
+
+    policy = disallowInPolicy(policy, 'agent-1', { bypass: true, directory: null });
+    await reconcile(assignment(entry), deps());
+    expect(modes()).toEqual(['approval-required', 'full-access', 'approval-required']);
+  });
+
+  it.each(['bypassPermissions', 'dontAsk'])(
+    'runs a Claude agent whose advanced configuration sets permissionMode %s without it until the device allows bypass, and again once it no longer does',
+    async (mode) => {
+      const launched = () =>
+        runtime.calls.flatMap((call) =>
+          call.kind === 'launch'
+            ? [
+                {
+                  runtimeMode: call.template.start.input.runtimeMode,
+                  permissionMode: call.template.start.input.agentDefinition?.permissionMode,
+                },
+              ]
+            : []
+        );
+      const entry = agent({}, { advanced_config: { permissionMode: mode, maxTurns: 5 } });
+      await reconcile(assignment(entry), deps());
+      expect(launched()).toEqual([{ runtimeMode: 'approval-required', permissionMode: undefined }]);
+      expect(runtime.launches('agent-1')[0]!.template.start.input.agentDefinition?.maxTurns).toBe(
+        5
+      );
+
+      await reconcile(assignment(entry), deps());
+      expect(launched()).toHaveLength(1);
+
+      policy = allowInPolicy(policy!, 'agent-1', { bypass: true, directory: null });
+      await reconcile(assignment(entry), deps());
+      expect(launched().at(-1)).toEqual({ runtimeMode: 'approval-required', permissionMode: mode });
+      expect(runtime.launches('agent-1').at(-1)!.options.restart).toBe(false);
+
+      await reconcile(assignment(entry), deps());
+      expect(launched()).toHaveLength(2);
+
+      policy = disallowInPolicy(policy, 'agent-1', { bypass: true, directory: null });
+      await reconcile(assignment(entry), deps());
+      expect(launched().at(-1)).toEqual({
+        runtimeMode: 'approval-required',
+        permissionMode: undefined,
+      });
+      expect(launched()).toHaveLength(3);
+    }
+  );
+
+  it('keeps a permissionMode that asks as it is, and every permissionMode where agents run as users of their own', async () => {
+    await reconcile(assignment(agent({}, { advanced_config: { permissionMode: 'plan' } })), deps());
+    expect(runtime.launches('agent-1')[0]!.template.start.input.agentDefinition).toMatchObject({
+      permissionMode: 'plan',
+    });
+
+    policy = null;
+    await reconcile(
+      assignment(
+        agent(
+          { agent_id: 'agent-2' },
+          { name: 'other', advanced_config: { permissionMode: 'bypassPermissions' } }
+        )
+      ),
+      deps()
+    );
+    expect(runtime.launches('agent-2')[0]!.template.start.input.agentDefinition).toMatchObject({
+      permissionMode: 'bypassPermissions',
+    });
+  });
+
+  it('refuses a directory outside the workspaces folder until the device allows it, and stops it once it no longer does', async () => {
+    const entry = agent({}, { directory: '/srv/repos/app' });
+    await reconcile(assignment(entry), deps());
+    expect(store.agent('agent-1')?.failure).toMatchObject({
+      reason: 'definition_invalid',
+      detail: expect.stringContaining('this device has not allowed that'),
+    });
+    expect(runtime.launches('agent-1')).toHaveLength(0);
+
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: '/srv/repos' });
+    await reconcile(assignment(entry), deps());
+    expect(runtime.launches('agent-1')).toHaveLength(1);
+    expect(runtime.launches('agent-1')[0]!.template.start.input.cwd).toBe('/srv/repos/app');
+
+    policy = disallowInPolicy(policy, 'agent-1', 'all');
+    await reconcile(assignment(entry), deps());
+    expect(runtime.calls.at(-1)).toEqual({ kind: 'stop', agentId: 'agent-1', wait: false });
+    expect(store.agent('agent-1')?.failure?.reason).toBe('definition_invalid');
+  });
+
+  it('never lets the device policy open the data directory', async () => {
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: dir });
+    await reconcile(assignment(agent({}, { directory: join(dir, 'data', 'secrets') })), deps());
+    expect(store.agent('agent-1')?.failure).toMatchObject({
+      reason: 'definition_invalid',
+      detail: expect.stringContaining('data directory'),
+    });
+    expect(runtime.launches('agent-1')).toHaveLength(0);
+  });
+
+  it('applies bypass and directories as defined where agents run as users of their own', async () => {
+    policy = null;
+    await reconcile(
+      assignment(agent({}, { auto_approve: true, directory: '/var/lib/agents/agent/repo' })),
+      deps()
+    );
+    const [launch] = runtime.launches('agent-1');
+    expect(launch!.template.start.input.runtimeMode).toBe('full-access');
+    expect(launch!.template.start.input.cwd).toBe('/var/lib/agents/agent/repo');
+  });
+
   it('records a missing provider CLI, and retries on the next pass', async () => {
     missingProvider = true;
     await reconcile(assignment(agent()), deps());
@@ -332,6 +521,7 @@ describe('planReconcile', () => {
   it('holds an agent whose desired state it does not know', () => {
     const actions = planReconcile({
       assignment: assignment(agent({ desired_state: 'unknown' })),
+      context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
       rows: [],
       observations: new Map([['agent-1', emptyObservation()]]),
       credentialsChanged: new Set(),
@@ -343,6 +533,7 @@ describe('planReconcile', () => {
   it('restarts a running watcher that is being turned off', () => {
     const actions = planReconcile({
       assignment: assignment(agent()),
+      context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
       rows: [
         {
           agentId: 'agent-1',
@@ -361,5 +552,193 @@ describe('planReconcile', () => {
       nowMs: 0,
     });
     expect(actions).toEqual([expect.objectContaining({ kind: 'start', restart: true })]);
+  });
+});
+
+describe('the providers offered', () => {
+  it('refuses an agent of a provider this controller does not offer, as box mode does', () => {
+    const pi = agent({}, { provider: 'pi' });
+    const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
+    expect(definitionProblem(pi, base)).toBeNull();
+    expect(definitionProblem(pi, { ...base, offered: PROVIDERS })).toBeNull();
+    expect(definitionProblem(pi, { ...base, offered: BOX_PROVIDERS })).toBe(
+      "This controller does not run the provider 'pi'."
+    );
+    expect(definitionProblem(agent(), { ...base, offered: BOX_PROVIDERS })).toBeNull();
+  });
+
+  it('refuses an agent with a non-absolute working directory', () => {
+    const base = { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy };
+    expect(definitionProblem(agent({}, { directory: 'relative' }), base)).toBe(
+      "The working directory 'relative' is not an absolute path."
+    );
+    expect(definitionProblem(agent({}, { directory: '.' }), base)).toBe(
+      "The working directory '.' is not an absolute path."
+    );
+    expect(
+      definitionProblem(
+        agent({}, { directory: '../../../.local/state/switch/agent-controller' }),
+        base
+      )
+    ).toBe(
+      "The working directory '../../../.local/state/switch/agent-controller' is not an absolute path."
+    );
+  });
+});
+
+describe('the agent hosts this machine has room for', () => {
+  const three = () =>
+    assignment(
+      agent({ agent_id: 'agent-1' }, { name: 'one' }),
+      agent({ agent_id: 'agent-2' }, { name: 'two' }),
+      agent({ agent_id: 'agent-3' }, { name: 'three' })
+    );
+  const plan = (maxAgentHosts: number | undefined, alive: string[] = []) =>
+    planReconcile({
+      assignment: three(),
+      context: { dataDir: join(dir, 'data'), workspaces: '/data/workspaces', policy },
+      rows: alive.map((agentId) => ({
+        agentId,
+        appliedRevision: 1,
+        changedAt: '2026-01-01T00:00:00Z',
+        failure: null,
+      })),
+      observations: new Map(
+        ['agent-1', 'agent-2', 'agent-3'].map((agentId) => [
+          agentId,
+          { ...emptyObservation(), alive: alive.includes(agentId) },
+        ])
+      ),
+      credentialsChanged: new Set(),
+      nowMs: 0,
+      ...(maxAgentHosts === undefined ? {} : { maxAgentHosts }),
+    });
+
+  it('plans exactly as before while the assignment fits', () => {
+    expect(plan(3)).toEqual(plan(undefined));
+    expect(plan(3).map((action) => action.kind)).toEqual(['start', 'start', 'start']);
+  });
+
+  it('holds back the starts past the cap, the running hosts counted first, and says why', () => {
+    const actions = plan(2, ['agent-2']);
+    expect(actions).toEqual([
+      expect.objectContaining({ kind: 'start', agentId: 'agent-1' }),
+      {
+        kind: 'over_capacity',
+        agentId: 'agent-3',
+        revision: 1,
+        detail:
+          'This machine runs at most 2 agent hosts (SWITCH_MAX_AGENT_HOSTS sets it), and 3 are assigned to run here. This one starts once another stops.',
+      },
+    ]);
+  });
+
+  it('reports a held-back agent as over capacity, and starts it once there is room', async () => {
+    await reconcile(three(), { ...deps(), maxAgentHosts: 2 });
+    expect(runtime.launches().map((launch) => launch.agentId)).toEqual(['agent-1', 'agent-2']);
+    const held = store.agent('agent-3');
+    expect(held?.failure).toMatchObject({ revision: 1, reason: 'capacity_exceeded' });
+    expect(
+      mapAgentProcess({
+        assignment: three().agents[2]!,
+        row: held,
+        observation: emptyObservation(),
+        relayAttached: false,
+        nowMs: clock,
+      })
+    ).toMatchObject({ process: 'failed', reason: 'capacity_exceeded' });
+
+    // Said once: a second pass leaves the record as it was.
+    clock += 60_000;
+    await reconcile(three(), { ...deps(), maxAgentHosts: 2 });
+    expect(store.agent('agent-3')?.changedAt).toBe(held!.changedAt);
+    expect(runtime.launches()).toHaveLength(2);
+
+    // Room again (one stopped, here by raising the cap): it starts, and the record clears.
+    await reconcile(three(), { ...deps(), maxAgentHosts: 3 });
+    expect(runtime.launches().map((launch) => launch.agentId)).toEqual([
+      'agent-1',
+      'agent-2',
+      'agent-3',
+    ]);
+    expect(store.agent('agent-3')).toMatchObject({ appliedRevision: 1, failure: null });
+  });
+});
+
+describe('skills on a split box', () => {
+  it('sends the skills with the launch and writes none from the controller', async () => {
+    runtime.skillsAtLaunch = true;
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-split');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launches = runtime.calls.filter((call) => call.kind === 'launch');
+    expect(launches).toHaveLength(1);
+    expect((launches[0] as Extract<RuntimeCall, { kind: 'launch' }>).options.skills).toEqual(
+      skills
+    );
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
+  });
+
+  it('elsewhere writes the skills itself and sends none with the launch', async () => {
+    const skills = [{ name: 'switch-buddy-onboarding', content: '# Onboarding\n' }];
+    const folder = join(dir, 'ws-here');
+    mkdirSync(folder);
+    policy = allowInPolicy(policy!, 'agent-1', { bypass: false, directory: folder });
+    await reconcile(assignment(agent({}, { name: 'buddy', skills, directory: folder })), deps());
+    const launch = runtime.calls.find((call) => call.kind === 'launch') as Extract<
+      RuntimeCall,
+      { kind: 'launch' }
+    >;
+    expect(launch.options.skills).toBeUndefined();
+    expect(
+      existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'))
+    ).toBe(true);
+  });
+});
+
+describe('syncDefinitionSkills', () => {
+  it('writes skills to <cwd>/.switch/skills/<name>/SKILL.md with .gitignore and prunes removed skills', async () => {
+    const { mkdtemp, readFile, readdir, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { syncDefinitionSkills } = await import('./reconcile');
+
+    const dir = await mkdtemp(join(tmpdir(), 'switch-skills-'));
+    try {
+      // Empty skills on a fresh workspace leaves no .switch folder behind.
+      await syncDefinitionSkills(dir, []);
+      expect(await readdir(dir)).toEqual([]);
+
+      // Writing two skills creates .switch/.gitignore and both SKILL.md files.
+      await syncDefinitionSkills(dir, [
+        { name: 'switch-buddy', content: '# Router\n' },
+        { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
+      ]);
+      expect(await readFile(join(dir, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
+      expect(
+        await readFile(join(dir, '.switch', 'skills', 'switch-buddy', 'SKILL.md'), 'utf8')
+      ).toBe('# Router\n');
+      expect(
+        await readFile(
+          join(dir, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'),
+          'utf8'
+        )
+      ).toBe('# Onboarding\n');
+
+      // Dropping one skill prunes its directory while keeping the other.
+      await syncDefinitionSkills(dir, [{ name: 'switch-buddy', content: '# Router v2\n' }]);
+      expect(await readdir(join(dir, '.switch', 'skills'))).toEqual(['switch-buddy']);
+      expect(
+        await readFile(join(dir, '.switch', 'skills', 'switch-buddy', 'SKILL.md'), 'utf8')
+      ).toBe('# Router v2\n');
+
+      // Dropping the last skill prunes it cleanly too.
+      await syncDefinitionSkills(dir, []);
+      expect(await readdir(join(dir, '.switch', 'skills'))).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

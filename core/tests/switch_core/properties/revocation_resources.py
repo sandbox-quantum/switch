@@ -46,7 +46,7 @@ from switch_core.transport.ephemeral import EphemeralBus
 from switch_core.transport.invites import InviteBus
 from switch_core.transport.membership_signals import MembershipSignals
 from switch_core.transport.observer import IgnoreParticipantMessages
-from switch_core.transport.postgres import DELIVERY_PAGE, PostgresTransport
+from switch_core.transport.postgres import DELIVERY_PAGE, ExtraRooms, PostgresTransport
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from tests.conftest import TEST_KEYRING
 from tests.routing import add_member, make_agent, make_room, router_on
@@ -124,10 +124,14 @@ class ControllerAccess(_Nothing):
                 version="0.1.0",
                 public_key=None,
                 api_key_id=key.id,
+                device_hash=None,
             )
             await session.commit()
         self.principal = ControllerPrincipal(
-            controller_id=controller.id, owner_id=owner.id, tenant_id=TENANT_ZERO_ID
+            controller_id=controller.id,
+            owner_id=owner.id,
+            tenant_id=TENANT_ZERO_ID,
+            key_id=key.id,
         )
 
     def attach(self, process: Process, session_factory: SessionFactory) -> None:
@@ -313,6 +317,7 @@ class RoomMembership:
             ),
             message_observer=IgnoreParticipantMessages(),
             router=router_on(session_factory),
+            extra_rooms=ExtraRooms(0),
         )
 
         async def join(room: Any, _event: Any) -> None:
@@ -426,6 +431,8 @@ class ConnectorGrant(_Nothing):
                     }
                 ),
                 oauth_client_id=None,
+                method="oauth",
+                choices={},
             )
         await self.grant(session_factory)
 
@@ -442,6 +449,7 @@ class ConnectorGrant(_Nothing):
             workspace_services=WorkspaceServiceStore(),
             workspace_gate=False,
             public_url=None,
+            allow_non_expiring_keys=False,
         )
 
     def attach(self, process: Process, session_factory: SessionFactory) -> None:
