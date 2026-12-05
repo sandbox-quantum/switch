@@ -33,6 +33,7 @@ from switch_core.db.models import (
     ExternalUser,
     ExternalUserClaim,
     ExternalUserLinkRequest,
+    require_tenant_id,
 )
 from switch_core.db.stores.user_store import UserStore
 
@@ -78,7 +79,13 @@ class ExternalUserStore:
         return result.scalar_one_or_none() is not None
 
     async def get(self, session: AsyncSession, user_id: str) -> ExternalUser | None:
-        return await session.get(ExternalUser, user_id)
+        result = await session.execute(
+            select(ExternalUser).where(
+                ExternalUser.id == user_id,
+                ExternalUser.tenant_id == require_tenant_id(),
+            )
+        )
+        return result.scalar_one_or_none()
 
     async def rename(
         self, session: AsyncSession, user_id: str, external_username: str

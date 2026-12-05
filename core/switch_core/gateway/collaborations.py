@@ -110,6 +110,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_BRIDGE_STORE = CollaborationBridgeStore()
+
 
 async def _home_url(
     bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
@@ -1272,7 +1274,14 @@ async def _identity_on_bridge(
     external_user_row_id: str,
 ) -> ExternalUser:
     external_user = await external_user_store.get(session, external_user_row_id)
-    if external_user is None or external_user.bridge_id != bridge_id:
+    if (
+        external_user is None
+        or external_user.bridge_id != bridge_id
+        or (
+            isinstance(external_user, ExternalUser)
+            and external_user.tenant_id != require_tenant_id()
+        )
+    ):
         raise HTTPException(status_code=404, detail="Identity not found")
     return external_user
 
@@ -1471,6 +1480,9 @@ async def verify_identity_with_session(
     ],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[
+        CollaborationBridgeStore, Depends(get_bridge_store)
+    ] = _BRIDGE_STORE,
 ) -> ExternalUserSummary:
     """Confirm the caller's pending link with the account's own session token.
 
@@ -1480,6 +1492,8 @@ async def verify_identity_with_session(
     post, since the platform says whose it is. Mattermost only.
     """
     caller_id = user.id
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
@@ -1549,7 +1563,7 @@ async def verify_identity_with_session(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": caller_id, "by": "session"},
     )
-    bridge = await session.get(CollaborationBridge, bridge_id)
+    bridge = await bridge_store.get(session, bridge_id)
     # Both ids together, so Amplitude merges what the chat account did before
     # it was linked into the person's account.
     with as_person(
