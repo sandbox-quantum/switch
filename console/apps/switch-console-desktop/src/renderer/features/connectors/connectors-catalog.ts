@@ -198,7 +198,7 @@ export function signInLabel(entry: ConnectionCatalogEntry): string {
       ? `Switch GitHub App, or a ${token.label.toLowerCase()}`
       : 'GitHub App';
   }
-  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.name}`;
+  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.publisher ?? entry.name}`;
 }
 
 /** How long what an agent is handed lasts, for the profile's side column. */

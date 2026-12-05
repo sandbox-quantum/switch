@@ -100,11 +100,22 @@ export function knownUnavailableCode(code: string | null): UnavailableCode | nul
   return UNAVAILABLE_CODES.find((known) => known === code) ?? null;
 }
 
+/** The vendor's own pages a connector's profile points people to. */
+export const connectionLinksSchema = z.object({
+  documentation: z.string(),
+  support: z.string(),
+  privacy: z.string(),
+});
+
 export const connectionCatalogEntrySchema = z.object({
   slug: z.string(),
   name: z.string(),
   category: z.string(),
   description: z.string(),
+  /** Who makes the service (Atlassian for Jira); null when the catalog does not say. */
+  publisher: z.string().nullable(),
+  /** The vendor's documentation, support and privacy pages; null when the catalog has none. */
+  links: connectionLinksSchema.nullable(),
   enabled: z.boolean(),
   auth_type: z.enum(['oauth', 'api_key']),
   /** Whether it can be connected on this server: there is something to connect it to. */
@@ -216,6 +227,8 @@ export const connectionCatalogSchema = z.object({
   connections: z.array(
     connectionCatalogEntrySchema
       .omit({
+        publisher: true,
+        links: true,
         status: true,
         connectable: true,
         unavailable_reason: true,
@@ -257,6 +270,8 @@ export const serviceConnectionsSchema = z.object({
       connectable: z.boolean(),
       unavailable_reason: z.string().nullable(),
       // Absent from a Switch that predates them.
+      publisher: z.string().nullable().default(null),
+      links: connectionLinksSchema.nullable().default(null),
       unavailable_code: z.string().nullable().default(null),
       sign_in_unavailable_reason: z.string().nullable().default(null),
       server_setup_needed: z.boolean().default(false),

@@ -1551,6 +1551,12 @@ describe('GitHub connection transport', () => {
               pass_through: true,
               token_lifetime: 7200,
               agent_access_note: 'Agents have it for the hour after each sign-in.',
+              publisher: 'Example Inc.',
+              links: {
+                documentation: 'https://docs.example.com',
+                support: 'https://example.com/support',
+                privacy: 'https://example.com/privacy',
+              },
             },
           ],
         })
@@ -1562,6 +1568,8 @@ describe('GitHub connection transport', () => {
         name: 'GitHub',
         category: 'Source control',
         description: 'Repositories.',
+        publisher: null,
+        links: null,
         enabled: true,
         auth_type: 'oauth',
         connectable: true,
@@ -1597,6 +1605,12 @@ describe('GitHub connection transport', () => {
         pass_through: true,
         token_lifetime: 7200,
         agent_access_note: 'Agents have it for the hour after each sign-in.',
+        publisher: 'Example Inc.',
+        links: {
+          documentation: 'https://docs.example.com',
+          support: 'https://example.com/support',
+          privacy: 'https://example.com/privacy',
+        },
       }),
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -1766,6 +1780,8 @@ describe('GitHub connection transport', () => {
     expect(await getConnectionCatalog(SERVER)).toEqual([
       {
         ...github,
+        publisher: null,
+        links: null,
         connectable: true,
         unavailable_reason: null,
         unavailable_code: null,

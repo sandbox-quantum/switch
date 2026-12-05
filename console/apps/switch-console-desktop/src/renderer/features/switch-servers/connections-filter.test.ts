@@ -8,6 +8,8 @@ function entry(name: string, category: string): ConnectionCatalogEntry {
     name,
     category,
     description: `${name} access.`,
+    publisher: null,
+    links: null,
     enabled: false,
     auth_type: 'oauth',
     connectable: false,

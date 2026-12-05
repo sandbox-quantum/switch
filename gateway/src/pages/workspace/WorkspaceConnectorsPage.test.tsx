@@ -3,7 +3,8 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceService, WorkspaceServices } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import WorkspaceConnectorsPage, { UNAVAILABLE, blockedText, metaText } from "./WorkspaceConnectorsPage";
+import { UNAVAILABLE } from "../connectors/connectorProfile";
+import WorkspaceConnectorsPage, { blockedText, metaText } from "./WorkspaceConnectorsPage";
 
 // Read through Vite rather than node:fs, which the gateway has no types for.
 const brokerSource = Object.values(

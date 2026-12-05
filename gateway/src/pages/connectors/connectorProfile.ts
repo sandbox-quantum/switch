@@ -11,8 +11,10 @@ import type {
   ServiceGrant,
   ServicePasteMethod,
   SignInOutcome,
+  UnavailableCode,
 } from "../../data/api";
 import { githubThroughApp } from "../../data/api";
+import type { Capabilities } from "../../data/capabilities";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -55,6 +57,19 @@ export function connectWay(
   if (connection.auth_type === "api_key") return "key";
   if (connection.web_sign_in) return "web";
   return connection.paste.length > 0 ? "paste" : "console";
+}
+
+/** What the person picks for the service's choices before connecting: what
+ * they connected with before, else each list's first. */
+export function initialChoices(
+  connection: Pick<ServiceConnection, "sign_in_choices" | "choices">,
+): Record<string, string> {
+  return Object.fromEntries(
+    (connection.sign_in_choices ?? []).map((field) => [
+      field.name,
+      connection.choices?.[field.name] ?? field.choices?.[0] ?? "",
+    ]),
+  );
 }
 
 /** Whether the connection was made by pasting a token or keys. */
@@ -119,6 +134,9 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
 
 export const CONSOLE_SIGN_IN_NOTE =
   "To sign in with your account instead, connect it from Switch Console on your computer.";
+
+/** On the card of a connector whose sign-in can only finish in Switch Console. */
+export const CONSOLE_CONNECT_CARD = "Connect in Switch Console.";
 
 export const CONSOLE_CONNECT_NOTE =
   "Its sign-in can only finish in Switch Console on your computer: open its Connectors, and connect it there.";
@@ -287,11 +305,76 @@ export function openAgentNote(ownerName: string | null): string {
   return `Others can address it; it would act as ${ownerName ?? "you"}.`;
 }
 
+/** What stops anyone here using a connector, in a few words for the card's
+ * one line, for every reason the server gives. The server's own sentence is
+ * longer; a reason it adds later shows that sentence, or failing that a word
+ * that still says it can't be used. */
+export const UNAVAILABLE: Record<UnavailableCode, string> = {
+  coming_soon: "Coming soon",
+  switched_off: "Turned off in Switch's configuration",
+  needs_https: "Can't be set up here",
+  needs_public_url: "Can't be set up here",
+  app_not_set_up: "Switch's app isn't set up",
+  not_set_up: "Not offered here",
+  organization_app_unusable: "Your organization's app isn't working",
+  not_fully_set_up: "Its app isn't fully set up",
+  key_never_expires: "Never handed to agents",
+};
+
 /** Who is looking, as far as a connector's card cares: whether they turn
- * services on for the workspace, and whether they set up connector apps. */
+ * services on for the workspace, whether they set up the deployment's
+ * connector apps, and, where the workspace belongs to an organization, which
+ * brings its own apps, whether they set up their organization's. */
 export interface CardViewer {
   administers: boolean;
   setsUpApps: boolean;
+  organizationApps: boolean;
+  setsUpOrganizationApps: boolean;
+}
+
+/** The person looking, from what their session may do. */
+export function cardViewer(capabilities: Capabilities): CardViewer {
+  return {
+    administers: capabilities.administersWorkspace,
+    setsUpApps: capabilities.canManageConnectorApps,
+    organizationApps: capabilities.inOrganization,
+    setsUpOrganizationApps: capabilities.administersOrganization,
+  };
+}
+
+/** Where a connector's app is set up by the person looking: the deployment's
+ * apps for whoever may set them up, else their organization's, with that
+ * connector's setup open. */
+export function setUpPath(slug: string, viewer: Pick<CardViewer, "setsUpApps">): string {
+  return viewer.setsUpApps
+    ? `/settings/org/connector-apps?set_up=${slug}`
+    : `/settings/org/connectors?${new URLSearchParams({ tab: "apps", app: slug, setup: slug })}`;
+}
+
+/** A connector waiting on its app, as the person looking can act on it. */
+function waitingOnApp(
+  name: string,
+  viewer: CardViewer,
+): { detail: string; quick: ConnectorCardView["quick"] } {
+  if (viewer.setsUpApps)
+    return { detail: `Set up its app once, and everyone here can connect ${name}.`, quick: "set_up" };
+  if (viewer.organizationApps && viewer.setsUpOrganizationApps)
+    return {
+      detail: `Set up ${name}'s app for your organization once, and everyone in it can connect ${name}.`,
+      quick: "set_up",
+    };
+  if (viewer.organizationApps)
+    return {
+      detail: `Waiting on an organization admin to set up ${name}'s app. Ask one to set it up under Organization settings › Connectors.`,
+      quick: null,
+    };
+  return { detail: `Waiting on whoever runs Switch to set up ${name}'s app.`, quick: null };
+}
+
+/** What stops it being used here, in the card's few words; "Unavailable"
+ * for a reason this dashboard does not know. */
+function unavailableLabel(code: string | null): string {
+  return code !== null && code in UNAVAILABLE ? UNAVAILABLE[code as UnavailableCode] : "Unavailable";
 }
 
 /**
@@ -325,10 +408,13 @@ export function connectorCardView(
   });
   if (!connection.enabled) return muted("Coming soon", null, null);
   const setUpLater = connection.unavailable_code === "app_not_set_up" && !connection.workspace_enabled;
-  if (connection.unavailable_reason !== null && !setUpLater)
-    return connection.unavailable_code === "app_not_set_up" && viewer.setsUpApps
-      ? muted("Needs setup", `Set up its app once, and everyone here can connect ${connection.name}.`, "set_up")
-      : muted("Unavailable", connection.unavailable_reason, null);
+  if (connection.unavailable_reason !== null && !setUpLater) {
+    if (connection.unavailable_code === "app_not_set_up") {
+      const waiting = waitingOnApp(connection.name, viewer);
+      return muted("Needs setup", waiting.detail, waiting.quick);
+    }
+    return muted(unavailableLabel(connection.unavailable_code), connection.unavailable_reason, null);
+  }
   if (!connection.workspace_enabled)
     return connection.organization_locked
       ? muted("Off in this workspace", "Set by your organization.", null)
@@ -339,5 +425,6 @@ export function connectorCardView(
     return { ...base, badge: { label: "Reconnect needed", tone: "problem" }, detail: brokenLine(connection), quick: null };
   if (connection.status === "active") return { ...base, badge: null, detail: null, quick: "connected" };
   const way = connectWay(connection);
+  if (way === "console") return { ...base, badge: null, detail: CONSOLE_CONNECT_CARD, quick: null };
   return { ...base, badge: null, detail: null, quick: way === "web" || way === "key" || way === "paste" ? "connect" : null };
 }
