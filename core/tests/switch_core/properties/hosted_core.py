@@ -67,6 +67,8 @@ from tests.conftest import TEST_KEYRING, empty_the_database
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 CONTROLLER_TOKEN = "SYNTHETIC-CONTROLLER-CREDENTIAL-FOR-TESTS"
 PROVISIONER_TOKEN = "SYNTHETIC-PROVISIONER-CREDENTIAL-FOR-TESTS"
+REAPER_TOKEN = "SYNTHETIC-REAPER-CREDENTIAL-FOR-TESTS-ONLY"
+REMOVER_TOKEN = "SYNTHETIC-REMOVER-CREDENTIAL-FOR-TESTS-ONLY"
 BASE_URL = "https://switch.example.com"
 OPERATOR_REVISION = "r1"
 OPERATOR_CAPABILITIES = ["box_keyed_names", "pool", "bind"]
@@ -166,6 +168,8 @@ class HostedCore:
             allowed_user_ids=["*"],
             token=CONTROLLER_TOKEN,
             provisioner_token=PROVISIONER_TOKEN,
+            reaper_token=REAPER_TOKEN,
+            remover_token=REMOVER_TOKEN,
             agent_api_endpoint=f"{BASE_URL}/api/agent",
         )
         app = FastAPI()

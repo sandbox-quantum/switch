@@ -25,6 +25,12 @@ is local to this directory.
     can refuse.
   - `revocation_resources.py` holds the revocation machines' resources.
   - `addressing_reference.py` is the oracle for addressing.
+  - `hosted_core.py` serves Core's hosted routes in one process (a person,
+    the box operator, the scaler, the reaper and the remover each call them
+    as they would), with `age` for time and `HostedMachine` as the base.
+  - `hosted_cluster_machine.py` runs the real box services
+    (`deploy/hosted/controller/src`, on core's pytest `pythonpath`) against
+    it, on the fake cluster in `deploy/hosted/controller/tests/fake_cluster.py`.
 - **Running** from the repository root:
   `properties/run-machine.sh [ci|nightly] [test files]`. It also checks the
   server's `always`/`sometimes` assertions in the log.

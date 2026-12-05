@@ -13,7 +13,8 @@ error mapping are what runs; `FakeCluster.handle` answers the request as the API
   request one would refuse is kept in `policy_refusals`. With `enforce_policies` the request is refused (a 403),
   which is the system as deployed; without it the request goes through, so a checker sees what the code itself
   decided and finds a refusal in the list rather than a backstop hiding it.
-- **Objects** are kept by path, each with a `resourceVersion` from one counter; a PUT at another version is a 409.
+- **Objects** are kept by path, each with a `resourceVersion` from one counter; a PUT at another version is a 409,
+  before admission, as the API server's store answers it.
   Deleting a namespace marks it terminating (`deletionTimestamp`, phase `Terminating`): nothing new can be made in
   it, and it goes, with everything in it, at `finish_terminating`. Each claim made leaves a persistent volume that
   names it, and those go at `release_volumes`, as `reclaimPolicy: Delete` has them go after their namespace.
@@ -241,6 +242,9 @@ class FakeCluster:
                 self._interjections.remove(interjection)
                 interjection.do()
         self.calls.append(call)
+        if call.verb == "update":
+            # As the API server's store does, a stale update is a conflict before validating admission sees it.
+            self._refuse_stale(call, path, body)
         self._admit(call, self._admission(call, body), path)
         if not self._allowed(call):
             self.contract_refusals.append(call)
@@ -350,14 +354,21 @@ class FakeCluster:
             self.volumes[f"pvc-00000000-0000-4000-8000-{self._version:012x}"] = call.namespace
         return stored
 
+    def _refuse_stale(self, call: Call, path: str, body: dict) -> None:
+        current = self.objects.get(f"{call.collection}/{call.name}")
+        asked = body.get("metadata", {}).get("resourceVersion")
+        if (
+            current is not None
+            and asked is not None
+            and asked != current["metadata"]["resourceVersion"]
+        ):
+            raise _error(path, 409, "the object has been modified")
+
     def _update(self, call: Call, path: str, body: dict) -> dict:
         target = f"{call.collection}/{call.name}"
         current = self.objects.get(target)
         if current is None:
             raise _error(path, 404, "not found")
-        asked = body.get("metadata", {}).get("resourceVersion")
-        if asked is not None and asked != current["metadata"]["resourceVersion"]:
-            raise _error(path, 409, "the object has been modified")
         stored = copy.deepcopy(body)
         stored["metadata"]["uid"] = current["metadata"]["uid"]
         return self._store(target, stored)

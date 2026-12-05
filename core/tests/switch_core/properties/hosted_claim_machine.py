@@ -38,7 +38,7 @@ from datetime import timedelta
 import hypothesis.strategies as st
 from hypothesis import event
 from hypothesis.errors import InvalidArgument
-from hypothesis.stateful import invariant, precondition, rule
+from hypothesis.stateful import invariant, rule
 from sqlalchemy import select
 
 from switch_core.db.audit import ServerAuditAction
@@ -204,7 +204,6 @@ class HostedClaims(HostedMachine):
             self.owner_reported.add(held.machine_id)
         return status
 
-    @precondition(lambda self: self.held)
     @rule(
         pick=st.integers(min_value=0),
         how=st.sampled_from(
@@ -221,6 +220,10 @@ class HostedClaims(HostedMachine):
     def operator_carries_on(self, pick: int, how: str) -> None:
         """The operator takes one action it holds a step further: reports it
         done or failed, writes a bind's owner first, or dies holding it."""
+        # No precondition on what it holds: two clicks at once decide that,
+        # and a race can't be replayed.
+        if not self.held:
+            return
         held = self.held[pick % len(self.held)]
 
         async def go() -> None:
@@ -298,9 +301,10 @@ class HostedClaims(HostedMachine):
         self.config.hosted_boxes_per_person = per_person
         self.config.hosted_pool_size = min(pool, capacity - 2)
 
-    @precondition(lambda self: self.claimed_by)
     @rule(pick=st.integers(min_value=0))
     def scaler_asks_for_codes(self, pick: int) -> None:
+        if not self.claimed_by:
+            return
         machine_id = list(self.claimed_by)[pick % len(self.claimed_by)]
 
         async def go() -> None:

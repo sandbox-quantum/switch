@@ -110,6 +110,12 @@ jobs:
               # checked against the server below.
               - 'scripts/e2e_surface.py'
               - 'console/tooling-e2e/surface/**'
+              # The box services and the fake cluster the hosted cluster
+              # machine in core/tests runs them on.
+              - 'deploy/hosted/controller/src/**'
+              - 'deploy/hosted/controller/tests/fake_cluster.py'
+              - 'deploy/hosted/controller/tests/test_box_operator.py'
+              - 'deploy/hosted/contract/rbac.json'
               # A core test holds switch-core's OTLP log encoding equal to the
               # decision service's copy through this fixture.
               - 'decision/tests/fixtures/**'

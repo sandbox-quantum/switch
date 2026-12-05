@@ -105,6 +105,18 @@ def test_a_put_at_an_old_version_conflicts() -> None:
         kube.write_list("pool-map", {POOL_ID: POOL_NS}, version)
 
 
+def test_a_stale_put_is_a_conflict_before_admission_judges_it() -> None:
+    """Another writer added an entry since this one read the list: its PUT, which would drop that entry, is a 409
+    for it to read again, as the API server's store answers before validating admission, never a refusal."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    kube = operator_kube(cluster)
+    _, version = kube.read_list("pool-map")
+    kube.write_list("pool-map", {POOL_ID: POOL_NS}, version)
+    with pytest.raises(BoxMapConflict):
+        kube.write_list("pool-map", {}, version)
+    assert cluster.policy_refusals == []
+
+
 def test_a_deleted_namespace_terminates_refuses_new_objects_then_goes_and_its_volumes_after() -> (
     None
 ):

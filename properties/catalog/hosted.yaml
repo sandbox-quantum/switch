@@ -30,7 +30,10 @@ properties:
       its bind names its owner, and the scaler gets no code for a pool box
       before the operator said it is writing the owner (or reported the bind
       done). It was seen to fail with `prepare` skipping `owner_written`, and
-      with a bind naming another person.
+      with a bind naming another person. The operator's half is in
+      `hosted_cluster_machine.py`: a live machine's box carries that
+      machine's id, and a box-keyed one names the machine's owner in
+      `box-owners`.
   - id: hosted.deleted-account-leaves-no-box
     title: A deleted account keeps no box and no credential
     statement: >
@@ -94,7 +97,14 @@ properties:
       with the claims lock taken out of `ensure_machine` (a person's second
       box, refused only by the unique index). `mark_claimed` ignoring the
       box's state was not seen: under the claims lock `pick_waiting` returns
-      only a waiting box, so that check is a second guard.
+      only a waiting box, so that check is a second guard. The cluster's
+      half: `hosted_cluster_machine.py` runs the real box operator, reaper and remover against Core's routes and an API server in memory (`deploy/hosted/controller/tests/fake_cluster.py`), with any service cutting into another's step just before one of its Core or cluster calls; a namespace is the live box of at most one
+      machine, and no service asks for what the pool lists' add-only and the
+      box map's re-map policies refuse. The bind timing out mid-bind, its
+      window, is driven there, and the box goes down the removal path. The
+      operator skipping its re-check before the box-map entry was not seen
+      to break anything, as designed: such a box is mapped for a machine
+      already wanted deleted and is removed.
   - id: hosted.reaper-spares-owned
     title: Clean-up never deletes a box someone owns
     statement: >
@@ -107,14 +117,24 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      code: no state machine over the operator, reaper and remover yet
       system: no hosted lane yet
     notes: >
       `reaper.reapable` reads the pool, box and owner lists and the
       namespace's annotation; the remover checks the annotation and Core's
-      claim (`remover.py`). Both read and then delete, so a bind landing in
-      between is the case to drive, with the admission policies as the
-      backstop the system level exercises.
+      claim (`remover.py`). Both read and then delete, but a bind can't land
+      in between on a box the reaper was given: Core retires a pool box only
+      before the bind's `owner_writing` step, which a closed bind refuses, and
+      the operator asks again before the box-map entry.
+      `hosted_cluster_machine.py` runs the real box operator, reaper and remover against Core's routes and an API server in memory (`deploy/hosted/controller/tests/fake_cluster.py`), with any service cutting into another's step just before one of its Core or cluster calls. Its admission policies record and never refuse, so a
+      service leaning on the backstop is seen. It checks that a live
+      machine's box is never deleted, that a box with an owner is deleted
+      only once listed in `box-removals`, that a pool box Core retires has no
+      owner, and that what Core counts gone (a pool box, a removal) is gone
+      from the cluster. No violation was found. It fails on the planted bugs:
+      the reaper telling Core gone as soon as it deletes, the operator
+      confirming a removal before the namespace and its volumes are gone, and
+      a bind writing the owner after Core refused `owner_writing` (also pinned
+      by a fixed scenario).
   - id: hosted.capacity-bounded
     title: Boxes stay within capacity under concurrent claims
     statement: >
