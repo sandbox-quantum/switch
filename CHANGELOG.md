@@ -775,6 +775,13 @@ version of their own to them without also giving them a release of their own.
   revoked and the agents held on it, the move still recorded at its snapshot),
   a rollback restarted the v1 machine but left the agents held, so its new
   controller never took them. The rollback now lets go of them.
+- **A critical box update no longer stops a box in the middle of a turn that
+  began after the last controller report.** Past a critical update's deadline
+  Core stopped a box as soon as its controller's last report said nothing ran,
+  even if a message had reached the box since and started a turn the report
+  could not show. A box now counts as quiet only when every report is at least
+  as new as its last message. The same check keeps a box from going idle
+  early when its idle stop is set under five minutes.
 - **A cached controller token or room membership no longer outlives its TTL
   after a slow read.** The TTL counted from when the read was stored, so a
   change missed while the read was in flight could be served for the TTL plus

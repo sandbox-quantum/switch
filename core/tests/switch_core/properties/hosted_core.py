@@ -12,7 +12,8 @@ Time. Core reads the wall clock (`datetime.now`) in its routes and Postgres's
 (`clock_timestamp()`) for audit rows, and neither can be moved. So time is
 moved the other way, as `ownership_machine.py` moves it: `age` makes every
 stored instant older by the same amount, every timestamp column of every
-table and the instants Core writes into an audit entry's details. Everything
+table, the instants Core writes into an audit entry's details and those it
+keeps in a machine's heartbeat (a controller's report time). Everything
 compares as if that much time had passed, and the sweep, given the real now,
 sees the timeouts it would see then.
 """
@@ -31,7 +32,7 @@ from typing import Any, ClassVar
 import httpx
 from fastapi import FastAPI
 from hypothesis.stateful import RuleBasedStateMachine
-from sqlalchemy import DateTime, text
+from sqlalchemy import DateTime, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from switch_core import box_cluster
@@ -41,6 +42,7 @@ from switch_core.db.base import Base
 from switch_core.db.engine import create_session_factory
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    CloudMachine,
     MachineWorkspace,
     Tenant,
     TenantMember,
@@ -347,6 +349,34 @@ class HostedCore:
                     {"path": [key], "key": key, "secs": seconds},
                 )
             await session.commit()
+        # The instants Core keeps in a machine's heartbeat (a controller's
+        # report time, a first click, an enrolment), aged the same way.
+        with no_tenant():
+            async with self.factory() as session:
+                for machine in (
+                    await session.scalars(
+                        select(CloudMachine).where(CloudMachine.heartbeat.is_not(None))
+                    )
+                ).all():
+                    machine.heartbeat = _aged(machine.heartbeat, by)
+                await session.commit()
+
+
+def _aged(value: Any, by: timedelta) -> Any:
+    """`value` with every ISO instant in it (a string with a time zone) made
+    older by `by`; anything else as it is."""
+    if isinstance(value, dict):
+        return {key: _aged(item, by) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_aged(item, by) for item in value]
+    if isinstance(value, str):
+        try:
+            instant = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        if instant.tzinfo is not None:
+            return (instant - by).isoformat()
+    return value
 
 
 # ── Seeding ───────────────────────────────────────────────────────────────

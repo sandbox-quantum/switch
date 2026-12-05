@@ -1264,13 +1264,16 @@ def controller_machine_idle(
     """Whether a controller machine has been idle for `idle_after`: the last
     status report of every controller it runs is recent and says no session
     runs, and neither a session nor a message addressed to its agents has kept
-    it active since."""
+    it active since. Every report must be at least as new as that activity: a
+    message after a report may have started a turn the report can't show,
+    whatever `idle_after` is (an update's critical stop asks with none)."""
     reports = controller_reports(machine).values()
     return (
         bool(reports)
         and all(
             report.get("sessions_running") == 0
             and now - datetime.fromisoformat(report["at"]) <= FRESH_HEARTBEAT
+            and datetime.fromisoformat(report["at"]) >= machine.active_at
             for report in reports
         )
         and now - machine.active_at >= idle_after
