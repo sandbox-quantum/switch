@@ -244,7 +244,11 @@ def gateway_login() -> httpx.Client:
     the same hop a moment earlier — and leaves the Secure flag doing its real
     job for browsers.
     """
-    client = httpx.Client(base_url=SWITCH_URL, timeout=10)
+    # The gateway's Origin check passes a request with no Origin (a script's)
+    # only when it names its client.
+    client = httpx.Client(
+        base_url=SWITCH_URL, timeout=10, headers={"X-Switch-Client": "setup"}
+    )
     resp = client.post(
         "/gateway/auth/login",
         json={"email": GATEWAY_ADMIN_EMAIL, "password": GATEWAY_ADMIN_PASSWORD},

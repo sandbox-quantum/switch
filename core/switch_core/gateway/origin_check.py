@@ -9,14 +9,22 @@ carries the cookie passes only if:
 1. `Origin` is present and is one of the server's own origins (`null` never
    is);
 2. or there's no `Origin`, and `Referer`'s origin is one of them;
-3. or there's neither, and the request carries `X-Switch-Client`. A page on
-   another origin can't add a custom header without a CORS preflight, which
-   fails with no CORS, and a browser can't add one to a WebSocket handshake
-   at all. That's how Switch Console's main process works: Node's fetch and
-   WebSocket send the cookie and `X-Switch-Client: console`, with no
-   `Origin`, and Console often reaches the server through an SSH forward, so
-   it couldn't name the server's public origin anyway. Fetch metadata
-   (`Sec-Fetch-Site`) is never trusted in its place.
+3. or there's neither, and no `Sec-Fetch-Site` either. Every current browser
+   sends `Sec-Fetch-Site` on every request and `Origin` on every change, so a
+   request with none of the three isn't a current browser's. That's how
+   Switch Console's main process keeps working: Node's fetch sends the cookie
+   with no Origin, Referer or Sec-Fetch-Site. Temporary: a browser without
+   Fetch Metadata, sent to a cross-origin form with `no-referrer`, passes
+   too.
+
+   It is to become: or there's neither, and the request carries
+   `X-Switch-Client`. A page on another origin can't add a custom header
+   without a CORS preflight, which fails with no CORS, and a browser can't
+   add one to a WebSocket handshake at all. Console sends
+   `X-Switch-Client: console`, but no released Console did when this was
+   written, so the switch waits for one that does (see `refusal_rule`).
+   Console often reaches the server through an SSH forward, so it couldn't
+   name the server's public origin instead.
 
 A WebSocket handshake that carries the cookie follows the same three rules.
 
@@ -211,11 +219,24 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
     referer = headers.get("referer")
     if referer is not None:
         return None if normalise_origin(referer) in allowed else "referer"
-    if headers.get(CLIENT_HEADER):
-        return None
-    if scope["type"] == "websocket":
-        return "websocket_no_origin"
-    return "browser_no_origin"
+    # TODO: replace rule 3 below with this once the released Switch Console
+    # sends X-Switch-Client (it doesn't as of v0.41.1). Until then a browser
+    # without Fetch Metadata can be led into a forged cookie change.
+    # if headers.get(CLIENT_HEADER):
+    #     return None
+    # if scope["type"] == "websocket":
+    #     return "websocket_no_origin"
+    # return "browser_no_origin"
+    if "sec-fetch-site" in headers:
+        # A browser: it sends Origin on every change and on every WebSocket
+        # handshake, so one without is refused.
+        if scope["type"] == "websocket":
+            return "websocket_no_origin"
+        return "browser_no_origin"
+    # Rule 3, for a WebSocket too: Switch Console's main process opens the
+    # change socket (`/changes/ws`) with Node's WebSocket, which sends the
+    # cookie with no Origin, Referer or Sec-Fetch-Site.
+    return None
 
 
 class OriginCheckMiddleware:

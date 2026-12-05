@@ -130,7 +130,6 @@ def test_each_configured_origin_passes_and_a_same_origin_referer_passes() -> Non
         {"referer": "https://evil.example.com/page"},
         {"sec-fetch-site": "same-site"},  # a browser, but no Origin or Referer
         {"sec-fetch-site": "same-origin", "sec-fetch-mode": "cors"},
-        {},  # no Origin, Referer or Sec-Fetch-Site (e.g. legacy browser + no-referrer)
     ],
 )
 def test_a_cookie_change_from_anywhere_else_is_refused_and_does_nothing(
@@ -193,20 +192,19 @@ def test_a_cookie_websocket_from_another_origin_is_closed() -> None:
 
 
 def test_console_s_change_socket_shape_passes() -> None:
-    """Console's change socket: the cookie and `X-Switch-Client`, with no
-    Origin, Referer or Sec-Fetch-Site, passes (rule 3). The same handshake
-    without `X-Switch-Client` is closed with 4403."""
+    """Console's change socket: the cookie with no Origin, Referer or
+    Sec-Fetch-Site passes (rule 3); a browser's handshake with no Origin is
+    closed with 4403, `X-Switch-Client` or not."""
     client, calls = _client()
     node_handshake = {**COOKIE, "sec-fetch-mode": "websocket", "user-agent": "node"}
+    with client.websocket_connect("/socket", headers=node_handshake):
+        pass
+    assert calls == ["socket"]
+    browser = {**COOKIE, **CONSOLE_CLIENT, "sec-fetch-site": "same-site"}
     with pytest.raises(WebSocketDisconnect) as closed:
-        with client.websocket_connect("/socket", headers=node_handshake):
+        with client.websocket_connect("/socket", headers=browser):
             pass
     assert closed.value.code == 4403
-    assert calls == []
-    with client.websocket_connect(
-        "/socket", headers={**node_handshake, **CONSOLE_CLIENT}
-    ):
-        pass
     assert calls == ["socket"]
 
 
@@ -214,10 +212,9 @@ def test_console_s_change_socket_shape_passes() -> None:
 
 
 def test_console_s_exact_request_shape_passes() -> None:
-    """Console's main process sends the cookie and `X-Switch-Client` with no
-    Origin, Referer or `Sec-Fetch-Site`, and passes (rule 3). Without
-    `X-Switch-Client` (such as a cross-origin form POST with `no-referrer` from
-    a client without Fetch Metadata support) the same request is refused."""
+    """Console's main process sends the cookie with no Origin, Referer or
+    `Sec-Fetch-Site`, and passes (rule 3), with `X-Switch-Client` or without.
+    A browser's change with no Origin or Referer is refused."""
     client, calls = _client()
     console = {
         **COOKIE,
@@ -226,22 +223,12 @@ def test_console_s_exact_request_shape_passes() -> None:
         "user-agent": "node",
         "content-type": "application/json",
     }
-    assert _refused(client.post("/change", headers=console, content=b"{}"))
-    assert _refused(
-        client.post(
-            "/change",
-            headers={**COOKIE, "content-type": "application/x-www-form-urlencoded"},
-            content=b"project_id=123",
-        )
-    )
-    assert calls == []
-    assert (
-        client.post(
-            "/change", headers={**console, **CONSOLE_CLIENT}, content=b"{}"
-        ).status_code
-        == 200
-    )
-    assert calls == ["change"]
+    for headers in (console, {**console, **CONSOLE_CLIENT}):
+        assert client.post("/change", headers=headers, content=b"{}").status_code == 200
+    assert calls == ["change", "change"]
+    browser = {**console, **CONSOLE_CLIENT, "sec-fetch-site": "same-site"}
+    assert _refused(client.post("/change", headers=browser, content=b"{}"))
+    assert calls == ["change", "change"]
 
 
 def test_x_switch_client_never_overrides_a_foreign_origin_or_referer() -> None:
@@ -497,7 +484,6 @@ def _sign_in_app(allowed: frozenset[str] = frozenset({SERVER})):
         {"origin": "null"},
         {"referer": "https://evil.example.com/page"},
         {"sec-fetch-site": "cross-site"},
-        {},
     ],
 )
 def test_a_foreign_sign_in_is_refused_with_no_cookie(path: str, headers: dict) -> None:
@@ -516,7 +502,10 @@ def test_sign_in_from_switch_or_console_passes(path: str) -> None:
         f"/gateway{path}", headers={"referer": f"{SERVER}/login"}, json={}
     )
     assert from_referer.status_code == 200
-    assert calls == [path, path]
+    # Console's main process: no Origin, no Referer, no Sec-Fetch-Site.
+    from_console = client.post(f"/gateway{path}", json={})
+    assert from_console.status_code == 200
+    assert calls == [path, path, path]
 
 
 def test_other_cookie_less_requests_still_arent_checked() -> None:
@@ -591,7 +580,6 @@ HOSTED_WEB_CHANGES = [
         {"origin": "https://evil.example.com"},
         {"referer": "https://evil.example.com/page"},
         {"sec-fetch-site": "cross-site"},
-        {},
     ],
 )
 def test_a_cross_origin_hosted_change_with_the_cookie_is_refused(

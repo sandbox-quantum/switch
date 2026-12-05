@@ -10,11 +10,11 @@ describe('shellEscape', () => {
 
   describe('quoteCshArg', () => {
     it('escapes embedded single quotes using double-quoted single quotes for csh/tcsh', () => {
-      expect(quoteCshArg("foo'; id; 'bar")).toBe('\'foo\'"\'"\'; id; \'"\'"\'bar\'');
+      expect(quoteCshArg("foo'; id; 'bar")).toBe("'foo'\"'\"'; id; '\"'\"'bar'");
     });
 
     it('escapes history expansion and embedded newlines for csh/tcsh', () => {
-      expect(quoteCshArg("bar!\nbaz'qux")).toBe('\'bar\\!\\\nbaz\'"\'"\'qux\'');
+      expect(quoteCshArg("bar!\nbaz'qux")).toBe("'bar\\!\\\nbaz'\"'\"'qux'");
     });
   });
 

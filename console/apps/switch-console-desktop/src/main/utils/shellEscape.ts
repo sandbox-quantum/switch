@@ -20,7 +20,7 @@ export function quoteShellArg(arg: string): string {
  * (`"'"`), and reopening single quotes.
  */
 export function quoteCshArg(arg: string): string {
-  return `'${arg.replace(/'/g, '\'"\'"\'').replace(/!/g, '\\!').replace(/\n/g, '\\\n')}'`;
+  return `'${arg.replace(/'/g, "'\"'\"'").replace(/!/g, '\\!').replace(/\n/g, '\\\n')}'`;
 }
 
 /**
