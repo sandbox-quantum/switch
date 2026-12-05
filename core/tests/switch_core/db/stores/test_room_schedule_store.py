@@ -211,6 +211,3 @@ async def test_count_in_room_requires_bound_tenant_and_filters_by_tenant_id() ->
         compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
         assert "room_schedules.tenant_id = 'tenant-abc'" in compiled
         assert "room_schedules.room_id = 'room-123'" in compiled
-
-
-

@@ -11,7 +11,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from switch_core.agent_runs import AgentOrigin, RunService, kickoff_fingerprint
+from switch_core.agent_runs import (
+    AgentOrigin,
+    CrossTenantRoomError,
+    RunService,
+    kickoff_fingerprint,
+)
 from switch_core.db.models import TENANT_ZERO_ID, User
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
 from switch_core.gateway.dependencies import (
@@ -181,7 +186,10 @@ async def test_template_run_control_routes_refuse_cross_tenant_admin(
     assert state_changes == []
 
 
-async def test_origin_and_agent_creating_isolate_cross_tenant_rooms() -> None:
+async def test_a_room_of_another_tenant_raises_rather_than_escaping_its_run() -> None:
+    """A room an agent names in another tenant, or an agent of another
+    tenant, raises: read as "no such room", the new room would be created
+    outside its run, past the stopped and repeated-kickoff checks."""
     kickoff = "Start the confidential task."
     own_room = _room(
         "room-a",
@@ -196,9 +204,13 @@ async def test_origin_and_agent_creating_isolate_cross_tenant_rooms() -> None:
         kickoff_hash=kickoff_fingerprint(kickoff),
     )
     store = _FakeRoomStore([own_room, victim_room])
+
+    async def no_agent(*_: object) -> None:
+        return None
+
     service = RunService(
         room_store=store,  # type: ignore[arg-type]
-        agent_store=SimpleNamespace(get=lambda *_: None),  # type: ignore[arg-type]
+        agent_store=SimpleNamespace(get=no_agent),  # type: ignore[arg-type]
         session_factory=_FakeSession,  # type: ignore[arg-type]
     )
     agent = SimpleNamespace(
@@ -213,31 +225,30 @@ async def test_origin_and_agent_creating_isolate_cross_tenant_rooms() -> None:
             agent,  # type: ignore[arg-type]
             "Alice",
             own_room.id,
+            TENANT_ZERO_ID,
         )
         assert same_tenant_origin.parent_room_id == own_room.id
         assert same_tenant_origin.run_id == own_room.id
 
-        cross_tenant_origin = await service._origin(
-            agent,  # type: ignore[arg-type]
-            "Alice",
-            victim_room.id,
-        )
-        assert cross_tenant_origin.parent_room_id is None
-        assert cross_tenant_origin.run_id is None
+        with pytest.raises(CrossTenantRoomError):
+            await service._origin(
+                agent,  # type: ignore[arg-type]
+                "Alice",
+                victim_room.id,
+                TENANT_ZERO_ID,
+            )
 
-        async with service.agent_creating(
-            agent,  # type: ignore[arg-type]
-            owner_name="Alice",
-            from_room_id=victim_room.id,
-            kickoffs=[(kickoff, [], {})],
-        ) as origin:
-            assert origin.parent_room_id is None
-            assert origin.run_id is None
-            assert origin.trace is None
-
+        with pytest.raises(CrossTenantRoomError):
+            async with service.agent_creating(
+                agent,  # type: ignore[arg-type]
+                owner_name="Alice",
+                from_room_id=victim_room.id,
+                kickoffs=[(kickoff, [], {})],
+            ):
+                pytest.fail("A room was about to be created")
         assert victim_room.run_control is None
 
-        assert (
+        with pytest.raises(CrossTenantRoomError):
             await service._trace(
                 AgentOrigin(
                     agent_id=agent.id,
@@ -246,7 +257,15 @@ async def test_origin_and_agent_creating_isolate_cross_tenant_rooms() -> None:
                     owner_name="Alice",
                     parent_room_id=victim_room.id,
                     run_id=victim_room.id,
-                )
+                ),
+                tenant_id=TENANT_ZERO_ID,
             )
-            is None
-        )
+
+        foreign_agent = SimpleNamespace(**{**vars(agent), "tenant_id": TENANT_B})
+        with pytest.raises(CrossTenantRoomError):
+            async with service.agent_creating(
+                foreign_agent,  # type: ignore[arg-type]
+                owner_name="Alice",
+                from_room_id=own_room.id,
+            ):
+                pytest.fail("A room was about to be created")

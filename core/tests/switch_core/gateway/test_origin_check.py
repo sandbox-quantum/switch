@@ -17,13 +17,14 @@ from switch_core.gateway.origin_check import (
     OriginCheckMiddleware,
     allowed_origins,
     check_extra_origin,
-    log_origin_setup,
+    check_origin_setup,
     normalise_origin,
     refusal_rule,
 )
 
 SERVER = "https://switch.example.com"
 COOKIE = {"cookie": "switch_auth=session-token-zz7"}
+CONSOLE_CLIENT = {"x-switch-client": "console"}
 MARKER = "zz-origin-marker-91c"
 
 
@@ -192,8 +193,9 @@ def test_a_cookie_websocket_from_another_origin_is_closed() -> None:
 
 
 def test_console_s_change_socket_shape_passes() -> None:
-    """A cookie WebSocket handshake with no Origin, Referer or Sec-Fetch-Site is
-    refused with 4403; only one carrying an allowed Origin passes."""
+    """Console's change socket: the cookie and `X-Switch-Client`, with no
+    Origin, Referer or Sec-Fetch-Site, passes (rule 3). The same handshake
+    without `X-Switch-Client` is closed with 4403."""
     client, calls = _client()
     node_handshake = {**COOKIE, "sec-fetch-mode": "websocket", "user-agent": "node"}
     with pytest.raises(WebSocketDisconnect) as closed:
@@ -202,7 +204,7 @@ def test_console_s_change_socket_shape_passes() -> None:
     assert closed.value.code == 4403
     assert calls == []
     with client.websocket_connect(
-        "/socket", headers={**node_handshake, "origin": SERVER}
+        "/socket", headers={**node_handshake, **CONSOLE_CLIENT}
     ):
         pass
     assert calls == ["socket"]
@@ -212,9 +214,10 @@ def test_console_s_change_socket_shape_passes() -> None:
 
 
 def test_console_s_exact_request_shape_passes() -> None:
-    """A cookie change with no Origin, Referer or `Sec-Fetch-Site` (such as a
-    cross-origin form POST with `no-referrer` from a client without Fetch
-    Metadata support) is refused; carrying an allowed Origin passes."""
+    """Console's main process sends the cookie and `X-Switch-Client` with no
+    Origin, Referer or `Sec-Fetch-Site`, and passes (rule 3). Without
+    `X-Switch-Client` (such as a cross-origin form POST with `no-referrer` from
+    a client without Fetch Metadata support) the same request is refused."""
     client, calls = _client()
     console = {
         **COOKIE,
@@ -234,11 +237,23 @@ def test_console_s_exact_request_shape_passes() -> None:
     assert calls == []
     assert (
         client.post(
-            "/change", headers={**console, "origin": SERVER}, content=b"{}"
+            "/change", headers={**console, **CONSOLE_CLIENT}, content=b"{}"
         ).status_code
         == 200
     )
     assert calls == ["change"]
+
+
+def test_x_switch_client_never_overrides_a_foreign_origin_or_referer() -> None:
+    client, calls = _client()
+    for foreign in (
+        {"origin": "https://evil.example.com"},
+        {"origin": "null"},
+        {"referer": "https://evil.example.com/page"},
+    ):
+        headers = {**COOKIE, **CONSOLE_CLIENT, **foreign}
+        assert _refused(client.post("/change", headers=headers))
+    assert calls == []
 
 
 def test_bearer_requests_and_reads_are_not_checked() -> None:
@@ -281,7 +296,7 @@ def test_the_warn_names_the_method_and_rule_only(
 # ── With no origins configured ───────────────────────────────────────────────
 
 
-def test_unconfigured_the_requests_own_host_passes_and_a_sibling_fails() -> None:
+def test_unconfigured_every_browser_origin_is_refused() -> None:
     client, calls = _client(frozenset())
     own = {**COOKIE, "origin": "https://switch.example.com"}
     assert _refused(client.post("/change", headers=own))
@@ -369,17 +384,20 @@ def test_the_config_refuses_a_bad_extra_origin() -> None:
         )
 
 
-def test_start_up_warns_with_no_origins_or_any_extra(
+def test_start_up_fails_with_no_origins() -> None:
+    with pytest.raises(ValueError, match="GATEWAY_PUBLIC_URL"):
+        check_origin_setup(_config(), frozenset())  # type: ignore[arg-type]
+
+
+def test_start_up_warns_about_extra_origins(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="switch_core.gateway.origin_check"):
-        log_origin_setup(_config(), frozenset())  # type: ignore[arg-type]
-        log_origin_setup(
+        check_origin_setup(
             _config(gateway_extra_origins=["http://localhost:5173"]),  # type: ignore[arg-type]
             frozenset({"http://localhost:5173"}),
         )
     messages = [r.getMessage() for r in caplog.records]
-    assert any("GATEWAY_PUBLIC_URL" in m for m in messages)
     assert any("GATEWAY_EXTRA_ORIGINS" in m for m in messages)
 
 

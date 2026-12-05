@@ -240,7 +240,8 @@ async def test_a_bridged_chat_describes_its_channel_not_a_console_chat(
                 owner_name="Alice",
                 parent_room_id=room_id,
                 run_id=None,
-            )
+            ),
+            tenant_id=TENANT,
         )
     assert trace is not None
     assert "Private Slack channel with helper" in trace

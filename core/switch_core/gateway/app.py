@@ -84,7 +84,7 @@ from switch_core.gateway.organizations import router as organizations_router
 from switch_core.gateway.origin_check import (
     OriginCheckMiddleware,
     allowed_origins,
-    log_origin_setup,
+    check_origin_setup,
 )
 from switch_core.gateway.ownership import router as ownership_router
 from switch_core.gateway.packages import router as packages_router
@@ -307,7 +307,7 @@ def create_gateway_app(
     # One Origin check for every cookie-authenticated change, and
     # `X-Frame-Options: DENY` on every answer.
     origins = allowed_origins(config)
-    log_origin_setup(config, origins)
+    check_origin_setup(config, origins)
     app.add_middleware(OriginCheckMiddleware, allowed=origins)
     # Outside everything but admission, which lets streams through: a stream
     # refused here does no other work.

@@ -84,6 +84,9 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(unit).toContain(
       'LoadCredential=relay:/home/builder/.local/state/switch/agent-controller/units/%i/relay.json'
     );
+    expect(unit).toContain(
+      'LoadCredential=environment.json:/home/builder/.local/state/switch/agent-controller/units/%i/environment.json'
+    );
     expect(unit).toContain('TemporaryFileSystem=/var/lib/switch-agents/1001:ro');
     // Every agent sees its own directory at the same path, whichever user it runs as.
     expect(unit).toContain(

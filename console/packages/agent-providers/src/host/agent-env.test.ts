@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { codexKeyringReaderEnvironment } from './agent-env';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  codexKeyringReaderEnvironment,
+  ENVIRONMENT_CREDENTIAL,
+  loadCredentialEnvironment,
+} from './agent-env';
 
 describe('codexKeyringReaderEnvironment', () => {
   const session = {
@@ -42,5 +49,44 @@ describe('codexKeyringReaderEnvironment', () => {
       SystemRoot: 'C:\\Windows',
     });
     expect(codexKeyringReaderEnvironment(windows, {}, 'linux')).toEqual({});
+  });
+});
+
+describe('loadCredentialEnvironment', () => {
+  const made: string[] = [];
+  afterEach(() => {
+    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const credentials = (contents: Record<string, string> | null): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'switch-credentials-'));
+    made.push(dir);
+    if (contents) writeFileSync(join(dir, ENVIRONMENT_CREDENTIAL), JSON.stringify(contents));
+    return dir;
+  };
+
+  it('sets the provider variables the unit hands over, and nothing else', async () => {
+    const env: NodeJS.ProcessEnv = {
+      CREDENTIALS_DIRECTORY: credentials({
+        HTTPS_PROXY: 'http://proxy.example.com:3128',
+        ANTHROPIC_API_KEY: 'sk-placeholder',
+        LD_PRELOAD: '/tmp/x.so',
+        PATH: '/tmp/evil',
+      }),
+      PATH: '/usr/bin',
+    };
+    await loadCredentialEnvironment(env);
+    expect(env.HTTPS_PROXY).toBe('http://proxy.example.com:3128');
+    expect(env.ANTHROPIC_API_KEY).toBe('sk-placeholder');
+    expect(env.LD_PRELOAD).toBeUndefined();
+    expect(env.PATH).toBe('/usr/bin');
+  });
+
+  it('does nothing outside a unit, or when the unit hands over none', async () => {
+    const outside: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    await loadCredentialEnvironment(outside);
+    expect(outside).toEqual({ PATH: '/usr/bin' });
+    const none: NodeJS.ProcessEnv = { CREDENTIALS_DIRECTORY: credentials(null) };
+    await loadCredentialEnvironment(none);
+    expect(Object.keys(none)).toEqual(['CREDENTIALS_DIRECTORY']);
   });
 });

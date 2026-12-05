@@ -218,9 +218,11 @@ def test_a_user_past_the_socket_cap_is_refused_with_429(
 def test_console_s_socket_opens_through_the_origin_check(
     feed: LocalUserChanges, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The change socket behind the gateway's real Origin check: a handshake
-    from an allowed Origin opens, while one with no Origin, or another site's,
-    is closed."""
+    """The change socket behind the gateway's real Origin check. Switch
+    Console's main process opens it with Node's WebSocket: the cookie and
+    `X-Switch-Client`, with no Origin, Referer or Sec-Fetch-Site, so it passes
+    (rule 3), as does a handshake from an allowed Origin. One with no Origin
+    and no `X-Switch-Client`, or another site's, is closed."""
     from switch_core.gateway.origin_check import OriginCheckMiddleware
 
     _signed_in(monkeypatch)
@@ -230,6 +232,14 @@ def test_console_s_socket_opens_through_the_origin_check(
     )
     cookie = {"cookie": "switch_auth=session-token-zz7"}
     with TestClient(app) as client:
+        node = {
+            **cookie,
+            "sec-fetch-mode": "websocket",
+            "user-agent": "node",
+            "x-switch-client": "console",
+        }
+        with client.websocket_connect("/changes/ws", headers=node) as ws:
+            assert ws.receive_json()["event"] == "hello"
         allowed = {**cookie, "origin": "https://switch.example.com"}
         with client.websocket_connect("/changes/ws", headers=allowed) as ws:
             assert ws.receive_json()["event"] == "hello"

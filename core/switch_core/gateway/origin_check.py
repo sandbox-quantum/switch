@@ -8,9 +8,17 @@ carries the cookie passes only if:
 
 1. `Origin` is present and is one of the server's own origins (`null` never
    is);
-2. or there's no `Origin`, and `Referer`'s origin is one of them.
+2. or there's no `Origin`, and `Referer`'s origin is one of them;
+3. or there's neither, and the request carries `X-Switch-Client`. A page on
+   another origin can't add a custom header without a CORS preflight, which
+   fails with no CORS, and a browser can't add one to a WebSocket handshake
+   at all. That's how Switch Console's main process works: Node's fetch and
+   WebSocket send the cookie and `X-Switch-Client: console`, with no
+   `Origin`, and Console often reaches the server through an SSH forward, so
+   it couldn't name the server's public origin anyway. Fetch metadata
+   (`Sec-Fetch-Site`) is never trusted in its place.
 
-A WebSocket handshake that carries the cookie follows the same two rules.
+A WebSocket handshake that carries the cookie follows the same three rules.
 
 A cookie request is checked whatever else it carries, an `Authorization`
 header included, so a bad or empty bearer can never carry it past the check.
@@ -21,8 +29,8 @@ cross-origin request without a preflight, which fails with no CORS.
 **Sign-in is checked even with no cookie**
 (`SIGN_IN_PATHS`: password sign-in, sign-up, the OIDC exchange, and the
 browser sign-in Switch Console hands over, its peek included), under the
-same two rules, so a foreign page can't sign a browser into another
-account. Sign-out and
+same three rules, so a foreign page can't sign a browser into another
+account. Rule 3 lets Console's main process sign in. Sign-out and
 refresh carry the cookie, so they were already checked.
 
 Anything else is a 403 with one fixed message and one WARN that names the
@@ -30,9 +38,8 @@ method and the rule, never the origin, the cookie or the body.
 
 The server's own origins come only from config, built once at start:
 `gateway_public_url`, `frontend_base_url`, the host browser sign-in returns
-to, and `gateway_extra_origins` (for local development). With none, every
-browser `Origin` and `Referer` is refused, and a WARN says production must
-set `GATEWAY_PUBLIC_URL`.
+to, and `gateway_extra_origins` (for local development). With none, the server
+doesn't start.
 """
 
 from __future__ import annotations
@@ -53,6 +60,8 @@ logger = logging.getLogger(__name__)
 COOKIE = "switch_auth"
 CHECKED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 REFUSAL = "This request didn't come from Switch."
+# Sent by Switch Console on every gateway request (`client-header.ts`).
+CLIENT_HEADER = "x-switch-client"
 # Checked with or without the cookie: a browser has none yet when it signs in.
 SIGN_IN_PATHS = frozenset(
     {
@@ -130,12 +139,14 @@ def allowed_origins(config: SwitchConfig) -> frozenset[str]:
     return frozenset(o for o in found if o is not None)
 
 
-def log_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
-    """Once at start: say how the check is running."""
+def check_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
+    """Once at start: refuse to run with no server origins, and say how the
+    check is running."""
     if not allowed:
-        logger.warning(
-            "No server origins are configured, so the Origin check refuses every "
-            "browser Origin. Production must set GATEWAY_PUBLIC_URL."
+        raise ValueError(
+            "No server origins are configured, so the Origin check would refuse "
+            "every browser request. Set GATEWAY_PUBLIC_URL (or FRONTEND_BASE_URL, "
+            "or GATEWAY_EXTRA_ORIGINS for local development)."
         )
     if config.gateway_extra_origins:
         logger.warning(
@@ -192,26 +203,19 @@ def refusal_rule(scope: Scope, allowed: frozenset[str]) -> str | None:
         scope["type"] == "http" and _is_sign_in(scope)
     ):
         return None
-    ok = _matcher(allowed, headers, scope)
     origin = headers.get("origin")
     if origin is not None:
         if origin.strip().lower() == "null":
             return "origin_null"
-        return None if ok(normalise_origin(origin)) else "origin"
+        return None if normalise_origin(origin) in allowed else "origin"
     referer = headers.get("referer")
     if referer is not None:
-        return None if ok(normalise_origin(referer)) else "referer"
+        return None if normalise_origin(referer) in allowed else "referer"
+    if headers.get(CLIENT_HEADER):
+        return None
     if scope["type"] == "websocket":
         return "websocket_no_origin"
     return "browser_no_origin"
-
-
-def _matcher(
-    allowed: frozenset[str],
-    headers: dict[str, str] | None = None,
-    scope: Scope | None = None,
-):
-    return lambda origin: origin is not None and origin in allowed
 
 
 class OriginCheckMiddleware:

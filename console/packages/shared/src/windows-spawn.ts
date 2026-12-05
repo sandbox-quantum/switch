@@ -69,10 +69,13 @@ const LINE_BREAK = /[\r\n]/;
 
 /**
  * cmd.exe expands `%VAR%` (including `%VAR:~start,length%` and `%VAR:old=new%`)
- * and batch parameters (`%0`–`%9`, `%*`, `%~…`) before processing carets or
- * quotes, so caret escaping cannot suppress percent expansion.
+ * before it processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`,
+ * `%~…`) aren't expanded on a `cmd /c` command line, and the text a batch
+ * file's `%*` substitutes isn't expanded again, so only a variable reference
+ * within one value is refused: a lone `%` (`50%`, `%20`, `--format=%s`) is
+ * fine.
  */
-const PERCENT_EXPANSION = /%(?:.*%|[^ ])/;
+const PERCENT_EXPANSION = /%[A-Za-z_][^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -218,9 +221,6 @@ export function resolveExecFileSpawn({
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
-  if (PERCENT_EXPANSION.test([resolved, ...args].join(' '))) {
-    throw new CmdExePercentExpansionError('arguments');
-  }
   return {
     command: getWindowsShellExecutable(env),
     args: ['/d', '/s', '/c', `"${commandLine}"`],

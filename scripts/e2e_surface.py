@@ -146,6 +146,7 @@ def _config(flags: frozenset[str]) -> SwitchConfig:
         gateway_admin_email="admin@example.com",
         gateway_admin_password="placeholder",
         controller_token_secret="0" * 64,
+        gateway_public_url="https://switch.example.com",
         feature_flags_enabled=",".join(sorted(flags)),
     )
 
