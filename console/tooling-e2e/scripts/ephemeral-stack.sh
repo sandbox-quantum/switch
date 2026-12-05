@@ -248,7 +248,13 @@ if [ "$NEEDS_CONTROLLER" = 1 ]; then
     exit 1
   fi
 
+  # The agents work in $WORK/agent-dir, outside the controller's own workspaces
+  # folder, which a controller refuses until the device allows it. The harness
+  # creates the agents later, so the grant covers every agent.
   mkdir -p "$WORK/agent-dir"
+  node "$REPO/console/packages/agent-controller/dist/cli.mjs" allow --every-agent \
+    --directory "$WORK/agent-dir" --data-dir "$WORK/controller" >>"$OUT/controller.log" 2>&1 \
+    || { echo "could not allow the agents' working directory; see $OUT/controller.log" >&2; exit 1; }
   PROVIDER_ENV=(SWITCH_E2E_CONTROLLER_ID="$CONTROLLER_ID" SWITCH_E2E_AGENT_DIR="$WORK/agent-dir")
 fi
 
