@@ -413,11 +413,12 @@ export class ProviderStatuses {
    * Records that the provider's own CLI has just signed in (a browser sign-in
    * that ended with Cursor's or Antigravity's login kept where agents read
    * it), as its own login, before any check confirms it: the CLI said so, and
-   * its check takes most of a minute on a box. The entry is stale at once, so
-   * the next check (`check`, which the caller starts) replaces it with what
-   * the provider's own check says, and a later check that knows more always
-   * wins over this (`sequence`). Nothing is recorded for a provider never
-   * located here.
+   * its check takes most of a minute on a box. It counts as fresh, so
+   * starting an agent on it doesn't wait on a check (`givenLogin` checks a
+   * stale entry first); the check the caller starts behind it replaces it
+   * with what the provider's own check says, and a later check that knows
+   * more always wins over this (`sequence`). Nothing is recorded for a
+   * provider never located here.
    */
   signedInByItsCli(provider: Provider): ProviderStatus | null {
     const previous = this.entries.get(provider);
@@ -434,7 +435,7 @@ export class ProviderStatuses {
     this.entries.set(provider, {
       ...previous,
       status,
-      at: at - PROVIDER_TTL_MS,
+      at,
       login: null,
       problem: null,
       sequence: ++this.checks,
