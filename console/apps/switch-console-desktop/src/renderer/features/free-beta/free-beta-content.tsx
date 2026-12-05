@@ -122,7 +122,7 @@ function Hero() {
         // The top half of the artwork: the hero never shows more.
         style={{ left: -11, top: -24, width: 557, height: 538.5 }}
       />
-      <div className="absolute inset-x-0 bottom-0 h-[200px]" style={{ background: FADE }} />
+      <div className="absolute inset-x-0 -bottom-px h-[201px]" style={{ background: FADE }} />
       {CHARACTERS.map(({ src, box, at, art, turn }) => (
         <div
           key={src}
