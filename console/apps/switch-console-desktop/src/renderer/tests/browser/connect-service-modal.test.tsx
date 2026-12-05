@@ -194,6 +194,7 @@ const PASTABLE = entry({
       ],
       help_url: null,
       create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     },

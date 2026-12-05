@@ -123,14 +123,7 @@ export default function ConnectChoices({
         )}
         <Choice
           icon={<KeyRound aria-hidden size={18} />}
-          choice={
-            signInBlocked
-              ? {
-                  ...choices.token,
-                  points: ["Works now, nothing to install", ...choices.token.points.slice(1)],
-                }
-              : choices.token
-          }
+          choice={choices.token}
           badge={signInBlocked ? "Available now" : undefined}
           action={
             <Button variant={signInBlocked ? "contained" : "outlined"} onClick={onToken} disabled={leaving}>

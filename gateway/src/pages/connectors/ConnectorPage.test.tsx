@@ -946,7 +946,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
 
     const choices = await screen.findByRole("region", { name: "Connect GitHub" });
     expect(within(choices).getByRole("region", { name: "Switch GitHub App" })).toBeTruthy();
-    expect(within(choices).getByText("Agents act as you")).toBeTruthy();
+    expect(within(choices).getByText("Agents act as you, on every repo the token reaches")).toBeTruthy();
     expect(within(choices).getByRole("button", { name: "Sign in with GitHub" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect( |$)/ })).toBeNull();
     fireEvent.click(within(choices).getByRole("button", { name: "Use a token" }));

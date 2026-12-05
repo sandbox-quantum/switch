@@ -681,6 +681,7 @@ describe('the profile', () => {
       fields: [{ name: 'pat', label: 'Token', secret: true, help: null, choices: null }],
       help_url: null,
       create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     };
@@ -756,6 +757,7 @@ describe('the profile', () => {
       ],
       help_url: null,
       create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     };
@@ -816,6 +818,7 @@ describe('the profile', () => {
           fields: [{ name: 'pat', label: 'Token', secret: true, help: null, choices: null }],
           help_url: null,
           create_url: null,
+          tip: null,
           expires: 'vendor',
           access_note: 'Reaches what your token allows.',
         },
@@ -1187,6 +1190,7 @@ describe('the paste step', () => {
     ],
     help_url: null,
     create_url: null,
+    tip: null,
     expires: 'vendor',
     access_note: 'Reaches what your token allows.',
   };
@@ -1205,6 +1209,7 @@ describe('the paste step', () => {
     ],
     help_url: null,
     create_url: null,
+    tip: null,
     expires: 'never',
     access_note: 'Reaches what your keys allow.',
   };

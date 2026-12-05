@@ -36,6 +36,8 @@ export const servicePasteMethodSchema = z.object({
    * for, where it has one; a server from before it sends none.
    */
   create_url: z.string().nullable().default(null),
+  /** One short line for what the vendor's form gets wrong most often; a server from before it sends none. */
+  tip: z.string().nullable().default(null),
   /** `vendor`: it ends on the date it was made to end; `never`: only the vendor can revoke it. */
   expires: z.enum(['vendor', 'never']),
   /** What a connection made with it reaches, said in place of an access level. */

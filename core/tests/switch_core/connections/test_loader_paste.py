@@ -163,7 +163,9 @@ def test_the_sign_ins_cap_still_bounds_the_oauth_token(catalog_copy):
         ),
         (
             "      help_url: https://docs.example.test/tokens\n",
-            "      help_url: https://docs.example.test/tokens\n      tip: " + "x" * 161 + "\n",
+            "      help_url: https://docs.example.test/tokens\n      tip: "
+            + "x" * 161
+            + "\n",
             "tip",
         ),
     ],

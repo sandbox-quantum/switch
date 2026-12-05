@@ -510,6 +510,7 @@ const PASTED_TOKEN = {
   ],
   help_url: 'https://docs.datadoghq.com/account_management/personal-access-tokens/',
   create_url: null,
+  tip: null,
   expires: 'vendor' as const,
   access_note: 'Reaches what your token allows.',
 };
@@ -522,6 +523,7 @@ const PASTED_KEYS = {
   ],
   help_url: 'https://docs.datadoghq.com/account_management/api-app-keys/',
   create_url: null,
+  tip: null,
   expires: 'never' as const,
   access_note: 'Reaches what your keys allow.',
 };

@@ -1054,6 +1054,7 @@ const PASTED_TOKEN = {
   ],
   help_url: null,
   create_url: null,
+  tip: null,
   expires: 'vendor' as const,
   access_note: 'Reaches what your token allows.',
 };
