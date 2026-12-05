@@ -22,8 +22,9 @@ last four characters, a private key its fingerprint.
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, cast
@@ -55,6 +56,7 @@ from switch_core.connections.github_manifest import (
     convert_manifest_code,
     github_app_manifest,
     manifest_form_action,
+    redirect_allowed,
 )
 from switch_core.connections.oauth_clients import preferred_mode, redirect_uris
 from switch_core.connections.registry import every_scope
@@ -767,6 +769,7 @@ async def save_connector_app(
         broker,
         organization_apps,
         manager,
+        {},
     )
 
 
@@ -780,6 +783,7 @@ async def _save(
     broker: ServiceBroker,
     organization_apps: bool,
     manager: DeploymentManager,
+    audit: dict[str, str],
 ) -> dict[str, Any] | JSONResponse:
     service = spec.service
     row = await apps.store.get(session, service)
@@ -809,6 +813,7 @@ async def _save(
     details = {
         **checked.details(service, body.client_id),
         **manager.audit_details(),
+        **audit,
     }
     await record_server_audit_event(
         session,
@@ -872,6 +877,12 @@ def manifest_body(
             "Set GATEWAY_PUBLIC_URL first: GitHub needs to know where to send "
             "people back to Switch.",
         )
+    if not redirect_allowed(apps.public_url, body.redirect_url):
+        raise HTTPException(
+            422,
+            "GitHub can only send people back to this Switch server or to "
+            "Switch Console on their own computer.",
+        )
     return {
         "action": manifest_form_action(body.organization),
         "manifest": github_app_manifest(
@@ -894,10 +905,49 @@ def created_body(app: CreatedApp) -> dict[str, str]:
     return {"name": app.name, "owner": app.owner, "html_url": app.html_url}
 
 
+def refuse_replacing(saved: bool, replace: bool) -> None:
+    """Checked before GitHub's one-time code is traded: once it is, a refused
+    save loses the new App's secret and key for good."""
+    if saved and not replace:
+        raise HTTPException(
+            409,
+            "A GitHub App is already saved here. Reload to see it, or remove it "
+            "before creating another.",
+        )
+
+
+def manifest_audit(app: CreatedApp) -> dict[str, str]:
+    return {"via": "manifest", "app_owner": app.owner, "html_url": app.html_url}
+
+
+async def save_created(
+    app: CreatedApp, save: Awaitable[dict[str, Any] | JSONResponse]
+) -> dict[str, Any] | JSONResponse:
+    """Save an App GitHub has already made. A refusal now leaves it on GitHub
+    with keys nobody holds, so it says where to delete it."""
+    unsaved = (
+        f"GitHub made {app.name}, but Switch didn't save it: delete it on GitHub "
+        f"({app.html_url}) and create it again."
+    )
+    try:
+        saved = await save
+    except HTTPException as error:
+        raise HTTPException(error.status_code, f"{error.detail} {unsaved}") from None
+    if isinstance(saved, JSONResponse):
+        content = json.loads(bytes(saved.body))
+        content["detail"] = f"{content['detail']} {unsaved}"
+        return JSONResponse(
+            status_code=saved.status_code,
+            content={**content, "created": created_body(app)},
+        )
+    return {**saved, "created": created_body(app)}
+
+
 @router.post("/{service}/manifest")
 async def start_connector_app_manifest(
     service: str,
     body: StartManifest,
+    session: Annotated[AsyncSession, Depends(get_session)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
     _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
 ) -> dict[str, Any]:
@@ -905,6 +955,7 @@ async def start_connector_app_manifest(
     effective = apps.effective(service)
     refuse_while_configured(effective)
     refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(await apps.store.get(session, service) is not None, False)
     return manifest_body(apps, server_app_redirects(apps, spec, effective), body)
 
 
@@ -923,26 +974,28 @@ async def convert_connector_app_manifest(
     spec = github_spec(apps, service)
     refuse_while_configured(apps.effective(service))
     refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(await apps.store.get(session, service) is not None, body.replace)
     app = await created_app(apps, body.code)
-    saved = await _save(
-        spec,
-        SaveApp(
-            client_id=app.client_id,
-            client_secret=app.client_secret,
-            private_key=app.pem,
-            replace=body.replace,
+    return await save_created(
+        app,
+        _save(
+            spec,
+            SaveApp(
+                client_id=app.client_id,
+                client_secret=app.client_secret,
+                private_key=app.pem,
+                replace=body.replace,
+            ),
+            request,
+            session,
+            session_factory,
+            apps,
+            broker,
+            organization_apps,
+            manager,
+            manifest_audit(app),
         ),
-        request,
-        session,
-        session_factory,
-        apps,
-        broker,
-        organization_apps,
-        manager,
     )
-    if isinstance(saved, JSONResponse):
-        return saved
-    return {**saved, "created": created_body(app)}
 
 
 @router.post("/{service}/import")

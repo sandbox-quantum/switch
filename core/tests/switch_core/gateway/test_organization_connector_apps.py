@@ -603,7 +603,7 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest",
-                json={"redirect_url": "https://dashboard.example.com/created"},
+                json={"redirect_url": f"{PUBLIC}/settings/connectors"},
                 cookies=cookies,
             )
             assert started.status_code == 200, started.text
@@ -627,7 +627,40 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest",
-                json={"redirect_url": "https://dashboard.example.com/created"},
+                json={"redirect_url": f"{PUBLIC}/settings/connectors"},
                 cookies=cookies_for(member),
             )
         assert started.status_code == 403
+
+    async def test_a_workspace_member_cant_trade_a_code(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(member),
+            )
+        assert converted.status_code == 403
+        assert world.github.conversions == 0
+
+    async def test_the_organizations_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 409
+        assert world.github.conversions == 0

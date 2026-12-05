@@ -45,12 +45,8 @@ import {
 import {
   emptyGitHubGrant,
   githubAccessOptions,
-  githubChoiceSummary,
   githubGrantResources,
-  withEveryRepository,
   withInstallation,
-  withRepository,
-  withoutRepository,
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
@@ -902,16 +898,11 @@ describe('the agents on a connector page', () => {
     expect(empty).toEqual({ installationId: 7, repositoryIds: [], access: 'read' });
     // Nothing to send until a repository is chosen.
     expect(githubGrantResources(empty)).toBeNull();
-    expect(githubChoiceSummary(github, empty)).toBeNull();
 
-    const one = withRepository(empty, 2);
-    expect(withRepository(one, 2)).toBe(one);
-    expect(githubGrantResources(one)).toEqual({ installation_id: 7, repository_ids: [2] });
-    const all = withEveryRepository(github, one);
-    expect(all.repositoryIds).toEqual([2, 1]);
-    expect(withoutRepository(all, 2).repositoryIds).toEqual([1]);
+    const both = { ...empty, repositoryIds: [2, 1] };
+    expect(githubGrantResources(both)).toEqual({ installation_id: 7, repository_ids: [2, 1] });
     // Another account starts over: its repositories are different ones.
-    expect(withInstallation(all, 8)).toEqual({
+    expect(withInstallation(both, 8)).toEqual({
       installationId: 8,
       repositoryIds: [],
       access: 'read',
@@ -932,37 +923,6 @@ describe('the agents on a connector page', () => {
       ['read', false],
       ['write', true],
     ]);
-  });
-
-  it('says a GitHub choice in a sentence, naming the account only among several', () => {
-    const one = {
-      status: 'connected' as const,
-      login: 'ada',
-      install_url: 'https://example.test',
-      installations: [
-        {
-          id: 7,
-          account: 'ada',
-          repositories: [
-            { id: 1, name: 'ada/one' },
-            { id: 2, name: 'ada/two' },
-          ],
-        },
-      ],
-    };
-    const two = {
-      ...one,
-      installations: [...one.installations, { id: 8, account: 'org', repositories: [] }],
-    };
-    expect(
-      githubChoiceSummary(one, { installationId: 7, repositoryIds: [1], access: 'read' })
-    ).toBe('read access to 1 repository');
-    expect(
-      githubChoiceSummary(one, { installationId: 7, repositoryIds: [1, 2], access: 'write' })
-    ).toBe('read and push access to 2 repositories');
-    expect(
-      githubChoiceSummary(two, { installationId: 7, repositoryIds: [1], access: 'read' })
-    ).toBe('read access to 1 repository under ada');
   });
 
   it('says what Switch can reach on one account, then across several', () => {

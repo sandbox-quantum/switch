@@ -4,12 +4,13 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentDetail,
+  type GitHubConnection,
   OWNER_ONLY_POLICY,
   type ServiceConnection,
   type ServiceGrants,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, setUpByOrganizationAdmin } from "./ServiceAccessSection";
+import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, GitHubGrantForm, setUpByOrganizationAdmin } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
 vi.mock("../../data/AuthContext", () => ({
@@ -179,6 +180,27 @@ describe("ServiceAccessSection", () => {
         body: { access: "read", resources: { installation_id: 7, repository_ids: [71] } },
       }),
     );
+  });
+
+  it("moves a grant whose GitHub account is gone to the one account left", () => {
+    const onSave = vi.fn();
+    renderSection(
+      <GitHubGrantForm
+        github={GITHUB as GitHubConnection}
+        githubError={null}
+        agentName="helper"
+        current={{ access: "read", resources: { installation_id: 99, repository_ids: [990] } }}
+        readOnlyReason={null}
+        busy={false}
+        onCancel={null}
+        onSave={onSave}
+      />,
+    );
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "example-org/docs" }));
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledWith("read", { installation_id: 7, repository_ids: [71] });
   });
 
   it("shows nothing to someone who does not own the agent, and reads none of their own connections", async () => {

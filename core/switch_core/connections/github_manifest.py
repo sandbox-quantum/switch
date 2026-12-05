@@ -13,7 +13,7 @@ hand. https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-a
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -45,8 +45,8 @@ class CreatedApp:
     `client_secret` are secrets: neither is logged or returned."""
 
     client_id: str
-    client_secret: str
-    pem: str
+    client_secret: str = field(repr=False)
+    pem: str = field(repr=False)
     name: str
     owner: str
     html_url: str
@@ -114,12 +114,33 @@ async def convert_manifest_code(http: httpx.AsyncClient, code: str) -> CreatedAp
         raise VendorUnreachableError(
             f"GitHub answered {response.status_code} when Switch asked for the App."
         )
-    body = response.json()
-    return CreatedApp(
-        client_id=body["client_id"],
-        client_secret=body["client_secret"],
-        pem=body["pem"],
-        name=body["name"],
-        owner=body["owner"]["login"],
-        html_url=body["html_url"],
-    )
+    try:
+        body = response.json()
+        return CreatedApp(
+            client_id=str(body["client_id"]),
+            client_secret=str(body["client_secret"]),
+            pem=str(body["pem"]),
+            name=str(body["name"]),
+            owner=str(body["owner"]["login"]),
+            html_url=str(body["html_url"]),
+        )
+    except (ValueError, KeyError, TypeError):
+        raise VendorUnreachableError(
+            "GitHub made the App but its answer wasn't what Switch expected, so "
+            "nothing was saved. Delete the new App in GitHub's Developer "
+            "settings and create it again."
+        ) from None
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def redirect_allowed(public_url: str, redirect_url: str) -> bool:
+    """Whether GitHub may send the one-time code to `redirect_url`: a page of
+    this Switch server, or a listener on the person's own computer (Switch
+    Console's). Whoever holds the code can take the App's private key."""
+    target = urlsplit(redirect_url)
+    if target.scheme == "http" and target.hostname in LOOPBACK_HOSTS:
+        return True
+    public = urlsplit(public_url)
+    return (target.scheme, target.netloc) == (public.scheme, public.netloc)

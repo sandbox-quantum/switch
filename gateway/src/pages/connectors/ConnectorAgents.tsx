@@ -296,6 +296,7 @@ export default function ConnectorAgents({
             )}
             {isGitHub && chosen && (
               <GitHubGrantForm
+                key={chosen.agent_id}
                 github={github}
                 githubError={githubError}
                 agentName={chosen.name}

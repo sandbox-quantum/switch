@@ -399,7 +399,14 @@ const AddAgentPanel = observer(function AddAgentPanel({
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
               {picked.name}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => setPicked(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setPicked(null);
+                setChoice(github.data ? emptyGitHubGrant(github.data) : null);
+              }}
+            >
               Choose another
             </Button>
           </div>

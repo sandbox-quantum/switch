@@ -55,80 +55,12 @@ export function chosenInstallation(
   return github.installations.find((candidate) => candidate.id === choice.installationId);
 }
 
-/** The repositories the choice names, in the order chosen, by what the connection knows of them. */
-export function chosenRepositories(
-  github: ConnectedGitHub,
-  choice: GitHubGrantChoice
-): { id: number; name: string }[] {
-  const installation = chosenInstallation(github, choice);
-  return choice.repositoryIds.map((id) => ({
-    id,
-    name: installation?.repositories.find((r) => r.id === id)?.name ?? `repository ${id}`,
-  }));
-}
-
 /** The resources a grant with this choice sends; null until it names a repository. */
 export function githubGrantResources(
   choice: GitHubGrantChoice
 ): { installation_id: number; repository_ids: number[] } | null {
   if (choice.installationId === null || choice.repositoryIds.length === 0) return null;
   return { installation_id: choice.installationId, repository_ids: choice.repositoryIds };
-}
-
-/**
- * The choice as what an agent gets: "read access to 3 repositories", "read
- * and push access to 1 repository under example-org". The account is named
- * only where there is more than one to tell apart. Null while nothing is
- * chosen.
- */
-export function githubChoiceSummary(
-  github: ConnectedGitHub,
-  choice: GitHubGrantChoice
-): string | null {
-  const count = choice.repositoryIds.length;
-  if (count === 0) return null;
-  const access = choice.access === 'write' ? 'read and push access to' : 'read access to';
-  const installation = chosenInstallation(github, choice);
-  const where =
-    github.installations.length > 1 && installation ? ` under ${installation.account}` : '';
-  return `${access} ${count} ${count === 1 ? 'repository' : 'repositories'}${where}`;
-}
-
-/** Those of the installation's repositories matching `query`, leaving out `exclude`. */
-export function matchingRepositories(
-  installation: GitHubInstallation,
-  query: string,
-  exclude: number[]
-): GitHubRepository[] {
-  const needle = query.trim().toLowerCase();
-  return installation.repositories.filter(
-    (repository) =>
-      !exclude.includes(repository.id) &&
-      (needle === '' || repository.name.toLowerCase().includes(needle))
-  );
-}
-
-export function withRepository(choice: GitHubGrantChoice, id: number): GitHubGrantChoice {
-  return choice.repositoryIds.includes(id)
-    ? choice
-    : { ...choice, repositoryIds: [...choice.repositoryIds, id] };
-}
-
-export function withoutRepository(choice: GitHubGrantChoice, id: number): GitHubGrantChoice {
-  return { ...choice, repositoryIds: choice.repositoryIds.filter((other) => other !== id) };
-}
-
-/** Every repository of the chosen installation, keeping the order already chosen. */
-export function withEveryRepository(
-  github: ConnectedGitHub,
-  choice: GitHubGrantChoice
-): GitHubGrantChoice {
-  const installation = chosenInstallation(github, choice);
-  if (!installation) return choice;
-  const rest = installation.repositories
-    .map((r) => r.id)
-    .filter((id) => !choice.repositoryIds.includes(id));
-  return { ...choice, repositoryIds: [...choice.repositoryIds, ...rest] };
 }
 
 /** The choice for another installation: its repositories are different ones. */

@@ -531,8 +531,11 @@ export function GitHubGrantForm({
     );
 
   const only = github.installations.length === 1 ? github.installations[0] : null;
-  const installation =
-    github.installations.find((i) => i.id === installationId) ?? (installationId === null ? only : null);
+  // A saved account the App is no longer installed on falls back to the one left.
+  const installation = github.installations.find((i) => i.id === installationId) ?? only;
+  const reachable = installation
+    ? selected.filter((id) => installation.repositories.some((r) => r.id === id))
+    : [];
 
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
@@ -558,7 +561,7 @@ export function GitHubGrantForm({
             <RepositoryChecklist
               key={installation.id}
               repositories={installation.repositories}
-              selected={selected}
+              selected={reachable}
               onChange={setSelected}
               label={`Repositories ${agentName} can use`}
             />
@@ -594,9 +597,9 @@ export function GitHubGrantForm({
           <Button
             variant="contained"
             size="small"
-            disabled={busy || !installation || selected.length === 0}
+            disabled={busy || !installation || reachable.length === 0}
             onClick={() =>
-              onSave(access, { installation_id: installation!.id, repository_ids: selected })
+              onSave(access, { installation_id: installation!.id, repository_ids: reachable })
             }
           >
             {current ? "Save" : "Grant"}

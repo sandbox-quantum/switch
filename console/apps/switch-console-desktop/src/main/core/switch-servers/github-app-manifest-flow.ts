@@ -6,8 +6,10 @@ import type { GitHubAppManifestForm } from '@shared/core/switch-servers/connecto
  * Creating the server's GitHub App from Switch's manifest, from Switch
  * Console. GitHub's form takes the manifest only as a browser's POST, and
  * sends the person back with a one-time code, so a listener on this
- * computer does both: `/start` posts the manifest from the person's browser,
- * and `/created` takes the code, but only with the state it sent.
+ * computer does both: `/start/<nonce>` posts the manifest from the person's
+ * browser, once, and `/created` takes the code, but only with the state it
+ * sent. Only requests addressed to 127.0.0.1 itself are answered, so a web
+ * page can't reach the listener through a name that resolves to it.
  */
 
 const TIMEOUT_MS = 15 * 60_000;
@@ -55,7 +57,8 @@ export interface ManifestFlowSteps<T> {
   open: (url: string) => Promise<void>;
   /** Trade the code GitHub sent back for the App, and save it. */
   convert: (code: string) => Promise<T>;
-  /** Whether the person gave up; checked before the code is used. */
+  /** Whether the person gave up. Ignored once the code is being traded: by
+   * then GitHub has made the App, and only saving it keeps its keys. */
   signal: AbortSignal;
   timeoutMs?: number;
 }
@@ -67,7 +70,11 @@ export interface ManifestFlowSteps<T> {
  */
 export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
   const state = randomBytes(24).toString('base64url');
+  const startPath = `/start/${randomBytes(18).toString('base64url')}`;
   let form: GitHubAppManifestForm | null = null;
+  let started = false;
+  let converting = false;
+  let host = '';
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
@@ -79,7 +86,9 @@ export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
       outcome();
       setTimeout(() => server.close(), 1000);
     };
-    const onAbort = () => finish(() => reject(new ManifestFlowCancelledError()));
+    const onAbort = () => {
+      if (!converting) finish(() => reject(new ManifestFlowCancelledError()));
+    };
 
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -91,7 +100,12 @@ export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
             'Referrer-Policy': 'no-referrer',
           })
           .end(html);
-      if (url.pathname === '/start' && form !== null) {
+      if (req.headers.host !== host) {
+        send(421, page('Not found', ''));
+        return;
+      }
+      if (url.pathname === startPath && form !== null && !started) {
+        started = true;
         send(200, startPage(form, state));
         return;
       }
@@ -100,6 +114,13 @@ export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
         return;
       }
       const code = url.searchParams.get('code');
+      if (converting) {
+        send(
+          409,
+          page('Already saving', '<p>Switch Console is saving this App. Go back to it.</p>')
+        );
+        return;
+      }
       if (url.searchParams.get('state') !== state || code === null || settled) {
         send(
           400,
@@ -115,6 +136,7 @@ export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
         onAbort();
         return;
       }
+      converting = true;
       steps.convert(code).then(
         (result) => {
           send(
@@ -146,12 +168,13 @@ export function runManifestFlow<T>(steps: ManifestFlowSteps<T>): Promise<T> {
 
     server.listen(0, '127.0.0.1', () => {
       const port = (server.address() as { port: number }).port;
-      const origin = `http://127.0.0.1:${port}`;
+      host = `127.0.0.1:${port}`;
+      const origin = `http://${host}`;
       steps
         .start(`${origin}/created`)
         .then((started) => {
           form = started;
-          return steps.open(`${origin}/start`);
+          return steps.open(`${origin}${startPath}`);
         })
         .catch((error: unknown) =>
           finish(() => reject(error instanceof Error ? error : new Error(String(error))))

@@ -289,6 +289,12 @@ export default function ConnectorPage() {
     }
   }, [connectorId, admin, readGitHub]);
 
+  const isGitHubPage = connectorId === "github";
+  useEffect(() => {
+    setGitHub(null);
+    setGitHubError(null);
+  }, [connectorId]);
+
   useEffect(() => {
     void load();
   }, [load]);
@@ -572,7 +578,7 @@ export default function ConnectorPage() {
         />
       )}
 
-      {connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
+      {isGitHubPage && connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
         <GitHubSetupSteps
           github={github}
           agentGranted={own.some((agent) => agent.granted)}

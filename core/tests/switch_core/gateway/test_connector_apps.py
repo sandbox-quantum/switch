@@ -96,6 +96,9 @@ class FakeGitHub:
             "pull_requests": "write",
             "metadata": "read",
         }
+        self.conversions = 0
+        # GitHub turning the App's own key away, as for an App deleted since.
+        self.refuses_key = False
 
     def pem(self, key: rsa.RSAPrivateKey | None = None) -> str:
         return (
@@ -113,6 +116,7 @@ class FakeGitHub:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.startswith("/app-manifests/") and request.method == "POST":
+            self.conversions += 1
             if request.url.path != f"/app-manifests/{self.MANIFEST_CODE}/conversions":
                 return httpx.Response(404, json={"message": "Not Found"})
             return httpx.Response(
@@ -130,6 +134,8 @@ class FakeGitHub:
                 },
             )
         if request.url.path == "/app" and request.method == "GET":
+            if self.refuses_key:
+                return httpx.Response(401, json={"message": "Integration not found"})
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             try:
                 claims = jwt.decode(token, self.key.public_key(), algorithms=["RS256"])
@@ -1502,6 +1508,73 @@ class TestGitHubManifest:
         assert GITHUB_SECRET not in converted.text
         [row] = await _rows(session_factory)
         assert row.client_id == GITHUB_CLIENT_ID
+
+    async def test_a_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            saved = await client.put(
+                f"{APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={"redirect_url": f"{PUBLIC}/connector-apps"},
+                cookies=cookies,
+            )
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert started.status_code == 409
+        assert converted.status_code == 409
+        assert "already saved" in converted.json()["detail"]
+        assert world.github.conversions == 0
+
+    async def test_a_refused_save_says_where_the_app_github_made_is(
+        self, world: World, operator, session_factory
+    ) -> None:
+        await world.install()
+        world.github.refuses_key = True
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(operator),
+            )
+        assert converted.status_code == 422, converted.text
+        body = converted.json()
+        assert "https://github.com/apps/example-app" in body["detail"]
+        assert body["created"]["html_url"] == "https://github.com/apps/example-app"
+        assert GITHUB_SECRET not in converted.text
+        assert await _rows(session_factory) == []
+
+    async def test_github_sends_the_code_only_to_switch_or_this_computer(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            answers = [
+                (
+                    await client.post(
+                        f"{APPS}/github/manifest",
+                        json={"redirect_url": url},
+                        cookies=cookies,
+                    )
+                ).status_code
+                for url in (
+                    f"{PUBLIC}/connector-apps",
+                    "http://127.0.0.1:4100/created",
+                    "http://localhost:5173/connector-apps",
+                    "https://elsewhere.example.net/created",
+                    "https://127.0.0.1:4100/created",
+                )
+            ]
+        assert answers == [200, 200, 200, 422, 422]
 
     async def test_a_spent_code_is_refused_and_nothing_saved(
         self, world: World, operator, session_factory

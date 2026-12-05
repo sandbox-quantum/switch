@@ -67,7 +67,7 @@ export function GitHubOneClick({
   };
 
   const cancel = () => {
-    void rpc.switchServers.cancelGitHubAppManifest();
+    void rpc.switchServers.cancelGitHubAppManifest().then(reload);
     setShown({ kind: 'choose' });
   };
 

@@ -62,13 +62,15 @@ from switch_core.gateway.connector_apps import (
     checked_save,
     checks_body,
     created_app,
-    created_body,
     entry_body,
     fields_changed,
     get_connector_apps,
     github_spec,
+    manifest_audit,
     manifest_body,
+    refuse_replacing,
     refuse_while_blocked,
+    save_created,
     saved_app,
     saved_app_redirects,
     usages_in,
@@ -299,6 +301,7 @@ async def save_organization_connector_app(
         store,
         user,
         organization_id,
+        {},
     )
 
 
@@ -313,6 +316,7 @@ async def _save(
     store: OrganizationAppCredentialStore,
     user: User,
     organization_id: str,
+    audit: dict[str, str],
 ) -> dict[str, Any] | JSONResponse:
     service = spec.service
     row = await store.get(session, organization_id, service)
@@ -340,7 +344,7 @@ async def _save(
         )
     except MissingSecretsError as error:
         raise HTTPException(422, str(error)) from None
-    details = checked.details(service, body.client_id)
+    details = {**checked.details(service, body.client_id), **audit}
     await record_organization_audit_event(
         session,
         organization_id=organization_id,
@@ -380,13 +384,19 @@ async def start_organization_connector_app_manifest(
     body: StartManifest,
     session: Annotated[AsyncSession, Depends(get_session)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    store: Annotated[
+        OrganizationAppCredentialStore, Depends(get_organization_app_store)
+    ],
     user_store: Annotated[UserStore, Depends(get_user_store)],
     organization_store: Annotated[OrganizationStore, Depends(get_organization_store)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> dict[str, Any]:
-    await _admin_of(session, user_store, organization_store, user)
+    organization_id = await _admin_of(session, user_store, organization_store, user)
     spec = github_spec(apps, service)
     refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(
+        await store.get(session, organization_id, service) is not None, False
+    )
     return manifest_body(apps, saved_app_redirects(apps, spec), body)
 
 
@@ -409,27 +419,31 @@ async def convert_organization_connector_app_manifest(
     organization_id = await _admin_of(session, user_store, organization_store, user)
     spec = github_spec(apps, service)
     refuse_while_blocked(spec, apps.public_url)
-    app = await created_app(apps, body.code)
-    saved = await _save(
-        spec,
-        SaveApp(
-            client_id=app.client_id,
-            client_secret=app.client_secret,
-            private_key=app.pem,
-            replace=body.replace,
-        ),
-        session,
-        session_factory,
-        apps,
-        broker,
-        organization_apps,
-        store,
-        user,
-        organization_id,
+    refuse_replacing(
+        await store.get(session, organization_id, service) is not None, body.replace
     )
-    if isinstance(saved, JSONResponse):
-        return saved
-    return {**saved, "created": created_body(app)}
+    app = await created_app(apps, body.code)
+    return await save_created(
+        app,
+        _save(
+            spec,
+            SaveApp(
+                client_id=app.client_id,
+                client_secret=app.client_secret,
+                private_key=app.pem,
+                replace=body.replace,
+            ),
+            session,
+            session_factory,
+            apps,
+            broker,
+            organization_apps,
+            store,
+            user,
+            organization_id,
+            manifest_audit(app),
+        ),
+    )
 
 
 @router.post("/{service}/check")

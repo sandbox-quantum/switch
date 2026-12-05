@@ -32,6 +32,32 @@ interface Pending {
   state: string;
   scope: ConnectorAppScope;
   service: string;
+  startedAt: number;
+}
+
+// GitHub's code lasts an hour; a setup older than that can't finish.
+const PENDING_FOR_MS = 60 * 60_000;
+
+/** The setup this tab started, if it is one that can still finish. */
+function readPending(scope: ConnectorAppScope): Pending | null {
+  const raw = window.sessionStorage.getItem(PENDING_KEY);
+  if (raw === null) return null;
+  let pending: Partial<Pending>;
+  try {
+    pending = JSON.parse(raw) as Partial<Pending>;
+  } catch {
+    window.sessionStorage.removeItem(PENDING_KEY);
+    return null;
+  }
+  if (
+    pending.scope !== scope ||
+    typeof pending.state !== "string" ||
+    typeof pending.service !== "string" ||
+    typeof pending.startedAt !== "number"
+  )
+    return null;
+  window.sessionStorage.removeItem(PENDING_KEY);
+  return Date.now() - pending.startedAt > PENDING_FOR_MS ? null : (pending as Pending);
 }
 
 function randomState(): string {
@@ -56,8 +82,8 @@ function postToGitHub(action: string, state: string, manifest: Record<string, un
 /** The address GitHub sends the person back to: this page, without a code from before. */
 function returnAddress(): string {
   const url = new URL(window.location.href);
-  url.searchParams.delete("code");
-  url.searchParams.delete("state");
+  // Coming back must not reopen the setup dialog it left from.
+  for (const name of ["code", "state", "set_up", "setup", "app"]) url.searchParams.delete(name);
   url.hash = "";
   return url.toString();
 }
@@ -98,8 +124,8 @@ export function GitHubOneClick({
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
       });
-      const pending: Pending = { state, scope, service };
-      window.localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+      const pending: Pending = { state, scope, service, startedAt: Date.now() };
+      window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
       postToGitHub(form.action, state, form.manifest);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -220,11 +246,16 @@ export function GitHubManifestReturn({
     const code = params.get("code");
     const state = params.get("state");
     if (code === null || state === null) return;
-    const raw = window.localStorage.getItem(PENDING_KEY);
-    const pending = raw === null ? null : (JSON.parse(raw) as Pending);
-    if (pending === null || pending.scope !== scope) return;
-    window.localStorage.removeItem(PENDING_KEY);
+    const pending = readPending(scope);
     window.history.replaceState(null, "", returnAddress());
+    if (pending === null) {
+      setShown({
+        kind: "failed",
+        message:
+          "This setup was started in another tab or over an hour ago, so Switch can't save it. If GitHub made the App, delete it in GitHub's Developer settings and start again here.",
+      });
+      return;
+    }
     if (pending.state !== state) {
       setShown({
         kind: "failed",

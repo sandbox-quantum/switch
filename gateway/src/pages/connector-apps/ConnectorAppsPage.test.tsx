@@ -316,15 +316,15 @@ describe("ConnectorAppsPage", () => {
       ],
     });
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    window.history.replaceState(null, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Set up GitHub" }));
-    expect(screen.getByText("Contents, Pull requests: read and write")).toBeTruthy();
+    expect(await screen.findByText("Contents, Pull requests: read and write")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("An organization"));
     fireEvent.change(screen.getByLabelText("Organization"), { target: { value: "example-org" } });
     fireEvent.click(screen.getByRole("button", { name: "Create on GitHub" }));
     await waitFor(() => expect(submit).toHaveBeenCalled());
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
-      redirect_url: window.location.href,
+      redirect_url: `${window.location.origin}/settings/org/connector-apps`,
       organization: "example-org",
     });
     const form = submit.mock.contexts[0] as HTMLFormElement;
@@ -333,16 +333,17 @@ describe("ConnectorAppsPage", () => {
     expect(JSON.parse((form.elements.namedItem("manifest") as HTMLInputElement).value)).toEqual({
       name: "Switch (example)",
     });
-    expect(JSON.parse(window.localStorage.getItem("switch.github-app-manifest")!).state).toBe(state);
+    expect(JSON.parse(window.sessionStorage.getItem("switch.github-app-manifest")!).state).toBe(state);
     submit.mockRestore();
-    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
   });
 
   it("saves the App GitHub made when GitHub sends the person back with this browser's state", async () => {
     const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
-    window.localStorage.setItem(
+    window.sessionStorage.setItem(
       "switch.github-app-manifest",
-      JSON.stringify({ state: "example-state", scope: "server", service: "github" }),
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
     const calls = serve(listOf(github), {
@@ -367,19 +368,32 @@ describe("ConnectorAppsPage", () => {
       replace: false,
     });
     expect(window.location.search).toBe("");
-    expect(window.localStorage.getItem("switch.github-app-manifest")).toBeNull();
+    expect(window.sessionStorage.getItem("switch.github-app-manifest")).toBeNull();
   });
 
   it("refuses a code that comes back with another state", async () => {
-    window.localStorage.setItem(
+    window.sessionStorage.setItem(
       "switch.github-app-manifest",
-      JSON.stringify({ state: "example-state", scope: "server", service: "github" }),
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
     const calls = serve(listOf(app()), {});
     render(<ConnectorAppsPage />);
     expect(await screen.findByText(/different setup from the one started here/)).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("says so when GitHub sends back a setup this tab didn't start in the last hour", async () => {
+    window.sessionStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: 0 }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
+    const calls = serve(listOf(app()), {});
+    render(<ConnectorAppsPage />);
+    expect(await screen.findByText(/over an hour ago/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(window.location.search).toBe("");
   });
 
   it("updates a secret without disconnecting anyone", async () => {
