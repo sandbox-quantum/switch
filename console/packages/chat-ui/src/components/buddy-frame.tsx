@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useState } from 'react';
 import { SHARED_UI_CLASS } from '../model/scope';
 import { Button } from '../primitives/button';
 import { BuddyAvatar } from './buddy-mark';
@@ -13,6 +13,8 @@ const BUBBLE_CLASS =
 /** The pause after a bubble finishes typing before the next one appears. */
 const BUBBLE_GAP_MS = 180;
 const CARD_SPRING = { type: 'spring', stiffness: 210, damping: 26 } as const;
+/** The card grows and shrinks to its content without overshooting, which would show a gap under it. */
+const CARD_HEIGHT_SPRING = { type: 'spring', stiffness: 260, damping: 34 } as const;
 /** A bubble rises into place and settles, without overshooting. */
 const GENTLE_BUBBLE: BubbleEntrance = {
   from: { opacity: 0, scale: 0.97, y: 6 },
@@ -23,6 +25,20 @@ const GENTLE_BUBBLE: BubbleEntrance = {
  * over without its entrance, so going from one step to the next, even to
  * another page, looks like one screen. */
 let frameShown = false;
+
+/** The rendered height of `element`, kept up to date; null until measured,
+ * or where the browser cannot watch an element's size. */
+function useHeight(element: HTMLElement | null): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (element === null || typeof ResizeObserver === 'undefined') return;
+    setHeight(element.getBoundingClientRect().height);
+    const observer = new ResizeObserver(() => setHeight(element.getBoundingClientRect().height));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return height;
+}
 
 /** Whether a first-run frame has been on screen in this page load. */
 export function firstRunShown(): boolean {
@@ -132,6 +148,9 @@ export function BuddyFrame({
     }, BUBBLE_GAP_MS);
   };
   const enter = !reduced && !seen;
+  // Animated as a height: a layout transform would scale the content with the card, stretching it.
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const contentHeight = useHeight(reduced ? null : content);
 
   return (
     <div
@@ -206,15 +225,19 @@ export function BuddyFrame({
         <AnimatePresence>
           {shownStep === step && children !== null && (
             <motion.main
-              layout={reduced ? false : 'size'}
               className="mt-5 overflow-hidden rounded-[20px] border border-white/70 bg-[#f7f7f8]/90 shadow-[0_16px_48px_rgba(30,55,70,0.10)] backdrop-blur-xl emdark:border-white/10 emdark:bg-neutral-900/70"
               initial={reduced ? false : { opacity: 0, y: seen ? 10 : 24 }}
-              animate={{ opacity: 1, y: 0 }}
+              animate={
+                contentHeight === null
+                  ? { opacity: 1, y: 0 }
+                  : { opacity: 1, y: 0, height: contentHeight }
+              }
               exit={reduced ? undefined : { opacity: 0, transition: { duration: 0.2 } }}
               transition={{
                 ...CARD_SPRING,
                 delay: seen && !reduced ? cardDelay : 0,
                 opacity: { duration: 0.3, delay: seen && !reduced ? cardDelay : 0 },
+                height: CARD_HEIGHT_SPRING,
               }}
             >
               {reduced ? (
@@ -222,18 +245,20 @@ export function BuddyFrame({
                   {children}
                 </div>
               ) : (
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.div
-                    key={step}
-                    className="p-8"
-                    initial={{ opacity: 0, x: 24 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -24, transition: { duration: 0.16 } }}
-                    transition={{ ...CARD_SPRING, opacity: { duration: 0.22 } }}
-                  >
-                    {children}
-                  </motion.div>
-                </AnimatePresence>
+                <div ref={setContent}>
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={step}
+                      className="p-8"
+                      initial={{ opacity: 0, x: 24 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: -24, transition: { duration: 0.16 } }}
+                      transition={{ ...CARD_SPRING, opacity: { duration: 0.22 } }}
+                    >
+                      {children}
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
               )}
             </motion.main>
           )}

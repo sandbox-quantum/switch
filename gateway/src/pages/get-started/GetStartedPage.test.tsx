@@ -384,6 +384,31 @@ describe("GetStartedPage", () => {
     expect(onboarding.createBuddy).not.toHaveBeenCalled();
   });
 
+  it("says why a login did not work with its provider alone, and not after choosing another", async () => {
+    onboarding.giveMachineLogin.mockResolvedValue("op1");
+    onboarding.loginOutcome.mockResolvedValue({ state: "failed", message: "That token was refused." });
+    renderPage();
+    await pickClaudeWithToken("bad");
+    expect(await screen.findByText("That token was refused.", {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start with Claude Code" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "All providers" }));
+    expect(screen.queryByText("That token was refused.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Codex/, pressed: false }));
+    expect(screen.queryByText("That token was refused.")).toBeNull();
+  });
+
+  it("goes back from setting up to the providers", async () => {
+    device.snapshot = snapshot({ machine: machine({ state: "provisioning" }), controller: null });
+    renderPage();
+    await pickClaudeWithToken("sk-ant-oat");
+    await screen.findByRole("status", { name: "Setting up switch-buddy…" });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText(/Pick one and sign in to it/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Claude/, pressed: false })).toBeTruthy();
+    expect(onboarding.giveMachineLogin).not.toHaveBeenCalled();
+  });
+
   it("shows why the server refuses to start a stopped device, and asks again on Try again", async () => {
     device.snapshot = snapshot({
       machine: machine({ state: "stopped", desired_state: "stopped", stop_reason: "owner" }),

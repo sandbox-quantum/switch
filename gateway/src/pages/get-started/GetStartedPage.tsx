@@ -130,9 +130,12 @@ function loginProblem(controller: Controller | null, provider: string, name: str
   return status.auth_problem ?? `${name} did not sign in with that login.`;
 }
 
+/** A login setting up could not use: which provider it was for, and why. */
+type LoginFailure = { provider: string; reason: string };
+
 type Page =
   | { kind: "meet" }
-  | { kind: "provider"; error: string | null }
+  | { kind: "provider"; failure: LoginFailure | null }
   | { kind: "setting-up"; provider: string; login: GivenLogin };
 
 /** What switch-buddy's provider is given: a login pasted or picked, a browser sign-in on the device, or nothing (it has one). */
@@ -208,7 +211,10 @@ export default function GetStartedPage() {
     },
     [navigate, path],
   );
-  const refused = useCallback((reason: string) => setPage({ kind: "provider", error: reason }), []);
+  const refused = useCallback(
+    (provider: string, reason: string) => setPage({ kind: "provider", failure: { provider, reason } }),
+    [],
+  );
   const person = useMemo(
     () => ({ name: user?.name ?? null, email: user?.email ?? null }),
     [user?.name, user?.email],
@@ -254,7 +260,7 @@ export default function GetStartedPage() {
           }}
           onSetUp={() => {
             reportBuddyStep("setup_opened", { path });
-            setPage({ kind: "provider", error: null });
+            setPage({ kind: "provider", failure: null });
           }}
           onSkip={() => {
             reportBuddyStep("skip", { path });
@@ -293,7 +299,8 @@ export default function GetStartedPage() {
           localDevice={useLocal ? local : null}
           providers={providers}
           readError={error}
-          error={(page.kind === "provider" ? page.error : null) ?? providersError}
+          providersError={providersError}
+          failure={page.kind === "provider" ? page.failure : null}
           path={path}
           refresh={refresh}
           onBack={() => {
@@ -326,6 +333,7 @@ export default function GetStartedPage() {
           person={person}
           path={path}
           onRefused={refused}
+          onBack={() => setPage({ kind: "provider", failure: null })}
           onCreated={openChat}
         />
       ) : null}
@@ -369,7 +377,7 @@ function Alert({ children }: { children: ReactNode }) {
   return (
     <p role="alert" className="flex items-start justify-center gap-2 text-sm text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
-      <span>{children}</span>
+      <span className="min-w-0 wrap-anywhere">{children}</span>
     </p>
   );
 }
@@ -737,7 +745,8 @@ function ProviderPage({
   localDevice,
   providers,
   readError,
-  error,
+  providersError,
+  failure,
   path,
   refresh,
   onBack,
@@ -754,8 +763,10 @@ function ProviderPage({
   providers: ProviderInfo[] | null;
   /** Why the device could not be read or claimed just now, if it could not. */
   readError: string | null;
-  /** Why the last login did not work, from setting up. */
-  error: string | null;
+  /** Why the AI providers Switch runs could not be listed, if they could not. */
+  providersError: string | null;
+  /** The login setting up could not use, if it just could not. */
+  failure: LoginFailure | null;
   path: DevicePath;
   /** Reads the device again now. */
   refresh: () => void;
@@ -764,7 +775,9 @@ function ProviderPage({
   onStart: (provider: string, login: GivenLogin) => void;
 }) {
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Back from a login setting up could not use, that provider is open again, with why.
+  const [selectedId, setSelectedId] = useState<string | null>(failure?.provider ?? null);
+  const [failed, setFailed] = useState(failure);
   const deviceName = localDevice?.snapshot?.selected?.name ?? "Switch Cloud";
   const cloud = localDevice === null;
   const machine = snapshot?.machine ?? null;
@@ -795,12 +808,17 @@ function ProviderPage({
   useOnboardingPage(signingIn ? "provider_login" : null, path);
   const select = (id: string) => {
     if (id !== selectedId) reportBuddyStep("provider_selected", { provider: id, path });
+    if (id !== failed?.provider) setFailed(null);
     setSelectedId(id);
   };
   const chooseAnother = () => {
     reportBuddyStep("choose_another", { provider: selectedId, path });
+    setFailed(null);
     setSelectedId(null);
   };
+  // Said with its provider, or under them all when that provider can't be picked now.
+  const failedHere = failed !== null && selected?.id === failed.provider ? failed.reason : null;
+  const failedAbove = failed !== null && selected === null ? failed.reason : null;
 
   // A key the device accepted: setting up goes on once its report says so, as after any sign-in.
   useEffect(() => {
@@ -923,7 +941,7 @@ function ProviderPage({
           />
         )}
         {(readError || cloudError) && <Alert>{readError ?? cloudError}</Alert>}
-        {providers === null && !error && (
+        {providers === null && !providersError && (
           <p className="flex items-center gap-2 text-xs text-foreground-muted">
             <Spinner className="size-3" />
             Listing the AI providers Switch runs…
@@ -1063,10 +1081,11 @@ function ProviderPage({
               </p>
             )}
             {notShown && <Alert>{notShown}</Alert>}
-            {error && <Alert>{error}</Alert>}
+            {failedHere && <Alert>{failedHere}</Alert>}
           </ProviderActionPanel>
         )}
-        {error && !selected && <Alert>{error}</Alert>}
+        {failedAbove && <Alert>{failedAbove}</Alert>}
+        {providersError && <Alert>{providersError}</Alert>}
         {/* Meet switch-buddy says this where getting started opens there. */}
         {firstPage && localDevice === null && (
           <ConsoleHint
@@ -1304,6 +1323,7 @@ function SettingUpPage({
   person,
   path,
   onRefused,
+  onBack,
   onCreated,
 }: {
   exit: WizardExit;
@@ -1319,7 +1339,9 @@ function SettingUpPage({
   login: GivenLogin;
   person: { name: string | null; email: string | null };
   path: DevicePath;
-  onRefused: (reason: string) => void;
+  onRefused: (provider: string, reason: string) => void;
+  /** Back to the AI providers, to pick another. */
+  onBack: () => void;
   /** Opens buddy's chat once `shown`, the page's goodbye, is over. */
   onCreated: (agent: { agentId: string; name: string }, shown: Promise<void>) => Promise<void>;
 }) {
@@ -1330,6 +1352,7 @@ function SettingUpPage({
       reportBuddyStep(action, { provider, path, loginKind, failure }),
     [provider, path, loginKind],
   );
+  const refuse = useCallback((reason: string) => onRefused(provider, reason), [onRefused, provider]);
   const controller = localDevice?.snapshot?.selected ?? snapshot?.controller ?? null;
   const machine = snapshot?.machine ?? null;
   const up = useLocal ? localDeviceReady(controller) : deviceReady(snapshot);
@@ -1397,7 +1420,7 @@ function SettingUpPage({
     if (!up || !controller || providerReady || given || giving.current) return;
     if (login === null) {
       step("login_failed", "login_expired");
-      onRefused(`${name} is no longer signed in on ${deviceName}. Sign in again.`);
+      refuse(`${name} is no longer signed in on ${deviceName}. Sign in again.`);
       return;
     }
     giving.current = true;
@@ -1409,7 +1432,7 @@ function SettingUpPage({
           setGiven(true);
         })
         .catch((caught: unknown) =>
-          onRefused(message(caught, `${name} could not be signed in on ${deviceName}.`)),
+          refuse(message(caught, `${name} could not be signed in on ${deviceName}.`)),
         )
         .finally(() => {
           giving.current = false;
@@ -1430,12 +1453,12 @@ function SettingUpPage({
               ? "device_not_ready"
               : buddyFailure(caught),
         );
-        onRefused(message(caught, `${name} could not be given to ${deviceName}.`));
+        refuse(message(caught, `${name} could not be given to ${deviceName}.`));
       })
       .finally(() => {
         giving.current = false;
       });
-  }, [up, controller, providerReady, given, login, provider, name, deviceName, onRefused, step]);
+  }, [up, controller, providerReady, given, login, provider, name, deviceName, refuse, step]);
 
   // How the device took the login up.
   useEffect(() => {
@@ -1451,7 +1474,7 @@ function SettingUpPage({
               "login_failed",
               outcome.message === LOGIN_NOT_TAKEN_UP ? "login_timeout" : "login_refused",
             );
-            onRefused(outcome.message);
+            refuse(outcome.message);
           } else refresh();
         },
         () => {},
@@ -1461,7 +1484,7 @@ function SettingUpPage({
       stopped = true;
       clearInterval(timer);
     };
-  }, [operation, controller, onRefused, refresh, step]);
+  }, [operation, controller, refuse, refresh, step]);
 
   // Where the browser sign-in on the device stands, until it ends.
   useEffect(() => {
@@ -1475,7 +1498,7 @@ function SettingUpPage({
           setSignInState(state);
           if (state.state === "failed") {
             setSignInId(null);
-            onRefused(state.message);
+            refuse(state.message);
           } else if (state.state === "succeeded") {
             setSignInId(null);
             refresh();
@@ -1488,15 +1511,15 @@ function SettingUpPage({
       stopped = true;
       clearInterval(timer);
     };
-  }, [signInId, controller, provider, onRefused, refresh]);
+  }, [signInId, controller, provider, refuse, refresh]);
 
   // A login it took but cannot sign in with.
   const problem = given && operation === null ? loginProblem(controller, provider, name) : null;
   useEffect(() => {
     if (!problem) return;
     step("login_failed", "login_expired");
-    onRefused(problem);
-  }, [problem, onRefused, step]);
+    refuse(problem);
+  }, [problem, refuse, step]);
 
   // The login it was given now signs it in.
   useEffect(() => {
@@ -1573,32 +1596,45 @@ function SettingUpPage({
       cardDelay={0}
       exit={exit}
       actions={
-        deviceError && !stoppedByAdmin ? (
-          <Button
-            onClick={() => {
-              step("device_retry");
-              setError(null);
-              cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
-                .then(() => refresh())
-                .catch((caught: unknown) =>
-                  setError(message(caught, `${deviceName} could not be started again.`)),
-                );
-            }}
-          >
-            Try again
-          </Button>
-        ) : error && !creating ? (
-          <Button
-            onClick={() => {
-              step("try_again");
-              woken.current = false;
-              setError(null);
-              setAttempt((count) => count + 1);
-            }}
-          >
-            Try again
-          </Button>
-        ) : null
+        <>
+          {!creating && !done && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                step("back");
+                onBack();
+              }}
+            >
+              Back
+            </Button>
+          )}
+          {deviceError && !stoppedByAdmin ? (
+            <Button
+              onClick={() => {
+                step("device_retry");
+                setError(null);
+                cloudMachineLifecycle(machine!.machine_id, "retry", machine!.revision)
+                  .then(() => refresh())
+                  .catch((caught: unknown) =>
+                    setError(message(caught, `${deviceName} could not be started again.`)),
+                  );
+              }}
+            >
+              Try again
+            </Button>
+          ) : error && !creating ? (
+            <Button
+              onClick={() => {
+                step("try_again");
+                woken.current = false;
+                setError(null);
+                setAttempt((count) => count + 1);
+              }}
+            >
+              Try again
+            </Button>
+          ) : null}
+        </>
       }
       leaving={leaving}
     >
