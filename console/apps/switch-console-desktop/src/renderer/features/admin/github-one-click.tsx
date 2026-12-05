@@ -163,16 +163,25 @@ export function GitHubOneClick({
             </label>
           </RadioGroup>
           {owner === 'organization' && (
-            <div className="space-y-1 pl-6">
-              <Input
-                aria-label="Organization"
-                placeholder="acme"
-                autoComplete="off"
-                spellCheck={false}
-                value={organization}
-                aria-invalid={(orgName !== '' && !isGitHubLogin(orgName)) || undefined}
-                onChange={(event) => setOrganization(event.target.value)}
-              />
+            <div className="space-y-1.5 pt-1 pl-6">
+              <div className="relative">
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-sm text-foreground-muted"
+                >
+                  github.com/
+                </span>
+                <Input
+                  className="pl-[5.75rem]"
+                  aria-label="Organization"
+                  placeholder="acme"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={organization}
+                  aria-invalid={(orgName !== '' && !isGitHubLogin(orgName)) || undefined}
+                  onChange={(event) => setOrganization(event.target.value)}
+                />
+              </div>
               <p
                 className={
                   orgName !== '' && !isGitHubLogin(orgName)

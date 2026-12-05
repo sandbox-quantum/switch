@@ -9,6 +9,7 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  InputAdornment,
   Link,
   Radio,
   RadioGroup,
@@ -169,17 +170,29 @@ export function GitHubOneClick({
               />
             </RadioGroup>
             {owner === "organization" && (
-              <TextField
-                size="small"
-                label="Organization"
-                placeholder="acme"
-                helperText={organizationHint(orgName)}
-                value={organization}
-                autoComplete="off"
-                error={orgName !== "" && !isGitHubLogin(orgName)}
-                onChange={(event) => setOrganization(event.target.value)}
-                sx={{ mt: 1, ml: 4, maxWidth: 280 }}
-              />
+              <Box sx={{ pl: 4, pt: 0.5 }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  placeholder="acme"
+                  helperText={organizationHint(orgName)}
+                  value={organization}
+                  autoComplete="off"
+                  error={orgName !== "" && !isGitHubLogin(orgName)}
+                  onChange={(event) => setOrganization(event.target.value)}
+                  slotProps={{
+                    htmlInput: { "aria-label": "Organization", spellCheck: false },
+                    input: {
+                      startAdornment: (
+                        <InputAdornment position="start" sx={{ mr: 0 }}>
+                          github.com/
+                        </InputAdornment>
+                      ),
+                    },
+                    formHelperText: { sx: { mx: 0 } },
+                  }}
+                />
+              </Box>
             )}
           </Box>
           <Box

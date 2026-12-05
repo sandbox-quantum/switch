@@ -876,8 +876,8 @@ export function isGitHubLogin(name: string): boolean {
 /** Under the organization field: what to type, or why what's typed won't do. */
 export function organizationHint(name: string): string {
   return name !== '' && !isGitHubLogin(name)
-    ? 'Use the organization’s name as on GitHub: letters, numbers and hyphens only.'
-    : 'You need to be an owner of it. If GitHub doesn’t find it, the App goes on your own account instead.';
+    ? 'Use the name from its GitHub address: letters, numbers and hyphens only.'
+    : 'You must be an owner. If GitHub can’t find it, the App goes on your own account.';
 }
 
 /** Shown when GitHub put the App somewhere other than the organization asked for. */

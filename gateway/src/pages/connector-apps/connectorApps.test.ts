@@ -634,7 +634,7 @@ describe("one-click GitHub setup", () => {
   });
 
   it("says what's wrong with an organization name, and what an unknown one does", () => {
-    expect(organizationHint("acme")).toMatch(/owner of it.*your own account/);
+    expect(organizationHint("acme")).toMatch(/must be an owner.*your own account/);
     expect(organizationHint("acme!")).toMatch(/letters, numbers and hyphens only/);
   });
 
