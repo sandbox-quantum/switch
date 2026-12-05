@@ -253,6 +253,17 @@ export function usedBy(app: ConnectorApp): string {
   return `Used by ${peopleIn(app)}`;
 }
 
+/** Organizations that saved their own app in place of this one; null for none. */
+export function ownAppsSentence(
+  app: Pick<ConnectorApp, 'organizations_with_own_app'>
+): string | null {
+  const count = app.organizations_with_own_app ?? 0;
+  if (count === 0) return null;
+  return count === 1
+    ? '1 organization uses its own App, so this one doesn’t apply there.'
+    : `${count} organizations use their own App, so this one doesn’t apply there.`;
+}
+
 /** "Contents", "Contents and Pull requests", "A, B and C". */
 function joined(names: string[]): string {
   if (names.length <= 1) return names.join('');

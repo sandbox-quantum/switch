@@ -668,6 +668,19 @@ describe('the profile', () => {
     expect(signInLabel(entry())).toBe('Sign in at Example');
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
     expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(
+      signInLabel(
+        entry({
+          slug: 'github',
+          pass_through: false,
+          app_source: 'organization',
+          github_app_slug: 'acme-switch',
+        })
+      )
+    ).toBe('Your organization’s GitHub App (acme-switch)');
+    expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
+      'Switch’s GitHub App'
+    );
     const pat: ServicePasteMethod = {
       method: 'token',
       label: 'Personal access token',

@@ -71,6 +71,9 @@ export const connectorAppSchema = z.object({
   workspaces: z.number().int(),
   /** Connections made through an app this server no longer uses. */
   stale_connections: z.number().int(),
+  /** The server's page only: organizations that use an app of their own, so
+   * this one doesn't apply there. Absent from a server that predates it. */
+  organizations_with_own_app: z.number().int().optional(),
 });
 export type ConnectorApp = z.infer<typeof connectorAppSchema>;
 

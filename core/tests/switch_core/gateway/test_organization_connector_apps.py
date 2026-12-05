@@ -671,3 +671,38 @@ class TestGitHubManifest:
             )
         assert converted.status_code == 409
         assert world.github.conversions == 0
+
+
+class TestWhichAppApplies:
+    async def test_the_operator_and_the_workspace_see_whose_github_app_applies(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            before = await client.get(APPS, cookies=cookies_for(operator))
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github",
+                json=_github_body(world),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            after = await client.get(APPS, cookies=cookies_for(operator))
+            listed = await client.get(CONNECTIONS, cookies=cookies_for(admin))
+
+        def github(response) -> dict[str, object]:
+            assert response.status_code == 200, response.text
+            return next(
+                app for app in response.json()["apps"] if app["slug"] == "github"
+            )
+
+        assert github(before)["organizations_with_own_app"] == 0
+        assert github(after)["organizations_with_own_app"] == 1
+        [connection] = [
+            c for c in listed.json()["connections"] if c["slug"] == "github"
+        ]
+        assert (connection["app_source"], connection["github_app_slug"]) == (
+            "organization",
+            "example-app",
+        )

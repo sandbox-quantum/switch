@@ -25,6 +25,7 @@ import {
   switchWarning,
   tileAction,
   tileStanding,
+  ownAppsSentence,
 } from '@renderer/features/admin/connector-apps';
 import {
   connectorAppSchema,
@@ -89,6 +90,18 @@ const GITHUB = app({
     client_secret: { set: true, last4: 'cd34' },
     private_key: { set: true, fingerprint: 'SHA256:example' },
   },
+});
+
+describe('organizations with their own app', () => {
+  it('says how many use their own in place of this one', () => {
+    expect(ownAppsSentence({})).toBeNull();
+    expect(ownAppsSentence({ organizations_with_own_app: 1 })).toBe(
+      '1 organization uses its own App, so this one doesn’t apply there.'
+    );
+    expect(ownAppsSentence({ organizations_with_own_app: 2 })).toBe(
+      '2 organizations use their own App, so this one doesn’t apply there.'
+    );
+  });
 });
 
 describe('card state', () => {

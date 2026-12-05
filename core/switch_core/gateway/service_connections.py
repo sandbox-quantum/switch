@@ -21,6 +21,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
+from switch_core.connections.adapters.github import GitHubAdapter
 from switch_core.connections.broker import (
     KEY_CONSENT,
     CheckedKey,
@@ -172,6 +173,12 @@ async def list_service_connections(
                 # Whose app it signs in through here: "organization" where the
                 # workspace's organization saved its own, else "server".
                 "app_source": standing.source,
+                # The GitHub App it signs in through, as its URL names it
+                # (github.com/apps/<slug>), so a person can tell which; null
+                # for any other service, or with no App.
+                "github_app_slug": standing.adapter.app_slug
+                if isinstance(standing.adapter, GitHubAdapter)
+                else None,
                 # Why it can be granted for reading only here, for a form to
                 # say beside the write choice it disables; null where writing
                 # can be granted too.

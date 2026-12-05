@@ -145,9 +145,11 @@ class Reach:
 
 @dataclass(frozen=True)
 class Usage:
-    """The connections a service has across every workspace."""
+    """The connections a service has across every workspace, and how many
+    organizations use an app of their own for it in place of the server's."""
 
     rows: list[Connected]
+    organizations_with_own_app: int
 
     def through(self, client_id: str | None) -> Reach:
         """Live connections that go through `client_id`; one recorded before
@@ -188,9 +190,10 @@ class Usages:
     """Every service's connections across some workspaces."""
 
     rows: dict[str, list[Connected]]
+    own_apps: dict[str, set[str]]
 
     def of(self, service: str) -> Usage:
-        return Usage(self.rows.get(service, []))
+        return Usage(self.rows.get(service, []), len(self.own_apps.get(service, set())))
 
 
 async def usages_in(
@@ -204,21 +207,25 @@ async def usages_in(
     a workspace's connections to a service its organization saved its own app
     for are left out: they never went through the server's."""
     rows: dict[str, list[Connected]] = {}
+    own_apps: dict[str, set[str]] = {}
     for tenant_id in tenant_ids:
         async with tenant_session(session_factory, tenant_id) as session:
             own: set[str] = set()
             if leave_out_organization_apps:
-                own = set(
-                    await session.scalars(
-                        select(OrganizationAppCredential.service)
-                        .join(
-                            Tenant,
-                            Tenant.organization_id
-                            == OrganizationAppCredential.organization_id,
-                        )
-                        .where(Tenant.id == tenant_id)
+                for service, organization_id in await session.execute(
+                    select(
+                        OrganizationAppCredential.service,
+                        OrganizationAppCredential.organization_id,
                     )
-                )
+                    .join(
+                        Tenant,
+                        Tenant.organization_id
+                        == OrganizationAppCredential.organization_id,
+                    )
+                    .where(Tenant.id == tenant_id)
+                ):
+                    own.add(service)
+                    own_apps.setdefault(service, set()).add(organization_id)
             result = await session.execute(
                 select(
                     ServiceConnection.service,
@@ -247,7 +254,7 @@ async def usages_in(
                     rows.setdefault(service, []).append(
                         Connected(tenant_id, person, status, client, grants)
                     )
-    return Usages(rows)
+    return Usages(rows, own_apps)
 
 
 def organization_apps_on(request: Request) -> bool:
@@ -467,6 +474,9 @@ def entry_body(
         "updated_at": None if saved is None else saved.updated_at.isoformat(),
         **reach.body(),
         "stale_connections": usage.stale(current),
+        # Organizations whose workspaces go through an app of their own, so
+        # the server's doesn't apply there. Always 0 on an organization's page.
+        "organizations_with_own_app": usage.organizations_with_own_app,
     }
 
 

@@ -11,6 +11,7 @@ import {
   isGitHubLogin,
   organizationHint,
   ownerMismatch,
+  ownAppsSentence,
   confirmBeforeCheck,
   menuActions,
   menuLabel,
@@ -636,6 +637,17 @@ describe("one-click GitHub setup", () => {
   it("says what's wrong with an organization name, and what an unknown one does", () => {
     expect(organizationHint("acme")).toMatch(/must be an owner.*your own account/);
     expect(organizationHint("acme!")).toMatch(/letters, numbers and hyphens only/);
+  });
+
+  it("says how many organizations use their own App instead", () => {
+    expect(ownAppsSentence({})).toBeNull();
+    expect(ownAppsSentence({ organizations_with_own_app: 0 })).toBeNull();
+    expect(ownAppsSentence({ organizations_with_own_app: 1 })).toBe(
+      "1 organization uses its own App, so this one doesn't apply there.",
+    );
+    expect(ownAppsSentence({ organizations_with_own_app: 3 })).toBe(
+      "3 organizations use their own App, so this one doesn't apply there.",
+    );
   });
 
   it("warns when GitHub put the App somewhere other than the organization asked for", () => {

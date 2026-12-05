@@ -4056,6 +4056,8 @@ export interface ServiceConnection {
   server_setup_needed: boolean;
   /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
   app_source: "organization" | "server";
+  /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
+  github_app_slug?: string | null;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where
@@ -4409,6 +4411,9 @@ export interface ConnectorApp {
   agent_grants: number;
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
+  /** The server's page only: organizations that use an app of their own,
+   * so this one doesn't apply in their workspaces. Absent from older servers. */
+  organizations_with_own_app?: number;
   /** An organization's page only: whether the server has an app its
    * workspaces use while the organization saves none of its own. */
   server_app?: boolean;
