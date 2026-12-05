@@ -305,7 +305,10 @@ export const connectionAgentsSchema = z.array(
     granted: z.boolean(),
     /** What it is granted, where it is: GitHub's names the repositories. An older server leaves it out. */
     grant: z
-      .object({ resources: z.record(z.string(), z.unknown()) })
+      .object({
+        access: z.enum(['read', 'write']),
+        resources: z.record(z.string(), z.unknown()),
+      })
       .nullable()
       .default(null),
     /**

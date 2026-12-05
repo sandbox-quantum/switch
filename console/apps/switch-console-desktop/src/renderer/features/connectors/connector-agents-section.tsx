@@ -7,6 +7,7 @@ import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { localAgentTabStore } from '@renderer/features/locations/stores/local-agent-tabs';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
+import { agentProviderLabel } from '@renderer/lib/components/agent-mark';
 import { agentProviderLabelFor } from '@renderer/lib/components/agent-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -58,6 +59,13 @@ function grantedRepositories(agent: ConnectionAgent): string | null {
   return `${ids.length} ${ids.length === 1 ? 'repository' : 'repositories'}`;
 }
 
+/** What the agent may do with it, as the web's cards say it; null for a
+ * connector that hands over the person's own sign-in. */
+function grantedAccess(agent: ConnectionAgent, passThrough: boolean): string | null {
+  if (passThrough || !agent.grant) return null;
+  return agent.grant.access === 'write' ? 'Read and write' : 'Read';
+}
+
 /**
  * The agents using the connector, drawn as a room's participants are: a
  * heading with the count, a card per agent, and an "Add agent" that opens a
@@ -94,6 +102,14 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
   const stale = agents.data?.filter((agent) => agent.granted && !usesService(agent)) ?? [];
   const { navigate } = useNavigate();
   const managed = useManagedAgents(serverId);
+  /** What runs the agent ("Codex CLI"), from this Console or its server; null when neither says. */
+  const runsOn = (agentId: string): string | null => {
+    const remote = managed.data?.find((candidate) => candidate.agentId === agentId);
+    const label = remote
+      ? agentProviderLabel(remote.definition.provider)
+      : agentProviderLabelFor(agentId, workspaceId);
+    return label === agentProviderLabel(null) ? null : label;
+  };
   const local = agentsStore.agentsInWorkspace(workspaceId);
   const canAdd = connected && offersAddAgent(connection) && agents.data != null;
   const reload = useReloadConnectors(workspaceId);
@@ -183,8 +199,9 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                   <span className="truncate text-sm font-medium text-foreground">{agent.name}</span>
                   <span className="truncate text-xs text-foreground-muted">
                     {[
-                      agentProviderLabelFor(agent.agent_id, workspaceId),
+                      runsOn(agent.agent_id),
                       githubThroughApp(connection) ? grantedRepositories(agent) : null,
+                      grantedAccess(agent, connection.pass_through),
                     ]
                       .filter(Boolean)
                       .join(' · ')}

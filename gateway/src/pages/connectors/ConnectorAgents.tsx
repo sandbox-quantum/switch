@@ -1,10 +1,9 @@
-import { Bot, Check, Eye, Pencil, Plus } from "lucide-react";
+import { Bot, Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
   Box,
   Button,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -13,7 +12,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { type ReactElement, useState } from "react";
+import { useState } from "react";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -44,13 +43,6 @@ function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceG
     names.every((name) => installation.repositories.some((r) => r.name === name))
     ? names
     : null;
-}
-
-/** The access badge's icon, beside the level it names: a pencil for writing,
- * an eye for reading, a tick for one handed the owner's own token. */
-function grantIcon(grant: Pick<ServiceGrant, "access">, passThrough: boolean): ReactElement {
-  if (passThrough) return <Check size="1em" />;
-  return grant.access === "write" ? <Pencil size="1em" /> : <Eye size="1em" />;
 }
 
 interface Entry {
@@ -119,6 +111,7 @@ function AgentCard({
         : count === 1
           ? "1 repository"
           : `${count} repositories`,
+    grantLabel(entry.grant, connection.pass_through),
   ].filter(Boolean);
   return (
     <Stack
@@ -145,24 +138,16 @@ function AgentCard({
         <Bot size={18} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-            {entry.name}
-          </Typography>
-          <Chip
-            size="small"
-            variant="outlined"
-            icon={grantIcon(entry.grant, connection.pass_through)}
-            label={grantLabel(entry.grant, connection.pass_through)}
-          />
-        </Stack>
-        {detail.length > 0 && (
-          <Typography variant="body2" color="text.secondary" noWrap title={repositories?.join(", ")}>
-            {detail.join(" · ")}
-          </Typography>
-        )}
-        <Typography variant="body2" color="text.secondary">
-          {entry.grant.summary}
+        <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+          {entry.name}
+        </Typography>
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          noWrap
+          title={[entry.grant.summary, repositories?.join(", ")].filter(Boolean).join("\n")}
+        >
+          {detail.join(" · ")}
         </Typography>
         {entry.addressingOpen && (
           <Typography variant="caption" color="text.secondary">

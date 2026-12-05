@@ -337,7 +337,7 @@ describe("a connector's page", () => {
 
     const card = await screen.findByTestId("connector-agent-a1");
     expect(within(card).getByText("On")).toBeTruthy();
-    expect(within(card).getByText("builder can read and write Example.")).toBeTruthy();
+    expect(within(card).getByText("On").getAttribute("title")).toContain("builder can read and write Example.");
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
@@ -400,8 +400,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByText("Read")).toBeTruthy();
-    expect(await within(card).findByText("example-org/project")).toBeTruthy();
+    expect(await within(card).findByText("example-org/project · Read")).toBeTruthy();
     expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
       "https://github.com/apps/example/installations/new",
@@ -508,7 +507,7 @@ describe("a connector's page", () => {
       renderPage("github");
 
       expect(await screen.findByTestId("connector-agent-a1")).toBeTruthy();
-      await waitFor(() => expect(screen.getByText("example-org/project")).toBeTruthy());
+      await waitFor(() => expect(screen.getByText("example-org/project · Read")).toBeTruthy());
       expect(screen.queryByRole("region", { name: "Set up GitHub" })).toBeNull();
     });
 
@@ -546,7 +545,7 @@ describe("a connector's page", () => {
     renderPage();
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("Codex CLI · Bob")).toBeTruthy();
+    expect(within(card).getByText(/^Codex CLI · Bob · /)).toBeTruthy();
     // Others can have Bob's agent act as Bob: the admin is told, in Bob's name.
     expect(within(card).getByText("Others can address it; it would act as Bob.")).toBeTruthy();
     // Nobody grants on someone else's connector, admins included.
@@ -604,7 +603,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("Bob · 2 repositories")).toBeTruthy();
+    expect(within(card).getByText(/^Bob · 2 repositories · /)).toBeTruthy();
     expect(within(card).queryByText(/repository 90/)).toBeNull();
   });
 
