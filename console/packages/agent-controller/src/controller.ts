@@ -745,8 +745,8 @@ export async function runController(
     });
   };
 
-  const takeUpLogin = async (provider: Provider) => {
-    const status = await providers.check(provider, { verify: true });
+  const takeUpLogin = async (provider: Provider, options: { verify: boolean }) => {
+    const status = await providers.check(provider, options);
     await reporter?.sendNow();
     void reconcileLocally();
     return { status, problem: providers.loginProblem(provider) };
@@ -792,7 +792,7 @@ export async function runController(
             return status;
           },
           checkLogin: (provider, sealed) => providers.checkCandidate(provider, sealed),
-          takeUpLogin,
+          takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -800,7 +800,7 @@ export async function runController(
               keys,
               controllerId: identity.controllerId,
               binaryPath: (name) => providers.binaryPath(name),
-              takeUpLogin: (name) => queue.run(() => takeUpLogin(name)),
+              takeUpLogin: (name, options) => queue.run(() => takeUpLogin(name, options)),
               signal: stop.signal,
               timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
               progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,

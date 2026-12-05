@@ -449,6 +449,12 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect(tried).toHaveLength(2);
   });
 
+  it('never tries one with verify: false, so its own sign-in check is the whole answer', async () => {
+    const { providers, tried } = build(() => fails);
+    expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
+    expect(tried).toHaveLength(0);
+  });
+
   it('keeps trying a login that has not worked yet', async () => {
     let answer = fails;
     const { providers, tried } = build(() => answer);

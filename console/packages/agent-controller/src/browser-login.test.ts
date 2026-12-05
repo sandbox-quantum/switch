@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControllerApiError } from './api';
 import { SIGN_IN_PROXY_RETRY_MS, SIGN_IN_PROXY_WAIT_MS } from './box/gateway-logins';
 import { signInProxyEnv } from './box/gateway-proxy';
-import { type BrowserLoginDeps, PROXY_WAIT_MESSAGE, signInWithBrowser } from './browser-login';
+import {
+  type BrowserLoginDeps,
+  CHECKING_MESSAGE,
+  PROXY_WAIT_MESSAGE,
+  signInWithBrowser,
+} from './browser-login';
 import { silentLogger } from './log';
 import type { OperationProgress, ProviderStatus } from './schemas';
 
@@ -70,6 +75,7 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
   const reports: OperationProgress[] = [];
   const kept: SealedLogin[] = [];
   const takenUp: string[] = [];
+  const verified: boolean[] = [];
   const keys = generateSealingKeyPair();
   let codeSent = false;
   const deps: BrowserLoginDeps = {
@@ -89,8 +95,9 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
     keys,
     controllerId: 'controller-1',
     binaryPath: async () => null,
-    takeUpLogin: async (provider) => {
+    takeUpLogin: async (provider, options) => {
       takenUp.push(provider);
+      verified.push(options.verify);
       return { status: signedIn, problem: null };
     },
     signal: new AbortController().signal,
@@ -99,7 +106,7 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
     log: silentLogger,
     ...overrides,
   };
-  return { deps, reports, kept, takenUp, keys };
+  return { deps, reports, kept, takenUp, verified, keys };
 }
 
 const unix = process.platform === 'linux' || process.platform === 'darwin';
@@ -111,7 +118,9 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     'reports the page, types the code sent, keeps the token sealed and takes it up',
     async () => {
       const binary = await fakeClaude();
-      const { deps, reports, kept, takenUp, keys } = harness({ binaryPath: async () => binary });
+      const { deps, reports, kept, takenUp, verified, keys } = harness({
+        binaryPath: async () => binary,
+      });
       expect(await signInWithBrowser('op-1', 'claude', deps)).toEqual({
         outcome: 'succeeded',
         output: { provider: signedIn },
@@ -130,6 +139,8 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
         })
       ).toEqual({ kind: 'setup-token', credential: TOKEN });
       expect(takenUp).toEqual(['claude']);
+      // A sealed login is tried with a test prompt as well.
+      expect(verified).toEqual([true]);
       expect(JSON.stringify(reports)).not.toContain(TOKEN);
     }
   );
@@ -168,7 +179,7 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
         '#!/bin/sh\necho "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"\nsleep 0.2\n'
       );
       await chmod(path, 0o755);
-      const { deps, reports, kept, takenUp } = harness({ binaryPath: async () => path });
+      const { deps, reports, kept, takenUp, verified } = harness({ binaryPath: async () => path });
       expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
         outcome: 'succeeded',
         output: { provider: signedIn },
@@ -181,6 +192,9 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       expect(reports.map((report) => report.message)).not.toContain(PROXY_WAIT_MESSAGE);
       expect(kept).toEqual([]);
       expect(takenUp).toEqual(['cursor']);
+      // A login Cursor keeps itself is proven by its own check: no test prompt.
+      expect(verified).toEqual([false]);
+      expect(reports.map((report) => report.message)).toContain(CHECKING_MESSAGE);
     }
   );
 

@@ -420,7 +420,8 @@ export class ProviderStatuses {
   /**
    * Checks one provider now, its own login first, then one given to the
    * machine. With `verify`, a login the provider says it has is also tried
-   * with a test prompt; without it, only when it was not already known to work.
+   * with a test prompt; with `verify: false`, never; without either, only when
+   * it was not already known to work.
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
@@ -432,6 +433,7 @@ export class ProviderStatuses {
     if (
       located &&
       readiness?.status === 'authenticated' &&
+      options.verify !== false &&
       (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
     )
       readiness = (await this.tryLogin(provider, located.path)) ?? readiness;
