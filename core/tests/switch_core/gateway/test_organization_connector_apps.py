@@ -45,6 +45,7 @@ from tests.switch_core.gateway.test_connector_apps import (
     APPS,
     GOOGLE,
     PUBLIC,
+    FakeGitHub,
     World,
     _github_body,
     _google_body,
@@ -590,3 +591,43 @@ class TestDisconnecting:
             connection = await session.scalar(select(ServiceConnection))
         assert connection is not None
         assert connection.account_id == "account-ada-other"
+
+
+class TestGitHubManifest:
+    async def test_an_org_admin_creates_the_organizations_app_from_a_manifest(
+        self, world: World, session_factory
+    ) -> None:
+        organization_apps = await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={"redirect_url": "https://dashboard.example.com/created"},
+                cookies=cookies,
+            )
+            assert started.status_code == 200, started.text
+            assert started.json()["action"] == "https://github.com/settings/apps/new"
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 200, converted.text
+        assert converted.json()["created"]["owner"] == "example-org"
+        [row] = await _rows(session_factory)
+        assert row.organization_id == TENANT_ZERO_ID
+        assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
+
+    async def test_a_workspace_member_cant_start_one(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={"redirect_url": "https://dashboard.example.com/created"},
+                cookies=cookies_for(member),
+            )
+        assert started.status_code == 403

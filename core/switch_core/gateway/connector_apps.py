@@ -49,6 +49,13 @@ from switch_core.connections.app_credentials import (
     github_needs_https,
 )
 from switch_core.connections.broker import ServiceBroker, get_service_broker
+from switch_core.connections.github_manifest import (
+    CreatedApp,
+    ManifestCodeRefusedError,
+    convert_manifest_code,
+    github_app_manifest,
+    manifest_form_action,
+)
 from switch_core.connections.oauth_clients import preferred_mode, redirect_uris
 from switch_core.connections.registry import every_scope
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
@@ -750,6 +757,31 @@ async def save_connector_app(
     spec = app_spec(apps, service)
     refuse_while_configured(apps.effective(service))
     refuse_while_blocked(spec, apps.public_url)
+    return await _save(
+        spec,
+        body,
+        request,
+        session,
+        session_factory,
+        apps,
+        broker,
+        organization_apps,
+        manager,
+    )
+
+
+async def _save(
+    spec: AppSpec,
+    body: SaveApp,
+    request: Request,
+    session: AsyncSession,
+    session_factory: Any,
+    apps: ConnectorApps,
+    broker: ServiceBroker,
+    organization_apps: bool,
+    manager: DeploymentManager,
+) -> dict[str, Any] | JSONResponse:
+    service = spec.service
     row = await apps.store.get(session, service)
     checked = await checked_save(
         apps,
@@ -800,6 +832,117 @@ async def save_connector_app(
         **await _one_entry(session, session_factory, apps, spec, organization_apps),
         "checks": checks_body(checked.result),
     }
+
+
+class StartManifest(BaseModel):
+    """Where GitHub sends the person once the App is made (the page, or
+    Switch Console's listener on this computer), and the organization to make
+    it on, or None for their own account."""
+
+    model_config = ConfigDict(extra="forbid")
+    redirect_url: str = Field(min_length=1, max_length=2048, pattern=r"^https?://\S+$")
+    organization: str | None = Field(
+        default=None, min_length=1, max_length=39, pattern=r"^[A-Za-z0-9-]+$"
+    )
+
+
+class ConvertManifest(BaseModel):
+    """The code GitHub sent back with the person, and whether it may take the
+    place of an app saved before (see `SaveApp.replace`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+    replace: bool
+
+
+def github_spec(apps: ConnectorApps, service: str) -> AppSpec:
+    spec = app_spec(apps, service)
+    if spec.kind != "github_app":
+        raise HTTPException(404, f"{spec.name} can't be created from a manifest.")
+    return spec
+
+
+def manifest_body(
+    apps: ConnectorApps, redirects: list[str], body: StartManifest
+) -> dict[str, Any]:
+    """The form to post to GitHub: where, and the manifest to post."""
+    if apps.public_url is None or not redirects:
+        raise HTTPException(
+            409,
+            "Set GATEWAY_PUBLIC_URL first: GitHub needs to know where to send "
+            "people back to Switch.",
+        )
+    return {
+        "action": manifest_form_action(body.organization),
+        "manifest": github_app_manifest(
+            apps.public_url, redirects[0], body.redirect_url
+        ),
+    }
+
+
+async def created_app(apps: ConnectorApps, code: str) -> CreatedApp:
+    """The App GitHub made for `code`, or the refusal to send back."""
+    try:
+        return await convert_manifest_code(apps.http, code)
+    except ManifestCodeRefusedError as error:
+        raise HTTPException(422, str(error)) from None
+    except VendorUnreachableError as error:
+        raise HTTPException(503, str(error)) from None
+
+
+def created_body(app: CreatedApp) -> dict[str, str]:
+    return {"name": app.name, "owner": app.owner, "html_url": app.html_url}
+
+
+@router.post("/{service}/manifest")
+async def start_connector_app_manifest(
+    service: str,
+    body: StartManifest,
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
+) -> dict[str, Any]:
+    spec = github_spec(apps, service)
+    effective = apps.effective(service)
+    refuse_while_configured(effective)
+    refuse_while_blocked(spec, apps.public_url)
+    return manifest_body(apps, server_app_redirects(apps, spec, effective), body)
+
+
+@router.post("/{service}/manifest/conversion", response_model=None)
+async def convert_connector_app_manifest(
+    service: str,
+    body: ConvertManifest,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[Any, Depends(get_session_factory)],
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    organization_apps: Annotated[bool, Depends(organization_apps_on)],
+    manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
+) -> dict[str, Any] | JSONResponse:
+    spec = github_spec(apps, service)
+    refuse_while_configured(apps.effective(service))
+    refuse_while_blocked(spec, apps.public_url)
+    app = await created_app(apps, body.code)
+    saved = await _save(
+        spec,
+        SaveApp(
+            client_id=app.client_id,
+            client_secret=app.client_secret,
+            private_key=app.pem,
+            replace=body.replace,
+        ),
+        request,
+        session,
+        session_factory,
+        apps,
+        broker,
+        organization_apps,
+        manager,
+    )
+    if isinstance(saved, JSONResponse):
+        return saved
+    return {**saved, "created": created_body(app)}
 
 
 @router.post("/{service}/import")
