@@ -156,7 +156,11 @@ async def get_my_context() -> dict[str, Any]:
         role = await protocol.user_store.effective_tenant_role(
             session, tenant_id, owner.id
         )
-        members = await session.scalar(select(func.count()).select_from(TenantMember))
+        members = await session.scalar(
+            select(func.count())
+            .select_from(TenantMember)
+            .where(TenantMember.tenant_id == tenant_id)
+        )
         agents = await protocol.agent_store.get_by_owner(session, owner.id)
         usernames_by_bridge: dict[str, list[str]] = {}
         link_by_bridge: dict[str, str] = {}
