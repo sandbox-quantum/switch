@@ -109,6 +109,36 @@ describe('LauncherLink', () => {
     expect(logged).toContainEqual(['launcher_refused', { reason: 'no_hello' }]);
   });
 
+  it('drops a connection that never says hello after 30 s so the real launcher can connect', async () => {
+    // No socket yet: ticking in waiting state stays waiting.
+    clock += LOST_AFTER_MS;
+    link.tick();
+    expect(link.current).toBe('waiting');
+
+    // A squatter connects while in waiting state and never sends hello.
+    const squatter1 = await launcher();
+    clock += QUIET_AFTER_MS;
+    link.tick();
+    expect(link.current).toBe('waiting');
+    clock += LOST_AFTER_MS - QUIET_AFTER_MS;
+    link.tick();
+    expect(link.current).toBe('lost');
+    await squatter1.closed;
+
+    // A second squatter connects while in lost state and never sends hello.
+    const squatter2 = await launcher();
+    clock += LOST_AFTER_MS;
+    link.tick();
+    await squatter2.closed;
+
+    // The legitimate launcher can now connect and become live.
+    const real = await launcher();
+    real.send(hello() + measure());
+    await tick();
+    expect(link.current).toBe('live');
+    real.socket.destroy();
+  });
+
   it('matches replies to orders, and fails orders at once when the launcher is lost', async () => {
     const l = await launcher();
     l.send(hello());
