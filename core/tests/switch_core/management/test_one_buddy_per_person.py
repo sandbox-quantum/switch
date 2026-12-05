@@ -11,17 +11,24 @@ from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import template_runs
 from switch_core.bridges.agent.operations import context as op_context
 from switch_core.bridges.agent.operations import definitions
-from switch_core.db.models import TENANT_ZERO_ID, Agent, User
+from switch_core.db.models import TENANT_ZERO_ID, Agent, AgentDefinition, User
+from switch_core.db.session_scope import tenant_session
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.management.template_updates import BUDDY_ID
-from switch_core.template_runs import AgentsNotCreated
+from switch_core.telemetry.buddies import buddy_of
+from switch_core.template_runs import (
+    AgentsNotCreated,
+    NewAgentPlan,
+    one_buddy_per_person,
+)
 from tests.switch_core.management.harness import (
     Harness,
     add_member,
@@ -195,3 +202,186 @@ async def test_an_agent_running_the_template_for_its_owner_is_refused(
     assert [p.code for p in refused.value.problems] == ["buddy_exists"]
     assert "'switch-buddy-ada'" in str(refused.value)
     assert await _agents_of(harness, owner) == ["switch-buddy-ada"]
+
+
+def _key(owner: User) -> str:
+    return f"switch-buddy:{TENANT_ZERO_ID}:{owner.id}"
+
+
+async def _lock_is_free(
+    session_factory: async_sessionmaker[AsyncSession], owner: User
+) -> bool:
+    lock = func.hashtextextended(_key(owner), 0)
+    async with session_factory() as session:
+        free = bool(
+            (await session.execute(select(func.pg_try_advisory_lock(lock)))).scalar()
+        )
+        if free:
+            await session.execute(select(func.pg_advisory_unlock(lock)))
+        return free
+
+
+async def _holder_of_lock(
+    session_factory: async_sessionmaker[AsyncSession], owner: User
+) -> tuple[int, str]:
+    """The backend holding `owner`'s buddy lock, and its state."""
+    async with session_factory() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT l.pid, a.state FROM pg_locks l "
+                    "JOIN pg_stat_activity a ON a.pid = l.pid "
+                    "WHERE l.locktype = 'advisory' AND l.granted "
+                    "AND ((l.classid::bigint << 32) | l.objid::bigint) "
+                    "= hashtextextended(:key, 0)"
+                ),
+                {"key": _key(owner)},
+            )
+        ).one()
+        return int(row.pid), str(row.state)
+
+
+def _plan() -> NewAgentPlan:
+    return NewAgentPlan(
+        slot="buddy",
+        name="switch-buddy-ada",
+        description="",
+        display_name=None,
+        icon_url=None,
+        instructions="",
+        provider="claude",
+        machine="laptop",
+        model=None,
+        advanced_config={},
+        isolation="none",
+        auto_mode=False,
+        auto_approve=False,
+        directory=None,
+        addressing="owner",
+        can_manage_agents=False,
+    )
+
+
+async def _released() -> None:
+    await asyncio.gather(*template_runs._releasing)
+
+
+async def test_a_run_waiting_past_the_deadline_is_refused_as_retryable(
+    harness: Harness, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(template_runs, "BUDDY_LOCK_WAIT_SECONDS", 0.3)
+    owner = await add_member(harness.session_factory, "ada")
+    controller = await enroll_console(harness, client, owner)
+    await _online(client, controller)
+    lock = func.hashtextextended(_key(owner), 0)
+    async with harness.session_factory() as holder:
+        await holder.execute(select(func.pg_advisory_lock(lock)))
+        try:
+            response = await _run_buddy(client, owner, "switch-buddy-ada")
+        finally:
+            await holder.execute(select(func.pg_advisory_unlock(lock)))
+
+    assert response.status_code == 409, response.text
+    assert [p["code"] for p in response.json()["problems"]] == ["buddy_being_created"]
+    assert await _agents_of(harness, owner) == []
+    assert (await _run_buddy(client, owner, "switch-buddy-ada")).status_code == 201
+
+
+async def test_the_lock_is_released_when_the_run_is_cancelled(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await add_member(session_factory, "ada")
+    entered = asyncio.Event()
+
+    async def run() -> None:
+        async with one_buddy_per_person(
+            session_factory, TENANT_ZERO_ID, owner.id, BUDDY_ID, [_plan()]
+        ):
+            entered.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(run())
+    await entered.wait()
+    assert not await _lock_is_free(session_factory, owner)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await _released()
+
+    assert await _lock_is_free(session_factory, owner)
+
+
+async def test_the_lock_is_released_when_a_waiting_run_is_cancelled(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await add_member(session_factory, "ada")
+    lock = func.hashtextextended(_key(owner), 0)
+
+    async def run() -> None:
+        async with one_buddy_per_person(
+            session_factory, TENANT_ZERO_ID, owner.id, BUDDY_ID, [_plan()]
+        ):
+            pass
+
+    async with session_factory() as holder:
+        await holder.execute(select(func.pg_advisory_lock(lock)))
+        task = asyncio.create_task(run())
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await _released()
+        await holder.execute(select(func.pg_advisory_unlock(lock)))
+
+    assert await _lock_is_free(session_factory, owner)
+
+
+async def test_holding_the_lock_holds_no_transaction_open(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await add_member(session_factory, "ada")
+
+    async with one_buddy_per_person(
+        session_factory, TENANT_ZERO_ID, owner.id, BUDDY_ID, [_plan()]
+    ):
+        _, state = await _holder_of_lock(session_factory, owner)
+
+    assert state == "idle"
+
+
+async def test_a_lock_connection_lost_mid_run_does_not_fail_the_run(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await add_member(session_factory, "ada")
+
+    async with one_buddy_per_person(
+        session_factory, TENANT_ZERO_ID, owner.id, BUDDY_ID, [_plan()]
+    ):
+        pid, _ = await _holder_of_lock(session_factory, owner)
+        async with session_factory() as session:
+            await session.execute(select(func.pg_terminate_backend(pid)))
+
+    assert await _lock_is_free(session_factory, owner)
+
+
+async def test_a_buddy_no_client_lists_does_not_count(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    first = await _create_buddy(harness, client, owner, "switch-buddy-ada")
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        await session.execute(
+            delete(AgentDefinition).where(AgentDefinition.agent_id == first)
+        )
+        await session.commit()
+
+    response = await _run_buddy(client, owner, "switch-buddy-ada-2")
+
+    assert response.status_code == 201, response.text
+    assert await _agents_of(harness, owner) == [
+        "switch-buddy-ada",
+        "switch-buddy-ada-2",
+    ]
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        telemetry_buddy = await buddy_of(session, TENANT_ZERO_ID, owner.id)
+    assert telemetry_buddy is not None and telemetry_buddy.agent_id == first
