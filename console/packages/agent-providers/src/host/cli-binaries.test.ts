@@ -116,7 +116,10 @@ describe.skipIf(process.platform === 'win32')('pinnedBinary', () => {
 
 describe('fetchFailure', () => {
   it('cuts a login out of any URL the error names', () => {
-    const cause = new Error('connect to http://box-k1:hunter2@proxy.test:3128 refused');
+    const proxy = new URL('http://proxy.test:3128');
+    proxy.username = 'user';
+    proxy.password = 'placeholder';
+    const cause = new Error(`connect to ${proxy.href.replace(/\/$/, '')} refused`);
     expect(fetchFailure(new TypeError('fetch failed', { cause }))).toBe(
       'fetch failed (connect to http://proxy.test:3128 refused)'
     );

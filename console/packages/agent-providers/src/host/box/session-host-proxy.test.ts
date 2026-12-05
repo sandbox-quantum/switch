@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sessionHostProxyEnv, takeSessionHostProxyEnv } from './session-host-proxy';
 
-const PROXY = 'http://box:secret@proxy.test:3128';
+const PROXY = 'http://proxy.test:3128';
 
 describe('sessionHostProxyEnv', () => {
   it('adds the setting and its marker when a proxy is set', () => {
