@@ -6,13 +6,7 @@ import { UsageError } from '../errors';
 import { silentLogger } from '../log';
 import { dataLayout } from '../paths';
 import { ProviderRechecks } from '../provider-rechecks';
-import {
-  boxRunFlags,
-  boxStatusFlags,
-  checkBoxRunFlags,
-  prepareBoxRun,
-  useEnvProxyForChildren,
-} from './run-box';
+import { boxRunFlags, boxStatusFlags, checkBoxRunFlags, prepareBoxRun } from './run-box';
 
 let dir: string;
 beforeEach(() => {
@@ -101,28 +95,5 @@ describe('prepareBoxRun', () => {
     expect(run.deps.sweepAgent).toBeUndefined();
     expect(run.deps.ownerMarkers).toBeUndefined();
     expect(run.workspacesFor?.()).toBe(join(dir, 'w'));
-  });
-});
-
-describe('useEnvProxyForChildren', () => {
-  it("has children's fetch use the box's proxy when one is set", () => {
-    const upper: NodeJS.ProcessEnv = { HTTPS_PROXY: 'http://proxy.test:3128' };
-    useEnvProxyForChildren(upper);
-    expect(upper.NODE_USE_ENV_PROXY).toBe('1');
-    const lower: NodeJS.ProcessEnv = { https_proxy: 'http://proxy.test:3128' };
-    useEnvProxyForChildren(lower);
-    expect(lower.NODE_USE_ENV_PROXY).toBe('1');
-  });
-
-  it('changes nothing without a proxy, or when the setting is already given', () => {
-    const none: NodeJS.ProcessEnv = {};
-    useEnvProxyForChildren(none);
-    expect(none).toEqual({});
-    const given: NodeJS.ProcessEnv = {
-      HTTPS_PROXY: 'http://proxy.test:3128',
-      NODE_USE_ENV_PROXY: '0',
-    };
-    useEnvProxyForChildren(given);
-    expect(given.NODE_USE_ENV_PROXY).toBe('0');
   });
 });

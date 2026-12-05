@@ -8,7 +8,12 @@ import {
   ensureSharedProcess,
   sharedConfigSchema,
 } from '@switch-console/agent-providers';
-import { macEquals, takenMac, ticketMac } from '@switch-console/agent-providers/box';
+import {
+  macEquals,
+  sessionHostProxyEnv,
+  takenMac,
+  ticketMac,
+} from '@switch-console/agent-providers/box';
 import { warmOverControlPort } from '../control-port';
 import { DetachedRuntime } from '../detached-runtime';
 import { dataLayout } from '../paths';
@@ -147,7 +152,11 @@ export async function runLauncher(
               supervision: spawnedSupervision({
                 agentId,
                 bundlePath,
-                env: { ...markers.environmentFor(agentId), SWITCH_HUB_TICKETS: '1' },
+                env: {
+                  ...markers.environmentFor(agentId),
+                  SWITCH_HUB_TICKETS: '1',
+                  ...sessionHostProxyEnv(process.env),
+                },
                 spawned,
               }),
               startSource: null,
