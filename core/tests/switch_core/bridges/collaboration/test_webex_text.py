@@ -126,7 +126,9 @@ def test_known_people_become_real_mentions_and_nobody_else_does() -> None:
 def test_a_body_cannot_mention_people_with_raw_markup() -> None:
     out = defuse_raw_mentions("hi <@personEmail:boss@corp.com> and <@all>")
     assert "<@" not in out
-    assert "personEmail:boss@corp.com" in out
+    assert "<\u200b@personEmail:boss@corp.com>" in out
+    assert "<\u200b@all>" in out
+    assert render_mentions(out, {"personEmail": ADA, "all": BOT}) == out
 
 
 def _agent() -> AgentRendering:
