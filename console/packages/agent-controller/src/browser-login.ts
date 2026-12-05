@@ -34,6 +34,15 @@ export type BrowserLoginDeps = {
    * located here), and the sign-in then waits for `takeUpLogin` instead.
    */
   signedInByItsCli: (provider: BrowserSignInProvider) => Promise<ProviderStatus | null>;
+  /**
+   * The check that runs behind a sign-in `signedInByItsCli` let succeed: as
+   * `takeUpLogin` without a test prompt, but never in the controller's queue,
+   * where its most-of-a-minute on a box would hold up starting the agent
+   * made on that login.
+   */
+  checkBehind: (
+    provider: BrowserSignInProvider
+  ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
   signal: AbortSignal;
   timeoutMs: number;
   progressEveryMs: number;
@@ -290,7 +299,7 @@ export async function signInWithBrowser(
   if (kept) {
     const status = await deps.signedInByItsCli(provider);
     if (status) {
-      void deps.takeUpLogin(provider, { verify: false }).then(
+      void deps.checkBehind(provider).then(
         ({ status: checked, problem }) => {
           if (checked.auth !== 'ok')
             deps.log.warn('A browser sign-in’s login did not pass its check afterwards', {

@@ -810,6 +810,8 @@ export async function runController(
               binaryPath: (name) => providers.binaryPath(name),
               takeUpLogin: (name, options) => queue.run(() => takeUpLogin(name, options)),
               signedInByItsCli,
+              // Not queued: the agent placed on this login starts meanwhile.
+              checkBehind: (name) => takeUpLogin(name, { verify: false }),
               signal: stop.signal,
               timeoutMs: BROWSER_SIGN_IN_TIMEOUT_MS,
               progressEveryMs: BROWSER_SIGN_IN_PROGRESS_MS,

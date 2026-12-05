@@ -76,6 +76,7 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
   const kept: SealedLogin[] = [];
   const takenUp: string[] = [];
   const verified: boolean[] = [];
+  const behind: string[] = [];
   const keys = generateSealingKeyPair();
   let codeSent = false;
   const deps: BrowserLoginDeps = {
@@ -102,13 +103,19 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
     },
     // Off by default: the sign-in then waits for its check, as before.
     signedInByItsCli: async () => null,
+    checkBehind: async (provider) => {
+      takenUp.push(provider);
+      verified.push(false);
+      behind.push(provider);
+      return { status: signedIn, problem: null };
+    },
     signal: new AbortController().signal,
     timeoutMs: 20_000,
     progressEveryMs: 20,
     log: silentLogger,
     ...overrides,
   };
-  return { deps, reports, kept, takenUp, verified, keys };
+  return { deps, reports, kept, takenUp, verified, behind, keys };
 }
 
 const unix = process.platform === 'linux' || process.platform === 'darwin';
@@ -184,17 +191,17 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       let release: () => void = () => {};
       const checkHeld = new Promise<void>((resolve) => (release = resolve));
       const marked: string[] = [];
-      const { deps, reports, takenUp, verified } = harness({
+      const { deps, reports, takenUp, verified, behind } = harness({
         binaryPath: async () => path,
         signedInByItsCli: async (provider) => {
           marked.push(provider);
           return signedIn;
         },
       });
-      const checking = deps.takeUpLogin;
-      deps.takeUpLogin = async (provider, options) => {
+      const checking = deps.checkBehind;
+      deps.checkBehind = async (provider) => {
         await checkHeld;
-        return checking(provider, options);
+        return checking(provider);
       };
       // Resolves while the check is still held: nobody waits for it.
       expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
@@ -204,7 +211,9 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       expect(marked).toEqual(['cursor']);
       expect(reports.map((report) => report.message)).not.toContain(CHECKING_MESSAGE);
       release();
-      await vi.waitFor(() => expect(takenUp).toEqual(['cursor']));
+      // Through `checkBehind`, which the controller runs outside its queue.
+      await vi.waitFor(() => expect(behind).toEqual(['cursor']));
+      expect(takenUp).toEqual(['cursor']);
       expect(verified).toEqual([false]);
     },
     SLOW
