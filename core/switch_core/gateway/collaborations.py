@@ -105,6 +105,7 @@ from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
+from switch_core.tenant_context import current_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -1278,7 +1279,10 @@ async def _identity_on_bridge(
         external_user is None
         or external_user.bridge_id != bridge_id
         or (
-            getattr(external_user, "tenant_id", None) is not None
+            (
+                isinstance(external_user, ExternalUser)
+                or getattr(external_user, "tenant_id", None) is not None
+            )
             and external_user.tenant_id != require_tenant_id()
         )
     ):
@@ -1691,16 +1695,33 @@ async def cancel_identity_link_request(
     `release_bridge_identity`.
     """
     viewer = Principal(user.id, is_admin)
-    if (
-        bridge_store is not _BRIDGE_STORE or hasattr(session, "execute")
-    ) and await bridge_store.get(session, bridge_id) is None:
+    bridge = (
+        await bridge_store.get(session, bridge_id)
+        if bridge_store is not _BRIDGE_STORE
+        or (hasattr(session, "execute") and current_tenant_id() is not None)
+        else _BRIDGE_STORE
+    )
+    if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
+    bridge_tenant_id = getattr(bridge, "tenant_id", None)
+    if isinstance(bridge_tenant_id, str) and bridge_tenant_id != require_tenant_id():
+        raise HTTPException(status_code=404, detail="Bridge not found")
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "cancel a link to a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and hasattr(user_store, "effective_tenant_role")
+        and (current_tenant_id() is not None or not isinstance(user_store, UserStore))
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
     try:
         await external_user_store.cancel_link_request(
             session, external_user, target_user_id
@@ -1748,16 +1769,33 @@ async def release_bridge_identity(
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
     viewer = Principal(user.id, is_admin)
-    if (
-        bridge_store is not _BRIDGE_STORE or hasattr(session, "execute")
-    ) and await bridge_store.get(session, bridge_id) is None:
+    bridge = (
+        await bridge_store.get(session, bridge_id)
+        if bridge_store is not _BRIDGE_STORE
+        or (hasattr(session, "execute") and current_tenant_id() is not None)
+        else _BRIDGE_STORE
+    )
+    if bridge is None:
         raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
+    bridge_tenant_id = getattr(bridge, "tenant_id", None)
+    if isinstance(bridge_tenant_id, str) and bridge_tenant_id != require_tenant_id():
+        raise HTTPException(status_code=404, detail="Bridge not found")
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "release a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and hasattr(user_store, "effective_tenant_role")
+        and (current_tenant_id() is not None or not isinstance(user_store, UserStore))
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
 
     try:
         released = await external_user_store.release(

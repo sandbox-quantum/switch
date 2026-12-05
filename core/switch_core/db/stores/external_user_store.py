@@ -237,7 +237,8 @@ class ExternalUserStore:
             return {}
         result = await session.execute(
             select(ExternalUserClaim).where(
-                ExternalUserClaim.external_user_id.in_(external_user_ids)
+                ExternalUserClaim.external_user_id.in_(external_user_ids),
+                ExternalUserClaim.tenant_id == require_tenant_id(),
             )
         )
         claims: dict[str, list[ExternalUserClaim]] = {}
@@ -427,9 +428,14 @@ class ExternalUserStore:
     async def get_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
     ) -> ExternalUserLinkRequest | None:
-        return await session.get(
-            ExternalUserLinkRequest, (external_user_id, switch_user_id)
+        result = await session.execute(
+            select(ExternalUserLinkRequest).where(
+                ExternalUserLinkRequest.external_user_id == external_user_id,
+                ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
+            )
         )
+        return result.scalar_one_or_none()
 
     async def lock_link_request(
         self, session: AsyncSession, external_user_id: str, switch_user_id: str
@@ -446,6 +452,7 @@ class ExternalUserStore:
             .where(
                 ExternalUserLinkRequest.external_user_id == external_user_id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
             )
             .with_for_update()
             .execution_options(populate_existing=True)
