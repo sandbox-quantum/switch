@@ -1024,6 +1024,8 @@ export const switchServersController = createRPCController({
     serverId: string;
     service: string;
     organization: string | null;
+    /** A private App, which only the account that owns it may install. */
+    onlyOwner: boolean;
   }) => {
     const server = await requireReachableServer(params.serverId);
     manifestFlow?.abort();
@@ -1035,6 +1037,7 @@ export const switchServersController = createRPCController({
           startGitHubAppManifest(server, params.service, {
             redirect_url: redirectUrl,
             organization: params.organization,
+            only_owner: params.onlyOwner,
           }),
         open: (url) => appService.openExternal(url),
         convert: (code) => convertGitHubAppManifest(server, params.service, code),

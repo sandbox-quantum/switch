@@ -319,13 +319,22 @@ describe("ConnectorAppsPage", () => {
     window.history.replaceState(null, "", "/settings/org/connector-apps?set_up=github");
     render(<ConnectorAppsPage />);
     expect(await screen.findByText("Contents, Pull requests: read and write")).toBeTruthy();
+    expect(
+      (screen.getByRole("checkbox", { name: "Only my account can install it" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(screen.getByText("Any account")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("An organization"));
     fireEvent.change(screen.getByLabelText("Organization"), { target: { value: "example-org" } });
+    expect(
+      (screen.getByRole("checkbox", { name: "Only example-org can install it" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(screen.getByText("Only example-org")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create on GitHub" }));
     await waitFor(() => expect(submit).toHaveBeenCalled());
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       redirect_url: `${window.location.origin}/settings/org/connector-apps`,
       organization: "example-org",
+      only_owner: true,
     });
     const form = submit.mock.contexts[0] as HTMLFormElement;
     const state = new URL(form.action).searchParams.get("state");

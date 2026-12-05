@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -24,7 +25,14 @@ import {
   convertGitHubAppManifest,
   startGitHubAppManifest,
 } from "../../data/api";
-import { isGitHubLogin, manifestSummary, organizationHint, ownerMismatch, TAKES_OVER_NOTE } from "./connectorApps";
+import {
+  isGitHubLogin,
+  manifestSummary,
+  onlyOwnerName,
+  organizationHint,
+  ownerMismatch,
+  TAKES_OVER_NOTE,
+} from "./connectorApps";
 
 /** Where a started manifest waits for GitHub to send the person back. */
 const PENDING_KEY = "switch.github-app-manifest";
@@ -113,6 +121,8 @@ export function GitHubOneClick({
 }) {
   const [owner, setOwner] = useState<"account" | "organization">("account");
   const [organization, setOrganization] = useState("");
+  // A private App: ticked to start with for an organization, not for a person.
+  const [onlyOwner, setOnlyOwner] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const orgName = organization.trim();
@@ -126,6 +136,7 @@ export function GitHubOneClick({
       const form = await startGitHubAppManifest(scope, service, {
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
+        only_owner: onlyOwner,
       });
       const pending: Pending = {
         state,
@@ -156,7 +167,10 @@ export function GitHubOneClick({
             </Typography>
             <RadioGroup
               value={owner}
-              onChange={(_, value) => setOwner(value as "account" | "organization")}
+              onChange={(_, value) => {
+                setOwner(value as "account" | "organization");
+                setOnlyOwner(value === "organization");
+              }}
             >
               <FormControlLabel
                 value="account"
@@ -194,12 +208,23 @@ export function GitHubOneClick({
                 />
               </Box>
             )}
+            <FormControlLabel
+              sx={{ mt: 1 }}
+              control={
+                <Checkbox
+                  size="small"
+                  checked={onlyOwner}
+                  onChange={(event) => setOnlyOwner(event.target.checked)}
+                />
+              }
+              label={`${onlyOwnerName(owner, orgName)} can install it`}
+            />
           </Box>
           <Box
             component="dl"
             sx={{ m: 0, border: 1, borderColor: "divider", borderRadius: 1.5, px: 1.5 }}
           >
-            {manifestSummary(publicUrl).map((row) => (
+            {manifestSummary(publicUrl, onlyOwner ? onlyOwnerName(owner, orgName) : "Any account").map((row) => (
               <Box
                 key={row.label}
                 sx={{

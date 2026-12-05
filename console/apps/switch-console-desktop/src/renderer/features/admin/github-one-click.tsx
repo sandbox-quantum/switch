@@ -1,5 +1,6 @@
 import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Checkbox } from '@switch-console/chat-ui/primitives/checkbox';
 import {
   DialogContentArea,
   DialogFooter,
@@ -16,7 +17,13 @@ import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { RadioGroup, RadioGroupItem } from '@renderer/lib/ui/radio-group';
 import type { CreatedGitHubApp } from '@shared/core/switch-servers/connector-apps';
-import { isGitHubLogin, manifestSummary, organizationHint, ownerMismatch } from './connector-apps';
+import {
+  isGitHubLogin,
+  manifestSummary,
+  onlyOwnerName,
+  organizationHint,
+  ownerMismatch,
+} from './connector-apps';
 import { useReloadConnectorApps } from './connector-apps-queries';
 
 type Shown =
@@ -47,6 +54,8 @@ export function GitHubOneClick({
   const [shown, setShown] = useState<Shown>({ kind: 'choose' });
   const [owner, setOwner] = useState<'account' | 'organization'>('account');
   const [organization, setOrganization] = useState('');
+  // A private App: ticked to start with for an organization, not for a person.
+  const [onlyOwner, setOnlyOwner] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reload = useReloadConnectorApps(serverId);
   const orgName = organization.trim();
@@ -62,6 +71,7 @@ export function GitHubOneClick({
         serverId,
         service,
         organization: asked,
+        onlyOwner,
       });
       await reload();
       setShown({ kind: 'done', created, asked });
@@ -150,7 +160,10 @@ export function GitHubOneClick({
           <legend className="mb-2 text-sm font-medium">Who owns the App?</legend>
           <RadioGroup
             value={owner}
-            onValueChange={(value) => setOwner(value as 'account' | 'organization')}
+            onValueChange={(value) => {
+              setOwner(value as 'account' | 'organization');
+              setOnlyOwner(value === 'organization');
+            }}
             className="gap-2"
           >
             <label className="flex items-center gap-2 text-sm">
@@ -193,9 +206,19 @@ export function GitHubOneClick({
               </p>
             </div>
           )}
+          <label className="mt-3 flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={onlyOwner}
+              onCheckedChange={(checked) => setOnlyOwner(checked === true)}
+            />
+            {onlyOwnerName(owner, orgName)} can install it
+          </label>
         </fieldset>
         <dl className="divide-y divide-border rounded-md border border-border px-3 text-sm">
-          {manifestSummary(publicUrl).map((row) => (
+          {manifestSummary(
+            publicUrl,
+            onlyOwner ? onlyOwnerName(owner, orgName) : 'Any account'
+          ).map((row) => (
             <div key={row.label} className="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-3 py-2">
               <dt className="text-foreground-muted">{row.label}</dt>
               <dd>{row.value}</dd>

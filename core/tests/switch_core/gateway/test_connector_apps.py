@@ -1466,6 +1466,7 @@ class TestGitHubManifest:
                 json={
                     "redirect_url": "http://127.0.0.1:4100/created",
                     "organization": "example-org",
+                    "only_owner": True,
                 },
                 cookies=cookies_for(operator),
             )
@@ -1485,7 +1486,7 @@ class TestGitHubManifest:
         }
         assert "hook_attributes" not in manifest
         assert manifest["description"].startswith("Lets AI agents in Switch")
-        assert manifest["public"] is True
+        assert manifest["public"] is False
 
     async def test_the_code_saves_the_app_github_made(
         self, world: World, operator, session_factory
@@ -1521,7 +1522,7 @@ class TestGitHubManifest:
             assert saved.status_code == 200, saved.text
             started = await client.post(
                 f"{APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/connector-apps"},
+                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
                 cookies=cookies,
             )
             converted = await client.post(
@@ -1562,7 +1563,7 @@ class TestGitHubManifest:
                 (
                     await client.post(
                         f"{APPS}/github/manifest",
-                        json={"redirect_url": url},
+                        json={"redirect_url": url, "only_owner": False},
                         cookies=cookies,
                     )
                 ).status_code
@@ -1575,6 +1576,19 @@ class TestGitHubManifest:
                 )
             ]
         assert answers == [200, 200, 200, 422, 422]
+
+    async def test_an_app_anyone_may_install_is_public(
+        self, world: World, operator
+    ) -> None:
+        await world.install()
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{APPS}/github/manifest",
+                json={"redirect_url": f"{PUBLIC}/connector-apps", "only_owner": False},
+                cookies=cookies_for(operator),
+            )
+        assert started.status_code == 200, started.text
+        assert started.json()["manifest"]["public"] is True
 
     async def test_a_spent_code_is_refused_and_nothing_saved(
         self, world: World, operator, session_factory
@@ -1597,7 +1611,10 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{APPS}/{GOOGLE}/manifest",
-                json={"redirect_url": "http://127.0.0.1:4100/created"},
+                json={
+                    "redirect_url": "http://127.0.0.1:4100/created",
+                    "only_owner": False,
+                },
                 cookies=cookies_for(operator),
             )
         assert started.status_code == 404

@@ -4517,7 +4517,7 @@ export interface GitHubAppManifestForm {
 export async function startGitHubAppManifest(
   scope: ConnectorAppScope,
   service: string,
-  input: { redirect_url: string; organization: string | null },
+  input: { redirect_url: string; organization: string | null; only_owner: boolean },
 ): Promise<GitHubAppManifestForm> {
   return jsonRequest<GitHubAppManifestForm>(
     `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,

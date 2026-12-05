@@ -841,14 +841,16 @@ async def _save(
 
 class StartManifest(BaseModel):
     """Where GitHub sends the person once the App is made (the page, or
-    Switch Console's listener on this computer), and the organization to make
-    it on, or None for their own account."""
+    Switch Console's listener on this computer), the organization to make it
+    on, or None for their own account, and whether only that account may
+    install it."""
 
     model_config = ConfigDict(extra="forbid")
     redirect_url: str = Field(min_length=1, max_length=2048, pattern=r"^https?://\S+$")
     organization: str | None = Field(
         default=None, min_length=1, max_length=39, pattern=r"^[A-Za-z0-9-]+$"
     )
+    only_owner: bool
 
 
 class ConvertManifest(BaseModel):
@@ -886,7 +888,7 @@ def manifest_body(
     return {
         "action": manifest_form_action(body.organization),
         "manifest": github_app_manifest(
-            apps.public_url, redirects[0], body.redirect_url
+            apps.public_url, redirects[0], body.redirect_url, body.only_owner
         ),
     }
 

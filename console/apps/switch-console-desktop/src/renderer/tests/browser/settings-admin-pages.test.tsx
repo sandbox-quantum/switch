@@ -742,12 +742,20 @@ it('sets GitHub up in one click: the App made on GitHub, saved, and named', asyn
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.textContent).toContain('Switch (switch.example.test)');
   expect(dialog.textContent).toContain('Contents, Pull requests: read and write');
+  expect(dialog.textContent).toContain('Only my account can install it');
+  expect(dialog.textContent).toContain('Any account');
+  const onlyOwner = dialog.querySelector<HTMLElement>('[role="checkbox"]')!;
+  expect(onlyOwner.getAttribute('aria-checked')).toBe('false');
+  await act(async () => onlyOwner.click());
+  expect(dialog.textContent).toContain('Only my account');
+  expect(dialog.textContent).not.toContain('Any account');
 
   await act(async () => button(/^Create on GitHub/, dialog)!.click());
   expect(switchServers.createGitHubAppFromManifest).toHaveBeenCalledWith({
     serverId: 'server',
     service: 'github',
     organization: null,
+    onlyOwner: true,
   });
   expect(dialog.textContent).toContain('Waiting for GitHub…');
 

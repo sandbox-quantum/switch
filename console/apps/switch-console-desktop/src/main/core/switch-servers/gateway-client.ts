@@ -5077,7 +5077,7 @@ export async function saveConnectorApp(
 export async function startGitHubAppManifest(
   server: SwitchServer,
   service: string,
-  input: { redirect_url: string; organization: string | null }
+  input: { redirect_url: string; organization: string | null; only_owner: boolean }
 ): Promise<GitHubAppManifestForm> {
   const response = await gatewayFetch(server, connectorAppPath(service, '/manifest'), {
     authenticated: true,

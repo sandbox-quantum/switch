@@ -716,11 +716,20 @@ export function githubAppName(publicUrl: string): string {
 }
 
 /** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
-export function manifestSummary(publicUrl: string): { label: string; value: string }[] {
+/** Who may install the App: "Only acme", "Only my account", or anyone. */
+export function onlyOwnerName(owner: "account" | "organization", organization: string): string {
+  if (owner === "account") return "Only my account";
+  return isGitHubLogin(organization) ? `Only ${organization}` : "Only this organization";
+}
+
+export function manifestSummary(
+  publicUrl: string,
+  installableBy: string,
+): { label: string; value: string }[] {
   return [
     { label: "Name", value: githubAppName(publicUrl) },
     { label: "Permissions", value: "Contents, Pull requests: read and write" },
-    { label: "Who can install it", value: "Any account" },
+    { label: "Who can install it", value: installableBy },
     { label: "Webhook", value: "Off" },
   ];
 }

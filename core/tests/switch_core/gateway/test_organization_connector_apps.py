@@ -603,11 +603,15 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/settings/connectors"},
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                },
                 cookies=cookies,
             )
             assert started.status_code == 200, started.text
             assert started.json()["action"] == "https://github.com/settings/apps/new"
+            assert started.json()["manifest"]["public"] is False
             converted = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest/conversion",
                 json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
@@ -627,7 +631,10 @@ class TestGitHubManifest:
         async with world.harness.client() as client:
             started = await client.post(
                 f"{ORGANIZATION_APPS}/github/manifest",
-                json={"redirect_url": f"{PUBLIC}/settings/connectors"},
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                },
                 cookies=cookies_for(member),
             )
         assert started.status_code == 403
