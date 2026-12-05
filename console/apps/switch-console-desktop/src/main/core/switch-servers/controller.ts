@@ -144,6 +144,8 @@ import {
   importConnectorApp,
   removeConnectorApp,
   saveConnectorApp,
+  startGitHubAppManifest,
+  convertGitHubAppManifest,
   fetchWorkspaceCreation,
   type WorkspaceCreation,
   acceptLicense,
@@ -154,6 +156,7 @@ import {
   fetchOrganizationsWithoutWorkspace,
   leaveOrganization,
 } from './gateway-client';
+import { runManifestFlow } from './github-app-manifest-flow';
 import {
   startGitHubBrowserFlow,
   getGitHubBrowserFlow,
@@ -535,6 +538,9 @@ function learnDeploymentKind(server: SwitchServer): void {
     });
   });
 }
+
+/** The GitHub App being created from a manifest, while one is. */
+let manifestFlow: AbortController | null = null;
 
 export const switchServersController = createRPCController({
   /** The icons the server generates for an agent called `name`, one page at a time. */
@@ -1007,6 +1013,42 @@ export const switchServersController = createRPCController({
     input: SaveConnectorAppInput;
   }): Promise<SaveConnectorAppResult> =>
     saveConnectorApp(await requireReachableServer(params.serverId), params.service, params.input),
+
+  /**
+   * Create the server's GitHub App on GitHub from Switch's manifest, in the
+   * person's browser, and save it once GitHub sends them back. Resolves with
+   * the App as GitHub names it; one at a time, and `cancelGitHubAppManifest`
+   * gives up on it.
+   */
+  createGitHubAppFromManifest: async (params: {
+    serverId: string;
+    service: string;
+    organization: string | null;
+  }) => {
+    const server = await requireReachableServer(params.serverId);
+    manifestFlow?.abort();
+    const flow = new AbortController();
+    manifestFlow = flow;
+    try {
+      return await runManifestFlow({
+        start: (redirectUrl) =>
+          startGitHubAppManifest(server, params.service, {
+            redirect_url: redirectUrl,
+            organization: params.organization,
+          }),
+        open: (url) => appService.openExternal(url),
+        convert: (code) => convertGitHubAppManifest(server, params.service, code),
+        signal: flow.signal,
+      });
+    } finally {
+      if (manifestFlow === flow) manifestFlow = null;
+    }
+  },
+
+  /** Give up on the GitHub App being created, if one is. */
+  cancelGitHubAppManifest: async () => {
+    manifestFlow?.abort();
+  },
 
   /** Copy a connector's app from the server's configuration into Switch. */
   importConnectorApp: async (params: { serverId: string; service: string }) =>

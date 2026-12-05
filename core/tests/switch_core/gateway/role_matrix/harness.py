@@ -333,7 +333,12 @@ def _management(
     )
 
 
+ORIGIN = "https://switch.example.com"
+
+
 def config() -> SwitchConfig:
+    # Its gateway_public_url, https://switch.example.com, is the origin every
+    # request names, as the dashboard's would.
     return SURFACE._config(frozenset(KNOWN_FEATURE_FLAGS))  # type: ignore[no-any-return]
 
 
@@ -526,7 +531,10 @@ class People:
             session_id=secrets.token_urlsafe(16),
             identity_session=None,
         )
-        return {"cookie": f"switch_auth={token}"}
+        return {
+            "cookie": f"switch_auth={token}",
+            "origin": ORIGIN,
+        }
 
 
 async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> People:
@@ -595,6 +603,7 @@ def client(gateway: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=root, raise_app_exceptions=False),
         base_url="http://switch.test",
+        headers={"origin": ORIGIN},
     )
 
 

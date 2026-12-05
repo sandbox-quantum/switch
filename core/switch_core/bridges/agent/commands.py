@@ -645,11 +645,17 @@ async def _decide_control_command(
 
         return ControlDecision(queued=None, answer=answer)
 
-    async with client.session_factory() as session:
-        agent = await client._fresh_agent(session)
     meta = await client._resolve_room_meta(room.room_id)
     if meta is None:
         return ControlDecision(queued=None, answer=None)
+    async with client.session_factory() as session:
+        agent = await client._fresh_agent(session)
+        if event.command.endswith("-all-agents") and not await _manages_room(
+            client, session, meta.room_id, event.user_id, event.command
+        ):
+            return say(
+                f"Could not {command}: only someone who manages the room can run `!{event.command}`."
+            )
     # A session that connected to this room takes the command itself, over
     # its agent's controller. Nothing is queued: with no controller to relay
     # it to, the room is told so.

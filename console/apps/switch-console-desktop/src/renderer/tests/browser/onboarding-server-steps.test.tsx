@@ -350,9 +350,15 @@ async function answerTheTeamQuestions(el: HTMLElement): Promise<void> {
     )!;
   await act(async () => radio('11-50').click());
   await act(async () => radio('Founder').click());
-  const useCase = [...el.querySelectorAll('label')].find((l) =>
-    l.textContent?.includes('Coding agents')
-  );
+  await click(el, 'Next');
+  // The use cases slide in once the first half of the questions has slid out.
+  const useCase = await vi.waitFor(() => {
+    const found = [...el.querySelectorAll('label')].find((l) =>
+      l.textContent?.includes('Coding agents')
+    );
+    expect(found, 'no use case to pick').toBeDefined();
+    return found;
+  });
   await act(async () => useCase!.querySelector('input')!.click());
   await click(el, 'Continue');
 }

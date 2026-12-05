@@ -17,7 +17,10 @@ from tests.switch_core.test_config_teams_app import _config
 def _app(**overrides: object) -> object:
     # A real config rather than a mock: the app reads whatever settings it
     # needs, and a mock answers every one with a truthy stand-in.
-    config = _config(**overrides)
+    # The gateway refuses to start with no server origins.
+    config = _config(
+        **{"gateway_public_url": "https://switch.example.com", **overrides}
+    )
     return create_gateway_app(
         agent_store=MagicMock(),
         room_store=MagicMock(),

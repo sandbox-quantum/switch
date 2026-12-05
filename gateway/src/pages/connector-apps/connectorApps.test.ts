@@ -7,6 +7,8 @@ import {
   cardState,
   changeBlocked,
   configuredSentence,
+  githubAppName,
+  isGitHubLogin,
   confirmBeforeCheck,
   menuActions,
   menuLabel,
@@ -15,6 +17,7 @@ import {
   peopleIn,
   primaryAction,
   notSetUpSentence,
+  offersOneClick,
   readOnlySentence,
   removeImpact,
   salesforceSetupBase,
@@ -281,15 +284,20 @@ describe("wording", () => {
     const steps = setupInstructions(GITHUB, "internal", PUBLIC_URL);
     expect(steps[0]!.link).toEqual({ label: "Open GitHub", href: "https://github.com/settings/apps/new" });
     expect(steps.slice(1).every((s) => s.link === null)).toBe(true);
-    expect(steps.flatMap((s) => s.copy)).toEqual([PUBLIC_URL, GITHUB.redirect_uri]);
-    const texts = steps.map((s) => s.text);
-    expect(texts[1]).toMatch(/^Set the Homepage URL/);
-    expect(texts[2]).toMatch(/^Set the Callback URL/);
-    expect(texts[3]).toMatch(/Expire user authorization tokens turned on/);
-    expect(texts[4]).toMatch(/^Under Webhook, untick Active/);
-    expect(texts[5]).toMatch(/Contents and Pull requests to Read and write/);
-    expect(texts[6]).toMatch(/Where can this GitHub App be installed, choose Any account/);
-    expect(texts[7]).toMatch(/generate a client secret, then a private key/);
+    expect(steps).toHaveLength(3);
+    expect(steps[1]!.fields).toEqual([
+      { label: "Homepage URL", values: [PUBLIC_URL], copy: true },
+      { label: "Callback URL", values: [GITHUB.redirect_uri], copy: true },
+      { label: "Expire user authorization tokens", values: ["Leave on"], copy: false },
+      { label: "Webhook", values: ["Untick Active"], copy: false },
+      {
+        label: "Repository permissions",
+        values: ["Contents: Read and write", "Pull requests: Read and write"],
+        copy: false,
+      },
+      { label: "Where can it be installed", values: ["Any account"], copy: false },
+    ]);
+    expect(steps[2]!.text).toMatch(/generate a client secret and a private key/);
   });
 
   it("links only to the vendors' public pages", () => {
@@ -605,5 +613,29 @@ describe("Asana", () => {
     expect(moveChecklist(app({ ...ASANA, source: "configuration" }))[1]!.text).toBe(
       "Remove ASANA_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.asanaClientSecret.",
     );
+  });
+});
+
+describe("one-click GitHub setup", () => {
+  it("names the App after the server it belongs to, within GitHub's limit", () => {
+    expect(githubAppName("https://switch.example.com")).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/")).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com");
+    expect(long).toHaveLength(34);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("takes only an organization name GitHub could have", () => {
+    expect(isGitHubLogin("example-org")).toBe(true);
+    expect(isGitHubLogin("-org")).toBe(false);
+    expect(isGitHubLogin("org/evil")).toBe(false);
+  });
+
+  it("is offered for setting up a GitHub App, and not for switching one", () => {
+    const github = app({ kind: "github_app", slug: "github" });
+    expect(offersOneClick(github, "set_up")).toBe(true);
+    expect(offersOneClick(github, "switch")).toBe(false);
+    expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(true);
+    expect(offersOneClick(app(), "set_up")).toBe(false);
   });
 });

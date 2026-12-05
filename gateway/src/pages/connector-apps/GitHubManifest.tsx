@@ -1,0 +1,292 @@
+import { ExternalLink } from "lucide-react";
+import {
+  Alert,
+  Box,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  Link,
+  Radio,
+  RadioGroup,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { useEffect, useState } from "react";
+import {
+  type ConnectorAppScope,
+  type CreatedGitHubApp,
+  convertGitHubAppManifest,
+  startGitHubAppManifest,
+} from "../../data/api";
+import { isGitHubLogin, manifestSummary, TAKES_OVER_NOTE } from "./connectorApps";
+
+/** Where a started manifest waits for GitHub to send the person back. */
+const PENDING_KEY = "switch.github-app-manifest";
+
+interface Pending {
+  state: string;
+  scope: ConnectorAppScope;
+  service: string;
+}
+
+function randomState(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, "");
+}
+
+/** Post the manifest to GitHub's form, leaving this page for GitHub's. */
+function postToGitHub(action: string, state: string, manifest: Record<string, unknown>): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = `${action}?state=${encodeURIComponent(state)}`;
+  const input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "manifest";
+  input.value = JSON.stringify(manifest);
+  form.appendChild(input);
+  document.body.appendChild(form);
+  form.submit();
+}
+
+/** The address GitHub sends the person back to: this page, without a code from before. */
+function returnAddress(): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("code");
+  url.searchParams.delete("state");
+  url.hash = "";
+  return url.toString();
+}
+
+/**
+ * One-click setup's first screen: whose account the App goes on, and what
+ * Switch asks GitHub for. The button leaves for GitHub's form, filled in.
+ */
+export function GitHubOneClick({
+  service,
+  scope,
+  publicUrl,
+  takesOver,
+  onByHand,
+  onCancel,
+}: {
+  service: string;
+  scope: ConnectorAppScope;
+  publicUrl: string;
+  /** An organization's App replacing Switch's, which its people are connected through. */
+  takesOver: boolean;
+  onByHand: () => void;
+  onCancel: () => void;
+}) {
+  const [owner, setOwner] = useState<"account" | "organization">("account");
+  const [organization, setOrganization] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const orgName = organization.trim();
+  const ready = owner === "account" || isGitHubLogin(orgName);
+
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const state = randomState();
+      const form = await startGitHubAppManifest(scope, service, {
+        redirect_url: returnAddress(),
+        organization: owner === "organization" ? orgName : null,
+      });
+      const pending: Pending = { state, scope, service };
+      window.localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+      postToGitHub(form.action, state, form.manifest);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          <Typography variant="body1" color="text.secondary">
+            Switch fills in GitHub&apos;s form for you. Check it there and click Create. Switch
+            saves the keys itself.
+          </Typography>
+          <Box>
+            <Typography variant="body2" fontWeight={600}>
+              Who owns the App?
+            </Typography>
+            <RadioGroup
+              value={owner}
+              onChange={(_, value) => setOwner(value as "account" | "organization")}
+            >
+              <FormControlLabel
+                value="account"
+                control={<Radio size="small" />}
+                label="My GitHub account"
+              />
+              <FormControlLabel
+                value="organization"
+                control={<Radio size="small" />}
+                label="An organization"
+              />
+            </RadioGroup>
+            {owner === "organization" && (
+              <TextField
+                size="small"
+                label="Organization"
+                placeholder="acme"
+                helperText="You need to be an owner of it."
+                value={organization}
+                autoComplete="off"
+                error={orgName !== "" && !isGitHubLogin(orgName)}
+                onChange={(event) => setOrganization(event.target.value)}
+                sx={{ mt: 1, ml: 4, maxWidth: 280 }}
+              />
+            )}
+          </Box>
+          <Box
+            component="dl"
+            sx={{ m: 0, border: 1, borderColor: "divider", borderRadius: 1.5, px: 1.5 }}
+          >
+            {manifestSummary(publicUrl).map((row) => (
+              <Box
+                key={row.label}
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: "10rem minmax(0, 1fr)",
+                  columnGap: 1.5,
+                  py: 1,
+                  "& + &": { borderTop: 1, borderColor: "divider" },
+                }}
+              >
+                <Typography component="dt" variant="body2" color="text.secondary">
+                  {row.label}
+                </Typography>
+                <Typography component="dd" variant="body2" sx={{ m: 0 }}>
+                  {row.value}
+                </Typography>
+              </Box>
+            ))}
+          </Box>
+          {takesOver && <Alert severity="warning">{TAKES_OVER_NOTE}</Alert>}
+          {error && <Alert severity="error">{error}</Alert>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Link component="button" type="button" onClick={onByHand} sx={{ mr: "auto", ml: 1 }}>
+          Set up by hand instead
+        </Link>
+        <Button onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          disabled={!ready || busy}
+          onClick={() => void create()}
+          endIcon={busy ? <CircularProgress size={16} /> : <ExternalLink size={16} />}
+        >
+          Create on GitHub
+        </Button>
+      </DialogActions>
+    </>
+  );
+}
+
+type Return =
+  | { kind: "saving" }
+  | { kind: "done"; created: CreatedGitHubApp }
+  | { kind: "failed"; message: string };
+
+/**
+ * Back from GitHub with a code: trade it for the App's keys and save them,
+ * once, and say how that went. Only a code that comes back with the state
+ * this browser sent is used, so nobody else's App can be slipped in.
+ */
+export function GitHubManifestReturn({
+  scope,
+  onSaved,
+}: {
+  scope: ConnectorAppScope;
+  onSaved: () => void;
+}) {
+  const [shown, setShown] = useState<Return | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const state = params.get("state");
+    if (code === null || state === null) return;
+    const raw = window.localStorage.getItem(PENDING_KEY);
+    const pending = raw === null ? null : (JSON.parse(raw) as Pending);
+    if (pending === null || pending.scope !== scope) return;
+    window.localStorage.removeItem(PENDING_KEY);
+    window.history.replaceState(null, "", returnAddress());
+    if (pending.state !== state) {
+      setShown({
+        kind: "failed",
+        message:
+          "GitHub sent back a different setup from the one started here, so nothing was saved. Start again.",
+      });
+      return;
+    }
+    setShown({ kind: "saving" });
+    convertGitHubAppManifest(scope, pending.service, code).then(
+      ({ created }) => {
+        setShown({ kind: "done", created });
+        onSaved();
+      },
+      (err: unknown) =>
+        setShown({ kind: "failed", message: err instanceof Error ? err.message : String(err) }),
+    );
+  }, [scope, onSaved]);
+
+  if (shown === null) return null;
+  const close = () => setShown(null);
+  return (
+    <Dialog
+      open
+      onClose={shown.kind === "saving" ? undefined : close}
+      fullWidth
+      maxWidth="sm"
+    >
+      <DialogTitle>
+        {shown.kind === "saving"
+          ? "Saving the App GitHub made…"
+          : shown.kind === "done"
+            ? "GitHub is set up"
+            : "GitHub isn't set up"}
+      </DialogTitle>
+      <DialogContent>
+        {shown.kind === "saving" && <CircularProgress size={24} />}
+        {shown.kind === "done" && (
+          <Typography variant="body1">
+            {shown.created.name} was created on {shown.created.owner} and saved. People can
+            connect GitHub now.
+          </Typography>
+        )}
+        {shown.kind === "failed" && <Alert severity="error">{shown.message}</Alert>}
+      </DialogContent>
+      {shown.kind !== "saving" && (
+        <DialogActions>
+          {shown.kind === "done" && (
+            <Button
+              href={shown.created.html_url}
+              target="_blank"
+              rel="noreferrer"
+              endIcon={<ExternalLink size={16} />}
+            >
+              View on GitHub
+            </Button>
+          )}
+          <Button variant="contained" onClick={close}>
+            Done
+          </Button>
+        </DialogActions>
+      )}
+    </Dialog>
+  );
+}

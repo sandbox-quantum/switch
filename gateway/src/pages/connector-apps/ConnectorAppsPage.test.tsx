@@ -287,6 +287,7 @@ describe("ConnectorAppsPage", () => {
     );
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up GitHub" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set up by hand instead" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "example-client-id" } });
     fireEvent.change(screen.getByLabelText("Client secret"), { target: { value: "example-secret" } });
@@ -304,6 +305,81 @@ describe("ConnectorAppsPage", () => {
       }),
     );
     expect(document.body.textContent).not.toContain("example-not-a-real-key-material");
+  });
+
+  it("creates GitHub's App on GitHub, filled in, and saves what comes back", async () => {
+    const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
+    const calls = serve(listOf(github), {
+      "POST /gateway/connector-apps/github/manifest": [
+        200,
+        { action: "https://github.com/settings/apps/new", manifest: { name: "Switch (example)" } },
+      ],
+    });
+    const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    render(<ConnectorAppsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up GitHub" }));
+    expect(screen.getByText("Contents, Pull requests: read and write")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("An organization"));
+    fireEvent.change(screen.getByLabelText("Organization"), { target: { value: "example-org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create on GitHub" }));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+      redirect_url: window.location.href,
+      organization: "example-org",
+    });
+    const form = submit.mock.contexts[0] as HTMLFormElement;
+    const state = new URL(form.action).searchParams.get("state");
+    expect(form.action.startsWith("https://github.com/settings/apps/new?state=")).toBe(true);
+    expect(JSON.parse((form.elements.namedItem("manifest") as HTMLInputElement).value)).toEqual({
+      name: "Switch (example)",
+    });
+    expect(JSON.parse(window.localStorage.getItem("switch.github-app-manifest")!).state).toBe(state);
+    submit.mockRestore();
+    window.localStorage.clear();
+  });
+
+  it("saves the App GitHub made when GitHub sends the person back with this browser's state", async () => {
+    const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
+    window.localStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github" }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
+    const calls = serve(listOf(github), {
+      "POST /gateway/connector-apps/github/manifest/conversion": [
+        200,
+        {
+          ...github,
+          checks: [],
+          created: {
+            name: "Switch (example)",
+            owner: "example-org",
+            html_url: "https://github.com/apps/example",
+          },
+        },
+      ],
+    });
+    render(<ConnectorAppsPage />);
+    expect(await screen.findByText("GitHub is set up")).toBeTruthy();
+    expect(screen.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+      code: "example-code",
+      replace: false,
+    });
+    expect(window.location.search).toBe("");
+    expect(window.localStorage.getItem("switch.github-app-manifest")).toBeNull();
+  });
+
+  it("refuses a code that comes back with another state", async () => {
+    window.localStorage.setItem(
+      "switch.github-app-manifest",
+      JSON.stringify({ state: "example-state", scope: "server", service: "github" }),
+    );
+    window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
+    const calls = serve(listOf(app()), {});
+    render(<ConnectorAppsPage />);
+    expect(await screen.findByText(/different setup from the one started here/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("updates a secret without disconnecting anyone", async () => {

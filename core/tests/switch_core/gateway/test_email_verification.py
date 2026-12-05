@@ -257,6 +257,30 @@ class TestSigningIn:
         assert linked.id == account
         assert (await _user(session_factory, account)).email_verified_at is not None
 
+    async def test_an_unconfirmed_oidc_account_is_not_linked_to_another_identity(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            squatter = await self._sign_in(
+                session,
+                email="ida@example.invalid",
+                sub="squatter-ida",
+                verified=False,
+            )
+        async with session_factory() as session:
+            with pytest.raises(UnconfirmedAccountLinkError, match="never confirmed"):
+                await self._sign_in(
+                    session, email="ida@example.invalid", sub="real-ida", verified=True
+                )
+        async with session_factory() as session:
+            assert (
+                await UserStore().get_by_oidc_identity(
+                    session, iss=ISSUER, sub="real-ida", match_legacy=False
+                )
+                is None
+            )
+        assert (await _user(session_factory, squatter.id)).email_verified_at is None
+
 
 # ── What clears it ───────────────────────────────────────────────────────────
 

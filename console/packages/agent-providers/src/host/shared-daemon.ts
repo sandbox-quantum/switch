@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
+import { loadCredentialEnvironment } from './agent-env';
 import { openSwitchStream, runAgentHost } from './agent-host';
 import { AttachmentTransfers } from './attachment-transfers';
 import {
@@ -130,6 +131,7 @@ async function main(): Promise<void> {
     return;
   }
   const config = sharedConfigSchema.parse(JSON.parse(await readFile(configPath, 'utf8')));
+  await loadCredentialEnvironment(process.env);
   // Box mode, read once here and passed down (`box-mode.ts`). A host configured for a box outside one refuses.
   const box = hostBoxMode(config.box === true, insideBox());
   boxMode = box;

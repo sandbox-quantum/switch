@@ -5,6 +5,7 @@ import SuccessSnackbar from "../../../components/SuccessSnackbar";
 import { fetchCurrentOrganization, fetchOrganizationServices } from "../../../data/api";
 import { useConnectorApps } from "../../../data/hooks";
 import { useLoad } from "../../workspace/useLoad";
+import { GitHubManifestReturn } from "../../connector-apps/GitHubManifest";
 import AppsTab from "./AppsTab";
 import ConnectorsTab from "./ConnectorsTab";
 
@@ -49,6 +50,8 @@ export default function OrganizationConnectorsSettings() {
     },
     [refetchServices, refetchApps],
   );
+
+  const reread = useCallback(() => changed(null), [changed]);
 
   const setupOpened = useCallback(
     () =>
@@ -111,6 +114,7 @@ export default function OrganizationConnectorsSettings() {
           onChanged={changed}
         />
       )}
+      <GitHubManifestReturn scope="organization" onSaved={reread} />
       <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
     </Box>
   );

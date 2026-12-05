@@ -108,6 +108,27 @@ export const savedConnectorAppSchema = connectorAppSchema.extend({
   checks: z.array(connectorAppCheckSchema).default([]),
 });
 
+/** GitHub's new-App form and the manifest Switch posts to it. */
+export const gitHubAppManifestFormSchema = z.object({
+  action: z
+    .string()
+    .regex(/^https:\/\/github\.com\/(organizations\/[A-Za-z0-9-]+\/)?settings\/apps\/new$/),
+  manifest: z.record(z.string(), z.unknown()),
+});
+export type GitHubAppManifestForm = z.infer<typeof gitHubAppManifestFormSchema>;
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export const createdGitHubAppSchema = z.object({
+  name: z.string(),
+  owner: z.string(),
+  html_url: z.string(),
+});
+export type CreatedGitHubApp = z.infer<typeof createdGitHubAppSchema>;
+
+export const convertedGitHubAppSchema = savedConnectorAppSchema.extend({
+  created: createdGitHubAppSchema,
+});
+
 /** Who is connected through an app, or would have to reconnect if another replaced it. */
 export const connectorAppImpactSchema = z.object({
   connected_members: z.number().int(),

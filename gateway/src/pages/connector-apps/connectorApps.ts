@@ -43,6 +43,15 @@ export interface Instruction {
   link: { label: string; href: string } | null;
   /** Values to pick at the vendor, one per line. */
   items: string[];
+  /** Fields to fill in at the vendor, as one table: a value to copy, or the values to pick. */
+  fields: SetupField[];
+}
+
+export interface SetupField {
+  label: string;
+  /** One value to paste, offered with a copy button; or the choices to make there, one per line. */
+  values: string[];
+  copy: boolean;
 }
 
 export interface SecretField {
@@ -279,7 +288,7 @@ const GOOGLE_CLOUD = "https://console.cloud.google.com";
 
 /** The addresses to register, in one step: a vendor that matches the port needs every one. */
 function redirectStep(intro: string, redirects: string[]): Instruction {
-  return { text: intro, copy: redirects, link: null, items: [] };
+  return { text: intro, copy: redirects, link: null, items: [], fields: [] };
 }
 
 /** Scopes one row per resource, its read and write side by side. */
@@ -337,37 +346,36 @@ export function setupInstructions(
   if (app.kind === "github_app")
     return [
       {
-        text: "In GitHub, create a new GitHub App: Settings, Developer settings, GitHub Apps. For an App owned by an organization, start from the organization's settings instead.",
+        text: "Create a new GitHub App on GitHub. For an App your organization owns, start from the organization's settings instead.",
         copy: [],
         link: { label: "Open GitHub", href: "https://github.com/settings/apps/new" },
         items: [],
+        fields: [],
       },
-      { text: "Set the Homepage URL to Switch's public URL:", copy: present(publicUrl), link: null, items: [] },
-      { text: "Set the Callback URL to:", copy: present(redirect), link: null, items: [] },
-      { text: "Keep Expire user authorization tokens turned on.", copy: [], link: null, items: [] },
       {
-        text: "Under Webhook, untick Active. Switch doesn't use GitHub's webhooks, and GitHub asks for a webhook URL while it is ticked.",
+        text: "Fill in these fields:",
         copy: [],
         link: null,
         items: [],
+        fields: [
+          { label: "Homepage URL", values: present(publicUrl), copy: true },
+          { label: "Callback URL", values: present(redirect), copy: true },
+          { label: "Expire user authorization tokens", values: ["Leave on"], copy: false },
+          { label: "Webhook", values: ["Untick Active"], copy: false },
+          {
+            label: "Repository permissions",
+            values: ["Contents: Read and write", "Pull requests: Read and write"],
+            copy: false,
+          },
+          { label: "Where can it be installed", values: ["Any account"], copy: false },
+        ],
       },
       {
-        text: "Under Repository permissions, set Contents and Pull requests to Read and write.",
+        text: "Create the GitHub App. On its page, generate a client secret and a private key, and keep the downloaded .pem file.",
         copy: [],
         link: null,
         items: [],
-      },
-      {
-        text: "Under Where can this GitHub App be installed, choose Any account, so people can install it on their own accounts and organizations. Choose Only on this account only if every member's repositories are in your own organization.",
-        copy: [],
-        link: null,
-        items: [],
-      },
-      {
-        text: "Create the GitHub App. On its page, generate a client secret, then a private key, and keep the downloaded .pem file.",
-        copy: [],
-        link: null,
-        items: [],
+        fields: [],
       },
     ];
   if (app.slug === SALESFORCE) {
@@ -377,19 +385,19 @@ export function setupInstructions(
         text: "This needs a Developer Edition or paid org: a trial has no SObject Mutations. In Setup, type MCP in Quick Find, open the MCP page it finds, and activate SObject Mutations. Leave SObject All and SObject Deletes off: they delete records.",
         copy: [],
         link: salesforceLink(setup, "Open the MCP page", "McpServer/home"),
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "In Setup, type external client in Quick Find, open External Client App Manager, and choose New External Client App. Connected Apps don't work with Salesforce's hosted MCP.",
         copy: [],
         link: salesforceLink(setup, "Open New External Client App", "ManageExternalClientApplication/create"),
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Under API (Enable OAuth Settings), tick Enable OAuth.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       redirectStep(
         "In Callback URL, enter this:",
@@ -399,25 +407,25 @@ export function setupInstructions(
         text: "Under OAuth Scopes, add exactly these:",
         copy: [],
         link: null,
-        items: scopeRows(app.scopes),
+        items: scopeRows(app.scopes), fields: [],
       },
       {
         text: "Under Security, tick Require Secret for Web Server Flow and Issue JSON Web Token (JWT)-based access tokens for named users. PKCE is already on. Fill in Contact Email and create the app.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "On the app's Policies tab, choose Edit. Under OAuth Policies, App Authorization, Named User JWT-Based Access Token Settings, choose Set app-specific token timeout and pick 2 Hours. Switch never hands an agent a Salesforce token that lasts longer, so a longer org default would stop agents from reaching Salesforce.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Copy the Consumer Key and Consumer Secret from the app's Settings. A new app can take a few minutes to start working: if the check fails right after you create it, wait and check again.",
         copy: [],
         link: salesforceLink(setup, "Open External Client App Manager", "ManageExternalClientApplication/home"),
-        items: [],
+        items: [], fields: [],
       },
     ];
   }
@@ -427,19 +435,19 @@ export function setupInstructions(
         text: "In Google Cloud, create a project for Switch, or pick one. The BigQuery API is on in a new project.",
         copy: [],
         link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Under Clients, create a client of type Web application.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
-        items: [],
+        items: [], fields: [],
       },
       redirectStep(
         "Under Authorized redirect URIs, add each of these, create the client, and copy its Client ID and Client secret:",
@@ -449,7 +457,7 @@ export function setupInstructions(
         text: "Give each person who connects the roles BigQuery MCP Tool User, BigQuery Job User and BigQuery Data Viewer on the project, or more where agents should change data.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
     ];
   if (app.slug === AIRTABLE)
@@ -458,13 +466,13 @@ export function setupInstructions(
         text: "In Airtable's Builder Hub, under OAuth integrations, register a new OAuth integration. Use an Airtable account your organization owns: whoever owns the integration can delete it, and that disconnects everyone.",
         copy: [],
         link: { label: "Open Builder Hub", href: "https://airtable.com/create/oauth" },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Name it as people should see it on Airtable's consent page, for example Switch.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       redirectStep(
         "Under OAuth redirect URLs, add this one:",
@@ -474,19 +482,19 @@ export function setupInstructions(
         text: "Under Scopes, tick exactly these:",
         copy: [],
         link: null,
-        items: scopeRows(app.scopes),
+        items: scopeRows(app.scopes), fields: [],
       },
       {
         text: "Register the integration. On its page, generate a client secret, and copy the Client ID and the secret.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Fill in its support email, privacy policy URL and terms of service URL. Until all three are set, Airtable lets only the owner connect.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
     ];
   if (app.slug === ASANA)
@@ -495,20 +503,20 @@ export function setupInstructions(
         text: "In Asana's developer console, create a new app and choose MCP app as its type. Asana refuses sign-ins through an API app. Use an Asana account your organization owns: deleting the app disconnects everyone.",
         copy: [],
         link: { label: "Open the developer console", href: "https://app.asana.com/0/my-apps" },
-        items: [],
+        items: [], fields: [],
       },
       redirectStep("Under Redirect URLs, add each of these, exactly:", app.redirect_uris),
       {
         text: "Under Manage distribution, choose the workspaces whose members will connect, or Any workspace. A person outside them is refused at sign-in.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "MCP apps have no scopes to choose. Copy the app's Client ID and Client secret.",
         copy: [],
         link: null,
-        items: [],
+        items: [], fields: [],
       },
     ];
   if (app.slug === GOOGLE)
@@ -517,37 +525,37 @@ export function setupInstructions(
         text: "In Google Cloud, create a project for Switch, or pick an existing one.",
         copy: [],
         link: { label: "Create a project", href: `${GOOGLE_CLOUD}/projectcreate` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "In Google Auth Platform, under Branding, enter an app name people will recognise and a support email.",
         copy: [],
         link: { label: "Open Branding", href: `${GOOGLE_CLOUD}/auth/branding` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: audienceText(audience),
         copy: [],
         link: { label: "Open Audience", href: `${GOOGLE_CLOUD}/auth/audience` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Under Clients, create a client of type Web application.",
         copy: [],
         link: { label: "Open Clients", href: `${GOOGLE_CLOUD}/auth/clients` },
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Add this under Authorized redirect URIs, create the client, and copy its Client ID and Client secret:",
         copy: present(redirect),
         link: null,
-        items: [],
+        items: [], fields: [],
       },
       {
         text: "Enable the Google Drive, Docs, Sheets, Slides and Calendar APIs for the project.",
         copy: [],
         link: { label: "Open the API Library", href: `${GOOGLE_CLOUD}/apis/library` },
-        items: [],
+        items: [], fields: [],
       },
     ];
   const steps = [
@@ -558,7 +566,7 @@ export function setupInstructions(
   ];
   // A vendor refuses a sign-in that asks for a scope its app lacks.
   if (app.scopes.length > 0)
-    steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes });
+    steps.push({ text: "Give it exactly these scopes:", copy: [], link: null, items: app.scopes, fields: [] });
   return steps;
 }
 
@@ -695,3 +703,40 @@ export function changeBlocked(app: ConnectorApp, publicUrl: string | null): bool
 
 export const PUBLIC_URL_BANNER =
   "Set GATEWAY_PUBLIC_URL first: Google and GitHub need to know where to send people back to Switch.";
+
+// GitHub's limit on an App's name; the person can change it on GitHub's form.
+const GITHUB_APP_NAME_LIMIT = 34;
+
+/** The name Switch asks GitHub for, as the server builds it: the server it
+ * belongs to, so two Switch servers' Apps on one account can be told apart. */
+export function githubAppName(publicUrl: string): string {
+  const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+  const name = `Switch (${host})`;
+  return name.length <= GITHUB_APP_NAME_LIMIT ? name : `${name.slice(0, GITHUB_APP_NAME_LIMIT - 1)}…`;
+}
+
+/** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
+export function manifestSummary(publicUrl: string): { label: string; value: string }[] {
+  return [
+    { label: "Name", value: githubAppName(publicUrl) },
+    { label: "Permissions", value: "Contents, Pull requests: read and write" },
+    { label: "Who can install it", value: "Any account" },
+    { label: "Webhook", value: "Off" },
+  ];
+}
+
+/** Whether `name` could be a GitHub organization's login. */
+export function isGitHubLogin(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(name);
+}
+
+/** Whether a set-up can go through GitHub's manifest: a GitHub App set up
+ * where none is saved. Switching apps first shows who reconnects, which
+ * needs the client ID. */
+export function offersOneClick(app: ConnectorApp, mode: "set_up" | "switch" | "enter_again"): boolean {
+  return app.kind === "github_app" && mode === "set_up";
+}
+
+/** Said before an organization's own GitHub App takes over from Switch's. */
+export const TAKES_OVER_NOTE =
+  "Anyone in your organization connected through Switch's GitHub App will need to reconnect through yours, and their agents lose GitHub until they do.";

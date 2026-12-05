@@ -4508,6 +4508,45 @@ export async function checkConnectorApp(
   return jsonRequest(`${CONNECTOR_APPS_PATH[scope]}/${service}/check`, "POST");
 }
 
+/** GitHub's new-App form and the manifest to post to it (`POST …/manifest`). */
+export interface GitHubAppManifestForm {
+  action: string;
+  manifest: Record<string, unknown>;
+}
+
+export async function startGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  input: { redirect_url: string; organization: string | null },
+): Promise<GitHubAppManifestForm> {
+  return jsonRequest<GitHubAppManifestForm>(
+    `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,
+    "POST",
+    input,
+  );
+}
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export interface CreatedGitHubApp {
+  name: string;
+  owner: string;
+  html_url: string;
+}
+
+export async function convertGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  code: string,
+): Promise<{ app: ConnectorApp; checks: ConnectorAppCheck[]; created: CreatedGitHubApp }> {
+  const { checks, created, ...app } = await jsonRequest<
+    ConnectorApp & { checks: ConnectorAppCheck[]; created: CreatedGitHubApp }
+  >(`${CONNECTOR_APPS_PATH[scope]}/${service}/manifest/conversion`, "POST", {
+    code,
+    replace: false,
+  });
+  return { app, checks, created };
+}
+
 export async function fetchConnectorAppImpact(
   scope: ConnectorAppScope,
   service: string,
