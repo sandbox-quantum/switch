@@ -16,6 +16,8 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { RepositoryChecklist } from "@switch-console/chat-ui/components/github-repositories";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { useCallback, useEffect, useState } from "react";
 import { Link as RouterLink, useLocation } from "react-router";
 import {
@@ -273,6 +275,7 @@ export default function ServiceAccessSection({
         {grants && canGrant && githubApp && githubBlocked === null && (editing || !githubGrant) && (
           <GitHubGrantForm
             backLabel={agent.name}
+            agentName={agent.name}
             github={github}
             githubError={githubError}
             current={githubGrant}
@@ -481,9 +484,12 @@ export function GitHubGrantForm({
   busy,
   onCancel,
   onSave,
+  agentName,
   backLabel = null,
 }: {
   github: GitHubConnection | null;
+  /** The agent the grant is for, named in the checklist's heading. */
+  agentName: string;
   githubError: string | null;
   current: Pick<ServiceGrant, "access" | "resources"> | null;
   /** Why the server's App lets agents read only; null where pushing can be granted. */
@@ -524,8 +530,9 @@ export function GitHubGrantForm({
       </Alert>
     );
 
-  const installation = github.installations.find((i) => i.id === installationId) ?? null;
-  const options = installation?.repositories ?? [];
+  const only = github.installations.length === 1 ? github.installations[0] : null;
+  const installation =
+    github.installations.find((i) => i.id === installationId) ?? (installationId === null ? only : null);
 
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
@@ -533,27 +540,38 @@ export function GitHubGrantForm({
         <Typography variant="subtitle2">
           {current ? "Change the GitHub grant" : "Grant GitHub"}
         </Typography>
-        <Autocomplete
-          size="small"
-          options={github.installations}
-          getOptionLabel={(option) => option.account}
-          value={installation}
-          onChange={(_, value) => {
-            setInstallationId(value?.id ?? null);
-            setSelected([]);
-          }}
-          renderInput={(params) => <TextField {...params} label="GitHub account" />}
-        />
-        <Autocomplete
-          multiple
-          size="small"
-          disabled={!installation}
-          options={options}
-          getOptionLabel={(option) => option.name}
-          value={options.filter((r) => selected.includes(r.id))}
-          onChange={(_, value) => setSelected(value.map((r) => r.id))}
-          renderInput={(params) => <TextField {...params} label="Repositories" />}
-        />
+        {only === null && (
+          <Autocomplete
+            size="small"
+            options={github.installations}
+            getOptionLabel={(option) => option.account}
+            value={installation}
+            onChange={(_, value) => {
+              setInstallationId(value?.id ?? null);
+              setSelected([]);
+            }}
+            renderInput={(params) => <TextField {...params} label="GitHub account" />}
+          />
+        )}
+        {installation && (
+          <div className={SHARED_UI_CLASS}>
+            <RepositoryChecklist
+              key={installation.id}
+              repositories={installation.repositories}
+              selected={selected}
+              onChange={setSelected}
+              label={`Repositories ${agentName} can use`}
+            />
+          </div>
+        )}
+        {github.install_url && (
+          <Typography variant="body2" color="text.secondary">
+            Missing one?{" "}
+            <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
+              Manage on GitHub
+            </Link>
+          </Typography>
+        )}
         <RadioGroup
           row
           value={access}

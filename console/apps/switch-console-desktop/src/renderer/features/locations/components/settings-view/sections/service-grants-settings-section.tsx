@@ -307,6 +307,7 @@ export function GitHubGrantForm({
           github={reach}
           value={choice}
           readOnlyReason={readOnlyReason}
+          label={`Repositories ${agentName} can use`}
           onChange={setChoice}
         />
       )}

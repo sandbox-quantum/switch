@@ -811,7 +811,7 @@ function serveDisconnect(): void {
     )
   );
   workspaces.getConnectionAgents.mockImplementation(async () => [
-    { agent_id: 'm1', name: 'M1', granted: connected, addressing_open: false },
+    { agent_id: 'm1', name: 'M1', granted: connected, grant: null, addressing_open: false },
   ]);
   workspaces.disconnectService.mockImplementation(async () => {
     connected = false;
@@ -942,7 +942,7 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
     ],
   });
   workspaces.getConnectionAgents.mockResolvedValue([
-    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
+    { agent_id: 'm1', name: 'M1', granted: false, grant: null, addressing_open: false },
   ]);
   workspaces.setServiceGrant.mockResolvedValue(null);
   const page = await render();
@@ -950,45 +950,29 @@ it("shows GitHub's repositories on its profile, and adds an agent with them", as
   await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
   await act(async () => button(/^GitHub/, grid(page)!)!.click());
   await vi.waitFor(() => expect(page.querySelector('h1')?.textContent).toBe('GitHub'));
-  const repositories = () => page.querySelector('section[aria-label="Repositories"]')!;
-  await vi.waitFor(() => expect(repositories().textContent).toContain('2 repositories'));
-  // The account card opens to its list; the names are not on the page before that.
-  expect(repositories().textContent).not.toContain('ada/one');
-  await act(async () =>
-    repositories()
-      .querySelector<HTMLButtonElement>('button[aria-label="Show the repositories under ada"]')!
-      .click()
-  );
-  await vi.waitFor(() => expect(repositories().textContent).toContain('ada/one'));
+  // General says what Switch reaches, with the way to change it on GitHub.
+  await vi.waitFor(() => expect(page.textContent).toContain('2 repositories on ada'));
+  expect(page.textContent).toContain('Switch can reach');
   expect(button(/^Choose repositories/, page)).toBeUndefined();
-  await act(async () => button(/^Change repositories/, repositories())!.click());
+  await act(async () => button(/^Manage on GitHub/, page)!.click());
   expect(switchServers.openGitHubInstallation).toHaveBeenCalledWith('server');
 
-  // Adding an agent: nothing is chosen yet, so no agent can be added.
+  // Adding an agent: choose it, then the repositories it can use.
   await act(async () => button(/^Add agent$/, page)!.click());
-  await vi.waitFor(() => expect(page.textContent).toContain('No repositories chosen yet'));
   await vi.waitFor(() => expect(button(/M1/, page)).toBeDefined());
-  expect(button(/M1/, page)!.disabled).toBe(true);
-
-  // Add all, then drop one: the chips are the choice.
-  await act(async () => button(/^Choose repositories$/, page)!.click());
-  await vi.waitFor(() => expect(button(/^Add all$/, page)).toBeDefined());
-  await act(async () => button(/^Add all$/, page)!.click());
-  const chips = () => page.querySelector('[aria-label="Chosen repositories"]');
-  await vi.waitFor(() => expect(chips()?.textContent).toContain('ada/two'));
-  expect(page.textContent).toContain('2 of 2 chosen');
-  await act(async () =>
-    page.querySelector<HTMLButtonElement>('button[aria-label="Remove ada/one"]')!.click()
-  );
-  await vi.waitFor(() => expect(chips()?.textContent).not.toContain('ada/one'));
-  await act(async () => button(/^Done$/, page)!.click());
-  await vi.waitFor(() =>
-    expect(page.textContent).toContain('Agents you add get read access to 1 repository.')
-  );
-  expect(button(/^Change$/, page)).toBeDefined();
-
-  await vi.waitFor(() => expect(button(/M1/, page)!.disabled).toBe(false));
   await act(async () => button(/M1/, page)!.click());
+  await vi.waitFor(() => expect(page.textContent).toContain('Repositories M1 can use'));
+  expect(page.textContent).toContain('0 of 2 selected');
+  const add = () => button(/^Add M1$/, page)!;
+  expect(add().disabled).toBe(true);
+  const box = (name: string) =>
+    [...page.querySelectorAll('label')]
+      .find((label) => label.textContent === name)!
+      .querySelector<HTMLElement>('[role="checkbox"]')!;
+  await act(async () => box('ada/two').click());
+  await vi.waitFor(() => expect(page.textContent).toContain('1 of 2 selected'));
+  await vi.waitFor(() => expect(add().disabled).toBe(false));
+  await act(async () => add().click());
   expect(workspaces.setServiceGrant).toHaveBeenCalledWith({
     workspaceId: 'workspace',
     agentId: 'm1',

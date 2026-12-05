@@ -1,4 +1,5 @@
 import { toDiscoverText } from '@switch-console/chat-ui/components/connectors-catalog';
+import { reachSummary } from '@switch-console/chat-ui/components/github-repositories';
 import { describe, expect, it } from 'vitest';
 import {
   type ConnectFlowState,
@@ -41,10 +42,6 @@ import {
   tokenLifetimeLabel,
   workspaceOffNotice,
 } from '@renderer/features/connectors/connectors-catalog';
-import {
-  repositoriesActionLabel,
-  repositoriesSummary,
-} from '@renderer/features/connectors/github-access';
 import {
   emptyGitHubGrant,
   githubAccessOptions,
@@ -868,9 +865,9 @@ describe('the profile', () => {
 
 describe('the agents on a connector page', () => {
   const agents = [
-    { agent_id: 'm2', name: 'M2', granted: false, addressing_open: true },
-    { agent_id: 'm1', name: 'M1', granted: false, addressing_open: false },
-    { agent_id: 'm3', name: 'M3', granted: true, addressing_open: true },
+    { agent_id: 'm2', name: 'M2', granted: false, grant: null, addressing_open: true },
+    { agent_id: 'm1', name: 'M1', granted: false, grant: null, addressing_open: false },
+    { agent_id: 'm3', name: 'M3', granted: true, grant: null, addressing_open: true },
   ];
 
   it('can be added from the page for a service a grant switches on, and for GitHub', () => {
@@ -968,31 +965,23 @@ describe('the agents on a connector page', () => {
     ).toBe('read access to 1 repository under ada');
   });
 
-  it('counts repositories across accounts and offers choosing, then changing, them', () => {
-    const none = {
-      status: 'connected' as const,
-      login: 'ada',
-      install_url: 'https://example.test',
-      installations: [{ id: 7, account: 'ada', repositories: [] }],
-    };
-    expect(repositoriesSummary(none)).toBe('0 repositories');
-    expect(repositoriesActionLabel(none)).toBe('Choose repositories');
-    const some = {
-      ...none,
-      installations: [
-        { id: 7, account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] },
+  it('says what Switch can reach on one account, then across several', () => {
+    expect(reachSummary([])).toBe('No repositories yet');
+    expect(reachSummary([{ account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] }])).toBe(
+      '1 repository on ada'
+    );
+    expect(
+      reachSummary([
+        { account: 'ada', repositories: [{ id: 1, name: 'ada/one' }] },
         {
-          id: 8,
           account: 'org',
           repositories: [
             { id: 2, name: 'org/two' },
             { id: 3, name: 'org/three' },
           ],
         },
-      ],
-    };
-    expect(repositoriesSummary(some)).toBe('3 repositories across 2 accounts');
-    expect(repositoriesActionLabel(some)).toBe('Change repositories');
+      ])
+    ).toBe('3 repositories across 2 accounts');
   });
 
   it('counts the agents using it beside the heading', () => {
@@ -1009,7 +998,13 @@ describe('the agents on a connector page', () => {
   });
 
   it('counts a grant made for another account as not in use, and offers it again', () => {
-    const changed = { agent_id: 'm4', name: 'M4', granted: true, account_changed: true };
+    const changed = {
+      agent_id: 'm4',
+      name: 'M4',
+      granted: true,
+      grant: null,
+      account_changed: true,
+    };
     const listed = [...agents, { ...changed, addressing_open: false }];
     expect(listed.filter(usesService).map((agent) => agent.agent_id)).toEqual(['m3']);
     expect(addableAgents(listed, 'M4').map((agent) => agent.agent_id)).toEqual(['m4']);

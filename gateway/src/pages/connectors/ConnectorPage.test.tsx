@@ -361,6 +361,7 @@ describe("a connector's page", () => {
       status: "connected",
       login: "ada-gh",
       install_url: "https://github.com/apps/example/installations/new",
+      sso_hidden_organizations: [],
       installations: [
         {
           id: 7,
@@ -401,14 +402,15 @@ describe("a connector's page", () => {
     const card = await screen.findByTestId("connector-agent-a1");
     expect(within(card).getByText("Read")).toBeTruthy();
     expect(await within(card).findByText("example-org/project")).toBeTruthy();
+    expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
+      "https://github.com/apps/example/installations/new",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
     fireEvent.click(await screen.findByRole("option", { name: "planner" }));
-    fireEvent.mouseDown(within(dialog).getByLabelText("GitHub account"));
-    fireEvent.click(await screen.findByRole("option", { name: "example-org" }));
-    fireEvent.mouseDown(within(dialog).getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByRole("option", { name: "example-org/docs" }));
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
 
     await waitFor(() =>

@@ -303,6 +303,11 @@ export const connectionAgentsSchema = z.array(
     name: z.string(),
     /** Whether the agent has a grant on the service. */
     granted: z.boolean(),
+    /** What it is granted, where it is: GitHub's names the repositories. An older server leaves it out. */
+    grant: z
+      .object({ resources: z.record(z.string(), z.unknown()) })
+      .nullable()
+      .default(null),
     /**
      * The grant was made for another account than the one connected now, so it
      * gives no access. An older server leaves it out.

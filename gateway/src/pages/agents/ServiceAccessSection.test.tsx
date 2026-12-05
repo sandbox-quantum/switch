@@ -169,11 +169,8 @@ describe("ServiceAccessSection", () => {
   it("grants GitHub on the repositories picked, for reading unless asked", async () => {
     const calls = mockServer({ grants: [], addressing_open: false });
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    const account = await screen.findByLabelText("GitHub account");
-    fireEvent.mouseDown(account);
-    fireEvent.click(await screen.findByText("example-org"));
-    fireEvent.mouseDown(screen.getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByText("example-org/docs"));
+    await screen.findByText("Repositories helper can use");
+    fireEvent.click(await screen.findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(screen.getByRole("button", { name: "Grant" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -390,7 +387,7 @@ describe("ServiceAccessSection", () => {
     ]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
     expect(await screen.findByText(SWITCHED_OFF("GitHub"))).toBeTruthy();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
   });
 
@@ -526,7 +523,7 @@ describe("ServiceAccessSection", () => {
     expect(screen.getByText(/New grants are only for an agent run from/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.getByRole("switch", { name: /for helper/ })).toHaveProperty("disabled", true);
   });
 
@@ -565,7 +562,7 @@ describe("ServiceAccessSection", () => {
       () => new Response(JSON.stringify({ detail: "The database is unavailable" }), { status: 500 }),
     );
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    expect(await screen.findByLabelText("GitHub account")).toBeTruthy();
+    expect(await screen.findByText("Repositories helper can use")).toBeTruthy();
     expect(calls.map((call) => call.path)).toContain("/gateway/provider-connections/github");
   });
 
@@ -588,7 +585,7 @@ describe("ServiceAccessSection", () => {
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
     // Said once, where the GitHub form would be, in place of the form.
     expect(await screen.findByText(problem)).toBeTruthy();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
@@ -604,15 +601,12 @@ describe("ServiceAccessSection", () => {
   it("offers GitHub for reading only where the server's App can't write, saying why", async () => {
     const calls = mockServer(NONE, [readOnlyGitHub]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    await screen.findByLabelText("GitHub account");
+    await screen.findByText("Repositories helper can use");
     expect(screen.getByText(READ_ONLY)).toBeTruthy();
     const push = screen.getByLabelText("Read and push") as HTMLInputElement;
     expect(push.disabled).toBe(true);
     expect((screen.getByLabelText("Read") as HTMLInputElement).disabled).toBe(false);
-    fireEvent.mouseDown(screen.getByLabelText("GitHub account"));
-    fireEvent.click(await screen.findByText("example-org"));
-    fireEvent.mouseDown(screen.getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByText("example-org/docs"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(screen.getByRole("button", { name: "Grant" }));
     await waitFor(() =>
       expect(calls).toContainEqual({

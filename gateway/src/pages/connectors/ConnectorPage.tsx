@@ -6,6 +6,7 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
+import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -36,6 +37,7 @@ import {
   loadAgents,
   revokeServiceConnection,
   setWorkspaceService,
+  githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
@@ -591,7 +593,34 @@ export default function ConnectorPage() {
             : []
         }
         note={null}
-        more={<MoreAbout connection={connection} />}
+        more={
+          <>
+            {githubThroughApp(connection) && github?.status === "connected" && (
+              <ConnectorReach
+                summary={reachSummary(github.installations)}
+                note={
+                  github.sso_hidden_organizations.length > 0
+                    ? `Single sign-on hides ${github.sso_hidden_organizations.join(", ")}. Reconnect and authorize ${github.sso_hidden_organizations.length === 1 ? "it" : "them"}.`
+                    : null
+                }
+                action={
+                  github.install_url === null ? null : (
+                    <a
+                      href={github.install_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                    >
+                      {github.installations.length > 0 ? "Manage on GitHub" : "Install on GitHub"}
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  )
+                }
+              />
+            )}
+            <MoreAbout connection={connection} />
+          </>
+        }
       />
 
       {connected && connection.auth_type === "api_key" && connection.key && (

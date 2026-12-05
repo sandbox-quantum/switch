@@ -313,6 +313,7 @@ export default function ConnectorAgents({
               <GitHubGrantForm
                 github={github}
                 githubError={githubError}
+                agentName={chosen.name}
                 current={null}
                 readOnlyReason={connection.read_only_reason}
                 busy={busy}
@@ -349,6 +350,7 @@ export default function ConnectorAgents({
               <GitHubGrantForm
                 github={github}
                 githubError={githubError}
+                agentName={managing.name}
                 current={managing.grant}
                 readOnlyReason={connection.read_only_reason}
                 busy={busy}

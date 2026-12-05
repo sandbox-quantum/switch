@@ -42,10 +42,6 @@ export interface GitHubGrantChoice {
   access: GitHubAccess;
 }
 
-/** Said while nothing is chosen: there is nothing yet to add an agent to. */
-export const NOTHING_CHOSEN_NOTE =
-  'No repositories chosen yet. Choose some, then add the agents that should use them.';
-
 /** The choice to start from: the first installation, no repositories, read only. */
 export function emptyGitHubGrant(github: GitHubConnection | undefined): GitHubGrantChoice {
   const installation = github?.status === 'connected' ? github.installations[0] : undefined;

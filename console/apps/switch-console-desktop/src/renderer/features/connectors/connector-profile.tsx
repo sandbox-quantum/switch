@@ -29,7 +29,7 @@ import {
   workspaceOffNotice,
 } from './connectors-catalog';
 import { useReloadConnectors } from './connectors-queries';
-import { GitHubAccessSection } from './github-access-section';
+import { GitHubReach } from './github-access-section';
 import { offersAddAgent } from './grant-agents';
 import { useConnectService } from './use-connect-service';
 
@@ -188,12 +188,12 @@ export function ConnectorProfile({
           { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
         ]}
         note={connection.agent_access_note}
-        more={null}
+        more={
+          githubThroughApp(connection) && state.kind === 'connected' ? (
+            <GitHubReach serverId={serverId} workspaceId={workspaceId} />
+          ) : null
+        }
       />
-
-      {githubThroughApp(connection) && state.kind === 'connected' && (
-        <GitHubAccessSection serverId={serverId} workspaceId={workspaceId} />
-      )}
 
       <ConnectorAgentsSection
         serverId={serverId}

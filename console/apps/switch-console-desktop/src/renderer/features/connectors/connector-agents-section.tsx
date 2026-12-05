@@ -31,13 +31,13 @@ import {
   useReloadConnectors,
 } from './connectors-queries';
 import { NO_REPOSITORIES_NOTE } from './github-access';
-import { GitHubAddAgentChoice } from './github-add-agent-choice';
 import {
   type GitHubGrantChoice,
   connectedGitHub,
   emptyGitHubGrant,
   githubGrantResources,
 } from './github-grant';
+import { GitHubGrantPicker } from './github-grant-picker';
 import {
   OPEN_AGENT_NOTE,
   addAgentIntro,
@@ -50,6 +50,13 @@ import {
   staleGrantsText,
   usesService,
 } from './grant-agents';
+
+/** How many repositories a GitHub grant names: "2 repositories"; null where it names none. */
+function grantedRepositories(agent: ConnectionAgent): string | null {
+  const ids = agent.grant?.resources.repository_ids;
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  return `${ids.length} ${ids.length === 1 ? 'repository' : 'repositories'}`;
+}
 
 /**
  * The agents using the connector, drawn as a room's participants are: a
@@ -175,7 +182,12 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate text-sm font-medium text-foreground">{agent.name}</span>
                   <span className="truncate text-xs text-foreground-muted">
-                    {agentProviderLabelFor(agent.agent_id, workspaceId)}
+                    {[
+                      agentProviderLabelFor(agent.agent_id, workspaceId),
+                      githubThroughApp(connection) ? grantedRepositories(agent) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </span>
                 </span>
               </>
@@ -266,10 +278,9 @@ export const ConnectorAgentsSection = observer(function ConnectorAgentsSection({
 /**
  * Search the person's agents and turn the service on for one. An agent others
  * can address is offered with a note in place of what runs it, since whoever
- * addresses it would have it act as the person. For GitHub, the repositories
- * and access every added agent gets are chosen above the search, and no
- * agent can be added until some are; each agent's own choice is on its
- * Connections.
+ * addresses it would have it act as the person. For GitHub, choosing an
+ * agent opens the repositories and access it gets, and it is added once at
+ * least one repository is ticked.
  */
 const AddAgentPanel = observer(function AddAgentPanel({
   serverId,
@@ -291,7 +302,7 @@ const AddAgentPanel = observer(function AddAgentPanel({
   const reload = useReloadConnectors(workspaceId);
   const github = useGitHubConnection(workspaceId, isGitHub);
   const [choice, setChoice] = useState<GitHubGrantChoice | null>(null);
-  const [choosing, setChoosing] = useState(false);
+  const [picked, setPicked] = useState<ConnectionAgent | null>(null);
   useEffect(() => {
     if (isGitHub && choice === null && github.data) setChoice(emptyGitHubGrant(github.data));
   }, [isGitHub, choice, github.data]);
@@ -319,6 +330,8 @@ const AddAgentPanel = observer(function AddAgentPanel({
         resources,
       });
       setWarning(result);
+      setPicked(null);
+      setChoice(github.data ? emptyGitHubGrant(github.data) : null);
       await reload();
     } catch (cause) {
       setError(failureText(cause, `Could not turn ${name} on for the agent.`));
@@ -334,18 +347,11 @@ const AddAgentPanel = observer(function AddAgentPanel({
           {notice}
         </p>
       )}
-      {isGitHub && reach && !noRepositories && choice ? (
-        <GitHubAddAgentChoice
-          github={reach}
-          choice={choice}
-          readOnlyReason={connection.read_only_reason}
-          onChange={setChoice}
-          choosing={choosing}
-          onChoosingChange={setChoosing}
-        />
-      ) : (
-        <p className="text-sm text-foreground-muted">{addAgentIntro(connection)}</p>
-      )}
+      <p className="text-sm text-foreground-muted">
+        {isGitHub
+          ? 'Choose an agent, then the repositories it can use.'
+          : addAgentIntro(connection)}
+      </p>
       {isGitHub && github.isError && (
         <p role="alert" className="text-xs text-destructive">
           {failureText(github.error, 'Could not load your GitHub repositories.')}
@@ -359,87 +365,140 @@ const AddAgentPanel = observer(function AddAgentPanel({
             variant="outline"
             onClick={() => void rpc.switchServers.openGitHubInstallation(serverId)}
           >
-            Choose repositories <ExternalLink className="size-3.5" />
+            Install on GitHub <ExternalLink className="size-3.5" />
           </Button>
         </div>
       )}
-      <InputGroup>
-        <InputGroupAddon>
-          <Search className="size-3.5 text-foreground-muted" />
-        </InputGroupAddon>
-        <InputGroupInput
-          autoFocus
-          placeholder="Search your agents…"
-          aria-label="Search agents to add"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        {filter !== '' && (
-          <InputGroupAddon align="inline-end">
-            <InputGroupButton
-              size="icon-xs"
-              aria-label="Clear the search"
-              onClick={() => setFilter('')}
+      {isGitHub && picked && reach && choice && (
+        <div className="flex flex-col gap-3 rounded-[10px] border border-border p-3.5">
+          <div className="flex items-center gap-3">
+            <AgentAvatar
+              agentId={picked.agent_id}
+              name={picked.name}
+              iconUrl={iconFor(picked.agent_id)}
+              serverId={serverId}
+              size={22}
+            />
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+              {picked.name}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => setPicked(null)}>
+              Choose another
+            </Button>
+          </div>
+          <GitHubGrantPicker
+            github={reach}
+            value={choice}
+            readOnlyReason={connection.read_only_reason}
+            label={`Repositories ${picked.name} can use`}
+            onChange={setChoice}
+          />
+          <p className="text-xs text-foreground-muted">
+            Missing one?{' '}
+            <button
+              type="button"
+              className="cursor-pointer underline underline-offset-2"
+              onClick={() => void rpc.switchServers.openGitHubInstallation(serverId)}
             >
-              <X className="size-3.5" />
-            </InputGroupButton>
-          </InputGroupAddon>
-        )}
-      </InputGroup>
-
-      {error !== null && <p className="text-xs text-destructive">Not added — {error}</p>}
-      {warning !== null && (
-        <p role="status" className="text-xs text-foreground-muted">
-          {warning}
-        </p>
-      )}
-
-      {candidates.length === 0 ? (
-        noAddable !== null && <p className="px-1 py-2 text-sm text-foreground-muted">{noAddable}</p>
-      ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border">
-          {candidates.map((agent) => {
-            const busy = busyId === agent.agent_id;
-            return (
-              <button
-                key={agent.agent_id}
-                type="button"
-                disabled={busyId !== null || resources === null}
-                onClick={() => void add(agent.agent_id)}
-                className={cn(
-                  'flex w-full cursor-pointer items-center gap-3 bg-background px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--fill)]',
-                  busyId !== null && 'cursor-wait'
-                )}
-              >
-                <AgentAvatar
-                  agentId={agent.agent_id}
-                  name={agent.name}
-                  iconUrl={iconFor(agent.agent_id)}
-                  serverId={serverId}
-                  size={22}
-                />
-                <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                  {agent.name}
-                </span>
-                <span
-                  className={cn(
-                    'shrink-0 text-xs',
-                    agent.addressing_open
-                      ? 'text-amber-600 dark:text-amber-500'
-                      : 'text-foreground-muted'
-                  )}
-                >
-                  {agent.addressing_open
-                    ? OPEN_AGENT_NOTE
-                    : agentProviderLabelFor(agent.agent_id, workspaceId)}
-                </span>
-                <span className="shrink-0 text-xs font-medium text-foreground">
-                  {busy ? 'Adding…' : 'Add'}
-                </span>
-              </button>
-            );
-          })}
+              Manage on GitHub
+            </button>
+          </p>
+          {error !== null && <p className="text-xs text-destructive">Not added — {error}</p>}
+          <div className="flex justify-end">
+            <Button
+              size="sm"
+              disabled={busyId !== null || resources === null}
+              onClick={() => void add(picked.agent_id)}
+            >
+              {busyId !== null && <Spinner />}
+              Add {picked.name}
+            </Button>
+          </div>
         </div>
+      )}
+      {!(isGitHub && picked) && (
+        <>
+          <InputGroup>
+            <InputGroupAddon>
+              <Search className="size-3.5 text-foreground-muted" />
+            </InputGroupAddon>
+            <InputGroupInput
+              autoFocus
+              placeholder="Search your agents…"
+              aria-label="Search agents to add"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            {filter !== '' && (
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton
+                  size="icon-xs"
+                  aria-label="Clear the search"
+                  onClick={() => setFilter('')}
+                >
+                  <X className="size-3.5" />
+                </InputGroupButton>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
+
+          {error !== null && <p className="text-xs text-destructive">Not added — {error}</p>}
+          {warning !== null && (
+            <p role="status" className="text-xs text-foreground-muted">
+              {warning}
+            </p>
+          )}
+
+          {candidates.length === 0 ? (
+            noAddable !== null && (
+              <p className="px-1 py-2 text-sm text-foreground-muted">{noAddable}</p>
+            )
+          ) : (
+            <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-border">
+              {candidates.map((agent) => {
+                const busy = busyId === agent.agent_id;
+                return (
+                  <button
+                    key={agent.agent_id}
+                    type="button"
+                    disabled={busyId !== null || (isGitHub && noRepositories)}
+                    onClick={() => (isGitHub ? setPicked(agent) : void add(agent.agent_id))}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center gap-3 bg-background px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--fill)]',
+                      busyId !== null && 'cursor-wait'
+                    )}
+                  >
+                    <AgentAvatar
+                      agentId={agent.agent_id}
+                      name={agent.name}
+                      iconUrl={iconFor(agent.agent_id)}
+                      serverId={serverId}
+                      size={22}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                      {agent.name}
+                    </span>
+                    <span
+                      className={cn(
+                        'shrink-0 text-xs',
+                        agent.addressing_open
+                          ? 'text-amber-600 dark:text-amber-500'
+                          : 'text-foreground-muted'
+                      )}
+                    >
+                      {agent.addressing_open
+                        ? OPEN_AGENT_NOTE
+                        : agentProviderLabelFor(agent.agent_id, workspaceId)}
+                    </span>
+                    <span className="shrink-0 text-xs font-medium text-foreground">
+                      {busy ? 'Adding…' : isGitHub ? 'Choose' : 'Add'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

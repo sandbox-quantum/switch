@@ -1709,8 +1709,8 @@ describe('GitHub connection transport', () => {
         slug: 'datadog',
         status: 'needs_reauthorization',
         paste: [
-          { ...token, create_url: null },
-          { ...keys, create_url: null },
+          { ...token, create_url: null, tip: null },
+          { ...keys, create_url: null, tip: null },
         ],
         method: 'token',
         access_note: 'Reaches what your token allows.',
@@ -1841,7 +1841,10 @@ describe('GitHub connection transport', () => {
       { agent_id: 'a2', name: 'Open one', granted: false, addressing_open: true },
     ];
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(agents)));
-    expect(await fetchConnectionAgents(SERVER, 'google workspace')).toEqual(agents);
+    // An older server names no grant.
+    expect(await fetchConnectionAgents(SERVER, 'google workspace')).toEqual(
+      agents.map((agent) => ({ ...agent, grant: null }))
+    );
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
       'https://switch.example.com/gateway/service-connections/google%20workspace/agents'
     );
