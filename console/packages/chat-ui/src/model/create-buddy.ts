@@ -9,6 +9,8 @@ export type BuddyAgent = {
 export type TemplateRunResult =
   | { kind: 'created'; agentId: string; name: string }
   | { kind: 'name_taken' }
+  /** The person already has a switch-buddy in this workspace (`buddy_exists`): the server makes one each. */
+  | { kind: 'buddy_exists' }
   /** The Switch Cloud box is starting or coming back (`machine_starting`): try again shortly. */
   | { kind: 'starting' }
   | { kind: 'failed'; message: string };
@@ -38,10 +40,19 @@ export const BOX_READY_RETRY_MS = 5 * 1000;
 export const BOX_NOT_READY_MESSAGE =
   "We couldn't get your cloud box ready. Try again, or contact us if it keeps happening.";
 
+/** What creating switch-buddy says when the server has one for the person that their agents do not list. */
+export const BUDDY_EXISTS_UNLISTED_MESSAGE =
+  'Switch says you already have a switch-buddy in this workspace, but it is not among your agents yet. Try again in a moment.';
+
 /**
  * Creates the person's switch-buddy from the template, retrying with the next
  * name when one is taken. Returns the buddy they already have, or the one just
  * created.
+ *
+ * A buddy made meanwhile elsewhere (the dashboard, another Console) is found
+ * again rather than made twice: the server refuses a second one
+ * (`buddy_exists`), and a taken name may be the person's own buddy, so both
+ * read the person's agents again and answer the buddy found there.
  */
 export async function createBuddy(
   person: { name: string | null; email: string | null },
@@ -79,8 +90,14 @@ export async function createBuddy(
       void deps.recordRun?.();
       return { agentId: result.agentId, name: result.name };
     }
-    if (result.kind === 'name_taken') {
+    if (result.kind === 'buddy_exists' || result.kind === 'name_taken') {
+      const listed = await deps.listAgents();
+      const found = findBuddy(listed);
+      if (found) return { agentId: found.agentId, name: found.name };
+      if (result.kind === 'buddy_exists')
+        throw new BuddyTemplateRefused(BUDDY_EXISTS_UNLISTED_MESSAGE);
       taken.add(name);
+      for (const agent of listed) taken.add(agent.name);
       continue;
     }
     throw new BuddyTemplateRefused(result.message);

@@ -23,8 +23,12 @@ vi.mock("./onboarding", () => onboarding);
 
 const KEY = "switch.get-started.sent:me:t1";
 
+/** Every page the gate let through, in order. */
+const drawn: string[] = [];
+
 function Where() {
   const location = useLocation();
+  drawn.push(location.pathname);
   return <span data-testid="where">{location.pathname}</span>;
 }
 
@@ -52,6 +56,7 @@ async function renderWarmUp() {
 }
 
 beforeEach(() => {
+  drawn.length = 0;
   vi.resetModules();
   localStorage.clear();
   onboarding.fetchHostedMachines.mockResolvedValue({ available: true, machines: [] });
@@ -74,6 +79,8 @@ describe("FirstVisitGate", () => {
     answer([]);
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/get-started"));
     expect(localStorage.getItem(KEY)).not.toBeNull();
+    // Not even for the moment the router takes to move.
+    expect(drawn.every((path) => path === "/get-started")).toBe(true);
   });
 
   it("shows the page asked for to someone who already has agents", async () => {

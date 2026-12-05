@@ -18,6 +18,7 @@ import {
   keepInviteForConfirmation, storePendingInvite,
 } from "./data/sessionState";
 import { leaveFor } from "./pages/auth/handOff";
+import { forgetGetStartedVisit } from "./pages/get-started/CloudWarmUp";
 
 // jsdom navigates nowhere; the tests watch where sign-in would have gone.
 vi.mock("./pages/auth/handOff", async (importOriginal) => ({
@@ -1220,6 +1221,68 @@ describe("the layout", () => {
     });
   });
 
+});
+
+describe("the Free Beta on Switch Cloud", () => {
+  const TITLE = "Build your human-agent hybrid team now.";
+
+  // Whether to send someone to Get started is asked once per tab.
+  beforeEach(() => forgetGetStartedVisit("u1", "t1"));
+
+  /** Signed in to Acme on Switch Cloud with cloud devices, holding `agents`;
+   * `seen` is what the session says of the Free Beta. */
+  function onCloud({ agents, seen }: { agents: unknown[]; seen: boolean }): Routes {
+    const routes = signedInAs("member", { flags: ["switch_cloud", "hosted_agents", "agent_management"] });
+    const [status, body] = routes["/auth/session"];
+    return {
+      ...routes,
+      "/auth/session": [status, { ...(body as Session), free_beta_seen: seen }],
+      "/auth/me/team-survey": [200, { choices: [], answers: null, answered_at: null, asked: false }],
+      "/hosted-machines": [200, { available: true, machines: [] }],
+      "/management/agents": [200, agents],
+      "/auth/me/free-beta-seen": [200, { free_beta_seen: true }],
+    };
+  }
+
+  /** `landsOn`, given time for the lazily loaded gate and pages a first run fetches. */
+  async function arrivesAt(path: string) {
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(path), { timeout: 5_000 });
+  }
+
+  function recordings(): number {
+    return vi
+      .mocked(fetch)
+      .mock.calls.filter(
+        ([input, init]) => String(input).endsWith("/auth/me/free-beta-seen") && init?.method === "PUT",
+      ).length;
+  }
+
+  it("stays open on arriving at / for someone who already has agents, as the page moves on to /overview", async () => {
+    mockFetch(onCloud({ agents: [{ agent_id: "a1", name: "Helper" }], seen: false }));
+    renderAt("/");
+    await arrivesAt("/overview");
+    const dialog = await screen.findByRole("dialog", { name: TITLE });
+    await waitFor(() => expect(recordings()).toBe(1));
+    expect(screen.getByRole("dialog", { name: TITLE })).toBe(dialog);
+    expect(localStorage.getItem("switch.get-started.sent:u1:t1")).not.toBeNull();
+  });
+
+  it("does not open over Get started for someone sent there with no agents yet", async () => {
+    mockFetch(onCloud({ agents: [], seen: false }));
+    renderAt("/");
+    await arrivesAt("/get-started");
+    expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
+    expect(recordings()).toBe(0);
+  });
+
+  it("stays shut once the server says it was seen", async () => {
+    mockFetch(onCloud({ agents: [{ agent_id: "a1", name: "Helper" }], seen: true }));
+    renderAt("/");
+    await arrivesAt("/overview");
+    expect(await screen.findByRole("button", { name: "Free Beta" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: TITLE })).toBeNull();
+    expect(recordings()).toBe(0);
+  });
 });
 
 describe("renaming the workspace", () => {

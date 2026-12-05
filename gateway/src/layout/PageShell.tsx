@@ -1,6 +1,6 @@
 import { Alert, Box, Button, Stack } from "@mui/material";
 import { EntranceHeld } from "@switch-console/chat-ui/components/chat-entrance";
-import { type ReactNode, Suspense, lazy } from "react";
+import { type ReactNode, Suspense, lazy, useState } from "react";
 import { Outlet, useLocation } from "react-router";
 import { FreeBetaProvider, useFreeBetaOpeningByItself } from "../components/FreeBeta";
 import { useAuth } from "../data/AuthContext";
@@ -37,20 +37,24 @@ const FirstVisitGate = lazy(() =>
 /**
  * On an arrival that may be someone's first, where the server has cloud
  * machines, shows nothing until it is known whether to open Get
- * started, so they land there rather than on Home first.
+ * started, so they land there rather than on Home first. Settled once, on
+ * arrival: the gate deciding marks the visit, and dropping the gate then
+ * would remount every page and dialog under it.
  */
 function FirstVisit({ children }: { children: ReactNode }) {
   const { user, session, capabilities } = useAuth();
   const { pathname } = useLocation();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
-  const deciding =
-    capabilities.features[HOSTED_AGENTS] === true &&
-    capabilities.features[AGENT_MANAGEMENT] === true &&
-    userId !== null &&
-    tenantId !== null &&
-    pathname !== GET_STARTED &&
-    !sentToGetStarted(userId, tenantId);
+  const [deciding] = useState(
+    () =>
+      capabilities.features[HOSTED_AGENTS] === true &&
+      capabilities.features[AGENT_MANAGEMENT] === true &&
+      userId !== null &&
+      tenantId !== null &&
+      pathname !== GET_STARTED &&
+      !sentToGetStarted(userId, tenantId),
+  );
   if (!deciding) return <>{children}</>;
   return (
     <Suspense fallback={null}>
@@ -87,9 +91,12 @@ const SHELL_WASH =
  *  bar, menu and padding across the whole surface; one refused is shown like
  *  any other page. */
 export default function PageShell() {
+  const { pathname } = useLocation();
   return (
     <FirstVisit>
-      <Shell />
+      <FreeBetaProvider mayOpenByItself={!FULL_WINDOW.includes(pathname)}>
+        <Shell />
+      </FreeBetaProvider>
     </FirstVisit>
   );
 }
@@ -120,43 +127,41 @@ function Shell() {
         },
       }}
     >
-      <FreeBetaProvider>
-        <ChatsWaitForFreeBeta>
-          <WithChats>
-            <TopBar />
-            <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
-              {withRail && <NavRail />}
-              <Stack
-                component="main"
-                sx={{
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  ml: withRail ? 0 : "var(--surface-gutter)",
-                  mr: "var(--surface-gutter)",
-                  mb: "var(--surface-gutter)",
-                  borderRadius: "16px",
-                  backgroundColor: "background.paper",
-                  color: "text.primary",
-                  boxShadow: "var(--sw-shadow-surface)",
-                  ...(area === null ? { p: 4 } : { overflowY: "hidden" }),
-                }}
-              >
-                <Box sx={area === null ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
-                  <WarmUp />
-                  <WorkspaceMismatchBanner />
-                  <StaleSessionBanner />
-                  <LinkNoticeBanner />
-                </Box>
-                <PageErrorBoundary resetKey={pathname}>
-                  <Outlet />
-                </PageErrorBoundary>
-              </Stack>
-            </Box>
-          </WithChats>
-        </ChatsWaitForFreeBeta>
-      </FreeBetaProvider>
+      <ChatsWaitForFreeBeta>
+        <WithChats>
+          <TopBar />
+          <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
+            {withRail && <NavRail />}
+            <Stack
+              component="main"
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+                overflowY: "auto",
+                ml: withRail ? 0 : "var(--surface-gutter)",
+                mr: "var(--surface-gutter)",
+                mb: "var(--surface-gutter)",
+                borderRadius: "16px",
+                backgroundColor: "background.paper",
+                color: "text.primary",
+                boxShadow: "var(--sw-shadow-surface)",
+                ...(area === null ? { p: 4 } : { overflowY: "hidden" }),
+              }}
+            >
+              <Box sx={area === null ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
+                <WarmUp />
+                <WorkspaceMismatchBanner />
+                <StaleSessionBanner />
+                <LinkNoticeBanner />
+              </Box>
+              <PageErrorBoundary resetKey={pathname}>
+                <Outlet />
+              </PageErrorBoundary>
+            </Stack>
+          </Box>
+        </WithChats>
+      </ChatsWaitForFreeBeta>
     </Stack>
   );
 }
