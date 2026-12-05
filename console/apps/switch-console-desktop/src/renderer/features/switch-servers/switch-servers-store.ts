@@ -109,6 +109,14 @@ export class SwitchServersStore {
    * since replaced must not land after it and undo its answer. Nothing renders it.
    */
   private readonly statusGeneration = new Map<string, number>();
+  /**
+   * Servers whose signed-in account is being deleted or wiped right now. They
+   * read as signed out from before the request goes: the server deletes the
+   * account's agents before the account itself, and in between everything that
+   * reads the agents list would take a signed-in account with no switch-buddy
+   * for a new one and offer to set it up.
+   */
+  readonly endingAccounts = new Set<string>();
   /** The sentence the page leads with. Never raw exception text. */
   error: string | null = null;
   /** Diagnostics for the same failure, rendered under `error` rather than in it. */
@@ -197,6 +205,7 @@ export class SwitchServersStore {
   }
 
   isConnected(serverId: string): boolean {
+    if (this.endingAccounts.has(serverId)) return false;
     return this.statuses.get(serverId)?.connected ?? false;
   }
 
@@ -818,19 +827,65 @@ export class SwitchServersStore {
    * with the server's reason when it refuses, for the dialog that asked to say.
    */
   async deleteAccount(serverId: string, email: string): Promise<StoppedForDeletedAccount> {
-    const stopped = await rpc.switchServers.deleteAccount({ serverId, email });
-    await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    this.startEndingAccount(serverId);
+    let stopped: StoppedForDeletedAccount;
+    try {
+      stopped = await rpc.switchServers.deleteAccount({ serverId, email });
+    } catch (cause) {
+      await this.abandonAccountEnding(serverId);
+      throw cause;
+    }
+    await this.finishEndingAccount(serverId);
     return stopped;
   }
 
-  /** Wipe the signed-in test account on `serverId`, as `deleteAccount` does;
-   * while it waits on a cloud machine, says what on and changes nothing here. */
+  /**
+   * Wipe the signed-in test account on `serverId`, as `deleteAccount` does.
+   * While it waits on a cloud machine it says what on, and the server keeps
+   * reading as signed out — the account is part wiped — until it is asked
+   * again or {@link abandonAccountEnding} is called.
+   */
   async resetTestAccount(serverId: string, email: string): Promise<TestAccountResetProgress> {
-    const progress = await rpc.switchServers.resetTestAccount({ serverId, email });
-    if (progress.finished) {
-      await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    this.startEndingAccount(serverId);
+    let progress: TestAccountResetProgress;
+    try {
+      progress = await rpc.switchServers.resetTestAccount({ serverId, email });
+    } catch (cause) {
+      await this.abandonAccountEnding(serverId);
+      throw cause;
     }
+    if (progress.finished) await this.finishEndingAccount(serverId);
     return progress;
+  }
+
+  /**
+   * The account on `serverId` was not deleted after all — refused, failed, or
+   * a reset left waiting — so the server reads as what it is again. Does
+   * nothing when no deletion is under way.
+   */
+  async abandonAccountEnding(serverId: string): Promise<void> {
+    if (!this.endingAccounts.has(serverId)) return;
+    runInAction(() => {
+      this.endingAccounts.delete(serverId);
+    });
+    // Part of it may be gone: what the server says now is what to show.
+    await this.refreshStatus(serverId);
+  }
+
+  private startEndingAccount(serverId: string): void {
+    runInAction(() => {
+      this.endingAccounts.add(serverId);
+    });
+  }
+
+  private async finishEndingAccount(serverId: string): Promise<void> {
+    try {
+      await Promise.all([this.refreshStatus(serverId), workspacesStore.refresh()]);
+    } finally {
+      runInAction(() => {
+        this.endingAccounts.delete(serverId);
+      });
+    }
   }
 
   private clearError(): void {

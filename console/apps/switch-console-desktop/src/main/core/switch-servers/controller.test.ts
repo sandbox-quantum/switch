@@ -98,8 +98,10 @@ vi.mock('@main/core/managed-switch-server/managed-server-status', () => ({
 }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 // Reads this install's own workspace rows, and through them the database client.
+const serversWithoutMembership = vi.hoisted(() => new Set<string>());
 vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
+  listServersWithoutMembership: () => [...serversWithoutMembership],
 }));
 vi.mock('@main/core/workspaces/workspaces-store', () => ({
   getActiveWorkspaceId,
@@ -1329,6 +1331,19 @@ describe('cloud machines', () => {
     serverFlags['hosted_agents'] = false;
     expect(await switchServersController.cloudMachines('srv')).toBeNull();
     expect(listCloudMachines).not.toHaveBeenCalled();
+  });
+
+  it('refuses to claim one, without asking, while the account is in no workspace', async () => {
+    serversWithoutMembership.add('srv-new');
+    try {
+      await expect(switchServersController.ensureCloudMachine('srv-new')).rejects.toMatchObject({
+        name: 'CloudMachineNeedsWorkspaceError',
+      });
+      expect(ensureCloudMachine).not.toHaveBeenCalled();
+      expect(trackEventAt).not.toHaveBeenCalled();
+    } finally {
+      serversWithoutMembership.delete('srv-new');
+    }
   });
 
   it('refuses to claim one when the server turns them off', async () => {

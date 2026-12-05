@@ -339,3 +339,28 @@ describe('a workspace created but not entered', () => {
     expect(onboardingStore.createdWorkspace).toBeNull();
   });
 });
+
+describe('the account a first run is on, deleted', () => {
+  it('forgets the first run on that server, and the launch that would pick it up', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', true);
+    expect(localStorage.getItem('onboarding.resume')).not.toBeNull();
+
+    onboardingStore.forgetServer('srv-1');
+
+    expect(onboardingStore.serverId).toBeNull();
+    expect(onboardingStore.page).toBe('welcome');
+    expect(onboardingStore.resumePoint).toBeNull();
+    expect(localStorage.getItem('onboarding.resume')).toBeNull();
+  });
+
+  it('leaves a first run on another server alone', () => {
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER, 'external', false);
+
+    onboardingStore.forgetServer('srv-2');
+
+    expect(onboardingStore.serverId).toBe('srv-1');
+    expect(onboardingStore.page).toBe('signIn');
+  });
+});

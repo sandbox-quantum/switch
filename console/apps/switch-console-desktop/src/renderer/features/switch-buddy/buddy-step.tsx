@@ -16,7 +16,9 @@ import { MeetBuddyPage } from './meet-buddy-page';
  * server that does not turn them on — an older one among them — is not asked
  * for a buddy it cannot make: the flow ends on the server as it did before.
  * The flags are read afresh here, after sign-in, rather than trusted from a
- * read made before there was an account.
+ * read made before there was an account; they also say whether the server
+ * offers agents on Switch Cloud (`hosted_agents`), which decides where Meet
+ * switch-buddy puts the buddy.
  */
 export function BuddyStep({
   serverId,
@@ -36,6 +38,7 @@ export function BuddyStep({
 }) {
   const exit = useWizardExit();
   const [offered, setOffered] = useState<boolean | { error: string } | null>(null);
+  const [cloudOffered, setCloudOffered] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -47,7 +50,9 @@ export function BuddyStep({
         const { data } = await rpc.featureFlags.get(serverId);
         // Flags that could not be read are not an answer: off would skip the buddy on a guess.
         if (data.error !== null) throw new Error(data.error);
-        if (live) setOffered(buddyOffered(data.flags));
+        if (!live) return;
+        setCloudOffered(data.flags.hosted_agents);
+        setOffered(buddyOffered(data.flags));
       } catch (cause) {
         if (!live) return;
         reportBuddyStep('flags_failed', null, serverId);
@@ -101,6 +106,7 @@ export function BuddyStep({
     <MeetBuddyPage
       serverId={serverId}
       workspaceId={workspaceId}
+      cloudOffered={cloudOffered}
       onCreated={onCreated}
       onSkip={onSkip}
       onSetupOpened={onSetupOpened}

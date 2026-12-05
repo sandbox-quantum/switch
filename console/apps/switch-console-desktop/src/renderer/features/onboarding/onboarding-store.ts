@@ -365,6 +365,15 @@ export class OnboardingStore {
     return (this.serverWorkspaces?.length ?? 0) > 0 || this.joinOfferCount > 0;
   }
 
+  /**
+   * The account on `serverId` is gone, so a first run on it — the one on
+   * screen, or the one saved for the next launch — has nothing to carry on
+   * with. A flow on another server is left as it is.
+   */
+  forgetServer(serverId: string): void {
+    if (this.serverId === serverId || this.registeredOn?.serverId === serverId) this.reset();
+  }
+
   reset(): void {
     this.page = 'welcome';
     this.serverId = null;

@@ -44,10 +44,10 @@ function turnOnThisComputer(serverId: string, workspaceId: string): Promise<void
  * Whether this computer runs managed agents for the workspace, and what it
  * reports once it does.
  *
- * The buddy always runs on the person's own computer, but this never turns
- * it on by itself: the pages that use it open from links too, and making the
- * computer a machine lets the server run agents on it. `turnOn` does, once
- * the person has confirmed.
+ * The buddy runs here unless the server puts it on the person's Switch Cloud
+ * box, but this never turns the computer on by itself: the pages that use it
+ * open from links too, and making the computer a machine lets the server run
+ * agents on it. `turnOn` does, once the person has confirmed.
  */
 export function useThisComputer(serverId: string, workspaceId: string) {
   const queryClient = useQueryClient();

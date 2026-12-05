@@ -17,7 +17,10 @@ import type {
 } from '@main/core/telemetry/events';
 import { keepServerUserId } from '@main/core/telemetry/server-user-ids';
 import { trackEvent, trackEventAt } from '@main/core/telemetry/telemetry-service';
-import { reconcileServerWorkspaces } from '@main/core/workspaces/reconcile-workspaces';
+import {
+  listServersWithoutMembership,
+  reconcileServerWorkspaces,
+} from '@main/core/workspaces/reconcile-workspaces';
 import {
   withReachableServerWorkspaceSession,
   withReachableWorkspaceSession,
@@ -148,6 +151,8 @@ import {
   type WorkspaceCreation,
   acceptLicense,
   answerTeamSurvey,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
@@ -434,6 +439,20 @@ class CloudMachinesOffError extends Error {
   constructor(server: SwitchServer) {
     super(`${server.name} does not have cloud machines turned on.`);
     this.name = 'CloudMachinesOffError';
+  }
+}
+
+/**
+ * A cloud machine is started in a workspace, and the server last said the
+ * account is in none. Refused before it is sent: the server could only answer
+ * that it cannot tell which workspace to start it in.
+ */
+class CloudMachineNeedsWorkspaceError extends Error {
+  constructor(server: SwitchServer) {
+    super(
+      `A cloud machine is started in a workspace, and this account is in none on ${server.name} yet.`
+    );
+    this.name = 'CloudMachineNeedsWorkspaceError';
   }
 }
 
@@ -759,6 +778,18 @@ export const switchServersController = createRPCController({
    */
   acceptLicense: async (params: { serverId: string; version: string }): Promise<void> =>
     acceptLicense(await requireReachableServer(params.serverId), params.version),
+
+  /**
+   * Whether the signed-in person has been shown Switch Cloud's Free Beta
+   * notice, here or in the dashboard; null on a server too old to keep a
+   * record of it, where it is never shown.
+   */
+  freeBetaSeen: async (serverId: string): Promise<boolean | null> =>
+    fetchFreeBetaSeen(await requireReachableServer(serverId)),
+
+  /** Record that the signed-in person has been shown the Free Beta notice. */
+  markFreeBetaSeen: async (serverId: string): Promise<void> =>
+    markFreeBetaSeen(await requireReachableServer(serverId)),
 
   /**
    * The first-run steps a server still asks of the signed-in account, as its
@@ -1099,13 +1130,17 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  ensureCloudMachine: (serverId: string) =>
-    reportingCloudMachine(serverId, 'warm', () =>
+  ensureCloudMachine: async (serverId: string) => {
+    // Not counted as a warm-up: nothing is asked of the server.
+    if (listServersWithoutMembership().includes(serverId))
+      throw new CloudMachineNeedsWorkspaceError(await requireServer(serverId));
+    return reportingCloudMachine(serverId, 'warm', () =>
       withReachableServerWorkspaceSession(serverId, async (server) => {
         if (!(await hostedAgentsOn(server))) throw new CloudMachinesOffError(server);
         return ensureCloudMachine(server);
       })
-    ),
+    );
+  },
 
   logout: async (serverId: string): Promise<void> => {
     // Read before the cookie goes, so the kind of server is still knowable — and

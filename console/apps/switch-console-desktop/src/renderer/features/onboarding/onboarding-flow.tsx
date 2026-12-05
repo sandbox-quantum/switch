@@ -116,9 +116,10 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     log.info('onboarding: the server a resumed first run was setting up is gone; ending it');
     onboardingStore.reset();
   }, [lost]);
-  // switch-buddy runs on this computer at the end, whatever server is chosen:
-  // its providers are checked now, while the person signs in, so the buddy's
-  // page knows what is signed in by the time it opens.
+  // switch-buddy runs on this computer at the end unless the server offers
+  // the person a Switch Cloud box, and even then they can choose this
+  // computer: its providers are checked now, while the person signs in, so
+  // the buddy's page knows what is signed in here by the time it opens.
   useEffect(() => {
     void rpc.embeddedController.precheckProviders();
   }, []);

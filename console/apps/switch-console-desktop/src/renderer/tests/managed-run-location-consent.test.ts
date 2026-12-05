@@ -131,11 +131,20 @@ describe('turning this computer on for switch-buddy', () => {
         })
       )
     );
-    expect(container.textContent).toContain('does not run managed agents for this workspace yet');
-    await act(async () => button('Run managed agents on this computer').click());
+    expect(container.textContent).toContain(
+      'Switch Console needs your OK to let Switch start agents on this computer while Console is open'
+    );
+    expect(container.textContent).not.toContain('managed agents');
+    await act(async () => button('Run switch-buddy on this computer').click());
     expect(onTurnOn).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Acme (switch.example.com) can then start');
-    await act(async () => button('Turn on').click());
+    expect(container.textContent).toContain('Let Switch run agents on this computer?');
+    expect(container.textContent).toContain(
+      'Acme (switch.example.com) will be able to start, change and stop agents on this computer while Switch Console is open'
+    );
+    await act(async () => button('Cancel').click());
+    expect(onTurnOn).not.toHaveBeenCalled();
+    await act(async () => button('Run switch-buddy on this computer').click());
+    await act(async () => button('Allow').click());
     expect(onTurnOn).toHaveBeenCalledTimes(1);
   });
 });

@@ -125,6 +125,22 @@ describe('createBuddy', () => {
     );
   });
 
+  it('opens the buddy the server says the person already has (buddy_exists)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-web', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_exists', message: 'You already have a switch-buddy.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-web',
+      name: 'switch-buddy-max-tam',
+    });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
+  });
+
   it("fails with the server's own reasons for any other refusal", async () => {
     runTemplateDocument.mockResolvedValue(
       refused(

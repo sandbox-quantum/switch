@@ -13,6 +13,7 @@ import { DescribedFailure, failureText } from '@renderer/lib/errors/describe-fai
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { enterFirstRunWorkspace } from './enter-workspace';
 import { FirstRunFrame } from './first-run-frame';
 import { onboardingStore } from './onboarding-store';
 import { onboardingStepTelemetry } from './onboarding-telemetry';
@@ -63,7 +64,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
 
   const enter = async (workspace: Workspace) => {
     try {
-      await workspacesStore.setActive(workspace.id);
+      await enterFirstRunWorkspace(server.id, workspace.id);
     } catch (cause) {
       const text = failureText(cause, `This window could not be moved into ${workspace.name}.`);
       setOpenError(text);
@@ -157,7 +158,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
               setBusy(true);
               try {
                 const workspace = await workspacesStore.acceptInvitation(server.id, token);
-                await workspacesStore.setActive(workspace.id);
+                await enterFirstRunWorkspace(server.id, workspace.id);
               } catch (cause) {
                 setBusy(false);
                 throw new DescribedFailure(cause, `${server.name} didn’t accept that invite.`);

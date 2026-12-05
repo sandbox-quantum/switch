@@ -27,11 +27,11 @@ export type CloudChoiceState =
 type Choice = 'cloud' | 'local' | 'external';
 
 /**
- * Where Switch runs: the two ways of running it yourself that work without
- * anything set up beforehand, then Switch Cloud.
+ * Where Switch runs: Switch Cloud, then the two ways of running it yourself
+ * that work without anything set up beforehand.
  *
- * The Cloud's card is always last, so the page looks the same in every build.
- * A build told where the Cloud is (canary and dev builds) offers it,
+ * The Cloud's card is always first, so the page looks the same in every build.
+ * A build told where the Cloud is (canary and dev builds) offers it, in beta,
  * recommended and preselected; one that names none says it is coming soon and
  * cannot be chosen; one whose Cloud configuration could not be read says so,
  * in words as well as in grey.
@@ -93,6 +93,11 @@ export function HowToRunPage({
       </div>
 
       <div className="flex flex-col gap-4" role="radiogroup" aria-label="How to run Switch Rooms">
+        <CloudCard
+          cloud={cloud}
+          selected={chosen === 'cloud'}
+          onSelect={() => setPicked('cloud')}
+        />
         <div className="grid gap-3 sm:grid-cols-2">
           <SmallCard
             icon={<Laptop className="size-5" />}
@@ -111,11 +116,6 @@ export function HowToRunPage({
             onSelect={() => setPicked('external')}
           />
         </div>
-        <CloudCard
-          cloud={cloud}
-          selected={chosen === 'cloud'}
-          onSelect={() => setPicked('cloud')}
-        />
       </div>
     </OnboardingSurface>
   );
@@ -163,11 +163,8 @@ function CloudCard({
       <span className="min-w-0 flex-1 space-y-1">
         <span className="flex items-center gap-2">
           <span className="text-base font-medium text-foreground">Switch Cloud</span>
-          {badge && (
-            <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground-muted">
-              {badge}
-            </span>
-          )}
+          {cloud.kind === 'open' && <Badge>Beta</Badge>}
+          {badge && <Badge>{badge}</Badge>}
         </span>
         <span className="block text-sm text-foreground-muted">{cloudDescription(cloud)}</span>
         {cloud.kind === 'open' && cloud.error && (
@@ -178,6 +175,14 @@ function CloudCard({
       </span>
       {selected && <SelectedMark />}
     </button>
+  );
+}
+
+function Badge({ children }: { children: ReactNode }) {
+  return (
+    <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-foreground-muted">
+      {children}
+    </span>
   );
 }
 

@@ -102,6 +102,8 @@ const {
   fetchTenants,
   fetchWorkspaceCreation,
   fetchInviteEmailEnabled,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchConnectorAppManagement,
   createRoom,
   deleteBridge,
@@ -4071,6 +4073,37 @@ describe('workspace invitations', () => {
 
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchInviteEmailEnabled(SERVER)).resolves.toBeNull();
+  });
+
+  it('reads whether the Free Beta notice has been shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: false }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(false);
+
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(true);
+    const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
+    expect(String(url)).toMatch(/\/auth\/session$/);
+  });
+
+  it('reads a server older than the Free Beta marker as keeping no record', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+  });
+
+  it('refuses a Free Beta marker it cannot read', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: 'yes' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).rejects.toThrow('unreadable free_beta_seen');
+  });
+
+  it('records the Free Beta notice as shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await markFreeBetaSeen(SERVER);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string }];
+    expect(String(url)).toMatch(/\/auth\/me\/free-beta-seen$/);
+    expect(init.method).toBe('PUT');
   });
 
   it('reads what the server lets the account create', async () => {

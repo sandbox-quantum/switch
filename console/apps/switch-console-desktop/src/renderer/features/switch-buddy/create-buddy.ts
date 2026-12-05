@@ -8,8 +8,8 @@ import { BUDDY_TEMPLATE_ID } from './buddy-identity';
 import { reportBuddyStep } from './buddy-telemetry';
 
 /**
- * Creates the person's buddy on this computer with `provider`, from the
- * template the server ships.
+ * Creates the person's buddy on the machine `machineId` (this computer, or
+ * their Switch Cloud box) with `provider`, from the template the server ships.
  */
 export async function createBuddy(input: {
   serverId: string;
@@ -56,6 +56,8 @@ export async function createBuddy(input: {
             return { kind: 'failed', message: 'The server created no agent for switch-buddy.' };
           return { kind: 'created', agentId: created.agentId, name: created.name };
         }
+        if (result.problems.some((problem) => problem.code === 'buddy_exists'))
+          return { kind: 'buddy_exists' };
         if (result.problems.some((problem) => problem.code === 'name_taken'))
           return { kind: 'name_taken' };
         if (result.problems.some((problem) => problem.code === 'machine_starting'))

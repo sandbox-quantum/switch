@@ -5,11 +5,11 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { asksForCode, linksIn } from '@switch-console/plugins/provider-login';
 import { CircleAlert, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { TurnOnMachine } from '@renderer/features/machines/turn-on-machine';
 import { LogTail } from '@renderer/features/switch-servers/log-tail';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
+import { AllowThisComputer } from './buddy-computer-consent';
 import type { BuddyProvider } from './buddy-providers';
 import type { Login, SetupBusy } from './use-provider-setup';
 import type { ThisComputer } from './use-this-computer';
@@ -36,17 +36,10 @@ export function ComputerNote({
     return (
       <div className="flex flex-col items-start gap-2">
         <p className="text-sm text-foreground-muted">
-          switch-buddy runs on this computer, which does not run managed agents for this workspace
-          yet.
+          To run switch-buddy here, Switch Console needs your OK to let Switch start agents on this
+          computer while Console is open.
         </p>
-        <TurnOnMachine
-          serverId={serverId}
-          label="This computer"
-          sshHost={null}
-          buttonLabel="Run managed agents on this computer"
-          busy={false}
-          onConfirm={onTurnOn}
-        />
+        <AllowThisComputer serverId={serverId} onConfirm={onTurnOn} />
       </div>
     );
   if (computer.kind === 'failed')

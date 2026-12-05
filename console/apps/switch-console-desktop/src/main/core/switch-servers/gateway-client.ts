@@ -1563,6 +1563,31 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
 }
 
 /**
+ * Whether the signed-in person has been shown Switch Cloud's Free Beta notice,
+ * here or in the dashboard: one marker on the server for both.
+ *
+ * Null on a server older than the marker (no session route, or no field),
+ * which keeps no record of it — the notice is never shown there, since it
+ * could not be kept from showing again.
+ */
+export async function fetchFreeBetaSeen(server: SwitchServer): Promise<boolean | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/session', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  return optionalFlag(server, json, 'free_beta_seen', null);
+}
+
+/** Record that the signed-in person has been shown the Free Beta notice. Safe to send again. */
+export async function markFreeBetaSeen(server: SwitchServer): Promise<void> {
+  await gatewayFetch(server, '/auth/me/free-beta-seen', { authenticated: true, method: 'PUT' });
+}
+
+/**
  * What the signed-in account may create on this server, as the server answers
  * it for the workspace the session selects.
  *

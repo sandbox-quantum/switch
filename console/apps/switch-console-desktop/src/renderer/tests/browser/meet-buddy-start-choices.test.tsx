@@ -19,7 +19,7 @@ vi.mock('@renderer/lib/components/agent-icon', () => ({
   AgentIcon: ({ id }: { id: string }) => <span data-provider-icon={id} />,
 }));
 
-import { StartChoices } from '@renderer/features/switch-buddy/meet-buddy-page';
+import { StartChoices } from '@renderer/features/switch-buddy/start-choices';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -59,6 +59,7 @@ describe('Meet switch-buddy start choices', () => {
         { id: 'claude', name: 'Claude Code' },
         { id: 'codex', name: 'Codex' },
       ],
+      readyTag: 'Signed in locally',
       starting: null,
       ...on,
     });
@@ -79,14 +80,26 @@ describe('Meet switch-buddy start choices', () => {
 
   it('offers to set one up, or skip, when none is signed in', async () => {
     const on = handlers();
-    await render({ checking: false, ready: [], starting: null, ...on });
+    await render({
+      checking: false,
+      ready: [],
+      readyTag: 'Signed in locally',
+      starting: null,
+      ...on,
+    });
     expect(buttons()).toEqual(['Set up AI provider', 'Skip']);
     await act(async () => choices()[1]!.click());
     expect(on.onSkip).toHaveBeenCalled();
   });
 
   it('offers nothing while the providers are being checked', async () => {
-    await render({ checking: true, ready: [], starting: null, ...handlers() });
+    await render({
+      checking: true,
+      ready: [],
+      readyTag: 'Signed in locally',
+      starting: null,
+      ...handlers(),
+    });
     expect(buttons()).toEqual([]);
     expect(container!.textContent).toContain('Checking AI providers…');
   });

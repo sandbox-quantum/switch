@@ -2,6 +2,7 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState, type ReactNode } from 'react';
+import { FreeBetaDialog } from '@renderer/features/free-beta/free-beta-dialog';
 import { shouldCatchUpIntro } from '@renderer/features/onboarding/intro-catch-up';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { OnboardingIntro } from '@renderer/features/onboarding/onboarding-intro';
@@ -173,7 +174,12 @@ const Shell = observer(function Shell({ mainContent }: { mainContent: ReactNode 
           {/* Builds without the first-run pages show it from App. An install that
               had servers before them never saw the notice those pages carry. */}
           {usageNotice && <TelemetryConsentGate />}
-          {!frozen && !(usageNotice && usageNoticeOwed(telemetry)) && <BuddyIntroDialog />}
+          {!frozen && !(usageNotice && usageNoticeOwed(telemetry)) && (
+            <>
+              <BuddyIntroDialog />
+              <FreeBetaDialog />
+            </>
+          )}
         </>
       );
     }

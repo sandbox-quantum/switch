@@ -6,15 +6,11 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
-import { cloudBoxesFull } from '@renderer/features/locations/components/add-agent-modal/cloud-boxes-full';
 import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
-import { failureText } from '@renderer/lib/errors/describe-failure';
-import { toast } from '@renderer/lib/hooks/use-toast';
-import { rpc } from '@renderer/lib/ipc';
 import type { SignupMachine, SwitchAuthConfig } from '@shared/core/switch-servers/switch-servers';
 import { SignInProviderLogo } from './sign-in-provider-logo';
-import { loadSwitchCloudOrigin, managedCloudServerId } from './switch-cloud-origin';
 import { switchServersStore } from './switch-servers-store';
+import { warmCloudMachine } from './warm-cloud-machine';
 
 /**
  * Signing in to a Switch server, wherever that is asked for.
@@ -93,30 +89,6 @@ export type ServerSignIn = {
   submitLabel: string;
 };
 
-/**
- * Warm the signed-in user's cloud machine on Switch Cloud, so it
- * is starting while they set up their first agent. Not awaited: sign-in is
- * done whether or not the machine starts, so a refusal is a notice rather than
- * a failed sign-in. Skipped when the server does not turn cloud machines on.
- */
-function warmCloudMachine(serverId: string): void {
-  void loadSwitchCloudOrigin().then(async () => {
-    if (serverId !== managedCloudServerId()) return;
-    const flags = await rpc.featureFlags.current(serverId);
-    if (!flags.success || !flags.data.flags['hosted_agents']) return;
-    rpc.switchServers.ensureCloudMachine(serverId).catch((cause: unknown) => {
-      // Not a failure: the person has as many cloud boxes as they may, and the
-      // new-agent form says so when Switch Cloud is picked here.
-      if (cloudBoxesFull(cause)) return;
-      toast({
-        title: 'Your cloud machine did not start',
-        description: failureText(cause, 'Switch could not start your cloud machine.'),
-        variant: 'destructive',
-      });
-    });
-  });
-}
-
 function validateSignUp(email: string, password: string, confirm: string): SignUpFieldErrors {
   const errors: SignUpFieldErrors = {};
   if (!email.trim()) errors.email = 'Enter your email.';
@@ -161,7 +133,9 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     try {
       const ok = await run();
       if (!ok) setError(switchServersStore.signInError(serverId) ?? 'Could not sign in.');
-      if (ok) warmCloudMachine(serverId);
+      // A returning account's machine; a new one has no workspace to start it
+      // in yet, and first run asks once it has.
+      if (ok) void warmCloudMachine(serverId);
       return ok;
     } finally {
       setSubmitting(false);

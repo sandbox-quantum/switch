@@ -31,6 +31,7 @@ import { WizardFrame } from '@renderer/lib/ui/wizard-frame';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
+import { enterFirstRunWorkspace } from './enter-workspace';
 import { onboardingStore } from './onboarding-store';
 import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
@@ -96,7 +97,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
       setOpening(workspace.id);
       setOpenError(null);
       try {
-        await workspacesStore.setActive(workspace.id);
+        await enterFirstRunWorkspace(server.id, workspace.id);
         reportOnboardingAction(action, server.id);
         onPicked();
       } catch (cause) {
@@ -118,7 +119,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
       setOpenError(null);
       try {
         const workspace = await workspacesStore.acceptPendingInvitation(server.id, invitation);
-        await workspacesStore.setActive(workspace.id);
+        await enterFirstRunWorkspace(server.id, workspace.id);
         onPicked();
       } catch (cause) {
         setOpenError(failureText(cause, `Could not join ${invitation.workspaceName}.`));
@@ -134,7 +135,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
       setOpenError(null);
       try {
         const workspace = await workspacesStore.joinByDomain(server.id, offer);
-        await workspacesStore.setActive(workspace.id);
+        await enterFirstRunWorkspace(server.id, workspace.id);
         onPicked();
       } catch (cause) {
         setOpenError(failureText(cause, `Could not join ${offer.workspaceName}.`));
@@ -150,7 +151,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
       setOpenError(null);
       try {
         const workspace = await workspacesStore.acceptInvitation(server.id, token);
-        await workspacesStore.setActive(workspace.id);
+        await enterFirstRunWorkspace(server.id, workspace.id);
       } catch (cause) {
         setOpening(null);
         throw new DescribedFailure(cause, `${server.name} didn’t accept that invite.`);

@@ -9,7 +9,7 @@ import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Label } from '@switch-console/chat-ui/primitives/label';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
@@ -47,6 +47,9 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
   const [waiting, setWaiting] = useState<string | null>(null);
   const [deleted, setDeleted] = useState<StoppedForDeletedAccount | null>(null);
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
+  // A reset left waiting keeps the server reading as signed out; leaving the
+  // dialog gives that up.
+  useEffect(() => () => void switchServersStore.abandonAccountEnding(serverId), [serverId]);
 
   const confirm = async () => {
     if (!matches || deleting) return;
@@ -62,12 +65,16 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
           return;
         }
         setWaiting(null);
+        onboardingStore.forgetServer(serverId);
         startOnboardingOn(serverId);
         onClose();
         toast.success('Test account reset');
         return;
       }
-      setDeleted(await switchServersStore.deleteAccount(serverId, typed.trim()));
+      const stopped = await switchServersStore.deleteAccount(serverId, typed.trim());
+      // A first run saved for this server has no account left to carry on with.
+      onboardingStore.forgetServer(serverId);
+      setDeleted(stopped);
     } catch (cause) {
       // The server's refusal is already a sentence saying what to do first.
       const { headline, detail } = describeFailure(
