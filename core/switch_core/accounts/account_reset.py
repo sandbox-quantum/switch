@@ -181,7 +181,9 @@ class AccountReset:
         # Each workspace to purge alone, with who may use it as things stand.
         alone: dict[str, set[str]] = {}
         for organization_id, own in by_organization.items():
-            plan = await self._sole_plan(user, organization_id)
+            plan = await sole_organization_plan(
+                self.session_factory, self.purge, user.id, organization_id
+            )
             if plan is not None and keep_login:
                 plan = _keeping(plan, user.id)
             if plan is not None:
@@ -223,7 +225,9 @@ class AccountReset:
             reason = await self.deletion.refusal_besides_machines(user, remaining)
             if reason is not None:
                 raise AccountDeletionRefused(reason)
-        await self._check_installs(sorted(purged))
+        await refuse_installs_it_cannot_end(
+            self.session_factory, self.purge, sorted(purged)
+        )
         return _ResetPlan(
             plans=plans,
             alone=alone,
@@ -231,44 +235,54 @@ class AccountReset:
             deleted_by_purge=deleted_by_purge,
         )
 
-    async def _sole_plan(self, user: User, organization_id: str) -> PurgePlan | None:
-        """The purge plan for an organization nobody but `user` is in, or
-        None when anyone else is."""
-        async with organization_session(
-            self.session_factory, organization_id
-        ) as scoped:
-            # Checked first, so a large shared organization is never planned.
-            if await scoped.scalar(
-                select(OrganizationMember.user_id).where(
-                    OrganizationMember.organization_id == organization_id,
-                    OrganizationMember.user_id != user.id,
-                )
-            ):
-                return None
-        plan = await self.purge.plan(organization_id)
-        if any(account.id != user.id for account in plan.accounts):
-            return None
-        return plan
 
-    async def _check_installs(self, tenant_ids: list[str]) -> None:
-        """Refuse an install the purge could not end on this server."""
-        platforms = self.purge.installers.platforms()
-        for tenant_id in tenant_ids:
-            async with tenant_session(self.session_factory, tenant_id) as scoped:
-                platform = await scoped.scalar(
-                    select(MessagingInstall.platform).where(
-                        MessagingInstall.tenant_id == tenant_id,
-                        MessagingInstall.status == INSTALL_ACTIVE,
-                        MessagingInstall.platform.not_in(platforms),
-                    )
+async def sole_organization_plan(
+    session_factory: async_sessionmaker[AsyncSession],
+    purge: OrganizationPurge,
+    user_id: str,
+    organization_id: str,
+) -> PurgePlan | None:
+    """The purge plan for an organization nobody but `user_id` is in, or
+    None when anyone else is."""
+    async with organization_session(session_factory, organization_id) as scoped:
+        # Checked first, so a large shared organization is never planned.
+        if await scoped.scalar(
+            select(OrganizationMember.user_id).where(
+                OrganizationMember.organization_id == organization_id,
+                OrganizationMember.user_id != user_id,
+            )
+        ):
+            return None
+    plan = await purge.plan(organization_id)
+    if any(account.id != user_id for account in plan.accounts):
+        return None
+    return plan
+
+
+async def refuse_installs_it_cannot_end(
+    session_factory: async_sessionmaker[AsyncSession],
+    purge: OrganizationPurge,
+    tenant_ids: list[str],
+) -> None:
+    """Refuse a messaging install in a workspace to purge that the purge could
+    not end on this server."""
+    platforms = purge.installers.platforms()
+    for tenant_id in tenant_ids:
+        async with tenant_session(session_factory, tenant_id) as scoped:
+            platform = await scoped.scalar(
+                select(MessagingInstall.platform).where(
+                    MessagingInstall.tenant_id == tenant_id,
+                    MessagingInstall.status == INSTALL_ACTIVE,
+                    MessagingInstall.platform.not_in(platforms),
                 )
-                if platform is not None:
-                    tenant = await scoped.get(Tenant, tenant_id)
-                    assert tenant is not None
-                    raise AccountDeletionRefused(
-                        f"{tenant.name} is connected to {platform.title()}, which "
-                        "this server can't disconnect. Disconnect it first."
-                    )
+            )
+            if platform is not None:
+                tenant = await scoped.get(Tenant, tenant_id)
+                assert tenant is not None
+                raise AccountDeletionRefused(
+                    f"{tenant.name} is connected to {platform.title()}, which "
+                    "this server can't disconnect. Disconnect it first."
+                )
 
 
 KEPT_BY_RESET = "The reset keeps the login."

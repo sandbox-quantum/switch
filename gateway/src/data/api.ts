@@ -1805,6 +1805,16 @@ export interface AccountDeletionCheck {
   /** How many go: a box in each workspace the person uses. */
   cloudCount: number;
   movedRecently: boolean;
+  /** The organizations only this person is in, which can go with the account. */
+  organizations: OwnOrganization[];
+  /** What deleting with those organizations would be refused with; `refusal` keeps them. */
+  refusalWithOrganizations: string | null;
+}
+
+export interface OwnOrganization {
+  id: string;
+  name: string;
+  workspaces: string[];
 }
 
 export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
@@ -1814,12 +1824,16 @@ export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<Ac
     machine?: string | null;
     machines?: number;
     moved_recently?: boolean;
+    organizations?: OwnOrganization[];
+    refusal_with_organizations?: string | null;
   }>(path, "GET");
   return {
     refusal: check.refusal,
     cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
     cloudCount: typeof check.machines === "number" ? check.machines : 0,
     movedRecently: check.moved_recently === true,
+    organizations: Array.isArray(check.organizations) ? check.organizations : [],
+    refusalWithOrganizations: check.refusal_with_organizations ?? null,
   };
 }
 
@@ -1827,13 +1841,16 @@ export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<Ac
  * the account's Switch Cloud is still being removed it answers `finished:
  * false` with what it waits on, having deleted nothing yet: asking again
  * carries on, and the account goes only once its cloud machine has. */
-export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+export async function deleteMyAccount(
+  email: string,
+  deleteOrganizations: boolean,
+): Promise<StartOverProgress> {
   const res = await gatewayFetch(
     `${BASE}/auth/me?progress=1`,
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, delete_organizations: deleteOrganizations }),
     },
     LONG_REQUEST_TIMEOUT_MS,
   );

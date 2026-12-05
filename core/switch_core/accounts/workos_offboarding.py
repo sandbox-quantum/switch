@@ -14,6 +14,10 @@ only what Switch alone had there:
   member of it in any status and it has no SSO connection and no directory:
   another product may have people, or a sign-in, there.
 
+A person deleting their own account also leaves, at WorkOS, the
+organizations other people keep (`leave`): only their memberships go, and
+their WorkOS user on the same terms as above; those organizations stay.
+
 Every step reads WorkOS again before it changes anything, and a 404 on a
 deletion counts as done, so a run that stops part-way is finished by running
 it again. `plan` reads what a run would do now and changes nothing.
@@ -182,6 +186,52 @@ class WorkOSOffboarding:
             steps.failures.append(
                 f"deleting organization {workos_organization_id}: {error}"
             )
+        return steps
+
+    async def leave(
+        self, workos_organization_ids: list[str], user_id: str, deletable: bool
+    ) -> WorkOSSteps:
+        """Take the deleted account's WorkOS user out of organizations other
+        people keep: remove its memberships of `workos_organization_ids`,
+        then delete the user when `deletable` (no account here signs in as
+        it) and it is left a member of no organization at all. Never deletes
+        an organization. A failure is recorded in `failures` and holds back
+        the user's deletion."""
+        steps = WorkOSSteps()
+        wanted = set(workos_organization_ids)
+        try:
+            steps.memberships = [
+                membership
+                for membership in await self._memberships_of(user_id)
+                if membership.organization_id in wanted
+            ]
+        except WorkOSError as error:
+            steps.failures.append(f"listing memberships of user {user_id}: {error}")
+            return steps
+        for membership in steps.memberships:
+            try:
+                await self._delete(
+                    f"/user_management/organization_memberships/{quote(membership.id)}"
+                )
+            except WorkOSError as error:
+                steps.failures.append(
+                    f"removing membership {membership.id} of user {user_id}: {error}"
+                )
+        if steps.failures:
+            return steps
+        if not deletable:
+            steps.users_kept[user_id] = "Switch still uses this user"
+            return steps
+        try:
+            elsewhere = await self._memberships_of(user_id)
+            if elsewhere:
+                steps.users_kept[user_id] = _member_elsewhere(elsewhere)
+                return steps
+            await self._delete(f"/user_management/users/{quote(user_id)}")
+        except WorkOSError as error:
+            steps.failures.append(f"deleting user {user_id}: {error}")
+            return steps
+        steps.users_deleted.append(user_id)
         return steps
 
     async def _why_organization_stays(

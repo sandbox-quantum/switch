@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
@@ -437,6 +438,12 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         signals=Fake("signals"),  # type: ignore[arg-type]
         controller_removed=lambda _controller_id: None,
         admin_email=settings.gateway_admin_email,
+        sign_in_issuer=None,
+    )
+    gateway.state.outside_switch = OutsideSwitch(
+        session_factory=session_factory,
+        trust=Fake("trust"),  # type: ignore[arg-type]
+        workos=None,
         sign_in_issuer=None,
     )
     gateway.state.workspace_archive = Fake("workspace_archive")
