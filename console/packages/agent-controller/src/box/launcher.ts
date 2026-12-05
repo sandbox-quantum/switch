@@ -6,7 +6,7 @@ import { relayCredentialsBody, writeAtomic } from '../runtime';
 import type { AgentObservation, AgentRunner } from '../runtime';
 import { syncDefinitionSkills } from '../skills';
 import { anonymousBytesIn } from './box-memory';
-import { FirstSight, OPERATOR, type SeenProcess } from './first-sight';
+import { FIRST_SIGHT_DEPTH, FirstSight, OPERATOR, type SeenProcess } from './first-sight';
 import {
   encodeLine,
   type LauncherOrder,
@@ -182,16 +182,19 @@ export class Launcher {
     const operatorNow = new Set<string>();
     const strangersNow = new Set<string>();
     const toEnd: SeenProcess[] = [];
+    const byPid = new Map(scan.map((entry) => [entry.pid, entry]));
     for (const entry of scan) {
       const { agentId, disputed } = this.sight.attribute(entry);
       if (agentId === null) {
         // No first sight and no current marker: no agent's. Counted to the box,
-        // and ended once it has been seen two scans in a row.
+        // and ended once it has been seen two scans in a row, unless it is this
+        // launcher's own (a provider's sign-in check it is running).
         if (entry.pid === 1) continue; // tini
         const k = `${entry.pid}:${entry.startTicks}`;
-        strangersNow.add(k);
         strangers.processes++;
         strangers.bytes += await this.bytesOf(entry);
+        if (this.launchersOwn(entry, byPid)) continue;
+        strangersNow.add(k);
         if (this.strangersBefore.has(k)) toEnd.push(entry);
         continue;
       }
@@ -465,6 +468,26 @@ export class Launcher {
   }
 
   /** Every process, with first sight brought up to date. */
+  /**
+   * Whether an unattributed process descends from this launcher itself: the
+   * probe it runs for a sign-in check (`order.kind === 'probe'`) and the
+   * provider CLI that probe starts. Agents' hosts are its children too, but a
+   * process under one is attributed to that agent before this is asked. An
+   * orphan is reparented to tini (pid 1), not to the launcher, so a process
+   * that left an agent's tree can't pass for one of these. A parent that
+   * started after its child is a reused pid, and settles nothing.
+   */
+  private launchersOwn(entry: SeenProcess, byPid: ReadonlyMap<number, SeenProcess>): boolean {
+    const self = this.deps.proc?.self ?? process.pid;
+    let current: SeenProcess | undefined = entry;
+    for (let depth = 0; current && depth < FIRST_SIGHT_DEPTH; depth++) {
+      if (current.ppid === self) return true;
+      const parent = byPid.get(current.ppid);
+      current = parent && parent.startTicks <= current.startTicks ? parent : undefined;
+    }
+    return false;
+  }
+
   private async scan(): Promise<SeenProcess[]> {
     const agentIds = [...this.launches.keys()];
     const list = this.deps.list ?? listProcesses;
