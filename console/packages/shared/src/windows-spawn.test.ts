@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CmdExeLineBreakError,
+  CmdExePercentExpansionError,
   getWindowsEnvValue,
   escapeCmdExeArgument,
   escapeCmdExeCommand,
@@ -34,11 +35,19 @@ describe('escapeCmdExeCommand', () => {
     expect(escapeCmdExeCommand('C:\\Program Files (x86)\\npm.cmd')).toBe(
       'C:\\Program^ Files^ ^(x86^)\\npm.cmd'
     );
+    expect(escapeCmdExeCommand('C:\\dir\twith=delim\\npm.cmd')).toBe(
+      'C:\\dir^\twith^=delim\\npm.cmd'
+    );
   });
 
   it('refuses a program path with a line break, which no escaping neutralises', () => {
     for (const command of ['C:\\app\nname.cmd', 'C:\\app\rname.cmd'])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExeLineBreakError);
+  });
+
+  it('refuses a program path with percent expansion', () => {
+    for (const command of ['C:\\%USERNAME%\\npm.cmd', 'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd'])
+      expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
 });
 
@@ -46,6 +55,7 @@ describe('escapeCmdExeArgument', () => {
   it('quotes, then caret-escapes twice for the batch file’s own pass', () => {
     expect(escapeCmdExeArgument('a&b')).toBe('^^^"a^^^&b^^^"');
     expect(escapeCmdExeArgument('100%')).toBe('^^^"100^^^%^^^"');
+    expect(escapeCmdExeArgument('a\tb=c')).toBe('^^^"a^^^\tb^^^=c^^^"');
   });
 
   it('refuses an argument with a line break, which cmd.exe reads as a new command', () => {
@@ -53,8 +63,36 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('escapes an embedded quote and the backslashes before it for the C runtime', () => {
-    expect(escapeCmdExeArgument('say "hi"')).toBe('^^^"say^^^ \\^^^"hi\\^^^"^^^"');
+  it('refuses an argument with a percent variable reference', () => {
+    for (const argument of [
+      '%FOO%',
+      '"%FOO%"',
+      '%PATH%',
+      '%CMDCMDLINE%',
+      '%PATH:~0,5%',
+      '%PATH:a=b%',
+      'x%_x%y',
+    ])
+      expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
+  });
+
+  it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
+    for (const argument of [
+      '50%',
+      'https://host/pkg%20name.tgz',
+      '--format=%s',
+      '% up 10%',
+      '%1',
+      '%*',
+      '%~dp0',
+    ])
+      expect(() => escapeCmdExeArgument(argument)).not.toThrow();
+  });
+
+  it('escapes an embedded quote and the backslashes before it for the C runtime and cmd.exe', () => {
+    expect(escapeCmdExeArgument('say "hi"')).toBe('^^^"say^^^ ^^^"^^^"hi^^^"^^^"^^^"');
+    expect(escapeCmdExeArgument('say \\"hi\\"')).toBe('^^^"say^^^ \\\\^^^"^^^"hi\\\\^^^"^^^"^^^"');
+    expect(escapeCmdExeArgument('test"&calc.exe')).toBe('^^^"test^^^"^^^"^^^&calc.exe^^^"');
     expect(escapeCmdExeArgument('C:\\dir\\')).toBe('^^^"C:\\dir\\\\^^^"');
   });
 });
@@ -163,6 +201,32 @@ describe('resolveExecFileSpawn', () => {
         fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
       })
     ).toThrow(CmdExeLineBreakError);
+  });
+
+  it('refuses to build a batch command line that could trigger percent expansion', () => {
+    for (const args of [['%PATH%'], ['%FOO:~0,5%']]) {
+      expect(() =>
+        resolveExecFileSpawn({
+          command: 'npm',
+          args,
+          platform: 'win32',
+          env: WINDOWS_ENV,
+          fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
+        })
+      ).toThrow(CmdExePercentExpansionError);
+    }
+  });
+
+  it('runs a batch file with a percent sign in separate arguments', () => {
+    expect(() =>
+      resolveExecFileSpawn({
+        command: 'npm',
+        args: ['50%', 'up 10%', '--format=%s'],
+        platform: 'win32',
+        env: WINDOWS_ENV,
+        fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
+      })
+    ).not.toThrow();
   });
 
   it('passes a line break through untouched where no cmd.exe is involved', () => {
