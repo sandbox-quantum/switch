@@ -589,3 +589,18 @@ def test_offline_questions_hide_controls_and_typed_answer_instructions(card):
     assert "reply" not in _footer(message.blocks).lower()
     assert "Host offline" in _footer(message.blocks)
     assert message.blocks[0]["block_id"] == f"switch-request:{ONE.token}"
+
+
+@pytest.mark.parametrize("card", [_one_question(), _form()])
+def test_unavailable_reason_escapes_mrkdwn_and_bounds_fallback_text(card):
+    reason = (
+        "<!channel> Session failed: <https://attacker.example|login> & "
+        + "x" * 3500
+    )
+    message = render_request(card, ONE, unavailable_reason=reason)
+    notice = _footer(message.blocks)
+    assert message.text == notice
+    assert "<!channel>" not in message.text
+    assert "&lt;!channel&gt;" in message.text
+    assert "&lt;https://attacker.example|login&gt; &amp;" in message.text
+    assert len(message.text) <= 2800

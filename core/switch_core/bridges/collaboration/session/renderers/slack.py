@@ -459,11 +459,11 @@ def render_request(
             for block in message.blocks
             if block["type"] not in {"actions", "input", "context"}
         ]
-        notice = escape_mrkdwn(unavailable_reason)
+        notice = _fit(unavailable_reason, _MAX_SECTION)
         message.blocks.append(
             {"type": "context", "elements": [{"type": "mrkdwn", "text": notice}]}
         )
-        message = SlackMessage(text=unavailable_reason, blocks=message.blocks)
+        message = SlackMessage(text=notice, blocks=message.blocks)
     message.blocks[0]["block_id"] = f"switch-request:{reference.token}"
     return message
 
