@@ -39,9 +39,11 @@ import {
   secretFields,
   type SetupField,
   setupInstructions,
+  offersOneClick,
   switchWarning,
   vendorName,
 } from "./connectorApps";
+import { GitHubOneClick } from "./GitHubManifest";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
@@ -208,10 +210,12 @@ export default function SetupDialog({
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(first);
+    setByHand(false);
     setConfirmed(false);
     setClientId(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
     setSecrets({});
@@ -262,6 +266,20 @@ export default function SetupDialog({
       : mode === "enter_again"
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === "github_app" ? "GitHub" : app.name}`;
+
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+        <DialogTitle>{title}</DialogTitle>
+        <GitHubOneClick
+          service={app.slug}
+          scope={scope}
+          publicUrl={publicUrl}
+          onByHand={() => setByHand(true)}
+          onCancel={onClose}
+        />
+      </Dialog>
+    );
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">

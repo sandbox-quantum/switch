@@ -1,8 +1,9 @@
 import { Alert, Box, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import type { ConnectorAppScope } from "../../data/api";
 import { useConnectorApps } from "../../data/hooks";
 import ConnectorAppCard from "./ConnectorAppCard";
+import { GitHubManifestReturn } from "./GitHubManifest";
 import {
   cardOrder,
   missingPublicUrl,
@@ -101,9 +102,14 @@ export function ConnectorAppsList({
 export default function ConnectorAppsPage() {
   // Read once: a reload after saving finds the app set up, so nothing reopens.
   const [setUp] = useState(() => new URLSearchParams(window.location.search).get("set_up"));
+  // Read again from the server once an App made on GitHub is saved.
+  const [reads, setReads] = useState(0);
+  const reread = useCallback(() => setReads((n) => n + 1), []);
   return (
     <Box>
+      <GitHubManifestReturn scope="server" onSaved={reread} />
       <ConnectorAppsList
+        key={reads}
         scope="server"
         setUp={setUp}
         heading={(publicUrl) => <Heading publicUrl={publicUrl} />}

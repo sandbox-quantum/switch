@@ -7,6 +7,8 @@ import {
   cardState,
   changeBlocked,
   configuredSentence,
+  githubAppName,
+  isGitHubLogin,
   confirmBeforeCheck,
   menuActions,
   menuLabel,
@@ -15,6 +17,7 @@ import {
   peopleIn,
   primaryAction,
   notSetUpSentence,
+  offersOneClick,
   readOnlySentence,
   removeImpact,
   salesforceSetupBase,
@@ -610,5 +613,29 @@ describe("Asana", () => {
     expect(moveChecklist(app({ ...ASANA, source: "configuration" }))[1]!.text).toBe(
       "Remove ASANA_CLIENT_CONFIG_PATH from Switch's configuration. For Helm, that is switchCore.asanaClientSecret.",
     );
+  });
+});
+
+describe("one-click GitHub setup", () => {
+  it("names the App after the server it belongs to, within GitHub's limit", () => {
+    expect(githubAppName("https://switch.example.com")).toBe("Switch (switch.example.com)");
+    expect(githubAppName("http://localhost:8000/")).toBe("Switch (localhost:8000)");
+    const long = githubAppName("https://a-very-long-switch-host.example.com");
+    expect(long).toHaveLength(34);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("takes only an organization name GitHub could have", () => {
+    expect(isGitHubLogin("example-org")).toBe(true);
+    expect(isGitHubLogin("-org")).toBe(false);
+    expect(isGitHubLogin("org/evil")).toBe(false);
+  });
+
+  it("is offered for a GitHub App set up for the first time, and nothing else", () => {
+    const github = app({ kind: "github_app", slug: "github" });
+    expect(offersOneClick(github, "set_up")).toBe(true);
+    expect(offersOneClick(github, "switch")).toBe(false);
+    expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(false);
+    expect(offersOneClick(app(), "set_up")).toBe(false);
   });
 });

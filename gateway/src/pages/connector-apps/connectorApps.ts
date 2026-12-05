@@ -703,3 +703,36 @@ export function changeBlocked(app: ConnectorApp, publicUrl: string | null): bool
 
 export const PUBLIC_URL_BANNER =
   "Set GATEWAY_PUBLIC_URL first: Google and GitHub need to know where to send people back to Switch.";
+
+// GitHub's limit on an App's name; the person can change it on GitHub's form.
+const GITHUB_APP_NAME_LIMIT = 34;
+
+/** The name Switch asks GitHub for, as the server builds it: the server it
+ * belongs to, so two Switch servers' Apps on one account can be told apart. */
+export function githubAppName(publicUrl: string): string {
+  const host = publicUrl.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
+  const name = `Switch (${host})`;
+  return name.length <= GITHUB_APP_NAME_LIMIT ? name : `${name.slice(0, GITHUB_APP_NAME_LIMIT - 1)}…`;
+}
+
+/** What one-click setup asks GitHub for, listed before the person leaves for GitHub. */
+export function manifestSummary(publicUrl: string): { label: string; value: string }[] {
+  return [
+    { label: "Name", value: githubAppName(publicUrl) },
+    { label: "Permissions", value: "Contents, Pull requests: read and write" },
+    { label: "Who can install it", value: "Any account" },
+    { label: "Webhook", value: "Off" },
+  ];
+}
+
+/** Whether `name` could be a GitHub organization's login. */
+export function isGitHubLogin(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(name);
+}
+
+/** Whether a set-up can go through GitHub's manifest: a GitHub App set up
+ * for the first time. Switching apps, or an organization taking over from
+ * the server's, first shows who reconnects, which needs the client ID. */
+export function offersOneClick(app: ConnectorApp, mode: "set_up" | "switch" | "enter_again"): boolean {
+  return app.kind === "github_app" && mode === "set_up" && app.server_app !== true;
+}
