@@ -269,16 +269,19 @@ class ExternalUserStore:
         writes the claim, and taking the two in the other order here could
         deadlock against it.
         """
+        tenant_id = require_tenant_id()
         requests = await session.execute(
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == tenant_id,
             )
         )
         claims = await session.execute(
             delete(ExternalUserClaim).where(
                 ExternalUserClaim.external_user_id == external_user.id,
                 ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == tenant_id,
             )
         )
         await session.flush()
@@ -459,6 +462,7 @@ class ExternalUserStore:
             delete(ExternalUserLinkRequest).where(
                 ExternalUserLinkRequest.external_user_id == external_user.id,
                 ExternalUserLinkRequest.user_id == switch_user_id,
+                ExternalUserLinkRequest.tenant_id == require_tenant_id(),
             )
         )
         await session.flush()

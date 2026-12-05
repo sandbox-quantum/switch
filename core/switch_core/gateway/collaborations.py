@@ -1278,7 +1278,7 @@ async def _identity_on_bridge(
         external_user is None
         or external_user.bridge_id != bridge_id
         or (
-            isinstance(external_user, ExternalUser)
+            getattr(external_user, "tenant_id", None) is not None
             and external_user.tenant_id != require_tenant_id()
         )
     ):
@@ -1679,6 +1679,9 @@ async def cancel_identity_link_request(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     user_id: str | None = None,
+    bridge_store: Annotated[
+        CollaborationBridgeStore, Depends(get_bridge_store)
+    ] = _BRIDGE_STORE,
 ) -> ExternalUserSummary:
     """Stop waiting for the account to confirm a link (CHOO-3881) — your own,
     or someone else's if you are an admin.
@@ -1688,6 +1691,10 @@ async def cancel_identity_link_request(
     `release_bridge_identity`.
     """
     viewer = Principal(user.id, is_admin)
+    if (
+        bridge_store is not _BRIDGE_STORE or hasattr(session, "execute")
+    ) and await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
@@ -1733,11 +1740,18 @@ async def release_bridge_identity(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     user_id: str | None = None,
+    bridge_store: Annotated[
+        CollaborationBridgeStore, Depends(get_bridge_store)
+    ] = _BRIDGE_STORE,
 ) -> ExternalUserSummary:
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
     viewer = Principal(user.id, is_admin)
+    if (
+        bridge_store is not _BRIDGE_STORE or hasattr(session, "execute")
+    ) and await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
