@@ -26,6 +26,12 @@ GITHUB_CONVERSIONS_URL = "https://api.github.com/app-manifests/{code}/conversion
 # GitHub's limit on an App's name; the person can change it on GitHub's form.
 NAME_LIMIT = 34
 
+# What GitHub shows on the App's page and when someone installs it.
+DESCRIPTION = (
+    "Lets AI agents in Switch clone, branch, push and open pull requests in "
+    "the repositories you choose, acting as this App."
+)
+
 GITHUB_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
@@ -65,6 +71,7 @@ def github_app_manifest(
     return {
         "name": app_name(public_url),
         "url": public_url,
+        "description": DESCRIPTION,
         "redirect_url": redirect_url,
         "callback_urls": [callback_url],
         "public": True,

@@ -1478,6 +1478,7 @@ class TestGitHubManifest:
             "pull_requests": "write",
         }
         assert "hook_attributes" not in manifest
+        assert manifest["description"].startswith("Lets AI agents in Switch")
         assert manifest["public"] is True
 
     async def test_the_code_saves_the_app_github_made(
