@@ -13,10 +13,11 @@ import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 
 const PERKS = [
-  'A free cloud device to host your agents',
+  'Your Switch server, hosted and kept up to date',
+  'A cloud machine for your agents, running 24/7',
   'Unlimited rooms',
   'Free until 9 Mar 2027',
-  'Self-hosting version is open source',
+  'Rather host it yourself? Switch is open source',
 ];
 
 /** One of the hero's characters: its art centred in a box and turned, as the dashboard draws them. */
@@ -91,11 +92,11 @@ export function FreeBetaContent({ titleId, footer }: { titleId: string; footer: 
             Free Beta for Switch Cloud
           </span>
           <h2 id={titleId} className="text-[23px] leading-tight font-medium tracking-tight">
-            Build your human-agent hybrid team now.
+            Your server and your agents, always on.
           </h2>
           <p className="text-[13px] leading-[18px] text-foreground">
-            To accelerate your AI-native transformation, you can host your agents on Switch Cloud
-            for free now.
+            Switch Cloud hosts your Switch server for you and gives you a cloud machine for your
+            agents, so they keep working 24/7, even when your computer is off.
           </p>
         </div>
         <ul className="m-0 flex list-none flex-col gap-4 p-0">

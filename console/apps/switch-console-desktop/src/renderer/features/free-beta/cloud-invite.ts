@@ -34,6 +34,8 @@ export type CloudInviteMoment = {
   anotherNoticeThisLaunch: boolean;
   /** The switch-buddy pop-up is open, or may open once the agents list is in. */
   buddyIntroAhead: boolean;
+  /** A server this Console runs is starting or updating, as it may on launch. */
+  managedServerBusy: boolean;
   /** The Free Beta notice may still open by itself in the window. */
   freeBetaMayOpen: boolean;
 };
@@ -54,6 +56,7 @@ export function cloudInviteDue(moment: CloudInviteMoment): boolean {
     moment.cloudEntry?.connected !== null &&
     !beenThroughCloud(moment.cloudEntry) &&
     !moment.onboardingInProgress &&
+    !moment.managedServerBusy &&
     !moment.shownBefore &&
     !moment.anotherNoticeThisLaunch &&
     !moment.buddyIntroAhead &&

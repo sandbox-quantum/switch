@@ -62,7 +62,7 @@ import '@renderer/index.css';
 const FIRST = 'Hey Louis 👋';
 const LAST = "Let's get you connected to a messaging app first.";
 const WELCOME = `${FIRST}\n\nI'm your personal assistant for everything Switch Rooms.\n\n${LAST}`;
-const TITLE = 'Build your human-agent hybrid team now.';
+const TITLE = 'Your server and your agents, always on.';
 
 function welcome(): ChatTimeline {
   const timeline = new ChatTimeline('room-1', {} as TimelineApi);

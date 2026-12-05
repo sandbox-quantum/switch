@@ -41,9 +41,11 @@ describe('How do you want to run Switch Rooms?', () => {
     expect(cloud).toBeLessThan(html.indexOf('Join an existing server'));
   });
 
-  it('keeps Switch Cloud first while it cannot be chosen', () => {
-    const html = render({ kind: 'closed' });
-    expect(html.indexOf('Switch Cloud')).toBeLessThan(html.indexOf('On this computer'));
+  it('puts Switch Cloud last while it cannot be chosen, so the working choices come first', () => {
+    const closed = render({ kind: 'closed' });
+    expect(closed.indexOf('Switch Cloud')).toBeGreaterThan(closed.indexOf('On this computer'));
+    const failed = render({ kind: 'failed', headline: 'Could not read the Cloud.', detail: null });
+    expect(failed.indexOf('Switch Cloud')).toBeGreaterThan(failed.indexOf('On this computer'));
   });
 
   it('calls an open Switch Cloud a beta, between its name and Recommended', () => {

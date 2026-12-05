@@ -273,17 +273,17 @@ describe('the first-run flow', () => {
     expect(listHosts).not.toHaveBeenCalled();
   });
 
-  it('lists Switch Cloud first, as coming soon, and not choosable', async () => {
+  it('lists Switch Cloud last, as coming soon, and not choosable', async () => {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
 
     const options = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(options.map((o) => o.textContent)).toEqual([
-      expect.stringContaining('Switch Cloud'),
       expect.stringContaining('On this computer'),
       expect.stringContaining('Join an existing server'),
+      expect.stringContaining('Switch Cloud'),
     ]);
-    const card = options[0]!;
+    const card = options[2]!;
     expect(card.textContent).toContain('Coming soon');
     // Beta is said only of a Cloud that can be chosen.
     expect(card.textContent).not.toContain('Beta');
@@ -579,7 +579,7 @@ describe('the first-run flow when the Cloud configuration cannot be read', () =>
     await act(async () => button(el, 'Get started').click());
     await act(async () => {});
 
-    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')][0]!;
+    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1)!;
     expect(card.textContent).toContain('Switch Cloud');
     expect(card.textContent).toContain('Unavailable');
     expect(card.textContent).not.toContain('Beta');

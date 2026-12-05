@@ -787,13 +787,14 @@ describe("the layout", () => {
     it("shows an organization admin the Free Beta on Plans & billing", async () => {
       mockFetch(signedInAs("org_admin"));
       renderAt("/settings/org/billing");
-      const panel = await screen.findByRole("region", { name: "Build your human-agent hybrid team now." });
+      const panel = await screen.findByRole("region", { name: "Your server and your agents, always on." });
       expect(within(panel).getByText("Free Beta for Switch Cloud")).toBeTruthy();
       expect(within(panel).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
-        "A free cloud device to host your agents",
+        "Your Switch server, hosted and kept up to date",
+        "A cloud machine for your agents, running 24/7",
         "Unlimited rooms",
         "Free until 9 Mar 2027",
-        "Self-hosting version is open source",
+        "Rather host it yourself? Switch is open source",
       ]);
     });
 
@@ -924,7 +925,7 @@ describe("the layout", () => {
       mockFetch(signedInAs("member"));
       renderAt("/rooms");
       fireEvent.click(await screen.findByRole("button", { name: "Free Beta" }));
-      const dialog = await screen.findByRole("dialog", { name: "Build your human-agent hybrid team now." });
+      const dialog = await screen.findByRole("dialog", { name: "Your server and your agents, always on." });
       expect(within(dialog).getByText("Free until 9 Mar 2027")).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1224,7 +1225,7 @@ describe("the layout", () => {
 });
 
 describe("the Free Beta on Switch Cloud", () => {
-  const TITLE = "Build your human-agent hybrid team now.";
+  const TITLE = "Your server and your agents, always on.";
 
   // Whether to send someone to Get started is asked once per tab.
   beforeEach(() => forgetGetStartedVisit("u1", "t1"));

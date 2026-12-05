@@ -17,6 +17,7 @@ const DUE: Moment = {
   serverCount: 1,
   cloudEntry: null,
   onboardingInProgress: false,
+  managedServerBusy: false,
   shownBefore: false,
   anotherNoticeThisLaunch: false,
   buddyIntroAhead: false,
@@ -52,6 +53,10 @@ describe('when the Switch Cloud invite is owed', () => {
     expect(cloudInviteDue({ ...DUE, cloudEntry: { connected: null, onboarded: false } })).toBe(
       false
     );
+  });
+
+  it('waits while a server this Console runs is starting or updating', () => {
+    expect(cloudInviteDue({ ...DUE, managedServerBusy: true })).toBe(false);
   });
 
   it('is not owed over first run, or before the servers are read, or with none', () => {

@@ -30,11 +30,11 @@ type Choice = 'cloud' | 'local' | 'external';
  * Where Switch runs: Switch Cloud, then the two ways of running it yourself
  * that work without anything set up beforehand.
  *
- * The Cloud's card is always first, so the page looks the same in every build.
- * A build told where the Cloud is (canary and dev builds) offers it, in beta,
- * recommended and preselected; one that names none says it is coming soon and
- * cannot be chosen; one whose Cloud configuration could not be read says so,
- * in words as well as in grey.
+ * A build told where the Cloud is (canary and dev builds) offers it first, in
+ * beta, recommended and preselected. One that names none puts it last, saying
+ * it is coming soon and cannot be chosen, so the choices that work come first;
+ * one whose Cloud configuration could not be read says so there, in words as
+ * well as in grey.
  *
  * Running the stack on a remote host is left to the Add server dialog: it
  * needs an SSH host onboarded first, which is a detour a first run should not
@@ -63,6 +63,12 @@ export function HowToRunPage({
         : 'local'
       : picked;
   const connecting = cloudOpen && cloud.connecting;
+
+  // Still being read, it holds the place it takes when open, so the page doesn't jump.
+  const cloudFirst = cloud.kind === 'open' || cloud.kind === 'reading';
+  const cloudCard = (
+    <CloudCard cloud={cloud} selected={chosen === 'cloud'} onSelect={() => setPicked('cloud')} />
+  );
 
   const onContinue = () => {
     if (chosen === 'cloud' && cloudOpen) cloud.onConnect();
@@ -93,11 +99,7 @@ export function HowToRunPage({
       </div>
 
       <div className="flex flex-col gap-4" role="radiogroup" aria-label="How to run Switch Rooms">
-        <CloudCard
-          cloud={cloud}
-          selected={chosen === 'cloud'}
-          onSelect={() => setPicked('cloud')}
-        />
+        {cloudFirst && cloudCard}
         <div className="grid gap-3 sm:grid-cols-2">
           <SmallCard
             icon={<Laptop className="size-5" />}
@@ -116,6 +118,7 @@ export function HowToRunPage({
             onSelect={() => setPicked('external')}
           />
         </div>
+        {!cloudFirst && cloudCard}
       </div>
     </OnboardingSurface>
   );

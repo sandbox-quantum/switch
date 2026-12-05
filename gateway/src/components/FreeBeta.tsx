@@ -7,10 +7,11 @@ import { useAuth } from "../data/AuthContext";
 import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
-  "A free cloud device to host your agents",
+  "Your Switch server, hosted and kept up to date",
+  "A cloud machine for your agents, running 24/7",
   "Unlimited rooms",
   "Free until 9 Mar 2027",
-  "Self-hosting version is open source",
+  "Rather host it yourself? Switch is open source",
 ];
 
 /** One of the hero's characters: its art centred in a box and turned. */
@@ -138,10 +139,10 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
             component="h2"
             sx={{ fontSize: "23px", fontWeight: 500, lineHeight: 1.25, letterSpacing: "-0.02em", color: "text.primary" }}
           >
-            Build your human-agent hybrid team now.
+            Your server and your agents, always on.
           </Typography>
           <Typography sx={TEXT}>
-            To accelerate your AI-native transformation, you can host your agents on Switch Cloud for free now.
+            Switch Cloud hosts your Switch server for you and gives you a cloud machine for your agents, so they keep working 24/7, even when your computer is off.
           </Typography>
         </Stack>
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>

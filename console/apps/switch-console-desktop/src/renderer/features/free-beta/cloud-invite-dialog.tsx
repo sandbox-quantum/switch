@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { startCloudOnboarding } from '@renderer/features/onboarding/start-cloud-onboarding';
 import { buddyIntroStore } from '@renderer/features/switch-buddy/buddy-intro-store';
+import { managedServerState } from '@renderer/features/switch-servers/managed-server-state';
 import { cloudEntry } from '@renderer/features/switch-servers/switch-cloud-origin';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useSwitchCloud } from '@renderer/features/switch-servers/use-switch-cloud';
@@ -44,6 +45,10 @@ export const CloudInviteDialog = observer(function CloudInviteDialog({
     serverCount: switchServersStore.loaded ? switchServersStore.servers.length : null,
     cloudEntry: cloudEntry(),
     onboardingInProgress: onboardingStore.inProgress,
+    managedServerBusy: switchServersStore.servers.some((server) => {
+      const reason = managedServerState(server)?.reason;
+      return reason === 'starting' || reason === 'updating';
+    }),
     shownBefore: cloudInviteStore.shownBefore,
     anotherNoticeThisLaunch: freeBetaStore.shownThisLaunch || buddyIntroStore.answeredThisSession,
     buddyIntroAhead,

@@ -87,7 +87,7 @@ function Chat() {
   return null;
 }
 
-const TITLE = 'Build your human-agent hybrid team now.';
+const TITLE = 'Your server and your agents, always on.';
 let root: Root | null = null;
 let users = 0;
 

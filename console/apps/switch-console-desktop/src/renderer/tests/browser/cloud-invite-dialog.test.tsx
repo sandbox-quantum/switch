@@ -120,7 +120,7 @@ async function render(freeBetaMayOpen = false) {
 
 function shown(): boolean {
   return (
-    document.body.textContent?.includes('Build your human-agent hybrid team now.') === true &&
+    document.body.textContent?.includes('Your server and your agents, always on.') === true &&
     hasButton('Try Switch Cloud')
   );
 }
