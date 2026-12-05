@@ -166,10 +166,11 @@ export function TeamSurveyStep({
                     onChange={setHeardFrom}
                   />
                 )}
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
+                    className="h-10 px-4"
                     disabled={submitting}
                     onClick={() => setSecondHalf(false)}
                   >
