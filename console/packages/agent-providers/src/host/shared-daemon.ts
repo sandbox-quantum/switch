@@ -305,6 +305,8 @@ async function main(): Promise<void> {
       process.exitCode = code ?? 1;
     });
   } else {
+    // Node has read the launcher's proxy setting by now: nothing this host starts inherits it.
+    daemonBox?.takeSessionHostProxyEnv(process.env);
     if (!process.send)
       throw new Error(
         'A session host is started by Console or the agent sidecar, which answer its Switch tools; run on its own it has nothing to answer them.'

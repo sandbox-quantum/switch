@@ -21,9 +21,10 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import ConnectorIcon from "./ConnectorIcon";
-import { catalogueMeta, connectWay, connectorCardView, isConnected } from "./connectorProfile";
+import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import SignInChoicesDialog from "./SignInChoicesDialog";
 import { useLeaveToSignIn } from "./signIn";
 
 /** Where to ask for a service the catalogue does not list. */
@@ -61,7 +62,7 @@ export default function ConnectorsPage() {
   const navigate = useNavigate();
   const workspaceName = session?.tenant?.name ?? "this workspace";
   const admin = capabilities.administersWorkspace;
-  const viewer = { administers: admin, setsUpApps: capabilities.canManageConnectorApps };
+  const viewer = cardViewer(capabilities);
 
   const [connections, setConnections] = useState<ServiceConnection[] | null>(null);
   const [people, setPeople] = useState<Map<string, number> | null>(null);
@@ -72,6 +73,7 @@ export default function ConnectorsPage() {
   const [query, setQuery] = useState("");
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
+  const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const { leaving, leave } = useLeaveToSignIn();
   const [toast, setToast] = useState<string | null>(null);
@@ -113,7 +115,11 @@ export default function ConnectorsPage() {
       setPasteFor(connection);
       return;
     }
-    leave(connection.slug, null).catch((err: unknown) => setConnectError(errorText(err)));
+    if (connection.sign_in_choices?.length) {
+      setChoosingFor(connection);
+      return;
+    }
+    leave(connection.slug, null, {}).catch((err: unknown) => setConnectError(errorText(err)));
   };
 
   const turnOn = async (connection: ServiceConnection) => {
@@ -139,7 +145,7 @@ export default function ConnectorsPage() {
     Icon: ConnectorIcon,
     Search: SearchInput,
     open: (slug) => navigate(`/connectors/${slug}`),
-    setUp: (slug) => navigate(`/settings/org/connector-apps?set_up=${slug}`),
+    setUp: (slug) => navigate(setUpPath(slug, viewer)),
     turnOn: (slug) => {
       const found = find(slug);
       if (found) void turnOn(found);
@@ -250,6 +256,13 @@ export default function ConnectorsPage() {
             setKeyFor(null);
             void load();
           }}
+        />
+      )}
+      {choosingFor && (
+        <SignInChoicesDialog
+          connection={choosingFor}
+          onClose={() => setChoosingFor(null)}
+          onContinue={(choices) => leave(choosingFor.slug, null, choices)}
         />
       )}
       {pasteFor && (

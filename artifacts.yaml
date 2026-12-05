@@ -277,7 +277,10 @@ contracts:
     # official templates can deliver version-matched skill files alongside an
     # agent's instructions.
     #
-    # Revision 9 adds creating a GitHub App from Switch's manifest
+    # Revision 9 adds the `choices` a sign-in started from the web dashboard
+    # takes (`StartWebFlow`), as revision 4 did for Switch Console's.
+    #
+    # Revision 10 adds creating a GitHub App from Switch's manifest
     # (`StartManifest`, with `only_owner`, and `ConvertManifest`), on the
     # server's connector apps and an organization's.
     #
@@ -285,8 +288,8 @@ contracts:
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 9, accepts: 2 }
-      switch-console: { speaks: 9, accepts: 1 }
+      switch-core: { speaks: 10, accepts: 2 }
+      switch-console: { speaks: 10, accepts: 1 }
 
   stack-compose:
     description: >-

@@ -48,6 +48,8 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     name: slug[0].toUpperCase() + slug.slice(1),
     category: 'Tools',
     description: `What ${slug} is.`,
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,

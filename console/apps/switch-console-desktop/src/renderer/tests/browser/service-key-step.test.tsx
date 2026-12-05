@@ -42,6 +42,8 @@ function keyed(status: ConnectionCatalogEntry['status']): ConnectionCatalogEntry
     name: 'Datadog',
     category: 'Observability',
     description: 'Datadog access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'api_key',
     connectable: true,

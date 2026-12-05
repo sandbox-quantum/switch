@@ -8,13 +8,19 @@ import ConnectorsPage from "./ConnectorsPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
-function signedIn({ admin = false, setsUpApps = false } = {}) {
+function signedIn({ admin = false, setsUpApps = false, orgAdmin = false, inOrganization = false } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
       user: { id: "me", name: "Ada", email: "ada@example.test", is_operator: false },
       tenant: { id: "t1", slug: "acme", name: "Acme", role: admin ? "admin" : "member", organization_role: null, organization_id: "o1" },
     },
-    capabilities: { administersWorkspace: admin, administersOrganization: false, canManageConnectorApps: setsUpApps },
+    capabilities: {
+      administersWorkspace: admin,
+      administersOrganization: orgAdmin,
+      inOrganization,
+      canManageConnectorApps: setsUpApps,
+      features: {},
+    },
     isOperator: false,
   } as unknown as ReturnType<typeof useAuth>);
 }
@@ -68,7 +74,8 @@ const datadog = serviceConnection({
 const asana = serviceConnection({ slug: "asana", name: "Asana", enabled: false, connectable: false });
 
 function Where() {
-  return <output data-testid="where">{useLocation().pathname}</output>;
+  const location = useLocation();
+  return <output data-testid="where">{location.pathname + location.search}</output>;
 }
 
 function renderPage() {
@@ -192,6 +199,39 @@ describe("the Connectors catalogue", () => {
     expect(calls).toContainEqual({ method: "POST", path: "/service-connections/google-workspace/flows/web" });
   });
 
+  it("asks for the region a sign-in needs before leaving for it", async () => {
+    signedIn();
+    answer({
+      "GET /service-connections": {
+        connections: [
+          serviceConnection({
+            slug: "amplitude",
+            name: "Amplitude",
+            publisher: "Amplitude",
+            web_sign_in: true,
+            sign_in_choices: [
+              { name: "region", label: "Amplitude region", secret: false, help: null, choices: ["US", "EU"] },
+            ],
+          }),
+        ],
+      },
+      "POST /service-connections/amplitude/flows/web": { id: "flow-3", url: "https://switch.example.test/authorize?state=flow-3" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Amplitude" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect Amplitude" });
+    expect(assign).not.toHaveBeenCalled();
+    fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "Amplitude region" }));
+    fireEvent.click(await screen.findByRole("option", { name: "EU" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Sign in at Amplitude" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-3"));
+    const posted = vi
+      .mocked(fetch)
+      .mock.calls.find(([input, init]) => String(input).endsWith("/amplitude/flows/web") && init?.method === "POST");
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({ choices: { region: "EU" } });
+  });
+
   it("connects GitHub from its card through its own App's flow", async () => {
     signedIn();
     const calls = answer({
@@ -264,6 +304,8 @@ describe("the Connectors catalogue", () => {
 
     expect(await screen.findByText("Atlassian")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect Atlassian" })).toBeNull();
+    // The card says where it connects, rather than leaving the plus missing.
+    expect(screen.getAllByText("Connect in Switch Console.")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Connect Datadog" }));
     expect(within(await screen.findByRole("dialog")).getByLabelText("API key")).toBeTruthy();
   });
@@ -324,16 +366,25 @@ describe("the Connectors catalogue", () => {
     expect(await screen.findByText("Switch offers no connectors yet.")).toBeTruthy();
   });
 
-  it("says a connector nobody can connect here is unavailable", async () => {
+  it("says in a few words why a connector nobody can connect here can't be used", async () => {
     signedIn();
     answer({
       "GET /service-connections": {
-        connections: [{ ...google, connectable: false, unavailable_reason: "Switch's Google Workspace app isn't set up." }],
+        connections: [
+          {
+            ...google,
+            connectable: false,
+            unavailable_code: "needs_public_url",
+            unavailable_reason: "Google Workspace needs Switch's public address.",
+          },
+        ],
       },
     });
     renderPage();
 
-    expect(await screen.findByText("Unavailable")).toBeTruthy();
+    expect(await screen.findByText("Can't be set up here")).toBeTruthy();
+    expect(screen.getByText("Google Workspace needs Switch's public address.")).toBeTruthy();
+    expect(screen.queryByText("Unavailable")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect Google Workspace" })).toBeNull();
   });
 
@@ -351,14 +402,50 @@ describe("the Connectors catalogue", () => {
     expect(await screen.findByText("Needs setup")).toBeTruthy();
     expect(screen.queryByText("Unavailable")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Set up Google Workspace" }));
-    expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps");
+    expect(screen.getByTestId("where").textContent).toBe("/settings/org/connector-apps?set_up=google-workspace");
 
     cleanup();
     signedIn();
     answer({ "GET /service-connections": { connections: [notSetUp] } });
     renderPage();
-    expect(await screen.findByText("Unavailable")).toBeTruthy();
-    expect(screen.getByText("Switch's Google Workspace app isn't set up.")).toBeTruthy();
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(screen.getByText("Waiting on whoever runs Switch to set up Google Workspace's app.")).toBeTruthy();
+    expect(screen.queryByText("Unavailable")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up Google Workspace" })).toBeNull();
+  });
+
+  it("sends an organization admin to set up their organization's app, in a workspace that belongs to an organization", async () => {
+    const notSetUp = {
+      ...google,
+      connectable: false,
+      unavailable_code: "app_not_set_up",
+      unavailable_reason: "Switch's Google Workspace app isn't set up.",
+    };
+    signedIn({ orgAdmin: true, inOrganization: true });
+    answer({ "GET /service-connections": { connections: [notSetUp] } });
+    renderPage();
+
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Set up Google Workspace's app for your organization once, and everyone in it can connect Google Workspace.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Set up Google Workspace" }));
+    expect(screen.getByTestId("where").textContent).toBe(
+      "/settings/org/connectors?tab=apps&app=google-workspace&setup=google-workspace",
+    );
+
+    cleanup();
+    signedIn({ inOrganization: true });
+    answer({ "GET /service-connections": { connections: [notSetUp] } });
+    renderPage();
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Waiting on an organization admin to set up Google Workspace's app. Ask one to set it up under Organization settings › Connectors.",
+      ),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Set up Google Workspace" })).toBeNull();
   });
 

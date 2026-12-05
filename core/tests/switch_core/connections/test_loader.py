@@ -691,6 +691,10 @@ def test_the_shipped_asana_entry_signs_in_through_an_operators_mcp_app():
         "pass_through",
         3600,
     )
+    # A user's gid is the same in every workspace, so a reconnect to another
+    # workspace keeps the grants, and the page says so.
+    assert definition.token.note is not None
+    assert "another workspace" in definition.token.note
     assert definition.mcp is not None
     # The standard server only, never the Command server.
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
@@ -1046,6 +1050,9 @@ def test_the_shipped_bigquery_entry_signs_in_with_its_own_google_client():
     assert oauth.revocation_ends_tokens is True
     assert oauth.authorization_params == {"access_type": "offline"}
     assert oauth.prompt == "consent select_account"
+    # Google's consent page does not always tick BigQuery's box.
+    assert oauth.short_grant is not None
+    assert "View and manage your data in Google BigQuery" in oauth.short_grant
     assert definition.auth.refresh == "reusable"
     identity = definition.auth.identity
     assert identity is not None

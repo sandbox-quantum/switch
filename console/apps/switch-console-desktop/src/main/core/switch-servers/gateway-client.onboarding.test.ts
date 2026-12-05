@@ -20,12 +20,14 @@ const {
   answerTeamSurvey,
   createOrganization,
   DirectorySignInRequiredError,
+  fetchDirectoryOrganization,
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchOrganizationsWithoutWorkspace,
   fetchTeamSurveyStep,
   GatewayError,
   gatewayFetch,
+  inviteToOrganization,
   leaveOrganization,
 } = await import('./gateway-client');
 
@@ -447,5 +449,106 @@ describe('creating an organization', () => {
     await gatewayFetch(SERVER, '/license', { authenticated: false });
 
     expect(timeout).toHaveBeenCalledWith(30_000);
+  });
+});
+
+describe('the organization a workspace invites people to', () => {
+  const CURRENT = {
+    id: 'org-1',
+    slug: 'acme',
+    name: 'Acme',
+    role: 'org_admin',
+    members_from_directory: true,
+    directory_takes_changes: true,
+    administers: true,
+    can_manage_members: true,
+  };
+
+  it('is the directory’s, where it keeps the members', async () => {
+    serve({ '/organizations/current': () => response(200, CURRENT) });
+
+    await expect(fetchDirectoryOrganization(SERVER)).resolves.toEqual({
+      id: 'org-1',
+      name: 'Acme',
+      administers: true,
+      directoryTakesChanges: true,
+    });
+  });
+
+  it('is none where the members are Switch’s own: the workspace’s links stand', async () => {
+    serve({
+      '/organizations/current': () =>
+        response(200, {
+          ...CURRENT,
+          members_from_directory: false,
+          directory_takes_changes: false,
+        }),
+    });
+
+    await expect(fetchDirectoryOrganization(SERVER)).resolves.toBeNull();
+  });
+
+  it('is none for a workspace in no organization, and on a server older than the route', async () => {
+    serve({ '/organizations/current': NOT_FOUND });
+
+    await expect(fetchDirectoryOrganization(SERVER)).resolves.toBeNull();
+  });
+
+  it('refuses an answer it cannot read rather than guessing', async () => {
+    serve({
+      '/organizations/current': () => response(200, { ...CURRENT, administers: 'yes' }),
+    });
+
+    await expect(fetchDirectoryOrganization(SERVER)).rejects.toThrow(
+      'S reported an unreadable administers: yes'
+    );
+  });
+});
+
+describe('inviting to an organization the directory keeps', () => {
+  it('asks the server to have the directory e-mail the invitation', async () => {
+    serve({
+      '/organizations/current/invitations': () =>
+        response(201, {
+          id: 'invitation_01',
+          email: 'ada@example.com',
+          role: 'org_admin',
+          state: 'pending',
+          created_at: '2026-12-05T00:00:00Z',
+          expires_at: '2026-12-12T00:00:00Z',
+        }),
+    });
+
+    await expect(inviteToOrganization(SERVER, 'ada@example.com', 'org_admin')).resolves.toEqual({
+      id: 'invitation_01',
+      email: 'ada@example.com',
+      role: 'org_admin',
+      state: 'pending',
+      createdAt: '2026-12-05T00:00:00Z',
+      expiresAt: '2026-12-12T00:00:00Z',
+    });
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ email: 'ada@example.com', role: 'org_admin' });
+  });
+
+  it('raises a wait on signing in again as its own kind, naming the organization', async () => {
+    serve({
+      '/organizations/current/invitations': () =>
+        response(403, {
+          detail: {
+            error: 'directory_sign_in_required',
+            message: 'Sign in again to invite people. Nothing was changed.',
+            access_ended: false,
+            organization_id: 'org_01EXAMPLE',
+          },
+        }),
+    });
+
+    await expect(inviteToOrganization(SERVER, 'ada@example.com', 'member')).rejects.toMatchObject({
+      name: 'DirectorySignInRequiredError',
+      message: 'Sign in again to invite people. Nothing was changed.',
+      organizationId: 'org_01EXAMPLE',
+    });
   });
 });

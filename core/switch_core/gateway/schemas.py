@@ -1791,6 +1791,9 @@ class SessionStateResponse(BaseModel):
     # in that account that Switch doesn't follow yet: creating one is
     # refused, and onboarding says why.
     in_unfollowed_organization: bool
+    # Whether the caller has been shown the "Free Beta for Switch Cloud"
+    # dialog, by the dashboard or Switch Console (`gateway/free_beta.py`).
+    free_beta_seen: bool
 
 
 MAX_INVITATION_USES = 100
@@ -2114,6 +2117,11 @@ class AuthConfigResponse(BaseModel):
     # provider on its sign-up screen (true for WorkOS AuthKit; false for
     # generic OIDC, which ignores `screen_hint`).
     oidc_sign_up_screen: bool
+    # Who `/auth/oidc/login` signs people in through: "workos" for WorkOS
+    # AuthKit's own hosted sign-in, which takes `authkit_provider` and which
+    # Switch Console may show in a window of its own; "oidc" for a generic
+    # OIDC provider; None when the server has no browser sign-in.
+    sign_in_provider: Literal["oidc", "workos"] | None
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]

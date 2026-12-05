@@ -2016,6 +2016,11 @@
       "flags": []
     },
     {
+      "route": "PUT /gateway/auth/me/free-beta-seen",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PUT /gateway/auth/me/license",
       "auth": "session",
       "flags": []

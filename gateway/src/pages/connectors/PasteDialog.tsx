@@ -19,18 +19,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, pastedLasts, prefilledAccess } from "./connectorProfile";
-
-/** What the person picked for the service's choices: what they connected
- * with before, else each list's first. */
-function initialChoices(connection: ServiceConnection): Record<string, string> {
-  return Object.fromEntries(
-    (connection.sign_in_choices ?? []).map((field) => [
-      field.name,
-      connection.choices?.[field.name] ?? field.choices?.[0] ?? "",
-    ]),
-  );
-}
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));

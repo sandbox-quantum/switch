@@ -109,7 +109,7 @@ async def _grant_view(
         ),
         "resources": dict(grant.resources),
         "summary": await broker.summary(
-            session, agent.display_name or agent.name, grant
+            session, agent.display_name or agent.name, grant, connection
         ),
     }
 

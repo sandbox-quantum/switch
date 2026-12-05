@@ -66,6 +66,9 @@ vi.mock('@renderer/lib/ipc', () => ({
       listBridgePeople,
     },
     agents: { getAgents: vi.fn(() => Promise.resolve([])) },
+    switchServers: {
+      workspaceCreation: vi.fn(() => Promise.resolve({ organizationsInDirectory: false })),
+    },
   },
 }));
 
@@ -91,6 +94,7 @@ vi.mock('@renderer/features/sidebar/sidebar-tree-data', () => ({
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
   administersWorkspaceById: () => admin.value,
   administersWorkspaceInScope: () => admin.value,
+  mayInviteToWorkspace: () => admin.value,
   operatesServer: () => false,
 }));
 

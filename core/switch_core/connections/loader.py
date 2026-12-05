@@ -243,6 +243,11 @@ class OAuthClient(BaseModel):
     them as `{name}`, and are rendered with the choices each sign-in and each
     connection was made with. A client Core registers is registered once per
     choice, since each may be another authorization server.
+
+    `short_grant`: what a person must do on the vendor's consent page when it
+    granted less than Switch asks for (a box the vendor does not always
+    tick), said after "Connect again and" in place of "allow what it asks
+    for.".
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -272,6 +277,9 @@ class OAuthClient(BaseModel):
     revocation_ends_tokens: bool = False
     omit_resource: bool = False
     unchecked: str | None = Field(default=None, min_length=1, max_length=400)
+    short_grant: str | None = Field(
+        default=None, min_length=1, max_length=400, pattern=r"^[^\n]+$"
+    )
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")

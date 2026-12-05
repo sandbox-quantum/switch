@@ -55,6 +55,7 @@ from switch_core.gateway.documents import router as documents_router
 from switch_core.gateway.ecosystem import router as ecosystem_router
 from switch_core.gateway.email_verification import router as email_verification_router
 from switch_core.gateway.feature_flags import router as feature_flags_router
+from switch_core.gateway.free_beta import router as free_beta_router
 from switch_core.gateway.github_connections import router as github_connections_router
 from switch_core.gateway.hosted_controller import router as hosted_controller_router
 from switch_core.gateway.hosted_machines import router as hosted_machines_router
@@ -344,6 +345,7 @@ def create_gateway_app(
     app.include_router(team_survey_router, tags=["auth"])
     app.include_router(telemetry_events_router, tags=["telemetry"])
     app.include_router(license_router, tags=["auth"])
+    app.include_router(free_beta_router, tags=["auth"])
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
     app.include_router(organization_workspaces_router, tags=["organizations"])

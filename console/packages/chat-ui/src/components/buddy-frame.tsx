@@ -4,8 +4,8 @@ import { SHARED_UI_CLASS } from '../model/scope';
 import { Button } from '../primitives/button';
 import { BuddyAvatar } from './buddy-mark';
 import { FIRST_RUN_BACKGROUND } from './first-run';
-import { type BubbleEntrance, TypedBubble } from './meet-buddy-intro';
 import type { WizardExit } from './onboarding-surface';
+import { type BubbleEntrance, TypedBubble } from './typed-bubble';
 
 const BUBBLE_CLASS =
   'rounded-2xl bg-[rgb(150_172_184/0.22)] px-5 py-3 text-[15px] font-medium leading-snug text-neutral-900 backdrop-blur-sm emdark:bg-white/10 emdark:text-white';

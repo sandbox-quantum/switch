@@ -422,7 +422,7 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
       log: silentLogger,
       onChange: () => {},
     });
-    return { providers, tried };
+    return { providers, tried, runtime };
   }
   const works: ProviderReadiness = { status: 'authenticated', message: 'OK', models: [] };
   const fails: ProviderReadiness = {
@@ -456,11 +456,18 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
   });
 
   it('takes a CLI’s own word that it signed in until its next check says otherwise', async () => {
-    const { providers } = build(() => fails);
+    const { providers, runtime } = build(() => fails);
     expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
-    expect(providers.signedInByItsCli('claude')).toMatchObject({ auth: 'ok', auth_source: 'local' });
-    // Stale at once: the next check replaces it.
+    expect(providers.signedInByItsCli('claude')).toMatchObject({
+      auth: 'ok',
+      auth_source: 'local',
+    });
     expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
+    // Fresh: starting an agent on it asks for its given login without checking again.
+    const probes = runtime.probes;
+    await providers.givenLogin('claude');
+    expect(runtime.probes).toBe(probes);
+    // The check behind it replaces it.
     expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
   });
 

@@ -49,6 +49,7 @@ import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
+  cardViewer,
   connectWay,
   connectedAsLine,
   connectorCardView,
@@ -58,11 +59,13 @@ import {
   offNotice,
   personLine,
   revokeConfirmation,
+  setUpPath,
   signInLabel,
   signInOutcomeMessage,
 } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
 
 /** Where the back button goes: the page that opened this one, when it said,
@@ -231,6 +234,7 @@ export default function ConnectorPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
+  const [askingChoices, setAskingChoices] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -344,7 +348,11 @@ export default function ConnectorPage() {
 
   const connect = () => {
     setSignInError(null);
-    leave(connectorId, opener).catch((err: unknown) =>
+    if (connection?.sign_in_choices?.length) {
+      setAskingChoices(true);
+      return;
+    }
+    leave(connectorId, opener, {}).catch((err: unknown) =>
       setSignInError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -408,9 +416,10 @@ export default function ConnectorPage() {
   // One not built yet is not off anywhere: there is nothing to turn on.
   const off = connection.enabled ? offNotice(connection, workspaceName) : null;
   const connected = isConnected(connection);
+  const viewer = cardViewer(capabilities);
   const state = connectorCardView(
     connection,
-    { administers: admin, setsUpApps: capabilities.canManageConnectorApps },
+    viewer,
     connection.category,
     false,
   );
@@ -419,7 +428,7 @@ export default function ConnectorPage() {
   const blocked =
     !connection.enabled || connected || way !== null
       ? null
-      : (off?.text ?? connection.unavailable_reason ?? "It can't be connected here.");
+      : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
   const broken = brokenLine(connection);
   // Not connected, with a sign-in and a token in its place: both are offered
@@ -438,7 +447,7 @@ export default function ConnectorPage() {
     : connection.reconnect_code === "sign_in_unavailable"
       ? (connection.paste[0] ?? null)
       : null;
-  const setUpAt = `/settings/org/connector-apps?set_up=${connection.slug}`;
+  const setUpAt = setUpPath(connection.slug, viewer);
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
       <AlertDescription>{text}</AlertDescription>
@@ -665,6 +674,13 @@ export default function ConnectorPage() {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
           }}
+        />
+      )}
+      {askingChoices && (
+        <SignInChoicesDialog
+          connection={connection}
+          onClose={() => setAskingChoices(false)}
+          onContinue={(choices) => leave(connectorId, opener, choices)}
         />
       )}
       {pasteDialog && (

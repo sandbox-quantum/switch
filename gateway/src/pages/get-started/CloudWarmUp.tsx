@@ -1,5 +1,5 @@
-import { type ReactNode, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { type CloudMachine, fetchManagedAgents } from "../../data/management";
@@ -62,30 +62,56 @@ export function forgetGetStartedVisit(userId: string, tenantId: string): void {
 export function FirstVisitGate({ children }: { children: ReactNode }) {
   const { user, session } = useAuth();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
-  const [decided, setDecided] = useState(false);
+  const [stage, setStage] = useState<"deciding" | "sending" | "decided">("deciding");
+  // The gate stays for the whole visit, and `navigate` changes with every
+  // page: once it has decided, nothing may send the person back.
+  const decidedOnce = useRef(false);
+  const navigateTo = useRef(navigate);
+  useEffect(() => {
+    navigateTo.current = navigate;
+  }, [navigate]);
+  // The router moves in a transition, after the gate's own update: the page
+  // asked for must not be drawn, opening its dialogs and redirects, meanwhile.
+  const arrived = stage === "sending" && pathname === GET_STARTED;
 
   useEffect(() => {
+    if (decidedOnce.current) return;
     if (userId === null || tenantId === null) {
-      setDecided(true);
+      decidedOnce.current = true;
+      setStage("decided");
       return;
     }
     let live = true;
     firstVisitWithoutAgents(userId, tenantId)
       .then((send) => {
-        if (send && live) navigate(GET_STARTED, { replace: true });
+        if (!live) return;
+        decidedOnce.current = true;
+        if (!send) {
+          setStage("decided");
+          return;
+        }
+        setStage("sending");
+        navigateTo.current(GET_STARTED, { replace: true });
       })
-      .catch((caught: unknown) => console.warn("Whether to open Get started could not be read:", caught))
-      .finally(() => {
-        if (live) setDecided(true);
+      .catch((caught: unknown) => {
+        console.warn("Whether to open Get started could not be read:", caught);
+        if (!live) return;
+        decidedOnce.current = true;
+        setStage("decided");
       });
     return () => {
       live = false;
     };
-  }, [userId, tenantId, navigate]);
+  }, [userId, tenantId]);
 
-  return decided ? <>{children}</> : null;
+  useEffect(() => {
+    if (arrived) setStage("decided");
+  }, [arrived]);
+
+  return stage === "decided" || arrived ? <>{children}</> : null;
 }
 
 /**

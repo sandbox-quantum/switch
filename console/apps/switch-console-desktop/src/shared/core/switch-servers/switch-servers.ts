@@ -227,6 +227,13 @@ export type SwitchAuthConfig = {
   /** Whether the server can hand a sign-in back to this computer, so the
    * system browser can be used; false for a server predating it. */
   oidcBrowserHandoff: boolean;
+  /**
+   * Who the server's browser sign-in goes through (`sign_in_provider`):
+   * `workos` for WorkOS AuthKit's hosted page, which Console can show in a
+   * window of its own; `oidc` for a generic OIDC provider. Null with no browser
+   * sign-in, and for a server predating the field, which keeps the browser.
+   */
+  signInProvider: 'workos' | 'oidc' | null;
   /** Whether anyone may create an account with an email and password. False
    * for a server predating the field. */
   signupEnabled: boolean;

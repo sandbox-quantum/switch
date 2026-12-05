@@ -102,6 +102,8 @@ const {
   fetchTenants,
   fetchWorkspaceCreation,
   fetchInviteEmailEnabled,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchConnectorAppManagement,
   createRoom,
   deleteBridge,
@@ -1549,6 +1551,12 @@ describe('GitHub connection transport', () => {
               pass_through: true,
               token_lifetime: 7200,
               agent_access_note: 'Agents have it for the hour after each sign-in.',
+              publisher: 'Example Inc.',
+              links: {
+                documentation: 'https://docs.example.com',
+                support: 'https://example.com/support',
+                privacy: 'https://example.com/privacy',
+              },
             },
           ],
         })
@@ -1560,6 +1568,8 @@ describe('GitHub connection transport', () => {
         name: 'GitHub',
         category: 'Source control',
         description: 'Repositories.',
+        publisher: null,
+        links: null,
         enabled: true,
         auth_type: 'oauth',
         connectable: true,
@@ -1597,6 +1607,12 @@ describe('GitHub connection transport', () => {
         pass_through: true,
         token_lifetime: 7200,
         agent_access_note: 'Agents have it for the hour after each sign-in.',
+        publisher: 'Example Inc.',
+        links: {
+          documentation: 'https://docs.example.com',
+          support: 'https://example.com/support',
+          privacy: 'https://example.com/privacy',
+        },
       }),
     ]);
     const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
@@ -1766,6 +1782,8 @@ describe('GitHub connection transport', () => {
     expect(await getConnectionCatalog(SERVER)).toEqual([
       {
         ...github,
+        publisher: null,
+        links: null,
         connectable: true,
         unavailable_reason: null,
         unavailable_code: null,
@@ -2466,8 +2484,18 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      signInProvider: null,
       deploymentKind: null,
     });
+  });
+
+  it('reads who signs people in, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'workos' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('workos');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'oidc' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('oidc');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'okta' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBeNull();
   });
 
   it('reads which kind of server it says it is, and nothing it does not know', async () => {
@@ -2850,6 +2878,29 @@ describe('sign-up support', () => {
     await expect(listCloudMachines(SERVER)).resolves.toBeNull();
     fetchMock.mockResolvedValueOnce(jsonResponse({ available: true, machines: [] }));
     await expect(listCloudMachines(SERVER)).resolves.toEqual([]);
+  });
+
+  it('still reads the machine the person has where the server says no new one can be claimed', async () => {
+    const machine = {
+      machine_id: 'm-1',
+      state: 'ready',
+      desired_state: 'running',
+      stop_reason: null,
+      stopped_by_admin: false,
+      sleeping: false,
+      revision: 2,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: [],
+      controller_id: null,
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ available: false, machines: [machine] }));
+    await expect(listCloudMachines(SERVER)).resolves.toEqual([machine]);
   });
 
   it('raises the server’s explanation when no machine can be had', async () => {
@@ -4080,6 +4131,37 @@ describe('workspace invitations', () => {
     await expect(fetchInviteEmailEnabled(SERVER)).resolves.toBeNull();
   });
 
+  it('reads whether the Free Beta notice has been shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: false }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(false);
+
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBe(true);
+    const [url] = fetchMock.mock.calls.at(-1) as unknown as [string];
+    expect(String(url)).toMatch(/\/auth\/session$/);
+  });
+
+  it('reads a server older than the Free Beta marker as keeping no record', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+    await expect(fetchFreeBetaSeen(SERVER)).resolves.toBeNull();
+  });
+
+  it('refuses a Free Beta marker it cannot read', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: 'yes' }) as never);
+    await expect(fetchFreeBetaSeen(SERVER)).rejects.toThrow('unreadable free_beta_seen');
+  });
+
+  it('records the Free Beta notice as shown', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ free_beta_seen: true }) as never);
+    await markFreeBetaSeen(SERVER);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string }];
+    expect(String(url)).toMatch(/\/auth\/me\/free-beta-seen$/);
+    expect(init.method).toBe('PUT');
+  });
+
   it('reads what the server lets the account create', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ can_create_workspace: false, can_add_workspace: true }) as never
@@ -4091,6 +4173,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4106,6 +4189,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
 
     // Older servers refused nothing up front, so nothing is hidden on them, and
@@ -4118,6 +4202,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4127,6 +4212,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4136,6 +4222,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
   });
 
@@ -4152,6 +4239,7 @@ describe('workspace invitations', () => {
       canCreate: false,
       organizationsUnreadable: true,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4164,6 +4252,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
       organizationsUnreadable: false,
       inUnfollowedOrganization: true,
+    });
+  });
+
+  it('says where organizations live in the shared directory, joined by its own invitations', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: true,
+        can_add_workspace: false,
+        organizations_in_directory: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      canCreate: true,
+      organizationsInDirectory: true,
     });
   });
 

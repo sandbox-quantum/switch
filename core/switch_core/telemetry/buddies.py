@@ -26,6 +26,8 @@ from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import KNOWN_RUNTIMES
 
 BUDDY_TEMPLATE_ID = f"{OFFICIAL_PREFIX}switch-buddy"
+# The template's key for the buddy among what it creates.
+BUDDY_KEY = "buddy"
 
 
 @dataclass(frozen=True)

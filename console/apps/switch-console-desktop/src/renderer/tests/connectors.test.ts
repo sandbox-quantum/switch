@@ -78,6 +78,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     name: 'Example',
     category: 'Project management',
     description: 'Example work items.',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
@@ -666,6 +668,10 @@ describe('the profile', () => {
 
   it('names the sign-in type and how long access lasts', () => {
     expect(signInLabel(entry())).toBe('Sign in at Example');
+    // Signing in happens at the vendor, which can be named apart from the service.
+    expect(signInLabel(entry({ name: 'Jira', publisher: 'Atlassian' }))).toBe(
+      'Sign in at Atlassian'
+    );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
     expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
     expect(

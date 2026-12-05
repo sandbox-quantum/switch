@@ -165,6 +165,7 @@ from switch_core.template_runs import (
     NewAgentPlan,
     RunUndone,
     TemplateAgents,
+    one_buddy_per_person,
     opening_rooms_as_made,
     room_ids_of,
 )
@@ -927,6 +928,9 @@ async def run_template_document(
 
     The agents a run of a known template creates are recorded as its
     install (``template_installs``), so a later revision can update them.
+    A run of switch-buddy's template by someone who already has a
+    switch-buddy in the workspace is refused: 409 ``agents_not_created`` with
+    the problem ``buddy_exists``, naming it (``one_buddy_per_person``).
     A successful run of a template named by ``template_id``, with that
     template's own document, is counted for the catalogue here, for the
     caller, so the run Switch Console reports after it is not counted again
@@ -980,32 +984,43 @@ async def run_template_document(
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    with making_from_template(None if source is None else source.template_id):
-        result = await _run_as_person(
-            rooms_yaml,
-            protocol,
-            user,
-            is_admin,
-            plans=plan.new_agents,
-            document=plan.document,
-            inputs=plan.inputs or None,
-            template_name=body.template_name,
-            room_addressing=plan.room_addressing,
-        )
-    if source is not None and isinstance(result, dict):
-        await record_install(
+    template_id = None if source is None else source.template_id
+    try:
+        async with one_buddy_per_person(
             protocol.session_factory,
             require_tenant_id(),
-            owner_id=user.id,
-            source=source,
-            document=body.template,
-            inputs=inputs,
-            builtins=builtins,
-            plans=plan.new_agents,
-            created=result["created_agents"],
-            telemetry=protocol.telemetry,
-            created_by_kind="user",
-        )
+            user.id,
+            template_id,
+            plan.new_agents,
+        ):
+            with making_from_template(template_id):
+                result = await _run_as_person(
+                    rooms_yaml,
+                    protocol,
+                    user,
+                    is_admin,
+                    plans=plan.new_agents,
+                    document=plan.document,
+                    inputs=plan.inputs or None,
+                    template_name=body.template_name,
+                    room_addressing=plan.room_addressing,
+                )
+            if source is not None and isinstance(result, dict):
+                await record_install(
+                    protocol.session_factory,
+                    require_tenant_id(),
+                    owner_id=user.id,
+                    source=source,
+                    document=body.template,
+                    inputs=inputs,
+                    builtins=builtins,
+                    plans=plan.new_agents,
+                    created=result["created_agents"],
+                    telemetry=protocol.telemetry,
+                    created_by_kind="user",
+                )
+    except AgentsNotCreated as error:
+        return _refused_run(error)
     if isinstance(result, dict):
         report_template_run(
             protocol.telemetry,

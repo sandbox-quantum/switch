@@ -1742,6 +1742,7 @@ def describe_session_state(
         ),
         organizations_unreadable=directory_organizations == "unreadable",
         in_unfollowed_organization=directory_organizations == "member",
+        free_beta_seen=user.free_beta_seen_at is not None,
         can_add_workspace=tenants_isolated
         and tenant is not None
         and not linked_organization

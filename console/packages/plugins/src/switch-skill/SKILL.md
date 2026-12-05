@@ -1289,6 +1289,12 @@ ui-avatars.com is not accepted.
   `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict.
+- **A connected service's own confirmations.** A service's MCP server may ask
+  for a confirmation with a form of its own (MCP elicitation). Codex shows such
+  a form as an approval; in other hosts it may never reach your session, and
+  the call then goes ahead without it or is refused. So your own confirmation
+  is the safeguard: before you change or delete anything through a connected
+  service, say what you will do and wait for a yes.
 
 ## Your template's new revisions
 

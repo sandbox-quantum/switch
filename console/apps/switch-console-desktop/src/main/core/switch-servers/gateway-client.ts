@@ -181,7 +181,9 @@ import type {
   EmailConfirmationRequested,
   Invitation,
   InvitationEmailDelivery,
+  InvitingOrganization,
   JoinableWorkspaces,
+  OrganizationInvitation,
   PendingInvitations,
   WorkspaceJoinDomains,
 } from '@shared/core/workspaces/invitations';
@@ -619,6 +621,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
+    sign_in_provider?: unknown;
     deployment_kind?: unknown;
   };
   return {
@@ -630,6 +633,10 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),
     oidcBrowserHandoff: json.oidc_browser_handoff === true,
+    signInProvider:
+      json.sign_in_provider === 'workos' || json.sign_in_provider === 'oidc'
+        ? json.sign_in_provider
+        : null,
     // Absent on a server predating it, whose kind is then worked out as before.
     deploymentKind: asDeploymentKind(json.deployment_kind),
   };
@@ -1541,6 +1548,87 @@ export async function revokeInvitation(
 }
 
 /**
+ * The organization of the workspace the session is bound to, where its
+ * members come from the account every Switch product shares; null where they
+ * do not, where the workspace is in no organization, and on a server older
+ * than the route. Each of those invites with the workspace's own links.
+ */
+export async function fetchDirectoryOrganization(
+  server: SwitchServer
+): Promise<InvitingOrganization | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/current', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  const flag = (key: string): boolean => {
+    const value = json[key];
+    if (typeof value !== 'boolean') {
+      throw new GatewayError(
+        'http',
+        `${server.name} reported an unreadable ${key}: ${String(value)}`
+      );
+    }
+    return value;
+  };
+  if (!flag('members_from_directory')) return null;
+  if (typeof json.id !== 'string' || typeof json.name !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an organization without an id or a name`
+    );
+  }
+  return {
+    id: json.id,
+    name: json.name,
+    administers: flag('administers'),
+    directoryTakesChanges: flag('directory_takes_changes'),
+  };
+}
+
+/**
+ * Invite `email` to the bound workspace's organization through the account
+ * every Switch product shares, which sends the invitation e-mail: the
+ * dashboard's Invite users there. Org Admins only. Where the admin's sign-in
+ * there has to be done again first, raises {@link DirectorySignInRequiredError}.
+ */
+export async function inviteToOrganization(
+  server: SwitchServer,
+  email: string,
+  role: OrganizationRole
+): Promise<OrganizationInvitation> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/current/invitations', {
+      authenticated: true,
+      method: 'POST',
+      body: { email, role },
+    });
+  } catch (cause) {
+    throw directorySignInRequired(cause) ?? cause;
+  }
+  const json = (await res.json()) as {
+    id: string;
+    email: string;
+    role: string;
+    state: string;
+    created_at: string;
+    expires_at: string;
+  };
+  return {
+    id: json.id,
+    email: json.email,
+    role: json.role === 'org_admin' ? 'org_admin' : 'member',
+    state: json.state,
+    createdAt: json.created_at,
+    expiresAt: json.expires_at,
+  };
+}
+
+/**
  * Whether this server e-mails an invitation that names an address, or only
  * mints the link for the admin to send.
  *
@@ -1568,6 +1656,32 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
 }
 
 /**
+ * Whether the signed-in person has been shown Switch Cloud's Free Beta notice,
+ * here or in the dashboard: one marker on the server for both.
+ *
+ * Null on a server older than the marker (no session route, or no field),
+ * which keeps no record of it: the window then remembers on this computer
+ * that it showed the notice, per person, as the dashboard did before the
+ * marker.
+ */
+export async function fetchFreeBetaSeen(server: SwitchServer): Promise<boolean | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/auth/session', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  return optionalFlag(server, json, 'free_beta_seen', null);
+}
+
+/** Record that the signed-in person has been shown the Free Beta notice. Safe to send again. */
+export async function markFreeBetaSeen(server: SwitchServer): Promise<void> {
+  await gatewayFetch(server, '/auth/me/free-beta-seen', { authenticated: true, method: 'PUT' });
+}
+
+/**
  * What the signed-in account may create on this server, as the server answers
  * it for the workspace the session selects.
  *
@@ -1587,8 +1701,10 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  *   is in, so a `canCreate` of false is a failure to retry, not an answer.
  * - `inUnfollowedOrganization`: there, the account is in an organization this
  *   server does not follow, so it may create none and has nothing to open.
+ * - `organizationsInDirectory`: organizations live in that shared account,
+ *   where people join one through its own invitation email, not an invite link.
  *
- * The last two are false on a server older than them, which said neither.
+ * The last three are false on a server older than them, which said none.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
@@ -1597,6 +1713,7 @@ export type WorkspaceCreation = {
   organizations: boolean;
   organizationsUnreadable: boolean;
   inUnfollowedOrganization: boolean;
+  organizationsInDirectory: boolean;
 };
 
 /**
@@ -1619,6 +1736,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
         organizations: false,
         organizationsUnreadable: false,
         inUnfollowedOrganization: false,
+        organizationsInDirectory: false,
       };
     }
     throw cause;
@@ -1629,6 +1747,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     one_workspace_per_organization?: unknown;
     organizations_unreadable?: unknown;
     in_unfollowed_organization?: unknown;
+    organizations_in_directory?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
@@ -1643,6 +1762,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     organizations: json.can_add_workspace !== undefined,
     organizationsUnreadable: optionalFlag(server, json, 'organizations_unreadable', false),
     inUnfollowedOrganization: optionalFlag(server, json, 'in_unfollowed_organization', false),
+    organizationsInDirectory: optionalFlag(server, json, 'organizations_in_directory', false),
   };
 }
 
@@ -4743,8 +4863,10 @@ export async function createRoom(
 
 /**
  * The caller's cloud machines, or null when the server offers none: it says
- * this workspace cannot claim one (`available: false`), or, from before it
- * said so, answers the route with 404.
+ * this workspace cannot claim one (`available: false`) and lists none, or,
+ * from before it said so, answers the route with 404. A machine it still lists
+ * is the person's all the same, so it is answered even where no new one could
+ * be claimed, as the dashboard reads it.
  */
 export async function listCloudMachines(server: SwitchServer): Promise<CloudMachine[] | null> {
   let response: Response;
@@ -4757,7 +4879,7 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
   const listed = z
     .object({ available: z.boolean().optional(), machines: z.array(cloudMachineSchema) })
     .parse(await response.json());
-  return listed.available === false ? null : listed.machines;
+  return listed.available === false && listed.machines.length === 0 ? null : listed.machines;
 }
 
 /**
@@ -4899,6 +5021,8 @@ export async function getConnectionCatalog(
     name: entry.name,
     category: entry.category,
     description: entry.description,
+    publisher: entry.publisher,
+    links: entry.links,
     enabled: entry.enabled,
     auth_type: entry.auth_type,
     connectable: entry.connectable,
@@ -4939,6 +5063,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
       // GitHub was the one service such a server could connect.
       .connections.map((entry) => ({
         ...entry,
+        publisher: null,
+        links: null,
         connectable: entry.enabled && entry.slug === 'github',
         unavailable_reason: null,
         unavailable_code: null,

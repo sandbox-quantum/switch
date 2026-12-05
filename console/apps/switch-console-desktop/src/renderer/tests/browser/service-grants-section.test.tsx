@@ -300,6 +300,8 @@ function onOff(
     name: 'Example',
     category: 'Project management',
     description: 'Example work items.',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,

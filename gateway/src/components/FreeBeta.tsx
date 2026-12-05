@@ -1,15 +1,17 @@
 import { Check, X } from "lucide-react";
 import { Box, Dialog, IconButton, Stack, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { type ReactNode, createContext, useContext, useEffect, useId, useMemo, useState } from "react";
+import { type ReactNode, createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { markFreeBetaSeen } from "../data/api";
 import { useAuth } from "../data/AuthContext";
 import { SWITCH_CLOUD } from "../data/featureFlags";
 
 const PERKS = [
-  "A free cloud device to host your agents",
+  "Your Switch server, hosted and kept up to date",
+  "A cloud machine for your agents, running 24/7",
   "Unlimited rooms",
   "Free until 9 Mar 2027",
-  "Self-hosting version is open source",
+  "Rather host it yourself? Switch is open source",
 ];
 
 /** One of the hero's characters: its art centred in a box and turned. */
@@ -137,10 +139,10 @@ function FreeBetaContent({ titleId }: { titleId: string }) {
             component="h2"
             sx={{ fontSize: "23px", fontWeight: 500, lineHeight: 1.25, letterSpacing: "-0.02em", color: "text.primary" }}
           >
-            Build your human-agent hybrid team now.
+            Your server and your agents, always on.
           </Typography>
           <Typography sx={TEXT}>
-            To accelerate your AI-native transformation, you can host your agents on Switch Cloud for free now.
+            Switch Cloud hosts your Switch server for you and gives you a cloud machine for your agents, so they keep working 24/7, even when your computer is off.
           </Typography>
         </Stack>
         <Stack component="ul" sx={{ gap: 2, m: 0, p: 0, listStyle: "none" }}>
@@ -168,7 +170,8 @@ export function FreeBetaPanel() {
   );
 }
 
-/** Remembers, per person and workspace, that the Free Beta already opened by itself once. */
+/** Remembers, per person and workspace, that the Free Beta already opened by
+ *  itself in this browser: a guard until the server's answer says so too. */
 export function freeBetaShownKey(userId: string, tenantId: string): string {
   return `switch.free-beta.shown:${userId}:${tenantId}`;
 }
@@ -184,30 +187,49 @@ const FreeBetaContext = createContext<FreeBeta | null>(null);
 
 /**
  * The Free Beta's dialog, for the page under it. On Switch Cloud it opens by
- * itself the first time a person reaches the dashboard in a workspace: the
- * shell holds this only once sign-up's steps are done and outside Get
- * started, so that is after onboarding.
+ * itself for a person the session says has not seen it yet, once
+ * `mayOpenByItself` allows (outside Get started), and records on the server
+ * that they have, so neither another browser nor Switch Console opens it by
+ * itself again. The shell holds this only once sign-up's steps are done, so
+ * that is after onboarding.
  */
-export function FreeBetaProvider({ children }: { children: ReactNode }) {
+export function FreeBetaProvider({ mayOpenByItself, children }: { mayOpenByItself: boolean; children: ReactNode }) {
   const titleId = useId();
   const [open, setOpen] = useState(false);
   const [openedByItself, setOpenedByItself] = useState(false);
+  const recorded = useRef(false);
   const { user, session, capabilities } = useAuth();
   const userId = user?.id ?? null;
   const tenantId = session?.tenant?.id ?? null;
   const cloud = capabilities.features[SWITCH_CLOUD] === true;
+  const seenOnServer = session?.free_beta_seen === true;
+  // Absent from an older server, which has nowhere to record it.
+  const serverRecords = session?.free_beta_seen === false;
   // Known as the page is first drawn, before the effect below opens it.
   const opensByItself =
-    cloud && userId !== null && tenantId !== null && localStorage.getItem(freeBetaShownKey(userId, tenantId)) === null;
+    cloud &&
+    mayOpenByItself &&
+    !seenOnServer &&
+    userId !== null &&
+    tenantId !== null &&
+    localStorage.getItem(freeBetaShownKey(userId, tenantId)) === null;
 
   useEffect(() => {
-    if (!cloud || userId === null || tenantId === null) return;
+    if (!cloud || !mayOpenByItself || seenOnServer || userId === null || tenantId === null) return;
     const key = freeBetaShownKey(userId, tenantId);
-    if (localStorage.getItem(key) !== null) return;
-    localStorage.setItem(key, new Date().toISOString());
-    setOpen(true);
-    setOpenedByItself(true);
-  }, [cloud, userId, tenantId]);
+    if (localStorage.getItem(key) === null) {
+      localStorage.setItem(key, new Date().toISOString());
+      setOpen(true);
+      setOpenedByItself(true);
+    }
+    // Recorded too when only this browser remembers it being shown.
+    if (!serverRecords || recorded.current) return;
+    recorded.current = true;
+    markFreeBetaSeen().catch((caught: unknown) => {
+      recorded.current = false;
+      console.warn("Could not record that the Free Beta was shown; it may open by itself again elsewhere:", caught);
+    });
+  }, [cloud, mayOpenByItself, seenOnServer, serverRecords, userId, tenantId]);
 
   const close = () => {
     setOpen(false);
