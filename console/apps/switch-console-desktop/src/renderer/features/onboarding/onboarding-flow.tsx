@@ -1,5 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { readFreeBetaBeforeLanding } from '@renderer/features/free-beta/free-beta-landing';
+import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { BuddyStep } from '@renderer/features/switch-buddy/buddy-step';
 import { openBuddyAfterOnboarding } from '@renderer/features/switch-buddy/open-buddy';
 import { ExternalServerStep, SignInStep } from '@renderer/features/switch-servers/AddServerModal';
@@ -9,6 +11,7 @@ import { workspacesStore } from '@renderer/features/workspaces/workspaces-store'
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { queryClient } from '@renderer/lib/query-client';
 import { report } from '@renderer/lib/telemetry/report';
 import { WizardChromeProvider, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 import { log } from '@renderer/utils/logger';
@@ -202,13 +205,19 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     serverId: string,
     agent: { agentId: string; name: string } | null
   ) => {
-    // The destination is chosen, and its chat found or made, while the flow
-    // is still on screen: ending the flow first would draw the app's home
-    // page for the moment that takes, then jump to the buddy.
+    // The destination is chosen, its chat found or made, and what it draws
+    // first read (the Free Beta notice that may open over it, the agents list
+    // it finds the buddy in) while the flow is still on screen: ending the
+    // flow first would draw the app's home page, or the chat without the
+    // notice, for the moment that takes.
     reportOnboardingAction(agent ? 'finished_with_buddy' : 'finished_without_buddy', serverId);
     await switchServersStore.setActive(serverId);
     try {
-      await openBuddyAfterOnboarding(serverId, agent);
+      await Promise.all([
+        openBuddyAfterOnboarding(serverId, agent),
+        readFreeBetaBeforeLanding(serverId),
+        agent && queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] }),
+      ]);
     } catch (error) {
       reportOnboardingAction('buddy_open_failed', serverId, 'failure');
       throw error;

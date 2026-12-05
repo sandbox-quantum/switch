@@ -2,12 +2,11 @@ import { EntranceHeld } from '@switch-console/chat-ui/components/chat-entrance';
 import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
-import { type ReactNode, useEffect, useId } from 'react';
+import { type ReactNode, useEffect, useId, useLayoutEffect } from 'react';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useFeatureFlags, useFeatureFlagsKnown } from '@renderer/lib/hooks/useFeatureFlags';
-import { rpc } from '@renderer/lib/ipc';
 import { log } from '@renderer/utils/logger';
 import { cloudInviteStore } from './cloud-invite';
 import { CloudInviteDialog } from './cloud-invite-dialog';
@@ -18,6 +17,7 @@ import {
   freeBetaMayOpen,
   freeBetaPersonKey,
   freeBetaSeenKey,
+  freeBetaSeenQuery,
   freeBetaShownByInvite,
   freeBetaShownHere,
   freeBetaStore,
@@ -57,13 +57,7 @@ export const FreeBetaProvider = observer(function FreeBetaProvider({
     serverId === null ? null : (switchServersStore.statusFor(serverId)?.user?.id ?? null);
   const onboardingInProgress = onboardingStore.inProgress;
   const asking = signedIn && userId !== null && flags.switch_cloud && !onboardingInProgress;
-  const seen = useQuery({
-    queryKey: freeBetaSeenKey(serverId, userId),
-    queryFn: () => rpc.switchServers.freeBetaSeen(serverId!),
-    enabled: asking,
-    staleTime: Infinity,
-    retry: false,
-  });
+  const seen = useQuery({ ...freeBetaSeenQuery(serverId, userId), enabled: asking });
   useEffect(() => {
     if (seen.isError)
       log.warn('free beta: could not ask the server whether it was shown; not opening it', {
@@ -95,7 +89,9 @@ export const FreeBetaProvider = observer(function FreeBetaProvider({
   const pending = fresh && freeBetaMayOpen(moment);
   const keeper: FreeBetaRecordKeeper = moment.seen === null ? 'computer' : 'server';
 
-  useEffect(() => {
+  // Before paint: a window that lands with the notice owed (its marker read
+  // on the way, `readFreeBetaBeforeLanding`) is first drawn with it open.
+  useLayoutEffect(() => {
     if ((!due && !shownByInvite) || serverId === null || userId === null) return;
     const onRecorded = () => queryClient.setQueryData(freeBetaSeenKey(serverId, userId), true);
     if (due) freeBetaStore.open({ serverId, userId }, keeper, onRecorded);

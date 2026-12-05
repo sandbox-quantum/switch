@@ -97,6 +97,19 @@ export function freeBetaSeenKey(serverId: string | null, userId: string | null) 
   return ['free-beta-seen', serverId, userId] as const;
 }
 
+/**
+ * How the server's marker is read, per person: once, kept for the run (the
+ * notice records itself as shown when it opens), and not retried.
+ */
+export function freeBetaSeenQuery(serverId: string | null, userId: string | null) {
+  return {
+    queryKey: freeBetaSeenKey(serverId, userId),
+    queryFn: () => rpc.switchServers.freeBetaSeen(serverId!),
+    staleTime: Infinity,
+    retry: false,
+  } as const;
+}
+
 /** Where this computer remembers showing the notice to a person on a server too old to. */
 export function freeBetaShownHereKey(serverId: string, userId: string): string {
   return `freeBeta.shownHere:${serverId}:${userId}`;
