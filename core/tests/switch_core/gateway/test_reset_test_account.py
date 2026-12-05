@@ -61,6 +61,7 @@ from tests.switch_core.accounts.test_account_deletion import (
     _agent,
     _deletion,
     _SignInFlows,
+    outside_switch,
 )
 from tests.switch_core.accounts.test_organization_purge import (
     _Installer,
@@ -85,6 +86,7 @@ def _app(
     app.include_router(router)
     app.state.sign_in_flows = _SignInFlows()
     app.state.organization_purge = purge
+    app.state.outside_switch = outside_switch(session_factory)
     overrides = app.dependency_overrides
     overrides[gw_deps.get_system_session] = _session_dep
     overrides[gw_deps.get_session_factory] = lambda: session_factory

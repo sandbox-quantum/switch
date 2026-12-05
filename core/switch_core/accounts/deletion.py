@@ -826,7 +826,8 @@ class AccountDeletion:
             return None
         return (
             f"You're the only organization admin of {organization.name}, which "
-            "has other users. Make one of them an organization admin first."
+            "has other users. Make one of them an organization admin, or remove "
+            "them from it, first."
         )
 
     async def delete(
@@ -921,9 +922,9 @@ class AccountDeletion:
         write that could leave an organization without an `org_admin` takes
         (`OrganizationStore.lock_admins`), so `refusal` holds against another
         admin stepping down at the same moment. Every check runs before any
-        row goes. Only Switch's rows go: a membership in a directory kept
-        outside Switch (`organization_directory.py`) is the person's beyond
-        Switch, and stays there. Returns the organizations, by id.
+        row goes. Only Switch's rows go here; the person's memberships at
+        WorkOS are removed once the account is gone
+        (`own_organizations.py`). Returns the organizations, by id.
 
         The audit log is written later, by `delete`: what it says depends on
         whether the rest of the deletion succeeds."""

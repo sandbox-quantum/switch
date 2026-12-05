@@ -39,6 +39,7 @@ from tests.switch_core.accounts.test_account_deletion import (
     ADMIN_EMAIL,
     _deletion,
     _SignInFlows,
+    outside_switch,
 )
 from tests.switch_core.gateway.test_identity_session_check import _AuthKitSignOut
 from tests.switch_core.gateway.test_organization_admin_notices import (
@@ -65,6 +66,7 @@ def _app(
     app.state.sign_in_flows = _SignInFlows()
     app.state.identity_sessions = IdentitySessions(session_factory, None, TEST_KEYRING)
     app.state.organization_purge = deletion.machines
+    app.state.outside_switch = outside_switch(session_factory)
     overrides = app.dependency_overrides
     overrides[gw_deps.get_session] = _session_dep
     overrides[gw_deps.get_system_session] = _session_dep
@@ -141,6 +143,8 @@ async def test_a_member_beside_another_admin_may_delete_and_nothing_changes(
         "machine": None,
         "machines": 0,
         "moved_recently": False,
+        "organizations": [],
+        "refusal_with_organizations": None,
     }
     async with session_factory() as session:
         assert await session.get(User, member) is not None

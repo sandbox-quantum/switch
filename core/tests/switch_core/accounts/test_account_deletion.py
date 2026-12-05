@@ -27,6 +27,8 @@ from switch_core.accounts.deletion import (
     Workspace,
 )
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
+from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.audit import OrganizationAuditAction
@@ -163,6 +165,27 @@ class _RecordingMailer:
 
     async def send_admin_change(self, email: AdminChangeEmail) -> None:
         self.sent.append(email)
+
+
+class NoTrust:
+    """Switch Trust for organizations that connected no policy."""
+
+    async def session_eraser(self, organization_id: str) -> None:
+        return None
+
+
+def outside_switch(
+    session_factory: async_sessionmaker[AsyncSession],
+    workos: WorkOSOffboarding | None = None,
+    sign_in_issuer: str | None = None,
+) -> OutsideSwitch:
+    """What a deletion reaches outside Switch with: by default, nothing."""
+    return OutsideSwitch(
+        session_factory=session_factory,
+        trust=NoTrust(),
+        workos=workos,
+        sign_in_issuer=sign_in_issuer,
+    )
 
 
 def _deletion(

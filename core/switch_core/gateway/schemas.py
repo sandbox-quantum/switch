@@ -1437,6 +1437,10 @@ class DeleteAccountRequest(BaseModel):
     an SSO account has no password to ask for."""
 
     email: str
+    # Delete with the account the organizations only the person is in
+    # (`accounts/own_organizations.py`). Older clients don't send it, and
+    # keep those organizations as before.
+    delete_organizations: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -1466,6 +1470,12 @@ class StartOverResponse(BaseModel):
     end_session_url: str | None
 
 
+class OwnOrganizationOut(BaseModel):
+    id: str
+    name: str
+    workspaces: list[str]
+
+
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
     it would refuse with, saying what to do first, or None. `machine` is the
@@ -1480,6 +1490,11 @@ class AccountDeletionCheck(BaseModel):
     # How many: a person has a box in each workspace they use (a v1 machine is one).
     machines: int = 0
     moved_recently: bool = False
+    # The organizations only the person is in, which deleting with
+    # `delete_organizations` deletes too, and what that would refuse with.
+    # `refusal` is for a deletion that keeps them.
+    organizations: list[OwnOrganizationOut] = []
+    refusal_with_organizations: str | None = None
 
 
 class SignupRequest(BaseModel):

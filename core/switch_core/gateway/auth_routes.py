@@ -26,6 +26,7 @@ from switch_core.accounts.deletion import (
     AccountDeletionWaiting,
     Workspace,
 )
+from switch_core.accounts.own_organizations import OwnOrganizationsDeletion
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.collaboration.lifecycle_service import (
@@ -142,6 +143,7 @@ from switch_core.gateway.schemas import (
     LinkedIdentity,
     LoginRequest,
     OidcLoginOptionView,
+    OwnOrganizationOut,
     PendingIdentity,
     ServerDeclaration,
     SessionStateResponse,
@@ -1032,11 +1034,22 @@ async def check_my_account_deletion(
             machines=notice.boxes,
             moved_recently=moved_recently,
         )
+    own = _own_organizations_deletion(request, session_factory, deletion)
+    organizations = await own.own_organizations(user.id)
     return AccountDeletionCheck(
-        refusal=await deletion.refusal(session, user, workspaces),
+        refusal=await own.refusal(session, user, workspaces, with_organizations=False),
         machine=machine,
         machines=notice.boxes,
         moved_recently=moved_recently,
+        organizations=[
+            OwnOrganizationOut(id=o.id, name=o.name, workspaces=o.workspaces)
+            for o in organizations
+        ],
+        refusal_with_organizations=(
+            await own.refusal(session, user, workspaces, with_organizations=True)
+            if organizations
+            else None
+        ),
     )
 
 
@@ -1108,7 +1121,11 @@ async def delete_my_account(
     workspaces = await _workspaces_to_delete(
         deletion, session_factory, user_store, user.id
     )
-    reason = await deletion.refusal(session, user, workspaces)
+    own = _own_organizations_deletion(request, session_factory, deletion)
+    with_organizations = req.delete_organizations
+    reason = await own.refusal(
+        session, user, workspaces, with_organizations=with_organizations
+    )
     if reason is not None:
         raise HTTPException(status_code=409, detail=reason)
     # The checks only read. Their transaction ends here, so the connection is
@@ -1134,9 +1151,16 @@ async def delete_my_account(
     )
     await _end_identity_sessions_before_deleting(identity_sessions, user.id, here)
     try:
-        changes = await deletion.delete(session, user, workspaces, actor_id=user.id)
+        changes = await own.delete(
+            session,
+            user,
+            workspaces,
+            with_organizations=with_organizations,
+            actor_id=user.id,
+        )
     except AccountDeletionWaiting as waiting:
-        # Still removing the cloud machine: nothing of the account has gone.
+        # Still removing the cloud machine, or a purge waiting on what lives
+        # outside Switch: nothing of the account has gone.
         if not progress:
             raise HTTPException(status_code=409, detail=str(waiting)) from None
         return DeleteAccountProgress(
@@ -1443,6 +1467,19 @@ def _account_deletion(
         admin_email=config.gateway_admin_email,
         admin_notices=notices,
         machines=request.app.state.organization_purge,
+    )
+
+
+def _own_organizations_deletion(
+    request: Request,
+    session_factory: async_sessionmaker[AsyncSession],
+    deletion: AccountDeletion,
+) -> OwnOrganizationsDeletion:
+    return OwnOrganizationsDeletion(
+        session_factory=session_factory,
+        purge=request.app.state.organization_purge,
+        deletion=deletion,
+        outside=request.app.state.outside_switch,
     )
 
 
