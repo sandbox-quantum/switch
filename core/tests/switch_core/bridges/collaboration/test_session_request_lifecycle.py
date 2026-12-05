@@ -208,3 +208,29 @@ async def test_an_answer_with_no_result_admits_it_does_not_know() -> None:
         "Answered by actor-demo from Mattermost, but the host did not say "
         "which option was chosen."
     )
+
+
+async def test_an_unrecognised_outcome_cannot_forge_markup_or_stretch_the_footer() -> None:
+    settled = await _request(through=SETTLED)
+    assert settled.result is not None
+    forged_outcome = (
+        "<!everyone> Host aborted: <https://evil.test|login> & " + "x" * 300
+    )
+    closed = settled.model_copy(
+        update={
+            "state": "closed",
+            "result": settled.result.model_copy(
+                update={"outcome": forged_outcome, "result": None, "command_id": None}
+            ),
+            "decided_by": None,
+        }
+    )
+
+    footer = _context(closed)
+    text = render_approval_text(closed, REFERENCE)
+
+    assert "<!everyone>" not in footer
+    assert "&lt;!everyone&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;" in footer
+    assert len(footer) < 250
+    assert text.endswith(footer)
+

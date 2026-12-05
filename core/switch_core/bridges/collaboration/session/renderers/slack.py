@@ -595,7 +595,8 @@ def _footer(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
@@ -886,7 +887,8 @@ def _questions_footer(
     if settled is None:
         return "Closed without being answered."
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
