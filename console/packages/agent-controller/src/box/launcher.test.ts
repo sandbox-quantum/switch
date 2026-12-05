@@ -62,7 +62,8 @@ function launcher(over: Partial<LauncherDeps> = {}): Launcher {
       return runner;
     },
     credentialsPath: (agentId) => join(dir, 'agents', agentId, 'credentials.json'),
-    proc: { procRoot: proc, self: 1 },
+    // This launcher is pid 2, under tini (pid 1), as on a box.
+    proc: { procRoot: proc, self: 2 },
     list: async (markers, agentIds) => {
       const ownerOf = markers.matcher(agentIds);
       return table.map(({ marker, cmd: _cmd, ...entry }) => ({
@@ -340,10 +341,10 @@ describe('Launcher', () => {
     const l = launcher();
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1)) + encodeLine(launchOrder(Y, MY, 2))));
     await answered(1, 2);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1000); // X's host
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1000); // X's host
     process(11, 10, 110, MX, 'claude', 2000); // X's tool
     process(12, 10, 120, MY, 'sneaky', 4000); // under X, carrying Y's marker
-    process(20, 1, 105, MY, `node bundle.mjs ${root(Y)} --watch`, 500); // Y's host
+    process(20, 2, 105, MY, `node bundle.mjs ${root(Y)} --watch`, 500); // Y's host
     process(30, 1, 130, MY, 'stray', 8000); // first seen outside every tree
     sent = [];
     await l.measure();
@@ -365,9 +366,9 @@ describe('Launcher', () => {
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1)) + encodeLine(launchOrder(Y, MY, 2))));
     await replied(1);
     await replied(2);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)}`, 1);
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)}`, 1);
     process(12, 10, 120, MY, 'sneaky', 1);
-    process(20, 1, 105, MY, `node bundle.mjs ${root(Y)}`, 1);
+    process(20, 2, 105, MY, `node bundle.mjs ${root(Y)}`, 1);
     sent = [];
     signals = [];
     l.feed(Buffer.from(encodeLine({ kind: 'sweep', id: 8, agentId: X })));
@@ -405,7 +406,7 @@ describe('Launcher: spawn and file safety', () => {
     process(5, 1, 50, MX, `node bundle.mjs ${root(X)} --watch`, 1);
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
-    process(10, 1, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1); // the spawned host
+    process(10, 2, 100, MX, `node bundle.mjs ${root(X)} --watch`, 1); // the spawned host
     process(11, 10, 110, MX, 'tool', 1);
     sent = [];
     await l.measure();
@@ -446,10 +447,24 @@ describe('Launcher: spawn and file safety', () => {
     ]);
   });
 
+  it('never ends what it runs itself, such as a sign-in check and the CLI that check starts', async () => {
+    const l = launcher();
+    process(1, 0, 1, null, 'tini', 1);
+    process(60, 2, 600, null, 'node shared-host.mjs --probe cursor', 200); // the launcher's own child
+    process(61, 60, 610, null, 'agent about', 100); // the CLI the check runs
+    process(40, 1, 400, null, 'stray', 300); // an orphan, reparented to tini
+    sent = [];
+    await l.measure();
+    await l.measure();
+    expect(signals).toEqual([[40, 'SIGKILL']]);
+    // Counted to the box all the same.
+    expect(sent.at(-1)).toMatchObject({ strangers: { processes: 3, ended: 1 } });
+  });
+
   it('ends a host that does not confirm its push key in time, and reports it for the controller to relaunch', async () => {
     pushOutcome = 'not_taken';
     const l = launcher({ confirmMs: 30 });
-    process(10, 1, 100, MX, 'host', 1); // the host the launch spawns, as pid 10
+    process(10, 2, 100, MX, 'host', 1); // the host the launch spawns, as pid 10
     l.feed(Buffer.from(encodeLine(launchOrder(X, MX, 1))));
     await answered(1);
     await eventually(() => expect(pushedTo[0]).toEqual({ pid: 10, key: Buffer.alloc(32, 1) }));
