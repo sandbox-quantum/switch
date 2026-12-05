@@ -763,6 +763,13 @@ version of their own to them without also giving them a release of their own.
   refill was bounded only by the box ceiling, so with live boxes near the
   capacity it could ask for more and leave live and pooled boxes over it. The
   refill now stops at the capacity too.
+- **A deleted account's cloud box no longer keeps a live controller
+  credential when its first revoke is lost.** Deleting or resetting an account
+  revoked each box's controllers once, after wanting the box deleted; if that
+  revoke failed or the server stopped in between, no later attempt made it, and
+  the deletion could finish with the credential still valid on the box's disk.
+  The controllers are now revoked again when the box reaches zero, before it
+  counts as deleted and its disk is removed.
 - **A cached controller token or room membership no longer outlives its TTL
   after a slow read.** The TTL counted from when the read was stored, so a
   change missed while the read was in flight could be served for the TTL plus

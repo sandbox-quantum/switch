@@ -756,8 +756,10 @@ class OrganizationPurge:
                 state = machine.state
                 await session.commit()
             if newly and self.revoke_box_controller is not None:
-                # Never allowed to stop a purge: the workspace's rows, the
-                # credential among them, are deleted later anyway.
+                # Never allowed to stop a purge: the box's controllers are
+                # revoked again before it counts deleted (`observe`), and the
+                # workspace's rows, the credential among them, are deleted
+                # later anyway.
                 try:
                     revoked = await revoke_box_controllers(
                         self.session_factory,

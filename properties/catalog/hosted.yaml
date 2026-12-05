@@ -43,15 +43,26 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      code: no state machine interleaving deletion with claims yet
       system: no hosted lane yet
     notes: >
       `users.hosted_deleting_at` is set under the claims lock
       (`accounts/deletion.py`), and every claim refuses an owner being deleted
-      (`refuse_if_deleting`). A box's controllers are revoked after the commit
-      that wants it deleted (`revoke_owned_box_controllers`), so a checker must
-      crash a process between the two and see the credential revoked all the
-      same, or name what bounds how long it stays live.
+      (`refuse_if_deleting`). The teardown revokes a box's controllers after
+      the commit that wants it deleted, and only on the ask that first wanted
+      it so, catching and logging a failure; the box scaler's report that the
+      box is at 0 revokes them again before the box counts deleted
+      (`observe`, then `box_deleted`), and a revoke that fails there fails the
+      report, which the scaler repeats. So a credential lost to a crash stays
+      live at most until the box is at 0, and never past its disk's removal.
+      `hosted_deletion_machine.py` deletes a person with boxes in two
+      workspaces while they click (alone, and racing the deletion's start),
+      the operator makes and binds boxes, boxes enrol, the scaler and the
+      removal step work, and the deleting process fails to revoke or dies
+      after its commit; it found the teardown finishing with a controller
+      never revoked, fixed by the revoke in `observe`. It fails on the
+      planted bugs: that revoke removed (also pinned by a fixed scenario for
+      each way the first revoke is lost), claims not refusing an owner being
+      deleted, and the deletion's mark set outside the claims lock.
   - id: hosted.one-live-box
     title: One live box per person and workspace
     statement: >

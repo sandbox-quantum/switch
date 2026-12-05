@@ -1250,7 +1250,14 @@ async def observe(
         # The box scaler never deletes a box: at 0 it reports `stopped`, so
         # that's when a box machine wanted deleted counts as deleted, whatever
         # state (an error included) it was in. Its disk is still there, and
-        # `box_deleted` records that it needs removing.
+        # `box_deleted` records that it needs removing. Its controllers are
+        # revoked first, whatever wanted it deleted and whether or not that
+        # path's own revoke was made: a revoke that fails fails the report,
+        # which the scaler makes again, so no box counts deleted with a live
+        # credential on its disk.
+        await _revoke_box_controllers(
+            factory, machine, await workspaces_on(factory, machine.id, every_row=True)
+        )
         await box_deleted(session, machine, now)
         await session.commit()
         return machine_item(machine)
