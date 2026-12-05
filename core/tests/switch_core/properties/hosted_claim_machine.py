@@ -34,31 +34,26 @@ import contextlib
 from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, ClassVar
 
 import hypothesis.strategies as st
 from hypothesis import event
 from hypothesis.errors import InvalidArgument
-from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
+from hypothesis.stateful import invariant, precondition, rule
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from switch_core.db.audit import ServerAuditAction
-from switch_core.db.engine import create_session_factory
 from switch_core.db.models import (
-    TENANT_ZERO_ID,
     CloudMachine,
     HostedPoolBox,
     ServerAuditEvent,
     User,
 )
-from switch_core.tenant_context import tenant_scope
 from switch_core.visibility.keyed_id import KeyedIdKind
-from tests.conftest import empty_the_database
 from tests.switch_core.properties.hosted_core import (
     CONTROLLER_TOKEN,
     KEY,
-    HostedCore,
+    Held,
+    HostedMachine,
     hosted_config,
     make_member,
     make_workspace,
@@ -67,8 +62,6 @@ from tests.switch_core.properties.hosted_core import (
 
 WORKSPACES = ("ws-a", "ws-b")
 PEOPLE = ("p0", "p1", "p2")
-REVISION = "r1"
-CAPABILITIES = ["box_keyed_names", "pool", "bind"]
 
 # A pool box's states in the only order it may pass through them.
 POOL_ORDER = {"requested": 0, "waiting": 1, "claimed": 2, "retiring": 3, "gone": 4}
@@ -95,18 +88,6 @@ def note(what: str) -> None:
         event(what)
 
 
-@dataclass
-class Held:
-    """An action the operator claimed and has not finished."""
-
-    action_id: str
-    token: str
-    kind: str
-    machine_id: str
-    namespace: str
-    owner_reported: bool = False
-
-
 @dataclass(frozen=True)
 class Counts:
     total: int  # live boxes and the pool's requested and waiting
@@ -114,35 +95,15 @@ class Counts:
     per_workspace: dict[str, int]
 
 
-class HostedClaims(RuleBasedStateMachine):
-    url: ClassVar[str]
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.loop = asyncio.new_event_loop()
-        self._scope = tenant_scope(TENANT_ZERO_ID)
-        self._scope.__enter__()
-        self.engine = create_async_engine(self.url)
-        self._core_entered = False
-        try:
-            self._set_up()
-        except BaseException:
-            self._release()
-            raise
-
-    def _set_up(self) -> None:
-        self.run(empty_the_database(self.engine))
-        self.factory = create_session_factory(self.engine)
-        self.config = hosted_config(hosted_launch_capacity=10)
+class HostedClaims(HostedMachine):
+    def set_up(self) -> None:
         for name in WORKSPACES:
             self.run(make_workspace(self.factory, name))
         self.people: dict[str, User] = {
             name: self.run(make_member(self.factory, name, list(WORKSPACES)))
             for name in PEOPLE
         }
-        self.core = HostedCore(self.factory, self.config, list(WORKSPACES))
-        self.run(self.core.__aenter__())
-        self._core_entered = True
+        self.enter(hosted_config(hosted_launch_capacity=10), list(WORKSPACES))
         self.held: list[Held] = []
         # The model: each machine's owner and workspace from the claim that
         # made it, and the machines whose owner the operator said it is
@@ -164,21 +125,6 @@ class HostedClaims(RuleBasedStateMachine):
             self.held.remove(held)
             assert await self._report(held, "done", None) == 204
         self.before = await self._counts()
-
-    def run(self, coroutine: Any) -> Any:
-        return self.loop.run_until_complete(coroutine)
-
-    def teardown(self) -> None:
-        self._release()
-
-    def _release(self) -> None:
-        try:
-            if self._core_entered:
-                self.run(self.core.__aexit__(None, None, None))
-            self.run(self.engine.dispose())
-        finally:
-            self.loop.close()
-            self._scope.__exit__(None, None, None)
 
     # ── Reading the tables ────────────────────────────────────────────────
 
@@ -233,24 +179,10 @@ class HostedClaims(RuleBasedStateMachine):
         note("two people click at once")
 
     async def _operator_claim(self) -> bool:
-        answer = await self.core.operator(
-            "POST",
-            "/claim",
-            json={"template_revision": REVISION, "capabilities": CAPABILITIES},
-        )
-        if answer.status_code == 204:
+        held = await self.core.claim_action()
+        if held is None:
             return False
-        assert answer.status_code == 200, answer.text
-        body = answer.json()
-        self.held.append(
-            Held(
-                action_id=body["action_id"],
-                token=body["claim_token"],
-                kind=body["kind"],
-                machine_id=body["machine_id"],
-                namespace=body["namespace"],
-            )
-        )
+        self.held.append(held)
         return True
 
     @rule(every=st.booleans())
@@ -264,31 +196,13 @@ class HostedClaims(RuleBasedStateMachine):
         self.run(go())
 
     async def _report(self, held: Held, result: str, failed_at: str | None) -> int:
-        answer = await self.core.operator(
-            "POST",
-            f"/actions/{held.action_id}/result",
-            json={
-                "result": result,
-                "namespace": held.namespace,
-                "claim_token": held.token,
-                "failed_at": failed_at,
-            },
-        )
-        assert answer.status_code in (204, 409), answer.text
-        return answer.status_code
+        return await self.core.report(held, result, failed_at)
 
     async def _owner_writing(self, held: Held) -> int:
-        answer = await self.core.operator(
-            "POST",
-            f"/actions/{held.action_id}/steps",
-            json={"step": "owner_writing"},
-            headers={"X-Claim-Token": held.token},
-        )
-        assert answer.status_code in (204, 409), answer.text
-        if answer.status_code == 204:
-            held.owner_reported = True
+        status = await self.core.owner_writing(held)
+        if status == 204:
             self.owner_reported.add(held.machine_id)
-        return answer.status_code
+        return status
 
     @precondition(lambda self: self.held)
     @rule(

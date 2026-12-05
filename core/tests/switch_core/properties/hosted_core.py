@@ -19,24 +19,33 @@ sees the timeouts it would see then.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 from fastapi import FastAPI
+from hypothesis.stateful import RuleBasedStateMachine
 from sqlalchemy import DateTime, text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from switch_core import box_cluster
 from switch_core.bridges.agent import refusals
 from switch_core.bridges.agent.refusals import RefusalGuard
 from switch_core.db.base import Base
-from switch_core.db.models import MachineWorkspace, Tenant, TenantMember, User
+from switch_core.db.engine import create_session_factory
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    MachineWorkspace,
+    Tenant,
+    TenantMember,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import set_cloud_enrollment
@@ -53,12 +62,14 @@ from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.dependencies import set_process_keyed_id_key
 from switch_core.visibility.keyed_id import KeyedIdKey
-from tests.conftest import TEST_KEYRING
+from tests.conftest import TEST_KEYRING, empty_the_database
 
 KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 CONTROLLER_TOKEN = "SYNTHETIC-CONTROLLER-CREDENTIAL-FOR-TESTS"
 PROVISIONER_TOKEN = "SYNTHETIC-PROVISIONER-CREDENTIAL-FOR-TESTS"
 BASE_URL = "https://switch.example.com"
+OPERATOR_REVISION = "r1"
+OPERATOR_CAPABILITIES = ["box_keyed_names", "pool", "bind"]
 
 # The instants Core writes into an audit entry's details, aged with the rows.
 DETAIL_INSTANTS = ("expires_at", "lease_until", "confirmed_at")
@@ -66,6 +77,18 @@ DETAIL_INSTANTS = ("expires_at", "lease_until", "confirmed_at")
 _signed_in: contextvars.ContextVar[tuple[User, str] | None] = contextvars.ContextVar(
     "hosted_core_signed_in", default=None
 )
+
+
+@dataclass
+class Held:
+    """An action the box operator claimed and has not finished."""
+
+    action_id: str
+    token: str
+    kind: str
+    machine_id: str
+    namespace: str
+    owner_reported: bool = False
 
 
 @dataclass
@@ -226,6 +249,57 @@ class HostedCore:
             method, f"/hosted-provisioner{path}", headers=headers, **kwargs
         )
 
+    async def claim_action(self) -> Held | None:
+        """The box operator's claim: the next action open to it, or None."""
+        answer = await self.operator(
+            "POST",
+            "/claim",
+            json={
+                "template_revision": OPERATOR_REVISION,
+                "capabilities": OPERATOR_CAPABILITIES,
+            },
+        )
+        if answer.status_code == 204:
+            return None
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        return Held(
+            action_id=body["action_id"],
+            token=body["claim_token"],
+            kind=body["kind"],
+            machine_id=body["machine_id"],
+            namespace=body["namespace"],
+        )
+
+    async def report(self, held: Held, result: str, failed_at: str | None) -> int:
+        """The operator's result for an action: 204, or 409 when its claim is
+        stale or closed."""
+        answer = await self.operator(
+            "POST",
+            f"/actions/{held.action_id}/result",
+            json={
+                "result": result,
+                "namespace": held.namespace,
+                "claim_token": held.token,
+                "failed_at": failed_at,
+            },
+        )
+        assert answer.status_code in (204, 409), answer.text
+        return answer.status_code
+
+    async def owner_writing(self, held: Held) -> int:
+        """A bind's `owner_writing` step: 204, or 409 when the bind is closed."""
+        answer = await self.operator(
+            "POST",
+            f"/actions/{held.action_id}/steps",
+            json={"step": "owner_writing"},
+            headers={"X-Claim-Token": held.token},
+        )
+        assert answer.status_code in (204, 409), answer.text
+        if answer.status_code == 204:
+            held.owner_reported = True
+        return answer.status_code
+
     async def sweep(self) -> None:
         """One pass of the lifecycle sweep, as `hosted_sweep.sweep_once` runs
         its machines step, with any error raised rather than logged."""
@@ -306,3 +380,51 @@ async def scalars(factory: async_sessionmaker[AsyncSession], query: Any) -> list
             found = list((await session.scalars(query)).all())
             await session.commit()
             return found
+
+
+class HostedMachine(RuleBasedStateMachine):
+    """A state machine on `HostedCore`: its own event loop, an emptied
+    database at `url`, and the app entered. A subclass seeds what it needs in
+    `set_up`, calling `enter` with its config and workspaces."""
+
+    url: ClassVar[str]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.loop = asyncio.new_event_loop()
+        self._scope = tenant_scope(TENANT_ZERO_ID)
+        self._scope.__enter__()
+        self.engine = create_async_engine(self.url)
+        self._core_entered = False
+        try:
+            self.run(empty_the_database(self.engine))
+            self.factory = create_session_factory(self.engine)
+            self.set_up()
+        except BaseException:
+            self._release()
+            raise
+
+    def set_up(self) -> None:
+        raise NotImplementedError
+
+    def enter(self, config: SimpleNamespace, tenant_ids: list[str]) -> HostedCore:
+        self.config = config
+        self.core = HostedCore(self.factory, config, tenant_ids)
+        self.run(self.core.__aenter__())
+        self._core_entered = True
+        return self.core
+
+    def run(self, coroutine: Any) -> Any:
+        return self.loop.run_until_complete(coroutine)
+
+    def teardown(self) -> None:
+        self._release()
+
+    def _release(self) -> None:
+        try:
+            if self._core_entered:
+                self.run(self.core.__aexit__(None, None, None))
+            self.run(self.engine.dispose())
+        finally:
+            self.loop.close()
+            self._scope.__exit__(None, None, None)

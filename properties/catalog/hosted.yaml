@@ -136,16 +136,20 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
-    gaps:
-      code: no state machine with reordered and repeated observations yet
+    status: checked
     notes: >
       Core bumps a machine's revision on every change it wants
       (`bump_revision`) and judges an observation against it
       (`gateway/hosted_controller.py`). An older observation that reports an
       error still counts, by design, outside `STALE_ERROR_IGNORED_STATES` and
       for a box that was made; the scaler also suppresses repeated reports, so
-      correctness rests on the fence alone.
+      correctness rests on the fence alone. `hosted_fence_machine.py` queues
+      the scaler's reports with the revision each read and delivers them late,
+      out of order, repeatedly and from ahead of Core, between the owner's
+      clicks, and judges each delivery against the machine just before it.
+      It fails with the fence checking only reports from ahead, with stale
+      errors counted in any state, and (through its fixed scenario) with a
+      stale `box_missing` counted as an error.
   - id: hosted.rollout-spares-running
     title: An image update never moves a running box
     statement: >
