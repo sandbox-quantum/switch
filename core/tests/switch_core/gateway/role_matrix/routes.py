@@ -607,6 +607,16 @@ ROUTES: dict[str, Case] = {
         org_admin(),
         client_id="example",
     ),
+    "POST /gateway/organizations/current/connector-apps/{service}/manifest": post(
+        f"{G}/organizations/current/connector-apps/github/manifest",
+        org_admin(),
+        json={"redirect_url": "http://127.0.0.1:4100/created", "only_owner": False},
+    ),
+    "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion": post(
+        f"{G}/organizations/current/connector-apps/github/manifest/conversion",
+        org_admin(),
+        json={"code": "example-code", "replace": False},
+    ),
     "DELETE /gateway/organizations/current/connector-apps/{service}": delete(
         f"{G}/organizations/current/connector-apps/github", org_admin()
     ),
@@ -653,6 +663,18 @@ ROUTES: dict[str, Case] = {
         operator(),
         ONLY_ORGANIZATION,
         client_id="example",
+    ),
+    "POST /gateway/connector-apps/{service}/manifest": post(
+        f"{G}/connector-apps/github/manifest",
+        operator(),
+        json={"redirect_url": "http://127.0.0.1:4100/created", "only_owner": False},
+        why=ONLY_ORGANIZATION,
+    ),
+    "POST /gateway/connector-apps/{service}/manifest/conversion": post(
+        f"{G}/connector-apps/github/manifest/conversion",
+        operator(),
+        json={"code": "example-code", "replace": False},
+        why=ONLY_ORGANIZATION,
     ),
     "DELETE /gateway/connector-apps/{service}": delete(
         f"{G}/connector-apps/github", operator(), why=ONLY_ORGANIZATION

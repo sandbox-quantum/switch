@@ -400,7 +400,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(await within(card).findByText("example-org/project · Read")).toBeTruthy();
+    expect(await within(card).findByText("1 repository · Read")).toBeTruthy();
     expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
       "https://github.com/apps/example/installations/new",
@@ -507,7 +507,7 @@ describe("a connector's page", () => {
       renderPage("github");
 
       expect(await screen.findByTestId("connector-agent-a1")).toBeTruthy();
-      await waitFor(() => expect(screen.getByText("example-org/project · Read")).toBeTruthy());
+      await waitFor(() => expect(screen.getByText("1 repository · Read")).toBeTruthy());
       expect(screen.queryByRole("region", { name: "Set up GitHub" })).toBeNull();
     });
 

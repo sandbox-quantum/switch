@@ -171,23 +171,15 @@ it('grants GitHub on the repositories picked, for reading unless asked', async (
   const el = await render();
 
   // One account: nothing to choose there. Nothing is chosen until a repository is.
-  const search = () => el.querySelector<HTMLInputElement>('input[aria-label="Add repository"]');
-  await vi.waitFor(() => expect(search()).not.toBeNull());
+  const docs = () =>
+    [...el.querySelectorAll('label')].find((label) =>
+      label.textContent?.includes('example-org/docs')
+    );
+  await vi.waitFor(() => expect(docs()).toBeDefined());
   expect(el.querySelector('[aria-label="GitHub account"]')).toBeNull();
   expect(el.textContent).toContain('Turn GitHub on for helper');
-  expect(el.textContent).toContain('No repository chosen.');
   expect(button(el, 'Turn on')?.disabled).toBe(true);
-  await act(async () => {
-    const input = search()!;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-    setter.call(input, 'docs');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await vi.waitFor(() => expect(el.textContent).toContain('example-org/docs'));
-  const docs = [...el.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((option) =>
-    option.textContent?.includes('docs')
-  );
-  await act(async () => docs!.click());
+  await act(async () => docs()!.querySelector<HTMLElement>('[role="checkbox"]')!.click());
   expect(button(el, 'Turn on')?.disabled).toBe(false);
   await act(async () => button(el, 'Turn on')!.click());
 

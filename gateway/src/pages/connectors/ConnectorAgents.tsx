@@ -104,13 +104,7 @@ function AgentCard({
   const detail = [
     agentType,
     entry.ownerName,
-    repositories?.length === 1
-      ? repositories[0]
-      : count === 0
-        ? null
-        : count === 1
-          ? "1 repository"
-          : `${count} repositories`,
+    count === 0 ? null : count === 1 ? "1 repository" : `${count} repositories`,
     grantLabel(entry.grant, connection.pass_through),
   ].filter(Boolean);
   return (
@@ -257,7 +251,7 @@ export default function ConnectorAgents({
             : `None of your agents uses ${connection.name} yet.`}
         </Typography>
       ) : (
-        <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" } }}>
+        <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: "minmax(0, 1fr)" }}>
           {entries.map((entry) => (
             <AgentCard
               key={entry.agentId}
