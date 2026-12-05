@@ -66,7 +66,10 @@ SPEC_PATTERN = re.compile(r"^(?P<path>[^:]+\.qnt)::(?P<name>\w+)$")
 
 SPECS_DIR = "properties/specs"
 MODEL_GLOB = f"{SPECS_DIR}/**/*.qnt"
-CODE_GLOB = "core/tests/switch_core/properties/**/*.py"
+CODE_GLOBS = (
+    "core/tests/switch_core/properties/**/*.py",
+    "deploy/hosted/controller/tests/properties/**/*.py",
+)
 SYSTEM_GLOB = "properties/history/**/*.py"
 UI_GLOB = "console/tooling-e2e/src/explore/spec/*.ts"
 FAST_GLOB = "console/tooling-e2e/src/fast/*.ts"
@@ -353,7 +356,7 @@ def find_tags(root: Path) -> tuple[dict[str, list[Tag]], list[str]]:
                     found[tag["id"]].append(Tag("model", label, block["name"]))
 
     for glob, level, decorator in (
-        (CODE_GLOB, "code", "pytest.mark.property"),
+        *((code_glob, "code", "pytest.mark.property") for code_glob in CODE_GLOBS),
         (SYSTEM_GLOB, "system", "checks"),
     ):
         for path in sorted(root.glob(glob)):
