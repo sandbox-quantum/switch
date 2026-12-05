@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,6 +29,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import workspace_creation
 from switch_core.gateway.workspace_creation import ensure_default_workspace
 from switch_core.organization_access import lock_organization_member
 from switch_core.organization_mirror import ensure_workspace_memberships
@@ -337,7 +340,7 @@ class TestTheDefaultWorkspace:
             await making.execute(
                 select(Organization)
                 .where(Organization.id == organization.id)
-                .with_for_update(key_share=True)
+                .with_for_update(read=False, key_share=True)
             )
             made = await ensure_default_workspace(
                 restricted,
@@ -366,7 +369,7 @@ class TestTheDefaultWorkspace:
             await signing_in.execute(
                 select(Organization)
                 .where(Organization.id == organization.id)
-                .with_for_update(key_share=True)
+                .with_for_update(read=False, key_share=True)
             )
             creating = asyncio.create_task(
                 ensure_default_workspace(
@@ -388,6 +391,61 @@ class TestTheDefaultWorkspace:
         assert waited
         assert made is None
         assert len(await _workspaces(owner, organization.id)) == 1
+
+    @pytest.mark.parametrize(
+        ("wait_for_lock", "expected_clause"),
+        [
+            (False, "FOR NO KEY UPDATE SKIP LOCKED"),
+            (True, "FOR NO KEY UPDATE"),
+        ],
+    )
+    async def test_default_workspace_locks_organization_with_for_no_key_update(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        wait_for_lock: bool,
+        expected_clause: str,
+    ) -> None:
+        captured_statements: list[Any] = []
+
+        class _FakeSession:
+            async def scalar(self, statement: Any) -> Organization | None:
+                captured_statements.append(statement)
+                return None
+
+        @asynccontextmanager
+        async def _fake_organization_session(_factory: Any, _organization_id: str):
+            yield _FakeSession()
+
+        async def _no_tenants(_factory: Any, _organization_id: str) -> list[str]:
+            return []
+
+        monkeypatch.setattr(workspace_creation, "tenants_of_organization", _no_tenants)
+        monkeypatch.setattr(
+            workspace_creation,
+            "organization_session",
+            _fake_organization_session,
+        )
+
+        made = await ensure_default_workspace(
+            cast(async_sessionmaker[AsyncSession], object()),
+            cast(ClientLifecycleService, object()),
+            UserStore(),
+            "org-123",
+            source="sign_in",
+            wait_for_lock=wait_for_lock,
+            actor_id=None,
+        )
+
+        assert made is None
+        assert len(captured_statements) == 1
+        stmt = captured_statements[0]
+        assert stmt._for_update_arg is not None
+        assert stmt._for_update_arg.read is False
+        assert stmt._for_update_arg.key_share is True
+        assert stmt._for_update_arg.skip_locked is (not wait_for_lock)
+        sql = str(stmt.compile(dialect=postgresql.dialect()))
+        assert sql.endswith(expected_clause)
+        assert "FOR KEY SHARE" not in sql
 
 
 class TestWorkspaceMemberships:
