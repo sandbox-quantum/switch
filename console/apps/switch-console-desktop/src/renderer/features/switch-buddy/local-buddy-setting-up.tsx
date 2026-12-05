@@ -2,6 +2,7 @@ import { GetStartedAlert, SettingUpScreen } from '@switch-console/chat-ui/compon
 import { buddySetupLines, buddySetupStages } from '@switch-console/chat-ui/model/buddy-setup';
 import { useBuddySetup } from '@switch-console/chat-ui/model/use-buddy-setup';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import { useEffect } from 'react';
 import { GetStartedWindowFrame } from '@renderer/features/onboarding/first-run-frame';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import {
@@ -27,10 +28,14 @@ function noLoginHere(): never {
 /**
  * Setting switch-buddy up on this computer, on the dashboard's Setting up
  * switch-buddy page as it sets buddy up on a device of the person's own:
- * this computer gets ready (Console was allowed to run agents here on the
- * page before), its provider, signed in here, is checked, and buddy is made;
- * buddy says so, then its chat opens (`onCreated`). A provider this computer
- * no longer has signed in goes back to the providers with why (`onRefused`).
+ * this computer gets ready, its provider, signed in here, is checked, and
+ * buddy is made; buddy says so, then its chat opens (`onCreated`). A provider
+ * this computer no longer has signed in goes back to the providers with why
+ * (`onRefused`).
+ *
+ * A computer that does not run agents for the workspace yet is turned on
+ * here, without asking again: the person chose to run buddy on it. Turning
+ * it on failing is said, with Try again, which turns it on again.
  *
  * A provider whose check has not come back is waited on as long as a cloud
  * box's: after that buddy is made anyway, and Switch says if it cannot be.
@@ -46,13 +51,19 @@ export function LocalBuddySettingUp({
 }: {
   serverId: string;
   workspaceId: string;
-  thisComputer: { state: ThisComputer; retry: () => void };
+  thisComputer: { state: ThisComputer; retry: () => void; turnOn: () => Promise<void> };
   provider: AgentProviderId;
   onRefused: (reason: string) => void;
   onBack: () => void;
   onCreated: (agent: { agentId: string; name: string }) => void;
 }) {
   const computer = thisComputer.state;
+  const { turnOn } = thisComputer;
+  useEffect(() => {
+    if (computer.kind !== 'off') return;
+    reportBuddyStep('computer_turned_on', provider, serverId);
+    void turnOn();
+  }, [computer.kind, turnOn, provider, serverId]);
   const machine = computer.kind === 'ready' ? computer.machine : null;
   const providerName = providerDisplayName(provider) ?? provider;
   const [reported] = buddyProviders([{ id: provider, name: providerName }], machine);

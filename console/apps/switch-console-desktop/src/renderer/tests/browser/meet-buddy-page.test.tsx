@@ -1,14 +1,16 @@
 /**
- * Meet switch-buddy on this computer, in buddy's real frame: its start
- * choices settle once and stay as they first were (the row of providers does
- * not change under the eye as later checks come back); a provider picked
- * while this computer runs no agents asks first, then Setting up switch-buddy
- * makes buddy here once it is ready.
+ * Getting started on this computer, in buddy's real frame: buddy asks for an
+ * AI provider as it does on a cloud box; its start choices settle once and
+ * stay as they first were (the row of providers does not change under the eye
+ * as later checks come back); a provider picked while this computer runs no
+ * agents turns it on without asking again, and Setting up switch-buddy makes
+ * buddy here once it is ready. The other providers go by what was found here.
  */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CloudBuddyMachineModule from '@renderer/features/switch-buddy/use-cloud-buddy-machine';
+import type * as ThisComputerModule from '@renderer/features/switch-buddy/use-this-computer';
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -47,11 +49,16 @@ const state = vi.hoisted(() => ({
   turnOn: vi.fn(async () => {}),
 }));
 
-vi.mock('@renderer/features/switch-buddy/use-this-computer', () => ({
+vi.mock('@renderer/features/switch-buddy/use-this-computer', async (importOriginal) => ({
+  ...(await importOriginal<typeof ThisComputerModule>()),
   useThisComputer: () => ({
     state: state.computer,
+    // What the controller reports once it does, else what Console's own check found.
+    providers:
+      (state.computer.kind === 'ready' ? state.computer.machine.providers : state.early)?.map(
+        (each) => ({ ...each, loginHelps: true })
+      ) ?? null,
     recheck: vi.fn(),
-    earlyProviders: state.early,
     retry: vi.fn(),
     turnOn: state.turnOn,
   }),
@@ -172,14 +179,13 @@ function heading(): string | null {
 }
 
 describe('Meet switch-buddy on this computer', () => {
-  it('is said in buddy’s own frame, the way the dashboard says it', async () => {
+  it('asks for an AI provider in buddy’s own frame, as it does on a cloud box', async () => {
     state.computer = machine(ready('claude'), signedOut('codex'));
     await render();
-    expect(heading()).toBe('Meet switch-buddy');
+    expect(heading()).toBe('Set up an AI provider');
     const said = [...container!.querySelectorAll('[aria-live] p')].map((p) => p.textContent);
-    expect(said[0]).toBe('Hey Max! I’ll be your assistant for everything Switch Rooms.');
-    expect(said).toHaveLength(3);
-    expect(container!.textContent).not.toContain('Your first AI assistant in Switch Rooms');
+    expect(said).toEqual(['To start things off, let’s set up an AI provider for me!']);
+    expect(container!.textContent).not.toContain('I’ll be your assistant');
   });
 
   it('waits while the providers are being checked', async () => {
@@ -191,45 +197,51 @@ describe('Meet switch-buddy on this computer', () => {
     // Claude ready and Codex known: decided, without waiting for the others.
     state.computer = machine(ready('claude'), signedOut('codex'));
     await render();
-    expect(buttons()).toEqual(['Claude CodeSigned in on this computer', 'use other providers']);
+    expect(buttons()).toEqual([
+      'Claude CodeSigned in on this computer',
+      'use other providers',
+      'Skip for now',
+    ]);
 
     // Codex signs in afterwards: the row stays as it first was.
     state.computer = machine(ready('claude'), ready('codex'));
     await render();
-    expect(buttons()).toEqual(['Claude CodeSigned in on this computer', 'use other providers']);
+    expect(buttons()).toEqual([
+      'Claude CodeSigned in on this computer',
+      'use other providers',
+      'Skip for now',
+    ]);
   });
 
   it('offers to set one up, or skip, when none is ready', async () => {
     state.computer = machine(...agentProviders().map((provider) => signedOut(provider.id)));
     await render();
-    expect(buttons()).toEqual(['Set up AI provider', 'Skip']);
-    await click('Skip');
+    expect(buttons()).toEqual(['Set up AI provider', 'Skip for now']);
+    await click('Skip for now');
     expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
-  it("goes by Console's own early check until this computer reports", async () => {
+  it("goes by Console's own check until this computer reports", async () => {
     state.early = [ready('codex'), signedOut('claude')];
     await render();
-    expect(buttons()).toEqual(['OpenAI CodexSigned in on this computer', 'use other providers']);
+    expect(buttons()).toEqual([
+      'OpenAI CodexSigned in on this computer',
+      'use other providers',
+      'Skip for now',
+    ]);
   });
 
-  it('asks to let Switch run agents here when a provider is picked while it is off, then sets buddy up', async () => {
+  it('turns this computer on without asking when a provider is picked while it is off, then sets buddy up', async () => {
     state.computer = { kind: 'off' };
     state.early = [ready('claude'), signedOut('codex')];
     state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
     await render();
+    expect(container!.textContent).not.toContain('needs your OK');
 
     await click('Claude Code');
-    expect(container!.textContent).toContain('Let Switch run agents on this computer?');
-    expect(container!.textContent).toContain(
-      'Acme (switch.example.com) will be able to start, change and stop agents on this computer'
-    );
-    expect(state.turnOn).not.toHaveBeenCalled();
-    expect(state.createBuddy).not.toHaveBeenCalled();
-
-    await click('Allow and start');
-    expect(state.turnOn).toHaveBeenCalledTimes(1);
+    expect(container!.textContent).not.toContain('Let Switch run agents on this computer?');
     expect(heading()).toBe('Setting up switch-buddy');
+    expect(state.turnOn).toHaveBeenCalledTimes(1);
     expect(container!.textContent).toContain('Getting your device ready');
     expect(state.createBuddy).not.toHaveBeenCalled();
 
@@ -237,6 +249,7 @@ describe('Meet switch-buddy on this computer', () => {
     await render();
     state.computer = machine(ready('claude'), signedOut('codex'));
     await render();
+    expect(state.turnOn).toHaveBeenCalledTimes(1);
     expect(state.createBuddy).toHaveBeenCalledWith(
       expect.objectContaining({ machineId: 'm-1', provider: 'claude' })
     );
@@ -244,23 +257,31 @@ describe('Meet switch-buddy on this computer', () => {
     expect(onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
   });
 
-  it('starts nothing when the person will not let it run here, and can still pick', async () => {
+  it('says why this computer could not be turned on, and turns it on again with Try again', async () => {
     state.computer = { kind: 'off' };
     state.early = [ready('claude'), signedOut('codex')];
     await render();
-
     await click('Claude Code');
-    await click('Cancel');
-    expect(state.turnOn).not.toHaveBeenCalled();
-    expect(container!.textContent).not.toContain('Let Switch run agents on this computer?');
-    const tile = [...container!.querySelectorAll('button')].find((b) =>
-      b.textContent?.startsWith('Claude Code')
-    )!;
-    expect(tile.disabled).toBe(false);
+    expect(state.turnOn).toHaveBeenCalledTimes(1);
 
-    state.computer = machine(ready('claude'), signedOut('codex'));
+    state.computer = { kind: 'failed', error: 'This computer cannot run agents: no Docker.' };
     await render();
-    expect(state.createBuddy).not.toHaveBeenCalled();
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain('no Docker.');
+    expect(buttons()).toContain('Try again');
+  });
+
+  it('keeps where the providers stood when opening the others, rather than checking them again', async () => {
+    state.computer = { kind: 'off' };
+    state.early = [ready('claude'), signedOut('codex')];
+    await render();
+    await click('use other providers');
+
+    const tile = (name: string) =>
+      [...container!.querySelectorAll('li button')].find((b) => b.textContent?.startsWith(name))
+        ?.textContent ?? '';
+    expect(tile('Claude Code')).toContain('Signed in on this computer');
+    expect(tile('OpenAI Codex')).toContain('Not signed in');
+    expect(container!.textContent).not.toContain('needs your OK');
   });
 
   it('opens Set up an AI provider for the other providers, and tells the page holding it', async () => {

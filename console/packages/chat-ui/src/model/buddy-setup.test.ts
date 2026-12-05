@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buddySetupLines,
   buddySetupStages,
-  heldLoginNote,
-  providerChoiceLead,
+  browserSignInAccount,
   providerChoices,
+  sealedLoginNote,
 } from './buddy-setup';
 import { machineProviderOptions, type LoginKindOption } from './provider-catalogue';
 
@@ -78,26 +78,22 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
 });
 
 describe('what buddy says', () => {
-  it('asks for a login on a cloud box, and only picks on a machine of the person’s own', () => {
-    expect(providerChoiceLead(true, 'cloud box')).toBe(
-      'Your cloud box starts with no AI logins. Pick one and sign in to it:'
-    );
-    expect(providerChoiceLead(true, 'Switch Cloud')).toBe(
-      'Your Switch Cloud starts with no AI logins. Pick one and sign in to it:'
-    );
-    expect(providerChoiceLead(false, 'studio')).toBe('Pick an AI provider to power switch-buddy:');
-  });
-
-  it('says where a login goes, in the app’s own words', () => {
-    expect(heldLoginNote('sealed', 'console', 'your cloud box')).toBe(
+  it('says where a pasted or picked login goes, in the app’s own words', () => {
+    expect(sealedLoginNote('console', 'your cloud box')).toBe(
       'It is encrypted here, on this computer, for your cloud box alone: Switch only passes it on.'
     );
-    expect(heldLoginNote('sealed', 'dashboard', 'your device')).toBe(
+    expect(sealedLoginNote('dashboard', 'your device')).toBe(
       'It is encrypted here, in your browser, for your device alone: Switch only passes it on.'
     );
-    expect(heldLoginNote('browser', 'dashboard', 'your device')).toBe(
-      'Your device runs the sign-in once it is up; this page shows you where to sign in.'
-    );
+  });
+
+  it('names the account a browser sign-in is with', () => {
+    expect(browserSignInAccount('claude', 'Claude Code')).toBe('Claude');
+    expect(browserSignInAccount('codex', 'Codex')).toBe('ChatGPT');
+    expect(browserSignInAccount('opencode', 'OpenCode')).toBe('ChatGPT');
+    expect(browserSignInAccount('cursor', 'Cursor')).toBe('Cursor');
+    expect(browserSignInAccount('antigravity', 'Antigravity')).toBe('Google');
+    expect(browserSignInAccount('kiro', 'Kiro CLI')).toBe('Kiro CLI');
   });
 
   it('sets itself up out loud: the sign-in it needs, the wait, a long one, and done', () => {

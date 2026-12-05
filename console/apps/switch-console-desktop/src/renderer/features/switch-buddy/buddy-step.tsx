@@ -82,14 +82,25 @@ export function BuddyStep({
         title="Meet switch-buddy"
         lines={[]}
         actions={
-          <Button
-            onClick={() => {
-              reportBuddyStep('flags_retry', null, serverId);
-              setAttempt((n) => n + 1);
-            }}
-          >
-            Try again
-          </Button>
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                reportBuddyStep('skip', null, serverId);
+                onSkip();
+              }}
+            >
+              Skip for now
+            </Button>
+            <Button
+              onClick={() => {
+                reportBuddyStep('flags_retry', null, serverId);
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </Button>
+          </>
         }
       >
         <GetStartedAlert>{offered.error}</GetStartedAlert>

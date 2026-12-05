@@ -727,7 +727,14 @@ describe('picking a workspace after signing in', () => {
     acceptInvitation.mockResolvedValue(workspace('ws-7', 'Skunkworks'));
 
     const el = await renderAtPickWorkspace();
-    const input = el.querySelector<HTMLInputElement>('#invite-link')!;
+    expect(el.querySelector('#invite-link')).toBeNull();
+    await click(el, 'Join with invite link');
+    // The invite link slides in once the form to create one has slid out.
+    const input = await vi.waitFor(() => {
+      const found = el.querySelector<HTMLInputElement>('#invite-link');
+      expect(found, 'no invite link field').not.toBeNull();
+      return found!;
+    });
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(input, 'https://switch.example.com/invite#token=tok-123');

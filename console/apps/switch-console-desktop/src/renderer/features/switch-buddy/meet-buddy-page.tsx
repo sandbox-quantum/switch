@@ -25,7 +25,6 @@ import {
   type AgentProviderId,
   offeredAgentProviders,
 } from '@shared/core/providers/agent-provider-registry';
-import { BuddyComputerConsent } from './buddy-computer-consent';
 import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
 import { buddyPlacement } from './buddy-placement';
@@ -36,23 +35,18 @@ import { cloudBoxNames, CloudProviderChoice } from './cloud-buddy-start';
 import { LocalBuddySettingUp } from './local-buddy-setting-up';
 import { ProviderSetup } from './provider-setup';
 import { useCloudBuddyMachine } from './use-cloud-buddy-machine';
-import { useThisComputer } from './use-this-computer';
-
-/**
- * How long the page waits for the provider checks before offering what is
- * ready anyway: a provider whose check never comes back must not hold the rest.
- */
-const CHECK_PATIENCE_MS = 45_000;
+import { PROVIDER_CHECK_PATIENCE_MS, useThisComputer } from './use-this-computer';
 
 /** Where the person meets switch-buddy, for its line "or right here in …". */
 const HERE = 'Console';
 
 /**
  * Which page of getting started is on screen. `start` is the first: Set up
- * an AI provider on a cloud box, Meet switch-buddy on this computer.
- * `providers` is Set up an AI provider again, with the login setting up could
- * not use (`failure`). `setting-up` is Setting up switch-buddy, on the place
- * it was started on.
+ * an AI provider, with every provider on a cloud box, and those signed in
+ * here on this computer. `providers` is Set up an AI provider again, with the
+ * login setting up could not use (`failure`); on this computer, every
+ * provider. `setting-up` is Setting up switch-buddy, on the place it was
+ * started on.
  */
 type Page =
   | { kind: 'start' }
@@ -75,11 +69,12 @@ type Page =
  * goes on that box, and getting started opens on choosing its AI provider,
  * as the dashboard does: the login given there is held while the box starts,
  * and handed over once it runs. Everywhere else it runs on this computer, as
- * the dashboard runs it on a device of the person's own: Meet switch-buddy
- * offers the providers already signed in here, the rest are a page further,
- * and Setting up switch-buddy makes it here. A computer that does not run
- * agents for the workspace yet asks the person, in plain words, before it
- * does. Running it in the other place is offered at the foot of the card.
+ * the dashboard runs it on a device of the person's own: buddy asks for an AI
+ * provider as it does on a cloud box, offering those already signed in here,
+ * the rest a page further, and Setting up switch-buddy makes it here. A
+ * computer that does not run agents for the workspace yet is turned on as
+ * buddy is started on it: choosing to run buddy here is the person's say-so.
+ * Running it in the other place is offered at the foot of the card.
  * Once on the box for this visit it stays there unless the person picks this
  * computer. The box is called Switch Cloud only on Switch Cloud (its
  * `switch_cloud` flag): a self-hosted server can have cloud boxes too.
@@ -107,29 +102,21 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
 }) {
   const [page, setPage] = useState<Page>({ kind: 'start' });
   const thisComputer = useThisComputer(serverId, workspaceId);
-  const { state: computer, earlyProviders } = thisComputer;
-  // What this computer's controller reports, or until it does, what Console
-  // found checking the providers as onboarding opened.
-  const reported = useMemo(
-    () =>
-      computer.kind === 'ready'
-        ? computer.machine
-        : earlyProviders
-          ? { providers: earlyProviders }
-          : null,
-    [computer, earlyProviders]
-  );
+  // Where each provider stands here: as this computer's controller reports
+  // it, or until it does, as Console's own check found it. The providers page
+  // goes by the same, so what is known here is not checked again there.
+  const { state: computer, providers: known } = thisComputer;
   const flags = useFeatureFlags(serverId);
   const providers = useMemo(
-    () => buddyProviders(offeredAgentProviders(flags), reported),
-    [reported, flags]
+    () => buddyProviders(offeredAgentProviders(flags), known ? { providers: known } : null),
+    [known, flags]
   );
   const [outOfPatience, setOutOfPatience] = useState(false);
-  const machineReady = reported !== null;
+  const machineReady = known !== null;
   // Counted from when the page opens, not from the first report: a computer
   // that never reports must not leave a spinner with nothing to press.
   useEffect(() => {
-    const timer = setTimeout(() => setOutOfPatience(true), CHECK_PATIENCE_MS);
+    const timer = setTimeout(() => setOutOfPatience(true), PROVIDER_CHECK_PATIENCE_MS);
     return () => clearTimeout(timer);
   }, []);
   // The providers to start with appear once, together, and stay as they
@@ -187,32 +174,16 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     if (local && computer.kind === 'failed') reportBuddyStep('computer_failed', null, serverId);
   }, [local, computer.kind, serverId]);
 
-  // A provider picked while this computer runs no agents for Switch: it waits
-  // on the person allowing it, and is forgotten if they do not.
-  const [pickedWhileOff, setPickedWhileOff] = useState<AgentProviderId | null>(null);
-  const asking = computer.kind === 'off' ? pickedWhileOff : null;
+  // Setting up turns this computer on, where it does not run agents for Switch yet.
   const settingUpHere = (provider: AgentProviderId) => {
     reportBuddyStep('start', provider, serverId);
     setPage({ kind: 'setting-up', place: 'local', provider, login: null });
-  };
-  const pick = (provider: AgentProviderId) => {
-    if (computer.kind === 'off') {
-      reportBuddyStep('computer_consent_shown', provider, serverId);
-      setPickedWhileOff(provider);
-    } else settingUpHere(provider);
-  };
-  const turnOnAndStart = (provider: AgentProviderId) => {
-    reportBuddyStep('computer_turned_on', provider, serverId);
-    setPickedWhileOff(null);
-    void thisComputer.turnOn();
-    settingUpHere(provider);
   };
   const retryComputer = () => {
     reportBuddyStep('computer_retry', null, serverId);
     thisComputer.retry();
   };
   const moveTo = (here: boolean) => {
-    setPickedWhileOff(null);
     setHereInstead(here);
     setPage({ kind: 'start' });
   };
@@ -287,7 +258,14 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         Frame={GetStartedWindowFrame}
         firstName={firstName}
         here={HERE}
-        actions={<Button onClick={() => void agents.refetch()}>Try again</Button>}
+        actions={
+          <>
+            <Button variant="ghost" onClick={skip}>
+              Skip for now
+            </Button>
+            <Button onClick={() => void agents.refetch()}>Try again</Button>
+          </>
+        }
       >
         <GetStartedAlert>{agentsError}</GetStartedAlert>
       </MeetBuddyScreen>
@@ -395,41 +373,30 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       </ProviderScreen>
     );
 
+  // buddy asks as it does on a cloud box; the providers signed in here are offered first.
   return (
-    <MeetBuddyScreen
+    <ProviderScreen
       Frame={GetStartedWindowFrame}
-      firstName={firstName}
-      here={HERE}
-      actions={
-        computer.kind === 'failed' ? <Button onClick={retryComputer}>Try again</Button> : null
-      }
+      firstPage
+      onBack={() => {}}
+      onSkip={skip}
+      retry={computer.kind === 'failed' ? retryComputer : null}
     >
       <BuddyStartCard
         heading={null}
         checking={computer.kind !== 'failed' && !checked}
         ready={ready}
         starting={null}
-        onStart={(provider) => pick(provider as AgentProviderId)}
+        onStart={(provider) => settingUpHere(provider as AgentProviderId)}
         onSetUp={openSetup}
-        onSkip={skip}
+        onSkip={null}
         icon={(id, size) => <AgentIcon id={id} size={size} />}
         readyTag="Signed in on this computer"
         info={null}
       />
-      {asking !== null && (
-        <BuddyComputerConsent
-          serverId={serverId}
-          confirmLabel="Allow and start"
-          onCancel={() => {
-            reportBuddyStep('computer_cancelled', asking, serverId);
-            setPickedWhileOff(null);
-          }}
-          onConfirm={() => turnOnAndStart(asking)}
-        />
-      )}
       {computer.kind === 'failed' && <GetStartedAlert>{computer.error}</GetStartedAlert>}
       {runOnBox}
-    </MeetBuddyScreen>
+    </ProviderScreen>
   );
 });
 

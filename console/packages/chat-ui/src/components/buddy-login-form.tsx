@@ -1,12 +1,8 @@
 import { TriangleAlert } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { MachineLoginInput } from '../contracts/machine-logins';
-import {
-  browserAlternative,
-  type LoginKind,
-  type LoginKindOption,
-  loginHint,
-} from '../model/provider-catalogue';
+import { browserSignInAccount } from '../model/buddy-setup';
+import { type LoginKind, type LoginKindOption, loginHint } from '../model/provider-catalogue';
 import { signInFileCredential } from '../model/seal-login';
 import { VERTEX_DEFAULT_REGION, vertexLoginCredential } from '../model/vertex-login';
 import { Button } from '../primitives/button';
@@ -54,14 +50,15 @@ function message(error: unknown, fallback: string): string {
  * setting buddy up: picked from the ways `kinds` offers, checked here before
  * anything is sent, and handed back (`onStart`) to be held until the machine
  * can take it. Nothing is sent from here. A browser sign-in is only chosen
- * here; the machine runs it once it is up.
+ * here, as the account it signs in with ("Sign in with Claude"); the machine
+ * runs it once it is up.
  */
 export function BuddyLoginForm({
   provider,
   name,
   kinds,
   thisComputer,
-  notes,
+  sealedNote,
   onStart,
   onUnusable,
 }: {
@@ -71,8 +68,8 @@ export function BuddyLoginForm({
   kinds: LoginKindOption[];
   /** The app runs on a computer whose own Google sign-in it can send (Console), not in a browser. */
   thisComputer: boolean;
-  /** What becomes of a browser sign-in, and of a login pasted or picked (`heldLoginNote`). */
-  notes: { browser: string; sealed: string };
+  /** What becomes of a login pasted or picked (`sealedLoginNote`). */
+  sealedNote: string;
   onStart: (login: BuddyLogin) => void;
   /** What was given cannot be used, which is checked here before anything is sent. */
   onUnusable: (kind: LoginKind) => void;
@@ -87,11 +84,12 @@ export function BuddyLoginForm({
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const value = shown.value;
-  const alternative = browserAlternative(provider, kinds);
+  const browser = value === 'browser';
+  const account = browserSignInAccount(provider, name);
   const vertexKey = value === 'vertex' && vertexSource === 'key';
   const needsCredential = vertexKey || value === 'setup-token' || value === 'api-key';
   const ready =
-    value === 'browser' || value === 'this-computer'
+    browser || value === 'this-computer'
       ? true
       : value === 'auth-json'
         ? credential !== ''
@@ -106,7 +104,7 @@ export function BuddyLoginForm({
   };
 
   const login = (): BuddyLogin => {
-    if (value === 'browser') return 'browser';
+    if (browser) return 'browser';
     if (value === 'this-computer') return { source: 'this-computer' };
     if (value === 'vertex') {
       if (vertexSource === 'this-computer')
@@ -200,20 +198,12 @@ export function BuddyLoginForm({
         />
       )}
       <p className="text-xs text-foreground-muted">
-        <WithCode text={loginHint(provider, name, value, vertexSource)} />
+        {browser ? (
+          `Sign in with your ${account} account`
+        ) : (
+          <WithCode text={loginHint(provider, name, value, vertexSource)} />
+        )}
       </p>
-      {value === 'browser' && alternative && (
-        <p className="text-xs text-foreground-muted">
-          {alternative.question}{' '}
-          <button
-            type="button"
-            className="cursor-pointer text-foreground underline underline-offset-2"
-            onClick={() => choose(alternative.kind)}
-          >
-            {alternative.action}
-          </button>
-        </p>
-      )}
       {value === 'vertex' && vertexSource === 'this-computer' && (
         <p className="flex items-start gap-2 text-xs" role="note">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
@@ -271,13 +261,11 @@ export function BuddyLoginForm({
           onChange={(event) => setCredential(event.target.value)}
         />
       )}
-      <p className="text-xs text-foreground-muted">
-        {value === 'browser' ? notes.browser : notes.sealed}
-      </p>
+      {!browser && <p className="text-xs text-foreground-muted">{sealedNote}</p>}
       {error && <GetStartedAlert>{error}</GetStartedAlert>}
       <div>
         <Button onClick={start} disabled={!ready}>
-          Start with {name}
+          {browser ? `Sign in with ${account}` : `Start with ${name}`}
         </Button>
       </div>
     </>

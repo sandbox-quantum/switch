@@ -26,6 +26,7 @@ const createWorkspace = vi.hoisted(() => vi.fn());
 const setActiveWorkspace = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
 const report = vi.hoisted(() => vi.fn());
+const authConfig = vi.hoisted(() => ({ testServer: false }));
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -97,13 +98,27 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     }),
     isConnected: () => true,
     signInError: () => null,
+    authConfigFor: () => ({ testAccountResetEnabled: authConfig.testServer }),
+    ensureAuthConfig: async () => {},
     oidcLogin,
   },
 }));
 
-vi.mock('@renderer/features/switch-buddy/buddy-step', () => ({
-  BuddyStep: () => <div>Meet switch-buddy</div>,
-}));
+// With the way out the flow offers on getting started, as its frame draws it.
+vi.mock('@renderer/features/switch-buddy/buddy-step', async () => {
+  const { useWizardExit } = await import('@renderer/lib/ui/wizard-frame');
+  return {
+    BuddyStep: () => {
+      const exit = useWizardExit();
+      return (
+        <div>
+          Meet switch-buddy
+          {exit && <button type="button">{exit.label}</button>}
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate: vi.fn() }),
@@ -510,6 +525,29 @@ describe('a self-hosted server that does not onboard people', () => {
     expect(el.textContent).toContain('Meet switch-buddy');
     expect(acceptLicense).not.toHaveBeenCalled();
     expect(answerTeamSurvey).not.toHaveBeenCalled();
+  });
+
+  it('offers no Finish later on getting started outside a test server, as the dashboard does', async () => {
+    const el = await renderSignedIn();
+    const labels = () => [...el.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels()).toContain('Finish later');
+    await createOrganization(el, 'Acme');
+    expect(el.textContent).toContain('Meet switch-buddy');
+    expect(labels()).not.toContain('Finish later');
+  });
+
+  it('offers Finish later on getting started on a test server', async () => {
+    authConfig.testServer = true;
+    try {
+      const el = await renderSignedIn();
+      await createOrganization(el, 'Acme');
+      expect(el.textContent).toContain('Meet switch-buddy');
+      expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+        'Finish later'
+      );
+    } finally {
+      authConfig.testServer = false;
+    }
   });
 });
 

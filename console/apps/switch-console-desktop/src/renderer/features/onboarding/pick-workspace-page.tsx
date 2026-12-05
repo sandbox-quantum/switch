@@ -446,11 +446,16 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                     You’re not in a workspace here yet. Ask a workspace admin to invite you.
                   </p>
                 )}
-                <OrDivider />
-                <JoinWithInvite
-                  onJoin={joinWithInvite}
-                  telemetry={onboardingStepTelemetry(server.id)}
-                />
+                {/* Where organizations live in the shared account, its own invitation email is the way in. */}
+                {!creation.data?.organizationsInDirectory && (
+                  <>
+                    <OrDivider />
+                    <JoinWithInvite
+                      onJoin={joinWithInvite}
+                      telemetry={onboardingStepTelemetry(server.id)}
+                    />
+                  </>
+                )}
               </div>
             )
           )}

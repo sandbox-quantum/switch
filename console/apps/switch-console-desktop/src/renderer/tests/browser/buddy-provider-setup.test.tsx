@@ -1,7 +1,9 @@
 /**
  * The card that sets up an AI provider for switch-buddy: it starts the buddy
  * with a provider already signed in, installs one that is missing, and says
- * what went wrong, one error at a time.
+ * what went wrong, one error at a time. Where each provider stands comes from
+ * what this computer already found, controller or not, and a check that never
+ * comes back is said rather than left spinning.
  */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -46,6 +48,7 @@ vi.mock('@renderer/lib/components/agent-icon', () => ({ AgentIcon: () => null })
 vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
 
 import { ProviderSetup } from '@renderer/features/switch-buddy/provider-setup';
+import type { ThisComputerFollowed } from '@renderer/features/switch-buddy/use-this-computer';
 import '@renderer/index.css';
 
 let container: HTMLDivElement | null = null;
@@ -78,7 +81,18 @@ afterEach(async () => {
   root = null;
 });
 
-async function render() {
+/** This computer as it reports its providers to Switch, unless `followed` says otherwise. */
+function reporting(): ThisComputerFollowed {
+  return {
+    state: { kind: 'ready', machine: { id: 'm-1', providers: state.providers } as never },
+    providers: state.providers.map((each) => ({ ...each, loginHelps: true })),
+    recheck: state.recheck,
+    retry: () => {},
+    turnOn: async () => {},
+  };
+}
+
+async function render(followed: ThisComputerFollowed = reporting()) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -89,15 +103,18 @@ async function render() {
         workspaceId="ws-1"
         onCreated={state.onCreated}
         handOff={null}
-        thisComputer={{
-          state: { kind: 'ready', machine: { id: 'm-1', providers: state.providers } as never },
-          recheck: state.recheck,
-          retry: () => {},
-          turnOn: async () => {},
-        }}
+        thisComputer={followed}
       />
     )
   );
+}
+
+function tagOf(name: string): string {
+  const card = [...container!.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes(name)
+  );
+  if (!card) throw new Error(`no card "${name}"`);
+  return card.textContent ?? '';
 }
 
 async function click(label: string) {
@@ -243,5 +260,57 @@ describe('ProviderSetup', () => {
     await click('Start with Claude Code');
     expect(alert()).toBeNull();
     expect(container!.textContent).toContain('Creating switch-buddy…');
+  });
+
+  it('goes by what this computer found while it runs no agents for Switch, rather than checking forever', async () => {
+    // This computer is not a machine of the workspace yet, so no controller
+    // reports; Console's own check found Claude Code signed in and Codex missing.
+    const turnOn = vi.fn(async () => {});
+    await render({
+      ...reporting(),
+      state: { kind: 'off' },
+      providers: [
+        { ...ready('claude'), loginHelps: true },
+        { ...missing('codex'), loginHelps: true },
+      ],
+      turnOn,
+    });
+
+    expect(tagOf('Claude Code')).toContain('Signed in on this computer');
+    expect(tagOf('Codex')).toContain('Not installed');
+    expect(container!.textContent).not.toContain('needs your OK');
+    expect(turnOn).not.toHaveBeenCalled();
+
+    // Starting buddy is the say-so: this computer is turned on, with nothing more asked.
+    await click('Start with Claude Code');
+    expect(turnOn).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when checks have not come back after a while, and checks again', async () => {
+    vi.useFakeTimers();
+    try {
+      await render({ ...reporting(), state: { kind: 'off' }, providers: null });
+      expect(tagOf('Claude Code')).toContain('Checking…');
+      expect(alert()).toBeNull();
+
+      await act(async () => vi.advanceTimersByTime(45_000));
+      expect(alert()).toContain('is taking longer than it should');
+      state.recheck.mockClear();
+      await click('Check again');
+      expect(state.recheck).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not check every provider again on focus while no controller reports', async () => {
+    await render({
+      ...reporting(),
+      state: { kind: 'off' },
+      providers: [{ ...missing('claude'), loginHelps: true }],
+    });
+    state.recheck.mockClear();
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(state.recheck).not.toHaveBeenCalled();
   });
 });

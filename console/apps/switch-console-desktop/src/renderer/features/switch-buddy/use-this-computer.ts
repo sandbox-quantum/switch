@@ -1,19 +1,19 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import type { MachineProvider, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 
 /**
  * This computer as a machine of the workspace, for the buddy to run on.
  *
  * `off`: it does not run managed agents for the workspace, and stays so
- * until the person turns it on (`turnOn`, from `useThisComputer`, after they
- * confirm). `starting`: being enrolled, or enrolled and not yet reported to
- * Switch. `failed`: it could not be set up, or its machines could not be
- * read; `error` says why, and nothing pretends the providers are known.
- * `retry` tries again.
+ * until switch-buddy is started on it (`turnOn`, from `useThisComputer`).
+ * `starting`: being enrolled, or enrolled and not yet reported to Switch.
+ * `failed`: it could not be set up, or its machines could not be read;
+ * `error` says why, and nothing pretends the providers are known. `retry`
+ * tries again.
  */
 export type ThisComputer =
   | { kind: 'off' }
@@ -40,14 +40,68 @@ function turnOnThisComputer(serverId: string, workspaceId: string): Promise<void
   return attempt;
 }
 
+const NO_PROVIDERS: MachineProvider[] = [];
+
 /**
- * Whether this computer runs managed agents for the workspace, and what it
- * reports once it does.
+ * How long the buddy pages wait for a provider's check before saying it has
+ * not come back, with a way to check again: a check that never ends must not
+ * leave a spinner with nothing to press.
+ */
+export const PROVIDER_CHECK_PATIENCE_MS = 45_000;
+
+/** Where Console's own check of this computer's providers is kept, provider by provider. */
+const PRECHECK_KEY = ['provider-precheck'];
+
+/**
+ * What Console's own check has found, over what it found before: a provider
+ * stays as it was last found until a check says otherwise, as checking again
+ * writes its results one by one.
+ */
+async function readPrecheck(queryClient: QueryClient): Promise<MachineProvider[]> {
+  const found = (await rpc.embeddedController.precheckedProviders()) ?? [];
+  const before = queryClient.getQueryData<MachineProvider[]>(PRECHECK_KEY) ?? [];
+  return [...before.filter((old) => !found.some((now) => now.provider === old.provider)), ...found];
+}
+
+/** A provider whose check has not come back. */
+function unchecked(provider: MachineProvider): boolean {
+  return provider.problem === 'login not checked yet';
+}
+
+/**
+ * Where each provider stands on this computer: as its controller reports it
+ * to Switch, which is what Switch checks before creating an agent, and as
+ * Console's own check found it for those the controller has not reported or
+ * checked yet. Null while neither has said anything.
+ */
+export function thisComputerProviders(
+  reported: readonly MachineProvider[],
+  prechecked: readonly MachineProvider[]
+): MachineProvider[] | null {
+  const merged = [
+    ...reported.map((entry) => {
+      const found = prechecked.find((other) => other.provider === entry.provider);
+      return unchecked(entry) && found && !unchecked(found) ? found : entry;
+    }),
+    ...prechecked.filter((found) => !reported.some((entry) => entry.provider === found.provider)),
+  ];
+  return merged.length > 0 ? merged : null;
+}
+
+/**
+ * Whether this computer runs managed agents for the workspace, where each
+ * provider stands on it (`providers`), and what it reports once it runs them.
+ *
+ * Where each provider stands needs no controller: Console checks the CLIs on
+ * this computer itself (`precheckProviders`, also started as onboarding
+ * opens), and goes by that until the controller reports. A provider found
+ * once is not checked again by itself; `recheck` checks them all again, as
+ * after the person signed in to one.
  *
  * The buddy runs here unless the server puts it on the person's Switch Cloud
- * box, but this never turns the computer on by itself: the pages that use it
- * open from links too, and making the computer a machine lets the server run
- * agents on it. `turnOn` does, once the person has confirmed.
+ * box, but this hook never turns the computer on by itself: the pages that
+ * use it open from links too, and making the computer a machine lets the
+ * server run agents on it. `turnOn` does, as switch-buddy is started here.
  */
 export function useThisComputer(serverId: string, workspaceId: string) {
   const queryClient = useQueryClient();
@@ -92,34 +146,53 @@ export function useThisComputer(serverId: string, workspaceId: string) {
     refetchInterval: (query) =>
       (thisComputerIn(query.state.data)?.providers.length ?? 0) > 0 ? 10_000 : 2_000,
   });
+  const machine = thisComputerIn(machines.data);
+  const reported = machine?.providers ?? NO_PROVIDERS;
+  const controllerReports = reported.length > 0;
+
+  // Console's own check of the providers: what the page goes by for any the
+  // controller has not reported or checked yet. Started here too, for a page
+  // opened from the app rather than from onboarding; it does not run again
+  // while its last checks are fresh.
+  useEffect(() => {
+    void rpc.embeddedController.precheckProviders();
+  }, []);
+  const precheck = useQuery({
+    queryKey: PRECHECK_KEY,
+    queryFn: () => readPrecheck(queryClient),
+    enabled: !controllerReports || reported.some(unchecked),
+    refetchInterval: 1_000,
+  });
+  const prechecked = precheck.data;
+  const providers = useMemo(
+    () => thisComputerProviders(reported, prechecked ?? []),
+    [reported, prechecked]
+  );
 
   /**
-   * Has this computer check every provider again now and reads the result;
-   * resolves to a line saying when the check found nothing ready that was not
-   * before, or null when something changed.
+   * Has this computer check every provider again now and reads the result:
+   * through its controller where that reports to Switch, else with Console's
+   * own check. Resolves to a line saying when the check found nothing ready
+   * that was not before, or null when something changed.
    */
-  // The query result is a new object on every render; its refetch is stable.
+  // The query results are new objects on every render; their refetch is stable.
   const refetchMachines = machines.refetch;
+  const refetchPrecheck = precheck.refetch;
   const recheck = useCallback(async (): Promise<string | null> => {
-    const before = readyOn(machines.data);
-    await rpc.embeddedController.recheckProviders(serverId);
-    const after = readyOn((await refetchMachines()).data);
+    const before = readyIn(providers);
+    let after: number;
+    if (controllerReports) {
+      await rpc.embeddedController.recheckProviders(serverId);
+      after = readyIn(thisComputerIn((await refetchMachines()).data)?.providers ?? null);
+    } else {
+      await rpc.embeddedController.precheckProvidersAgain();
+      after = readyIn((await refetchPrecheck()).data ?? null);
+    }
     return after > before
       ? null
       : 'Checked just now: nothing new is signed in yet. Finish signing in, then check again.';
-  }, [serverId, machines.data, refetchMachines]);
+  }, [serverId, providers, controllerReports, refetchMachines, refetchPrecheck]);
 
-  const machine = thisComputerIn(machines.data);
-  const reported = machine !== null && machine.providers.length > 0;
-
-  // Console's own check of the providers, made as onboarding opened: what
-  // the page goes by until this computer's controller reports.
-  const early = useQuery({
-    queryKey: ['provider-precheck'],
-    queryFn: () => rpc.embeddedController.precheckedProviders(),
-    enabled: !reported,
-    refetchInterval: 1_000,
-  });
   // Machines that could not be read at all (the server unreachable, the
   // session gone) are a failure to say, not a spinner that never ends; a
   // read that fails after one worked keeps what it last had.
@@ -128,14 +201,16 @@ export function useThisComputer(serverId: string, workspaceId: string) {
       ? failureText(machines.error, 'Could not reach Switch to check this computer.')
       : null;
   const state = thisComputerState(setupError ?? readError, enrolled, machines.data);
-  const earlyProviders = !reported && early.data && early.data.length > 0 ? early.data : null;
   const { refetch } = machines;
   const retry = useCallback(() => {
     setAttempt((n) => n + 1);
     void refetch();
   }, [refetch]);
-  return { state, recheck, earlyProviders, retry, turnOn };
+  return { state, providers, recheck, retry, turnOn };
 }
+
+/** This computer as the buddy pages follow it (`useThisComputer`). */
+export type ThisComputerFollowed = ReturnType<typeof useThisComputer>;
 
 /**
  * Where this computer stands, from why setting it up failed (null when it
@@ -163,10 +238,9 @@ export function thisComputerState(
   return { kind: 'starting' };
 }
 
-/** How many providers this computer last reported ready. */
-function readyOn(machines: OwnedMachine[] | null | undefined): number {
-  const machine = thisComputerIn(machines);
-  return machine?.providers.filter((provider) => provider.ready).length ?? 0;
+/** How many of `providers` are ready. */
+function readyIn(providers: readonly MachineProvider[] | null): number {
+  return providers?.filter((provider) => provider.ready).length ?? 0;
 }
 
 /** This computer among the workspace's machines, once it is one. */

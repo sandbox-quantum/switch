@@ -1608,8 +1608,10 @@ export async function markFreeBetaSeen(server: SwitchServer): Promise<void> {
  *   is in, so a `canCreate` of false is a failure to retry, not an answer.
  * - `inUnfollowedOrganization`: there, the account is in an organization this
  *   server does not follow, so it may create none and has nothing to open.
+ * - `organizationsInDirectory`: organizations live in that shared account,
+ *   where people join one through its own invitation email, not an invite link.
  *
- * The last two are false on a server older than them, which said neither.
+ * The last three are false on a server older than them, which said none.
  */
 export type WorkspaceCreation = {
   canCreate: boolean;
@@ -1618,6 +1620,7 @@ export type WorkspaceCreation = {
   organizations: boolean;
   organizationsUnreadable: boolean;
   inUnfollowedOrganization: boolean;
+  organizationsInDirectory: boolean;
 };
 
 /**
@@ -1640,6 +1643,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
         organizations: false,
         organizationsUnreadable: false,
         inUnfollowedOrganization: false,
+        organizationsInDirectory: false,
       };
     }
     throw cause;
@@ -1650,6 +1654,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     one_workspace_per_organization?: unknown;
     organizations_unreadable?: unknown;
     in_unfollowed_organization?: unknown;
+    organizations_in_directory?: unknown;
   };
   return {
     canCreate: optionalFlag(server, json, 'can_create_workspace', true),
@@ -1664,6 +1669,7 @@ export async function fetchWorkspaceCreation(server: SwitchServer): Promise<Work
     organizations: json.can_add_workspace !== undefined,
     organizationsUnreadable: optionalFlag(server, json, 'organizations_unreadable', false),
     inUnfollowedOrganization: optionalFlag(server, json, 'in_unfollowed_organization', false),
+    organizationsInDirectory: optionalFlag(server, json, 'organizations_in_directory', false),
   };
 }
 

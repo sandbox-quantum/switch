@@ -26,36 +26,32 @@ export const LONG_SETUP_MS = 30_000;
 /** How long buddy's "Everything is set up" stays before its chat opens. */
 export const READY_SHOWN_MS = 1400;
 
-/**
- * The line over the providers. A cloud box starts with none signed in; `box`
- * is what it is called after "Your": "Switch Cloud" on Switch Cloud, "cloud
- * box" on a self-hosted server.
- */
-export function providerChoiceLead(cloud: boolean, box: string): string {
-  return cloud
-    ? `Your ${box} starts with no AI logins. Pick one and sign in to it:`
-    : 'Pick an AI provider to power switch-buddy:';
-}
-
 /** Said to someone who has a cloud box in another workspace already: each signs in on its own. */
 export const BOX_ELSEWHERE_LINE =
   'Each workspace has its own cloud box, so sign in to your AI provider once here.';
 
 /**
- * What the login form says becomes of what is given, by the way it is given:
- * a browser sign-in runs on the machine (`device`, such as "your device")
- * once it is up, and anything pasted or picked is sealed where the app runs
- * (`app`: in the browser on the web, on this computer in Console).
+ * What the login form says becomes of a login pasted or picked: it is sealed
+ * where the app runs (`app`: in the browser on the web, on this computer in
+ * Console) for the machine (`device`, such as "your device") alone. A browser
+ * sign-in runs on the machine and is not sealed here, so it says nothing.
  */
-export function heldLoginNote(
-  kind: 'browser' | 'sealed',
-  app: 'dashboard' | 'console',
-  device: string
-): string {
-  const Device = device.charAt(0).toUpperCase() + device.slice(1);
-  if (kind === 'browser')
-    return `${Device} runs the sign-in once it is up; this ${app === 'dashboard' ? 'page' : 'window'} shows you where to sign in.`;
+export function sealedLoginNote(app: 'dashboard' | 'console', device: string): string {
   return `It is encrypted here, ${app === 'dashboard' ? 'in your browser' : 'on this computer'}, for ${device} alone: Switch only passes it on.`;
+}
+
+/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
+const SIGN_IN_ACCOUNTS: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'ChatGPT',
+  opencode: 'ChatGPT',
+  cursor: 'Cursor',
+  antigravity: 'Google',
+};
+
+/** The account a browser sign-in for `provider` (called `name`) is with, as its form names it. */
+export function browserSignInAccount(provider: string, name: string): string {
+  return SIGN_IN_ACCOUNTS[provider] ?? name;
 }
 
 /** A provider as a card to pick: what its tag says, and whether it can be picked and given a login. */

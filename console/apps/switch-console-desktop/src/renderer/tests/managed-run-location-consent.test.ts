@@ -24,7 +24,6 @@ const { ManagedRunLocationNotice } =
   await import('@renderer/features/locations/components/add-agent-modal/managed-run-location-notice');
 const { machineConsent, serverForConsent } =
   await import('@renderer/features/machines/turn-on-machine');
-const { ComputerNote } = await import('@renderer/features/switch-buddy/provider-cards');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -115,37 +114,6 @@ describe('turning a machine on from the new agent form', () => {
       workspaceId: 'workspace-1',
     });
     expect(rpc.embeddedController.enable).not.toHaveBeenCalled();
-  });
-});
-
-describe('turning this computer on for switch-buddy', () => {
-  it('waits for the person to confirm before turning it on', async () => {
-    const onTurnOn = vi.fn();
-    await act(async () =>
-      root.render(
-        createElement(ComputerNote, {
-          serverId: 'server-1',
-          computer: { kind: 'off' },
-          onRetry: vi.fn(),
-          onTurnOn,
-        })
-      )
-    );
-    expect(container.textContent).toContain(
-      'Switch Console needs your OK to let Switch start agents on this computer while Console is open'
-    );
-    expect(container.textContent).not.toContain('managed agents');
-    await act(async () => button('Run switch-buddy on this computer').click());
-    expect(onTurnOn).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Let Switch run agents on this computer?');
-    expect(container.textContent).toContain(
-      'Acme (switch.example.com) will be able to start, change and stop agents on this computer while Switch Console is open'
-    );
-    await act(async () => button('Cancel').click());
-    expect(onTurnOn).not.toHaveBeenCalled();
-    await act(async () => button('Run switch-buddy on this computer').click());
-    await act(async () => button('Allow').click());
-    expect(onTurnOn).toHaveBeenCalledTimes(1);
   });
 });
 

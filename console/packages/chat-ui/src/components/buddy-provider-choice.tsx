@@ -18,12 +18,11 @@ export type BuddyLoginFailure = { provider: string; reason: string };
  * or a login to give (`BuddyLoginForm`). Picking one that needs a login
  * leaves it alone above its login, with a way back to them all. Back from a
  * login setting up could not use (`failure`), that provider is open again,
- * with why. Laid out as the dashboard's Set up an AI provider card: the line
- * over the cards, the cards, what went wrong, the one picked, and a hint at
- * the foot.
+ * with why. Laid out as the dashboard's Set up an AI provider card on a
+ * cloud box: the cards, what went wrong, the one picked, and a hint at the
+ * foot.
  */
 export function BuddyProviderChoice({
-  lead,
   note,
   alert,
   hint,
@@ -31,15 +30,13 @@ export function BuddyProviderChoice({
   icon,
   deviceName,
   thisComputer,
-  notes,
+  sealedNote,
   failure,
   onPicked,
   onStart,
   onUnusable,
 }: {
-  /** The line over the cards (`providerChoiceLead`). */
-  lead: string;
-  /** Said under the line, such as that each workspace has its own cloud box; null for nothing. */
+  /** Said over the cards, such as that each workspace has its own cloud box; null for nothing. */
   note: string | null;
   /** Why the machine could not be had or read just now, under the cards; null when nothing is wrong. */
   alert: string | null;
@@ -50,8 +47,8 @@ export function BuddyProviderChoice({
   deviceName: string;
   /** The app runs on a computer whose own Google sign-in it can send (Console). */
   thisComputer: boolean;
-  /** What becomes of what is given (`heldLoginNote`). */
-  notes: { browser: string; sealed: string };
+  /** What becomes of a login pasted or picked (`sealedLoginNote`). */
+  sealedNote: string;
   failure: BuddyLoginFailure | null;
   /** The person picked a provider, for the app to count. */
   onPicked: (provider: string) => void;
@@ -80,7 +77,6 @@ export function BuddyProviderChoice({
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-foreground-muted">{lead}</p>
       {note && <p className="text-sm text-foreground-muted">{note}</p>}
       {signingIn && (
         <Button variant="outline" size="sm" className="self-start" onClick={chooseAnother}>
@@ -141,7 +137,7 @@ export function BuddyProviderChoice({
                 name={selected.name}
                 kinds={selected.logins}
                 thisComputer={thisComputer}
-                notes={notes}
+                sealedNote={sealedNote}
                 onStart={(login) => onStart(selected.id, login)}
                 onUnusable={(kind) => onUnusable(selected.id, kind)}
               />

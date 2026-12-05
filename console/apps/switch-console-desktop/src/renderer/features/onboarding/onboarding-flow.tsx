@@ -10,7 +10,7 @@ import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { report } from '@renderer/lib/telemetry/report';
-import { WizardChromeProvider } from '@renderer/lib/ui/wizard-frame';
+import { WizardChromeProvider, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 import { log } from '@renderer/utils/logger';
 import type {
   AddServerChoiceName,
@@ -263,7 +263,7 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
           workspace pages share one key, so what the server asks in front of
           them is asked once for both rather than again on the way between. */}
       <Fragment key={page === 'createWorkspace' ? 'pickWorkspace' : page}>
-        {lost ? null : currentPage(server, cloudChoice, goTo, back, finish, finishWithBuddy)}
+        {lost ? null : currentPage(server, cloudChoice, exit, goTo, back, finish, finishWithBuddy)}
       </Fragment>
     </WizardChromeProvider>
   );
@@ -313,6 +313,7 @@ function reportPage(page: OnboardingPage): void {
 function currentPage(
   server: SwitchServer | null,
   cloud: CloudChoiceState,
+  exit: WizardExit | null,
   goTo: (page: OnboardingPage) => void,
   back: () => void,
   finish: (serverId: string | null, how?: FinishAction) => void,
@@ -379,24 +380,26 @@ function currentPage(
       return (
         <ServerSteps server={server} place="buddy">
           <MeetBuddyReached serverId={server.id}>
-            <BuddyStep
-              serverId={server.id}
-              workspaceId={workspaceId}
-              onCreated={(agent) => void finishWithBuddy(server.id, agent)}
-              onSetupOpened={() =>
-                report(
-                  'onboarding_page',
-                  {
-                    page: 'provider_setup',
-                    path: onboardingStore.via,
-                    rehearsal: onboardingStore.rehearsal,
-                  },
-                  server.id
-                )
-              }
-              onSkip={() => void finishWithBuddy(server.id, null)}
-              onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
-            />
+            <GetStartedExit serverId={server.id} exit={exit}>
+              <BuddyStep
+                serverId={server.id}
+                workspaceId={workspaceId}
+                onCreated={(agent) => void finishWithBuddy(server.id, agent)}
+                onSetupOpened={() =>
+                  report(
+                    'onboarding_page',
+                    {
+                      page: 'provider_setup',
+                      path: onboardingStore.via,
+                      rehearsal: onboardingStore.rehearsal,
+                    },
+                    server.id
+                  )
+                }
+                onSkip={() => void finishWithBuddy(server.id, null)}
+                onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
+              />
+            </GetStartedExit>
           </MeetBuddyReached>
         </ServerSteps>
       );
@@ -456,6 +459,35 @@ const OrganizationPlace = observer(function OrganizationPlace({
         />
       )}
     </ServerSteps>
+  );
+});
+
+/**
+ * The way out of getting started with switch-buddy, as the dashboard offers
+ * it: Finish later only on a test server (one where a test account can be
+ * reset), where getting started is tried out; elsewhere it has Skip for now
+ * and no way out. A flow opened from the app, or walked through again on
+ * purpose, keeps its way back to the app.
+ */
+const GetStartedExit = observer(function GetStartedExit({
+  serverId,
+  exit,
+  children,
+}: {
+  serverId: string;
+  /** The flow's way out, as every other page offers it. */
+  exit: WizardExit | null;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    void switchServersStore.ensureAuthConfig(serverId);
+  }, [serverId]);
+  const testServer = switchServersStore.authConfigFor(serverId)?.testAccountResetEnabled === true;
+  const kept = onboardingStore.fromApp !== null || onboardingStore.rehearsal || testServer;
+  return (
+    <WizardChromeProvider chrome="page" exit={kept ? exit : null}>
+      {children}
+    </WizardChromeProvider>
   );
 });
 

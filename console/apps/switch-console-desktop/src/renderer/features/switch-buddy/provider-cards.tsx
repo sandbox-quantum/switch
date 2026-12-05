@@ -9,7 +9,6 @@ import { LogTail } from '@renderer/features/switch-servers/log-tail';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { requireProvider } from '@shared/core/providers/agent-provider-registry';
-import { AllowThisComputer } from './buddy-computer-consent';
 import type { BuddyProvider } from './buddy-providers';
 import type { Login, SetupBusy } from './use-provider-setup';
 import type { ThisComputer } from './use-this-computer';
@@ -20,28 +19,20 @@ import type { ThisComputer } from './use-this-computer';
  * hands each its state and handlers from `useProviderSetup`.
  */
 
+/**
+ * Where this computer stands as a machine, when there is something to say: it
+ * is getting ready, or it could not be read or set up (with Try again). Not
+ * running agents for the workspace yet says nothing: starting switch-buddy
+ * here turns that on.
+ */
 export function ComputerNote({
-  serverId,
   computer,
   onRetry,
-  onTurnOn,
 }: {
-  serverId: string;
   computer: ThisComputer;
   onRetry: () => void;
-  onTurnOn: () => void;
 }) {
-  if (computer.kind === 'ready') return null;
-  if (computer.kind === 'off')
-    return (
-      <div className="flex flex-col items-start gap-2">
-        <p className="text-sm text-foreground-muted">
-          To run switch-buddy here, Switch Console needs your OK to let Switch start agents on this
-          computer while Console is open.
-        </p>
-        <AllowThisComputer serverId={serverId} onConfirm={onTurnOn} />
-      </div>
-    );
+  if (computer.kind === 'ready' || computer.kind === 'off') return null;
   if (computer.kind === 'failed')
     return (
       <div className="flex flex-wrap items-center gap-3">

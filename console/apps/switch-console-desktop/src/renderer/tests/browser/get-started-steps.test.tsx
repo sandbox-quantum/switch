@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as CloudBuddyMachineModule from '@renderer/features/switch-buddy/use-cloud-buddy-machine';
+import type * as ThisComputerModule from '@renderer/features/switch-buddy/use-this-computer';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 
@@ -47,19 +48,23 @@ vi.hoisted(() => {
 });
 
 const state = vi.hoisted(() => ({
-  computer: { kind: 'off' } as unknown,
-  early: null as unknown,
+  computer: { kind: 'off' } as
+    | { kind: 'off' }
+    | { kind: 'ready'; machine: { id: string; providers: Reported[] } },
+  early: null as Reported[] | null,
   agents: [] as { agentId: string; name: string }[] | undefined,
   cloudMachines: undefined as CloudMachine[] | null | undefined,
   cloudState: { kind: 'starting', line: 'Getting your cloud box ready…' } as unknown,
   createBuddy: vi.fn(),
 }));
 
-vi.mock('@renderer/features/switch-buddy/use-this-computer', () => ({
+vi.mock('@renderer/features/switch-buddy/use-this-computer', async (importOriginal) => ({
+  ...(await importOriginal<typeof ThisComputerModule>()),
   useThisComputer: () => ({
     state: state.computer,
+    // What the controller reports once it does, else what Console's own check found.
+    providers: state.computer.kind === 'ready' ? state.computer.machine.providers : state.early,
     recheck: vi.fn(),
-    earlyProviders: state.early,
     retry: vi.fn(),
     turnOn: vi.fn(async () => {}),
   }),
@@ -257,15 +262,14 @@ function lines(): string[] {
 }
 
 describe('getting started, as the window draws it', () => {
-  it('meet: Meet switch-buddy on this computer, buddy beside its lines, the providers signed in here', async () => {
+  it('meet: on this computer, buddy asks as on the cloud box, the providers signed in here', async () => {
     state.computer = {
       kind: 'ready',
       machine: { id: 'm-1', providers: [ready('claude'), ready('codex')] },
     };
     await render(false);
-    expect(lines()[0]).toBe('Hey Louis! I’ll be your assistant for everything Switch Rooms.');
-    expect(lines()).toHaveLength(3);
-    expect(container!.querySelector('h1')?.textContent).toBe('Meet switch-buddy');
+    expect(lines()).toEqual(['To start things off, let’s set up an AI provider for me!']);
+    expect(container!.querySelector('h1')?.textContent).toBe('Set up an AI provider');
     // Not Console's old opening: no tile in the middle, no subtitle.
     expect(container!.textContent).not.toContain('Your first AI assistant in Switch Rooms');
     expect(container!.textContent).toContain('Signed in on this computer');
@@ -302,18 +306,44 @@ describe('getting started, as the window draws it', () => {
     expect(lines()).toEqual(['To start things off, let’s set up an AI provider for me!']);
     expect(container!.querySelector('h1')?.textContent).toBe('Set up an AI provider');
     expect(container!.textContent).toContain('switch-buddy runs on your Switch Cloud.');
+    // As the dashboard has it: no line over the cards on Switch Cloud.
+    expect(container!.textContent).not.toContain('starts with no AI logins');
+    expect(container!.textContent).not.toContain('Pick an AI provider to power switch-buddy:');
     await shot('provider-choice');
   });
 
-  it('provider-choice-local: the other providers on this computer, a page further', async () => {
-    state.computer = {
-      kind: 'ready',
-      machine: { id: 'm-1', providers: [ready('claude'), signedOut('codex')] },
-    };
+  it('provider-choice-local: the other providers on this computer, a page further, as found here', async () => {
+    // Not yet running agents for the workspace: the providers go by Console's own check.
+    state.computer = { kind: 'off' };
+    state.early = [ready('claude'), signedOut('codex')];
     await render(false);
     await click('use other providers');
+    expect(lines()).toEqual(['To start things off, let’s set up an AI provider for me!']);
     expect(container!.textContent).toContain('Pick an AI provider to power switch-buddy:');
+    expect(container!.textContent).not.toContain('needs your OK');
+    const tile = (name: string) =>
+      [...container!.querySelectorAll<HTMLButtonElement>('li button')].find((b) =>
+        label(b).startsWith(name)
+      );
+    expect(label(tile('Claude Code') as HTMLButtonElement)).toContain('Signed in on this computer');
+    expect(label(tile('OpenAI Codex') as HTMLButtonElement)).toContain('Not signed in');
     await shot('provider-choice-local');
+  });
+
+  it('login-form-browser: a browser sign-in first, named for the account it signs in with', async () => {
+    state.cloudMachines = [];
+    await render(true);
+    await click('Claude Code');
+    expect(
+      container!.querySelector('[aria-label="Sign in with browser"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(container!.textContent).toContain('Sign in with your Claude account');
+    expect(container!.textContent).not.toContain('runs the sign-in once it is up');
+    expect(container!.textContent).not.toContain('Use Vertex AI instead');
+    expect(container!.textContent).toContain('Vertex AI');
+    const labels = [...container!.querySelectorAll('button')].map(label);
+    expect(labels).toContain('Sign in with Claude');
+    await shot('login-form-browser');
   });
 
   it('login-form: the login for the provider picked, alone above it', async () => {
@@ -322,6 +352,9 @@ describe('getting started, as the window draws it', () => {
     await click('Claude Code');
     expect(container!.textContent).toContain('All providers');
     await click('API key');
+    expect(container!.textContent).toContain(
+      'It is encrypted here, on this computer, for your Switch Cloud box alone'
+    );
     await shot('login-form');
   });
 
@@ -329,7 +362,7 @@ describe('getting started, as the window draws it', () => {
     state.cloudMachines = [];
     await render(true);
     await click('Claude Code');
-    await click('Start with Claude Code');
+    await click('Sign in with Claude');
     expect(container!.querySelector('h1')?.textContent).toBe('Setting up switch-buddy');
     expect(container!.textContent).toContain('Getting Switch Cloud ready');
     await shot('setting-up');

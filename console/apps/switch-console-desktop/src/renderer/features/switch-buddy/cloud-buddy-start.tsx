@@ -3,23 +3,12 @@ import {
   type BuddyLoginFailure,
   BuddyProviderChoice,
 } from '@switch-console/chat-ui/components/buddy-provider-choice';
-import {
-  heldLoginNote,
-  providerChoiceLead,
-  providerChoices,
-} from '@switch-console/chat-ui/model/buddy-setup';
+import { providerChoices, sealedLoginNote } from '@switch-console/chat-ui/model/buddy-setup';
 import { machineProviderOptions } from '@switch-console/chat-ui/model/provider-catalogue';
-import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { useQuery } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import {
-  machineLoginKinds,
-  vertexFirst,
-} from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
-import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
+import { machineLoginKinds } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
-import { rpc } from '@renderer/lib/ipc';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   type AgentProviderId,
@@ -71,15 +60,14 @@ const UNREPORTED_BOX = { cloud: true, browserSignIn: true } as const;
 
 /**
  * The logins Console can give the box for `provider`: a browser sign-in on
- * the box first where it can run one, Vertex AI first for someone whose
- * Claude Code on this computer runs on it, and only a browser sign-in for a
- * box that cannot be given a sealed login.
+ * the box first where it can run one, picked at first as on the dashboard,
+ * and only a browser sign-in for a box that cannot be given a sealed login.
  */
-function boxLogins(machine: OwnedMachine | null, provider: AgentProviderId, onVertex: boolean) {
+function boxLogins(machine: OwnedMachine | null, provider: AgentProviderId) {
   const offered = machineLoginKinds(machine ?? UNREPORTED_BOX, provider);
   const sealable = machine === null || machine.acceptsLogins;
   const kinds = sealable ? offered.kinds : offered.kinds.filter((kind) => kind.value === 'browser');
-  return { kinds: onVertex ? vertexFirst(kinds) : kinds, browserNote: offered.browserNote };
+  return { kinds, browserNote: offered.browserNote };
 }
 
 /**
@@ -112,13 +100,6 @@ export function CloudProviderChoice({
   const flags = useFeatureFlags(serverId);
   const machine = state.kind === 'ready' ? state.machine : null;
   const offered = useMemo(() => offeredAgentProviders(flags), [flags]);
-  const claudeOffered = offered.some((provider) => provider.id === 'claude');
-  // Only Claude's order depends on it.
-  const claudeOnVertex = useQuery({
-    queryKey: [MANAGED_AGENTS_KEY, 'local-claude-vertex'],
-    queryFn: () => rpc.managedAgents.localClaudeUsesVertex(),
-    enabled: claudeOffered,
-  });
   // A box reports each provider as its check ends: one it has not reported
   // this long after it came up is one it does not run.
   const settled = useHeldFor(machine !== null, BOX_PROVIDERS_PATIENCE_MS, 0);
@@ -133,27 +114,13 @@ export function CloudProviderChoice({
         deviceName: names.place,
         cloud: true,
         started: machine !== null,
-        logins: (id) =>
-          boxLogins(
-            machine,
-            id as AgentProviderId,
-            id === 'claude' && claudeOnVertex.data === true
-          ),
+        logins: (id) => boxLogins(machine, id as AgentProviderId),
       }),
-    [offered, machine, settled, names.place, claudeOnVertex.data]
+    [offered, machine, settled, names.place]
   );
 
-  // Waiting for the provider check to settle would hold Claude behind it.
-  if (claudeOffered && claudeOnVertex.isPending)
-    return (
-      <p className="flex items-center gap-2 text-xs text-foreground-muted">
-        <Spinner className="size-3" />
-        Listing the AI providers Switch runs…
-      </p>
-    );
   return (
     <BuddyProviderChoice
-      lead={providerChoiceLead(true, names.box)}
       note={null}
       alert={state.kind === 'failed' ? state.error : null}
       hint={hint}
@@ -161,10 +128,7 @@ export function CloudProviderChoice({
       icon={(id) => <AgentIcon id={id} size={28} />}
       deviceName={names.place}
       thisComputer
-      notes={{
-        browser: heldLoginNote('browser', 'console', names.device),
-        sealed: heldLoginNote('sealed', 'console', names.device),
-      }}
+      sealedNote={sealedLoginNote('console', names.device)}
       failure={failure}
       onPicked={() => {}}
       onStart={(provider, login) => {

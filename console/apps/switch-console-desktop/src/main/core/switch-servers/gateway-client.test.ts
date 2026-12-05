@@ -4140,6 +4140,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4155,6 +4156,7 @@ describe('workspace invitations', () => {
       organizations: true,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
 
     // Older servers refused nothing up front, so nothing is hidden on them, and
@@ -4167,6 +4169,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(jsonResponse({ state: 'ready' }) as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4176,6 +4179,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toEqual({
@@ -4185,6 +4189,7 @@ describe('workspace invitations', () => {
       organizations: false,
       organizationsUnreadable: false,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
   });
 
@@ -4201,6 +4206,7 @@ describe('workspace invitations', () => {
       canCreate: false,
       organizationsUnreadable: true,
       inUnfollowedOrganization: false,
+      organizationsInDirectory: false,
     });
     fetchMock.mockResolvedValue(
       jsonResponse({
@@ -4213,6 +4219,20 @@ describe('workspace invitations', () => {
     await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
       organizationsUnreadable: false,
       inUnfollowedOrganization: true,
+    });
+  });
+
+  it('says where organizations live in the shared directory, joined by its own invitations', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        can_create_workspace: true,
+        can_add_workspace: false,
+        organizations_in_directory: true,
+      }) as never
+    );
+    await expect(fetchWorkspaceCreation(SERVER)).resolves.toMatchObject({
+      canCreate: true,
+      organizationsInDirectory: true,
     });
   });
 

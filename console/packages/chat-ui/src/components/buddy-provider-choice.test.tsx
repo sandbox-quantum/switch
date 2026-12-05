@@ -29,21 +29,21 @@ const PI: ProviderChoice = { ...CLAUDE, id: 'pi', name: 'Pi', tag: 'Coming soon'
 
 function renderChoice(
   failure: { provider: string; reason: string } | null = null,
-  alert: string | null = null
+  alert: string | null = null,
+  choices: ProviderChoice[] = [CLAUDE, CODEX, PI]
 ) {
   const onStart = vi.fn();
   const onUnusable = vi.fn();
   render(
     <BuddyProviderChoice
-      lead="Your Switch Cloud starts with no AI logins. Pick one and sign in to it:"
       note={null}
       alert={alert}
       hint={<p>switch-buddy runs on your Switch Cloud.</p>}
-      choices={[CLAUDE, CODEX, PI]}
+      choices={choices}
       icon={(id) => <span data-icon={id} />}
       deviceName="Switch Cloud"
       thisComputer
-      notes={{ browser: 'Runs once it is up.', sealed: 'Sealed here.' }}
+      sealedNote="Sealed here."
       failure={failure}
       onPicked={() => {}}
       onStart={onStart}
@@ -61,11 +61,8 @@ describe('BuddyProviderChoice', () => {
   it('shows every provider with where it stands, and the hint at the foot of the card', () => {
     renderChoice();
     const hint = screen.getByText('switch-buddy runs on your Switch Cloud.');
-    const lead = screen.getByText(
-      'Your Switch Cloud starts with no AI logins. Pick one and sign in to it:'
-    );
-    // The line over the cards first, the hint last, as on the dashboard.
-    expect(lead.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // No line over the cards on a cloud box, as on the dashboard; the hint last.
+    expect(screen.queryByText(/starts with no AI logins/)).toBeNull();
     expect(hint.parentElement!.lastElementChild).toBe(hint);
     expect(card('Claude Code').textContent).toContain('Not signed in');
     expect(card('Codex').textContent).toContain('Signed in on Switch Cloud');
@@ -85,10 +82,30 @@ describe('BuddyProviderChoice', () => {
     fireEvent.click(card('Claude Code'));
     expect(screen.queryByText('Codex')).toBeNull();
     expect(screen.getByText('All providers')).toBeTruthy();
-    expect(screen.getByText('Runs once it is up.')).toBeTruthy();
-    fireEvent.click(screen.getByText('Start with Claude Code'));
+    expect(screen.getByLabelText('Sign in with browser').getAttribute('aria-pressed')).toBe('true');
+    // Only whose account it is, as the dashboard says it: nothing is sealed here for it.
+    expect(screen.getByText('Sign in with your Claude account')).toBeTruthy();
+    expect(screen.queryByText('Sealed here.')).toBeNull();
+    expect(screen.queryByText('Use Vertex AI instead')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Claude' }));
     expect(onStart).toHaveBeenCalledWith('claude', 'browser');
   });
+
+  it.each([
+    ['codex', 'Codex', 'ChatGPT'],
+    ['opencode', 'OpenCode', 'ChatGPT'],
+    ['cursor', 'Cursor', 'Cursor'],
+    ['antigravity', 'Antigravity', 'Google'],
+  ])(
+    'names the account a browser sign-in to %s is with, on its button too',
+    (id, name, account) => {
+      const { onStart } = renderChoice(null, null, [{ ...CLAUDE, id, name }]);
+      fireEvent.click(card(name));
+      expect(screen.getByText(`Sign in with your ${account} account`)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: `Sign in with ${account}` }));
+      expect(onStart).toHaveBeenCalledWith(id, 'browser');
+    }
+  );
 
   it('hands back a key typed in as the login to hold, sending nothing itself', () => {
     const { onStart } = renderChoice();
@@ -109,7 +126,7 @@ describe('BuddyProviderChoice', () => {
   it('says what is wrong with a Vertex AI key before anything is sent', () => {
     const { onStart, onUnusable } = renderChoice();
     fireEvent.click(card('Claude Code'));
-    fireEvent.click(screen.getByText('Use Vertex AI instead'));
+    fireEvent.click(screen.getByText('Vertex AI'));
     fireEvent.change(screen.getByLabelText('Service account key'), { target: { value: 'nope' } });
     fireEvent.change(screen.getByLabelText('Google Cloud project'), {
       target: { value: 'my-gcp-project' },
