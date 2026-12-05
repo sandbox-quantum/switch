@@ -571,7 +571,12 @@ export default function ConnectorPage() {
       )}
 
       {connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
-        <GitHubSetupSteps github={github} agentGranted={own.some((agent) => agent.granted)} onRefresh={readGitHub} />
+        <GitHubSetupSteps
+          github={github}
+          agentGranted={own.some((agent) => agent.granted)}
+          canAddAgent={own.some((agent) => !agent.granted && agent.grantable)}
+          onRefresh={readGitHub}
+        />
       )}
 
       <ConnectorGeneral

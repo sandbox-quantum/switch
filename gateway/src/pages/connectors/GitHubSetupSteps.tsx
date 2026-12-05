@@ -2,6 +2,7 @@ import { buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import { Check, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { Link as RouterLink } from "react-router";
 import type { GitHubConnection } from "../../data/api";
 
 type Connected = Extract<GitHubConnection, { status: "connected" }>;
@@ -71,10 +72,13 @@ function Step({
 export default function GitHubSetupSteps({
   github,
   agentGranted,
+  canAddAgent,
   onRefresh,
 }: {
   github: Connected;
   agentGranted: boolean;
+  /** Whether the viewer has an agent the Agents section below can add. */
+  canAddAgent: boolean;
   onRefresh: () => void;
 }) {
   const installed = github.installations.length > 0;
@@ -155,7 +159,19 @@ export default function GitHubSetupSteps({
           title="Choose agents"
         >
           <p className="text-sm text-foreground-muted">
-            {installed ? "Add an agent below." : "Available once repositories appear."}
+            {!installed ? (
+              "Available once repositories appear."
+            ) : canAddAgent || agentGranted ? (
+              "Add an agent below."
+            ) : (
+              <>
+                You have no agent to add yet.{" "}
+                <RouterLink to="/agents" className="text-foreground underline underline-offset-2">
+                  Create one
+                </RouterLink>
+                , then come back here.
+              </>
+            )}
           </p>
         </Step>
       </ol>

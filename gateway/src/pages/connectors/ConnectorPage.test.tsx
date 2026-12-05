@@ -464,6 +464,19 @@ describe("a connector's page", () => {
       expect(within(steps).queryByText(/Waiting for GitHub/)).toBeNull();
     });
 
+    it("sends someone with no agent to add to Agents", async () => {
+      signedIn();
+      server(signedInThroughApp, [], null, {
+        "GET /provider-connections/github": reach([installation]),
+      });
+      renderPage("github");
+
+      const steps = await screen.findByRole("region", { name: "Set up GitHub" });
+      expect(within(steps).getByText(/You have no agent to add yet/)).toBeTruthy();
+      expect(within(steps).getByRole("link", { name: "Create one" }).getAttribute("href")).toBe("/agents");
+      expect(within(steps).queryByText("Add an agent below.")).toBeNull();
+    });
+
     it("names the organizations single sign-on hides", async () => {
       signedIn();
       server(signedInThroughApp, [], null, {
