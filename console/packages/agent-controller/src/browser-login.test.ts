@@ -254,7 +254,7 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       await chmod(path, 0o755);
       const { deps } = harness({
         binaryPath: async () => path,
-        box: { env: {}, keepLogin: async () => {} },
+        box: { env: {}, keepLogin: async () => {}, proxy: proxyAnswering(200).proxy },
         takeUpLogin: async () => ({
           status: {
             ...signedIn,
