@@ -14,6 +14,11 @@ describe("linkTargetFor", () => {
     // A new tab would be left behind empty once the app takes the link.
     expect(linkTargetFor("discord://-/channels/1/2")).toEqual({ href: "discord://-/channels/1/2" });
   });
+
+  it("rejects links with unsafe or unknown schemes", () => {
+    expect(linkTargetFor("javascript:alert(document.domain)")).toEqual({});
+    expect(linkTargetFor("data:text/html,<script>alert(1)</script>")).toEqual({});
+  });
 });
 
 describe("openChannelLink", () => {
@@ -36,5 +41,16 @@ describe("openChannelLink", () => {
     openChannelLink("https://matrix.to/#/!room:example.com");
 
     expect(open).toHaveBeenCalledWith("https://matrix.to/#/!room:example.com", "_blank", "noopener,noreferrer");
+  });
+
+  it("refuses to navigate to unsafe schemes such as javascript:", () => {
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+
+    openChannelLink("javascript:alert(document.domain)");
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 });
