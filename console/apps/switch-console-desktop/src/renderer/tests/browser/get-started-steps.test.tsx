@@ -144,6 +144,7 @@ const SHOTS = '../../../../build/acceptance/get-started';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let client: QueryClient;
+const onHasBuddy = vi.fn();
 
 const ready = (provider: string): Reported => ({
   provider,
@@ -185,6 +186,7 @@ beforeEach(async () => {
   state.cloudMachines = undefined;
   state.cloudState = { kind: 'starting', line: 'Getting your cloud box ready…' };
   state.createBuddy.mockReset().mockReturnValue(new Promise(() => {}));
+  onHasBuddy.mockReset();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
@@ -212,6 +214,7 @@ async function render(cloudOffered: boolean) {
           cloudOffered={cloudOffered}
           onCreated={() => {}}
           onSkip={() => {}}
+          onHasBuddy={onHasBuddy}
           onSetupOpened={() => {}}
         />
       </QueryClientProvider>
@@ -276,12 +279,13 @@ describe('getting started, as the window draws it', () => {
     await shot('meet');
   });
 
-  it('meet-existing: someone who already has a buddy is offered to open it', async () => {
+  it('meet-existing: someone who already has a buddy is asked nothing, and the first run ends', async () => {
     state.agents = [{ agentId: 'a-1', name: 'switch-buddy-louis' }];
     await render(true);
-    expect(container!.querySelector('main')).toBeNull();
-    expect(container!.textContent).toContain('Open switch-buddy');
-    await shot('meet-existing');
+    expect(onHasBuddy).toHaveBeenCalledTimes(1);
+    expect(container!.querySelector('h1')).toBeNull();
+    expect(lines()).toEqual([]);
+    expect(container!.querySelectorAll('button')).toHaveLength(0);
   });
 
   it('meet-limit: the cloud box limit, with this computer as the way on', async () => {

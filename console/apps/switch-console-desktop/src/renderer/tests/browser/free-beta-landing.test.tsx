@@ -6,13 +6,14 @@
  * whether to open it) or buddy's welcome said before the notice covers it
  * fails here. The flow is the real one, ended as switch-buddy's setting up
  * ends it; what it opens (the buddy's chat) and the pages in front of it are
- * stood in for.
+ * stood in for. Someone who already has a buddy lands on Home the same way.
  */
 import { ChatTimelineView } from '@switch-console/chat-ui/components/chat-timeline';
 import type { ChatMessage } from '@switch-console/chat-ui/contracts/chats';
 import { ChatTimeline, type TimelineApi } from '@switch-console/chat-ui/stores/chat-timeline-store';
 import { withChatHost } from '@switch-console/chat-ui/testing';
 import { QueryClientProvider } from '@tanstack/react-query';
+import { observable, runInAction } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -66,9 +67,11 @@ vi.mock('@renderer/features/workspaces/workspaces-store', async (importOriginal)
   ...(await importOriginal<object>()),
   workspacesStore: { idOnServerInScope: () => 'ws' },
 }));
+/** Where the window was sent: the buddy's chat unless the flow sent it Home. */
+const landing = vi.hoisted(() => ({ navigate: (_view: string): void => {} }));
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useCurrentViewId: () => 'managedAgent',
-  useNavigate: () => ({ navigate: () => {} }),
+  useNavigate: () => ({ navigate: (view: string) => landing.navigate(view) }),
 }));
 vi.mock('@renderer/features/free-beta/cloud-invite-dialog', () => ({
   CloudInviteDialog: () => null,
@@ -85,10 +88,15 @@ vi.mock('@renderer/features/onboarding/server-steps', () => ({
 /** Setting switch-buddy up, at its end: buddy made, "Everything is set up" on screen. */
 const step = vi.hoisted(() => ({
   created: null as ((agent: { agentId: string; name: string }) => void) | null,
+  hasBuddy: null as (() => void) | null,
 }));
 vi.mock('@renderer/features/switch-buddy/buddy-step', () => ({
-  BuddyStep: (props: { onCreated: (agent: { agentId: string; name: string }) => void }) => {
+  BuddyStep: (props: {
+    onCreated: (agent: { agentId: string; name: string }) => void;
+    onHasBuddy: () => void;
+  }) => {
     step.created = props.onCreated;
+    step.hasBuddy = props.onHasBuddy;
     return <p data-testid="first-run">{"Everything is set up, let's start!"}</p>;
   },
 }));
@@ -148,9 +156,18 @@ function welcome(): ChatTimeline {
   return timeline;
 }
 
+const sent = observable.box<string | null>(null);
+landing.navigate = (view: string) => runInAction(() => sent.set(view));
+
 /** The window as the shell draws it: the first-run pages while they are going, else the app. */
 const Window = observer(function Window() {
   if (onboardingStore.inProgress) return <OnboardingFlow />;
+  if (sent.get() === 'server')
+    return (
+      <FreeBetaProvider mayOpen>
+        <div data-testid="home">Home</div>
+      </FreeBetaProvider>
+    );
   return (
     <FreeBetaProvider mayOpen>
       <div data-testid="chat">
@@ -173,6 +190,8 @@ const Window = observer(function Window() {
 /** What the page shows, by what a person would call it. */
 function view(): string {
   if (document.querySelector('[data-testid="first-run"]')) return 'first run';
+  if (document.querySelector('[data-testid="home"]'))
+    return document.body.textContent?.includes(TITLE) ? 'home under the notice' : 'home alone';
   const chat = document.querySelector('[data-testid="chat"]');
   if (!chat) return 'blank';
   if (chat.textContent?.includes('Hey')) return 'welcome said';
@@ -212,6 +231,8 @@ beforeEach(() => {
   rpc.switchServers.markFreeBetaSeen.mockReset().mockResolvedValue(undefined);
   openBuddyAfterOnboarding.mockReset().mockResolvedValue(undefined);
   step.created = null;
+  step.hasBuddy = null;
+  runInAction(() => sent.set(null));
   onboardingStore.reset();
   onboardingStore.connected(CLOUD, 'cloud', true);
   onboardingStore.goTo('meetBuddy');
@@ -308,5 +329,34 @@ describe('leaving the first run for the chat on Switch Cloud', () => {
     // Asked again there, the chat held meanwhile: never said under the notice.
     expect(recording.views).not.toContain('welcome said');
     expect(rpc.switchServers.freeBetaSeen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('leaving the first run with a buddy made before, on Switch Cloud', () => {
+  it('goes straight to Home under the Free Beta notice', async () => {
+    answerAfter(120, false);
+    await onLastStep();
+    const recording = recordViews();
+
+    step.hasBuddy!();
+
+    await vi.waitFor(() => expect(view()).toBe('home under the notice'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    recording.stop();
+    expect(recording.views).toEqual(['first run', 'home under the notice']);
+    expect(openBuddyAfterOnboarding).not.toHaveBeenCalled();
+  });
+
+  it('goes straight to Home alone when the notice was seen', async () => {
+    answerAfter(120, true);
+    await onLastStep();
+    const recording = recordViews();
+
+    step.hasBuddy!();
+
+    await vi.waitFor(() => expect(view()).toBe('home alone'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    recording.stop();
+    expect(recording.views).toEqual(['first run', 'home alone']);
   });
 });

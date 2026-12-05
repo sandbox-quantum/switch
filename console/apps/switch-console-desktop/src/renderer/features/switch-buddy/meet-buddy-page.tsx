@@ -11,7 +11,7 @@ import {
 } from '@switch-console/chat-ui/components/get-started';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import {
@@ -80,8 +80,9 @@ type Page =
  * `switch_cloud` flag): a self-hosted server can have cloud boxes too.
  *
  * Someone who already has a buddy (made on the dashboard, or replaying these
- * pages) is offered to open it and nothing else; until their agents are known
- * nothing is offered, so a buddy that exists is never offered a second.
+ * pages) has nothing to meet: the first run ends for the app (`onHasBuddy`),
+ * the backdrop held until it does. Until their agents are known nothing is
+ * offered, so a buddy that exists is never offered a second.
  */
 export const MeetBuddyPage = observer(function MeetBuddyPage({
   serverId,
@@ -89,6 +90,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   cloudOffered,
   onCreated,
   onSkip,
+  onHasBuddy,
   onSetupOpened,
 }: {
   serverId: string;
@@ -97,6 +99,8 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   cloudOffered: boolean;
   onCreated: (agent: { agentId: string; name: string }) => void;
   onSkip: () => void;
+  /** The person already has a buddy: nothing is asked, and the first run ends. */
+  onHasBuddy: () => void;
   /** The person opened the other providers' setup, for the page that holds this one to count. */
   onSetupOpened: () => void;
 }) {
@@ -135,6 +139,16 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   const agents = useManagedAgents(serverId);
   const existing = findBuddy(agents.data);
   const agentsKnown = agents.data !== undefined;
+  // Once: leaving the flow unmounts this page. Not for the buddy this page is
+  // setting up, which can turn up among the agents before it is ready.
+  const settingUp = page.kind === 'setting-up';
+  const leftForExisting = useRef(false);
+  useEffect(() => {
+    if (existing === null || settingUp || leftForExisting.current) return;
+    leftForExisting.current = true;
+    reportBuddyStep('opened_existing', null, serverId);
+    onHasBuddy();
+  }, [existing, settingUp, onHasBuddy, serverId]);
   const agentsError =
     !agentsKnown && agents.error
       ? failureText(agents.error, 'Could not check whether you already have a switch-buddy.')
@@ -231,26 +245,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     );
   }
 
-  if (existing)
-    return (
-      <MeetBuddyScreen
-        Frame={GetStartedWindowFrame}
-        firstName={firstName}
-        here={HERE}
-        actions={
-          <Button
-            onClick={() => {
-              reportBuddyStep('opened_existing', null, serverId);
-              onCreated(existing);
-            }}
-          >
-            Open switch-buddy
-          </Button>
-        }
-      >
-        {null}
-      </MeetBuddyScreen>
-    );
+  if (existing) return <FirstRunBackdrop />;
 
   if (agentsError)
     return (

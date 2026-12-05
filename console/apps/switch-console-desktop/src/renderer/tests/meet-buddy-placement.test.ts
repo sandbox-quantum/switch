@@ -7,7 +7,7 @@
  * with this computer at the foot of the card; on this computer everywhere
  * else, buddy asks the same, offering the providers signed in here, and
  * Setting up switch-buddy turns this computer on and makes it here; and
- * someone who already has one is offered nothing but Open switch-buddy.
+ * someone who already has one is asked nothing: the first run ends.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactNode } from 'react';
@@ -119,7 +119,8 @@ vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@renderer/lib/components/agent-icon', () => ({
   AgentIcon: ({ id }: { id: string }) => createElement('span', { 'data-provider-icon': id }),
 }));
-vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
+const report = vi.hoisted(() => vi.fn());
+vi.mock('@renderer/lib/telemetry/report', () => ({ report }));
 const managedAgents = vi.hoisted(() => ({
   localClaudeUsesVertex: vi.fn(),
   machineSealingKey: vi.fn(),
@@ -142,6 +143,8 @@ const { MeetBuddyPage } = await import('@renderer/features/switch-buddy/meet-bud
 let container: HTMLDivElement;
 let root: Root;
 const onCreated = vi.fn();
+const onSkip = vi.fn();
+const onHasBuddy = vi.fn();
 const FINGERPRINT = '6668 7aad f862 bd77 6c8f c18b 8e9f 8e20';
 let client: QueryClient;
 
@@ -207,6 +210,9 @@ beforeEach(() => {
   state.refetchCloudMachines.mockReset();
   state.switchCloud = true;
   onCreated.mockReset();
+  onSkip.mockReset();
+  onHasBuddy.mockReset();
+  report.mockReset();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -230,7 +236,8 @@ async function render(cloudOffered: boolean) {
           workspaceId: 'ws-1',
           cloudOffered,
           onCreated: (agent: { agentId: string; name: string }) => onCreated(agent),
-          onSkip: vi.fn(),
+          onSkip: () => onSkip(),
+          onHasBuddy: () => onHasBuddy(),
           onSetupOpened: vi.fn(),
         })
       )
@@ -669,6 +676,26 @@ describe('getting started on this computer', () => {
     expect(state.turnOn).not.toHaveBeenCalled();
   });
 
+  it('keeps setting up the buddy it is making when it turns up among the agents early', async () => {
+    state.computer = {
+      kind: 'ready',
+      machine: { id: 'm-1', providers: [ready('claude'), signedOut('codex')] },
+    };
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render(false);
+    await click('Claude Code');
+    expect(frame()).toBe('ready');
+
+    state.agents = [{ agentId: 'a-1', name: 'switch-buddy-max-tam' }];
+    await render(false);
+
+    expect(onHasBuddy).not.toHaveBeenCalled();
+    expect(frame()).toBe('ready');
+    await wait(1500);
+    expect(onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    expect(onHasBuddy).not.toHaveBeenCalled();
+  });
+
   it('turns this computer on as buddy starts, waits for it, then makes buddy on it', async () => {
     state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
     await render(false);
@@ -759,17 +786,36 @@ describe('getting started on this computer', () => {
 });
 
 describe('someone who already has a buddy', () => {
-  it('is offered to open it and nothing else, wherever it would run', async () => {
+  it('is asked nothing, and the first run ends for the app, wherever it would run', async () => {
     state.agents = [{ agentId: 'a-1', name: 'switch-buddy-max' }];
     state.cloudMachines = [];
     for (const cloudOffered of [true, false]) {
+      onHasBuddy.mockReset();
+      report.mockReset();
+      await act(async () => root.unmount());
+      root = createRoot(container);
       await render(cloudOffered);
-      expect(frame()).toBe('meet');
-      expect(buttons()).toEqual(['Open switch-buddy']);
-      expect(container.querySelector('[role="alert"]')).toBeNull();
+      // The backdrop alone holds until the app is drawn: no buddy lines, no buttons.
+      expect(container.querySelector('[data-backdrop]')).not.toBeNull();
+      expect(frame()).toBeNull();
+      expect(buttons()).toEqual([]);
+      expect(onHasBuddy).toHaveBeenCalledTimes(1);
+      expect(onSkip).not.toHaveBeenCalled();
+      expect(onCreated).not.toHaveBeenCalled();
+      expect(report.mock.calls.filter(([event]) => event === 'buddy_step')).toEqual([
+        ['buddy_step', expect.objectContaining({ action: 'opened_existing' }), 'srv-1'],
+      ]);
     }
     // No box is claimed for a buddy that exists.
     expect(state.cloudEnabled.every((enabled) => !enabled)).toBe(true);
+  });
+
+  it('ends the first run once, however often the page draws again', async () => {
+    state.agents = [{ agentId: 'a-1', name: 'switch-buddy-max' }];
+    state.cloudMachines = [];
+    await render(true);
+    await render(true);
+    expect(onHasBuddy).toHaveBeenCalledTimes(1);
   });
 
   it('is offered nothing until their agents are known', async () => {

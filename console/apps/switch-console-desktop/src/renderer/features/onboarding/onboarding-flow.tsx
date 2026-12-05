@@ -200,6 +200,23 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     navigate('server', { serverId });
   };
 
+  /**
+   * Leave them for Home on `serverId`, where the flow ends by itself with
+   * nothing on screen but the backdrop: the Free Beta notice that may open
+   * over Home is decided first, as for the buddy's chat, so it does not open
+   * a moment after Home is drawn.
+   */
+  const finishOnHome = async (
+    serverId: string,
+    how: Extract<FinishAction, 'finished' | 'finished_buddy_not_offered'>
+  ) => {
+    reportOnboardingAction(how, serverId);
+    await switchServersStore.setActive(serverId);
+    await readFreeBetaBeforeLanding(serverId);
+    navigate('server', { serverId });
+    onboardingStore.reset();
+  };
+
   /** Leave them for the buddy's chat: its own once it exists, else the one waiting for a provider. */
   const finishWithBuddy = async (
     serverId: string,
@@ -272,7 +289,18 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
           workspace pages share one key, so what the server asks in front of
           them is asked once for both rather than again on the way between. */}
       <Fragment key={page === 'createWorkspace' ? 'pickWorkspace' : page}>
-        {lost ? null : currentPage(server, cloudChoice, exit, goTo, back, finish, finishWithBuddy)}
+        {lost
+          ? null
+          : currentPage(
+              server,
+              cloudChoice,
+              exit,
+              goTo,
+              back,
+              finish,
+              finishWithBuddy,
+              finishOnHome
+            )}
       </Fragment>
     </WizardChromeProvider>
   );
@@ -329,7 +357,8 @@ function currentPage(
   finishWithBuddy: (
     serverId: string,
     agent: { agentId: string; name: string } | null
-  ) => Promise<void>
+  ) => Promise<void>,
+  finishOnHome: (serverId: string, how: 'finished' | 'finished_buddy_not_offered') => Promise<void>
 ) {
   switch (onboardingStore.page) {
     case 'welcome':
@@ -406,7 +435,8 @@ function currentPage(
                   )
                 }
                 onSkip={() => void finishWithBuddy(server.id, null)}
-                onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
+                onHasBuddy={() => void finishOnHome(server.id, 'finished')}
+                onNotOffered={() => void finishOnHome(server.id, 'finished_buddy_not_offered')}
               />
             </GetStartedExit>
           </MeetBuddyReached>

@@ -25,6 +25,7 @@ export function BuddyStep({
   workspaceId,
   onCreated,
   onSkip,
+  onHasBuddy,
   onSetupOpened,
   onNotOffered,
 }: {
@@ -32,6 +33,8 @@ export function BuddyStep({
   workspaceId: string;
   onCreated: (agent: { agentId: string; name: string }) => void;
   onSkip: () => void;
+  /** The person already has a buddy, made on the dashboard or before: there is nothing to meet. */
+  onHasBuddy: () => void;
   /** The person chose to set up a provider other than those already signed in, for the flow to count. */
   onSetupOpened: () => void;
   onNotOffered: () => void;
@@ -113,6 +116,7 @@ export function BuddyStep({
       cloudOffered={cloudOffered}
       onCreated={onCreated}
       onSkip={onSkip}
+      onHasBuddy={onHasBuddy}
       onSetupOpened={onSetupOpened}
     />
   );

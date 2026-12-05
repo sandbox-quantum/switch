@@ -105,6 +105,7 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 const onCreated = vi.fn();
 const onSkip = vi.fn();
+const onHasBuddy = vi.fn();
 const onSetupOpened = vi.fn();
 
 const ready = (provider: string): Reported => ({
@@ -131,6 +132,8 @@ beforeEach(() => {
   state.createBuddy.mockReset();
   state.turnOn.mockClear();
   onCreated.mockReset();
+  onSkip.mockReset();
+  onHasBuddy.mockReset();
 });
 
 afterEach(async () => {
@@ -156,6 +159,7 @@ async function render() {
         cloudOffered={false}
         onCreated={(agent) => onCreated(agent)}
         onSkip={onSkip}
+        onHasBuddy={onHasBuddy}
         onSetupOpened={onSetupOpened}
       />
     )
@@ -296,12 +300,17 @@ describe('Meet switch-buddy on this computer', () => {
     expect(buttons()).toContain('Skip for now');
   });
 
-  it('offers to open the buddy someone already has, and nothing else', async () => {
+  it('asks someone who already has a buddy nothing, and ends the first run', async () => {
     state.agents = [{ agentId: 'a-1', name: 'switch-buddy-max' }];
     state.computer = { kind: 'off' };
     await render();
-    expect(buttons()).toEqual(['Open switch-buddy']);
-    expect(container!.querySelector('main')).toBeNull();
+    expect(onHasBuddy).toHaveBeenCalledTimes(1);
+    expect(onSkip).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+    // Only the backdrop, held until the app is drawn: buddy says nothing, nothing to press.
+    expect(heading()).toBeNull();
+    expect(container!.querySelector('[aria-live]')).toBeNull();
+    expect(buttons()).toEqual([]);
   });
 
   it('says nothing and offers nothing until the person’s agents are known', async () => {
