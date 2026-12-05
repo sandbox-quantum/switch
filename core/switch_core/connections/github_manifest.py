@@ -59,7 +59,9 @@ def github_app_manifest(
 ) -> dict[str, Any]:
     """Every setting the hand-made App needs: called back at Switch, Contents
     and Pull requests read and write, installable by any account, and no
-    webhook, which Switch doesn't use."""
+    webhook, which Switch doesn't use. `hook_attributes` is left out rather
+    than sent inactive: GitHub checks its URL either way, and refuses one it
+    can't reach, such as a server on localhost."""
     return {
         "name": app_name(public_url),
         "url": public_url,
@@ -68,7 +70,6 @@ def github_app_manifest(
         "public": True,
         "default_permissions": {"contents": "write", "pull_requests": "write"},
         "default_events": [],
-        "hook_attributes": {"url": public_url, "active": False},
         "request_oauth_on_install": False,
     }
 

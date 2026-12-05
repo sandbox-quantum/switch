@@ -1477,7 +1477,7 @@ class TestGitHubManifest:
             "contents": "write",
             "pull_requests": "write",
         }
-        assert manifest["hook_attributes"]["active"] is False
+        assert "hook_attributes" not in manifest
         assert manifest["public"] is True
 
     async def test_the_code_saves_the_app_github_made(
