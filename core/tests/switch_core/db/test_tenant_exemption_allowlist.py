@@ -286,6 +286,10 @@ _RAW_SESSION_FACTORY_MODULES = {
     # Runs: reached from the gateway's run endpoints and from an agent's room
     # creation, both of which have bound the caller's tenant.
     "switch_core.agent_runs",
+    # The one-buddy-per-person lock: reached only from an authenticated
+    # template run (the gateway's rooms endpoint and an agent's run_template).
+    # Its session holds a Postgres advisory lock and reads no table.
+    "switch_core.template_runs",
     # ── Reached only from inside a unit of work that has already bound the
     # tenant of the row it is acting on — an inbound bridge event, a delivery,
     # a sweep row, an authenticated agent operation.

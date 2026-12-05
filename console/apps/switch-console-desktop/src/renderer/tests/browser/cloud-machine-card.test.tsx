@@ -1,11 +1,12 @@
 /**
- * The owner's cloud machine is shown above the grid on Your Agents, and its
- * card stops the machine only once the owner confirms.
+ * The owner's cloud machine card stops the machine only once the owner
+ * confirms. It belongs to the cloud device's page: Your Agents does not show it.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 
 const switchServers = vi.hoisted(() => ({
@@ -101,21 +102,21 @@ async function settle(): Promise<void> {
   });
 }
 
-async function render(): Promise<HTMLDivElement> {
+async function render(ui: ReactNode): Promise<HTMLDivElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  const Panel = serverAgentsView.MainPanel;
   await act(async () =>
-    root!.render(
-      <QueryClientProvider client={client}>
-        <Panel />
-      </QueryClientProvider>
-    )
+    root!.render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
   );
   await settle();
   return container;
+}
+
+function renderPanel(): Promise<HTMLDivElement> {
+  const Panel = serverAgentsView.MainPanel;
+  return render(<Panel />);
 }
 
 function button(el: HTMLElement, name: RegExp): HTMLButtonElement | undefined {
@@ -127,8 +128,7 @@ it.each([
   ['stopping', { ...sleepingMachine(), state: 'stopping' } satisfies CloudMachine],
 ])('shows the machine card for a sleeping machine (%s)', async (_state, machine) => {
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  switchServers.cloudMachines.mockResolvedValue([machine]);
-  const el = await render();
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
 
   expect(el.textContent).toMatch(/Cloud machine/);
   expect(el.textContent).toMatch(/Sleeping · c7i\.2xlarge · 1 agent/);
@@ -146,8 +146,7 @@ it('stops a ready machine once confirmed', async () => {
     sleeping: false,
   } satisfies CloudMachine;
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  switchServers.cloudMachines.mockResolvedValue([machine]);
-  const el = await render();
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
 
   expect(el.textContent).toMatch(/Ready · c7i\.2xlarge · 1 agent/);
   expect(button(el, /start machine/i)).toBeUndefined();
@@ -162,4 +161,14 @@ it('stops a ready machine once confirmed', async () => {
     'stop',
     5
   );
+});
+
+it('leaves the cloud machine off Your Agents', async () => {
+  switchServers.cloudMachines.mockResolvedValue([sleepingMachine()]);
+  const el = await renderPanel();
+
+  expect(el.textContent).toMatch(/Your agents created and registered/);
+  expect(el.textContent).not.toMatch(/Cloud machine/);
+  expect(button(el, /machine/i)).toBeUndefined();
+  expect(switchServers.cloudMachines).not.toHaveBeenCalled();
 });

@@ -17,7 +17,10 @@ import type {
 } from '@main/core/telemetry/events';
 import { keepServerUserId } from '@main/core/telemetry/server-user-ids';
 import { trackEvent, trackEventAt } from '@main/core/telemetry/telemetry-service';
-import { reconcileServerWorkspaces } from '@main/core/workspaces/reconcile-workspaces';
+import {
+  listServersWithoutMembership,
+  reconcileServerWorkspaces,
+} from '@main/core/workspaces/reconcile-workspaces';
 import {
   withReachableServerWorkspaceSession,
   withReachableWorkspaceSession,
@@ -91,6 +94,7 @@ import {
   cancelOidcLogin,
   type LoginError,
   oidcLogin,
+  type OidcSignInPlace,
   passwordLogin,
   type SignupError,
   signup,
@@ -148,6 +152,8 @@ import {
   type WorkspaceCreation,
   acceptLicense,
   answerTeamSurvey,
+  fetchFreeBetaSeen,
+  markFreeBetaSeen,
   fetchLicenseStep,
   fetchOnboardingSteps,
   fetchTeamSurveyStep,
@@ -204,6 +210,28 @@ const SIGN_IN_FAILURE: Record<LoginError['kind'], TelemetrySignInFailure> = {
   cancelled: 'cancelled',
   failed: 'failed',
 };
+
+/**
+ * Where a browser sign-in to `server` is done: in Console's own window on a
+ * server that cannot hand one back to this computer; WorkOS AuthKit's page in
+ * Console's window when that was asked for and the server signs in through
+ * AuthKit; the system browser otherwise. A server that stopped signing in
+ * through AuthKit since the screen asked gets the browser, and the log says so.
+ */
+function oidcSignInPlace(
+  server: SwitchServer,
+  config: SwitchAuthConfig,
+  inApp: boolean
+): OidcSignInPlace {
+  if (!config.oidcBrowserHandoff) return 'window';
+  if (!inApp) return 'browser';
+  if (config.signInProvider === 'workos') return 'authKitWindow';
+  log.warn('switch-servers: the server no longer signs in through AuthKit; using the browser', {
+    server: server.id,
+    signInProvider: config.signInProvider,
+  });
+  return 'browser';
+}
 
 function signInFailureReason(result: Result<unknown, LoginError>): TelemetrySignInFailure {
   return result.success ? 'none' : SIGN_IN_FAILURE[result.error.kind];
@@ -434,6 +462,20 @@ class CloudMachinesOffError extends Error {
   constructor(server: SwitchServer) {
     super(`${server.name} does not have cloud machines turned on.`);
     this.name = 'CloudMachinesOffError';
+  }
+}
+
+/**
+ * A cloud machine is started in a workspace, and the server, asked again just
+ * now, says the account is in none. Refused before the claim is sent: the
+ * server could only answer that it cannot tell which workspace to start it in.
+ */
+class CloudMachineNeedsWorkspaceError extends Error {
+  constructor(server: SwitchServer) {
+    super(
+      `A cloud machine is started in a workspace, and this account is in none on ${server.name} yet.`
+    );
+    this.name = 'CloudMachineNeedsWorkspaceError';
   }
 }
 
@@ -761,6 +803,18 @@ export const switchServersController = createRPCController({
     acceptLicense(await requireReachableServer(params.serverId), params.version),
 
   /**
+   * Whether the signed-in person has been shown Switch Cloud's Free Beta
+   * notice, here or in the dashboard; null on a server too old to keep a
+   * record of it, where the window remembers it on this computer instead.
+   */
+  freeBetaSeen: async (serverId: string): Promise<boolean | null> =>
+    fetchFreeBetaSeen(await requireReachableServer(serverId)),
+
+  /** Record that the signed-in person has been shown the Free Beta notice. */
+  markFreeBetaSeen: async (serverId: string): Promise<void> =>
+    markFreeBetaSeen(await requireReachableServer(serverId)),
+
+  /**
    * The first-run steps a server still asks of the signed-in account, as its
    * web dashboard asks them: see {@link OnboardingState}. Ask again after
    * each step, and after creating or joining a workspace, since the team
@@ -1044,10 +1098,15 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `inApp`: show WorkOS AuthKit's page in a window of Console's own
+   * rather than the system browser, on a server signing in through AuthKit.
+   */
   oidcLogin: async (
     serverId: string,
-    provider: string | null
+    provider: string | null,
+    inApp: boolean
   ): Promise<Result<true, LoginError>> => {
     const server = await requireServer(serverId);
     const unreachable = hostUnreachable(server);
@@ -1058,7 +1117,7 @@ export const switchServersController = createRPCController({
     let result: Result<true, LoginError>;
     try {
       const config = await readAuthConfig(server);
-      result = await oidcLogin(server, provider, config.oidcBrowserHandoff);
+      result = await oidcLogin(server, provider, oidcSignInPlace(server, config, inApp));
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.
       reportSignIn('oidc', server, 'failed');
@@ -1069,7 +1128,7 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** Gives up a sign-in waiting on the system browser. */
+  /** Gives up a sign-in waiting on the system browser or in the AuthKit window. */
   cancelOidcLogin: (serverId: string): void => cancelOidcLogin(serverId),
 
   signup: async (params: SignupParams): Promise<Result<SignupResult, SignupError>> => {
@@ -1099,13 +1158,22 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  ensureCloudMachine: (serverId: string) =>
-    reportingCloudMachine(serverId, 'warm', () =>
+  ensureCloudMachine: async (serverId: string) => {
+    // The set is what the last reconcile found, so a membership gained since
+    // is asked for before refusing. Not counted as a warm-up either way:
+    // nothing is asked of the cloud machines.
+    if (listServersWithoutMembership().includes(serverId)) {
+      await reconcileServerWorkspaces(serverId);
+      if (listServersWithoutMembership().includes(serverId))
+        throw new CloudMachineNeedsWorkspaceError(await requireServer(serverId));
+    }
+    return reportingCloudMachine(serverId, 'warm', () =>
       withReachableServerWorkspaceSession(serverId, async (server) => {
         if (!(await hostedAgentsOn(server))) throw new CloudMachinesOffError(server);
         return ensureCloudMachine(server);
       })
-    ),
+    );
+  },
 
   logout: async (serverId: string): Promise<void> => {
     // Read before the cookie goes, so the kind of server is still knowable — and

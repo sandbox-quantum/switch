@@ -89,6 +89,7 @@ from switch_core.template_runs import (
     Problem,
     TemplateAgents,
     asking_instead_of_default_bypass,
+    one_buddy_per_person,
     opening_rooms_as_made,
     owner_confirmation_problems,
     pending_addressing,
@@ -2317,7 +2318,9 @@ async def run_template(
 
     Everything ``create_room_from_yaml`` says about kickoffs and refusals
     applies here too, and the run is listed under the template's name in
-    Switch Console.
+    Switch Console. A person has one switch-buddy per workspace: running
+    switch-buddy's template for an owner who has one is refused
+    (``buddy_exists``), naming it.
 
     An agent or team template creates its agents as managed agents of your
     owner, each on the machine its entry names (``machine:`` or a ``machine``
@@ -2431,28 +2434,36 @@ async def _run_document(
         machines=await _owners_machines(),
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
-    with making_from_template(None if source is None else source.template_id):
-        result = await _provision_as_agent(
-            plan.document,
-            plan.inputs or None,
-            template_name=template_name,
-            new_agents=plan.new_agents,
-            room_addressing=plan.room_addressing,
-        )
-    if source is not None:
-        await record_install(
-            protocol.session_factory,
-            require_tenant_id(),
-            owner_id=acting.owner.id,
-            source=source,
-            document=content,
-            inputs=inputs or {},
-            builtins=builtins,
-            plans=plan.new_agents,
-            created=result.get("created_agents") or [],
-            telemetry=protocol.telemetry,
-            created_by_kind="agent",
-        )
+    template_id = None if source is None else source.template_id
+    async with one_buddy_per_person(
+        protocol.session_factory,
+        require_tenant_id(),
+        acting.owner.id,
+        template_id,
+        plan.new_agents,
+    ):
+        with making_from_template(template_id):
+            result = await _provision_as_agent(
+                plan.document,
+                plan.inputs or None,
+                template_name=template_name,
+                new_agents=plan.new_agents,
+                room_addressing=plan.room_addressing,
+            )
+        if source is not None:
+            await record_install(
+                protocol.session_factory,
+                require_tenant_id(),
+                owner_id=acting.owner.id,
+                source=source,
+                document=content,
+                inputs=inputs or {},
+                builtins=builtins,
+                plans=plan.new_agents,
+                created=result.get("created_agents") or [],
+                telemetry=protocol.telemetry,
+                created_by_kind="agent",
+            )
     return result
 
 

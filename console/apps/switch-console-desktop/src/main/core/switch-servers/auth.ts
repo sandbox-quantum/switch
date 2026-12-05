@@ -18,6 +18,8 @@ import {
   type SwitchServer,
   type SwitchUser,
 } from '@shared/core/switch-servers/switch-servers';
+import type { BrowserHandOff } from './authkit-navigation';
+import { authKitWindowPage, type SignInPage } from './authkit-window';
 import { CLIENT_HEADERS } from './client-header';
 import { consoleIdentityHeaders } from './console-identity';
 import { describeNetworkFailure } from './network-failure';
@@ -476,16 +478,26 @@ async function signInWithStoredPassword(server: SwitchServer): Promise<string | 
 }
 
 /**
+ * Where a browser sign-in is done:
+ * - `browser`: the system browser, handed back to this computer
+ *   (`oidcBrowserLogin`), on a server that can hand one back;
+ * - `authKitWindow`: WorkOS AuthKit's hosted page in a window of Console's own,
+ *   handed back the same way, any identity provider picked there going on in
+ *   the system browser (`authKitWindowLogin`), on a server signing in through
+ *   AuthKit;
+ * - `window`: a window of Console's own reading the session cookie the server
+ *   sets (`oidcWindowLogin`), on a server predating the hand-back.
+ */
+export type OidcSignInPlace = 'browser' | 'authKitWindow' | 'window';
+
+/**
  * OIDC login: the gateway is the OIDC client, so we ride its server-mediated
- * flow in an embedded window — open `/auth/oidc/login`, let the gateway + IdP
- * complete the dance and set the `switch_auth` cookie, then read that cookie
- * out of the window's isolated session and persist it. httponly does not block
- * `cookies.get` because that is a main-process API, not `document.cookie`.
+ * flow, in the place `place` names.
  */
 export async function oidcLogin(
   server: SwitchServer,
   provider: string | null,
-  browserHandoff: boolean
+  place: OidcSignInPlace
 ): Promise<Result<true, LoginError>> {
   // A sign-in may be someone else's: the id kept for the last one must not
   // ride on this one's events. Queued, not awaited: every read of the ids
@@ -496,7 +508,49 @@ export async function oidcLogin(
       error: String(error),
     });
   });
-  return browserHandoff ? oidcBrowserLogin(server, provider) : oidcWindowLogin(server, provider);
+  if (place === 'window') return oidcWindowLogin(server, provider);
+  if (place === 'authKitWindow') return authKitWindowLogin(server);
+  return oidcBrowserLogin(server, provider === null ? {} : { provider }, systemBrowser);
+}
+
+/** The system browser, which the sign-in is left to once opened. */
+const systemBrowser: SignInPage = {
+  open: (startUrl) => shell.openExternal(startUrl),
+  close: () => {},
+};
+
+/**
+ * WorkOS AuthKit's hosted sign-in in a window of Console's own
+ * (`authKitWindowPage`), handed back to this computer as the browser's is.
+ *
+ * Someone who picks Google, GitHub, Microsoft or their organization's own
+ * sign-in there is sent to the system browser instead, where those providers
+ * let them sign in: the window's sign-in is given up and a new one starts,
+ * straight to the provider when WorkOS has a name for it, or on AuthKit's page
+ * from the address they typed when the page passed it on. The window's own
+ * half-done sign-in is not carried over, which WorkOS would refuse.
+ */
+async function authKitWindowLogin(server: SwitchServer): Promise<Result<true, LoginError>> {
+  const handedOff: { to: BrowserHandOff | null } = { to: null };
+  const serverOrigins = [originOf(server.url), originOf(dashboardOrigin(server))].filter(
+    (origin): origin is string => origin !== null
+  );
+  const result = await oidcBrowserLogin(
+    server,
+    {},
+    authKitWindowPage(server, serverOrigins, (handOff) => {
+      handedOff.to = handOff;
+    })
+  );
+  const handOff = handedOff.to;
+  if (handOff === null) return result;
+  const start: Record<string, string> =
+    handOff.provider !== null
+      ? { authkit_provider: handOff.provider }
+      : handOff.loginHint !== null
+        ? { login_hint: handOff.loginHint }
+        : {};
+  return oidcBrowserLogin(server, start, systemBrowser);
 }
 
 /** Where the system browser comes back to, on this computer's loopback address. */
@@ -583,7 +637,8 @@ async function endAbandonedSession(server: SwitchServer, response: Response): Pr
  */
 async function oidcBrowserLogin(
   server: SwitchServer,
-  provider: string | null
+  start: Record<string, string>,
+  signInPage: SignInPage
 ): Promise<Result<true, LoginError>> {
   cancelOidcLogin(server.id);
   const state = randomBytes(24).toString('base64url');
@@ -711,6 +766,7 @@ async function oidcBrowserLogin(
       if (settled) return false;
       settled = true;
       clearTimeout(timer);
+      signInPage.close();
       // A new attempt may have taken the server's place while this one kept its session.
       if (browserLogins.get(server.id) === cancel) browserLogins.delete(server.id);
       resolve(result);
@@ -744,24 +800,24 @@ async function oidcBrowserLogin(
       finish(err({ kind: 'failed', message: `Could not wait for the browser: ${cause.message}` }))
     );
     listener.listen(0, '127.0.0.1', () => {
+      // Cancelled before the listener was up: nothing to open, and no window to leave behind.
+      if (settled) return;
       const address = listener.address();
       port = typeof address === 'object' && address ? address.port : 0;
-      const query = new URLSearchParams({
-        return_to: `http://127.0.0.1:${port}${HANDOFF_PATH}`,
-        state,
-        challenge,
-      });
-      if (provider !== null) query.set('provider', provider);
+      const handoffUrl = `http://127.0.0.1:${port}${HANDOFF_PATH}`;
+      const query = new URLSearchParams({ ...start, return_to: handoffUrl, state, challenge });
       // Started where the server's web pages are, for the reason
       // `webGatewayUrl` gives; the code is traded on the server's own address.
-      shell.openExternal(`${startOrigin}/gateway/auth/oidc/login?${query}`).catch((cause) =>
-        finish(
-          err({
-            kind: 'failed',
-            message: `Could not open your browser: ${cause instanceof Error ? cause.message : String(cause)}`,
-          })
-        )
-      );
+      signInPage
+        .open(`${startOrigin}/gateway/auth/oidc/login?${query}`, handoffUrl, cancel)
+        .catch((cause: unknown) =>
+          finish(
+            err({
+              kind: 'failed',
+              message: `Could not open ${signInPage === systemBrowser ? 'your browser' : 'the sign-in page'}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            })
+          )
+        );
     });
   });
 

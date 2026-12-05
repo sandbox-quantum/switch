@@ -14,7 +14,8 @@ import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { forgetBuddyChat } from '@renderer/features/switch-buddy/buddy-chat';
 import { isOwnBuddy } from '@renderer/features/switch-buddy/own-buddies';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
+import { mayInviteToWorkspace } from '@renderer/features/switch-servers/workspace-admin';
+import { useOrganizationsInDirectory } from '@renderer/features/workspaces/organizations-in-directory';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
 import { ParticipantPicker } from '@renderer/lib/components/participant-picker';
@@ -223,12 +224,15 @@ export const InviteHint = observer(function InviteHint({
   const showInvitePeopleModal = useShowModal('invitePeopleModal');
   const server = switchServersStore.serverById(serverId);
   const onThisComputer = server !== null && runsOnThisComputer(server);
+  const inDirectory = useOrganizationsInDirectory(serverId);
   return (
     <p className="px-1 text-xs text-foreground-muted">
       Don&apos;t see someone?{' '}
       {onThisComputer ? (
         'To invite new people, use a Switch server they can reach. This server runs on your computer.'
-      ) : workspaceId !== null && server !== null && administersWorkspaceById(workspaceId) ? (
+      ) : workspaceId !== null &&
+        server !== null &&
+        mayInviteToWorkspace(workspaceId, inDirectory) ? (
         <button
           type="button"
           className="cursor-pointer underline hover:text-foreground"
@@ -236,6 +240,8 @@ export const InviteHint = observer(function InviteHint({
         >
           Invite them to the workspace
         </button>
+      ) : inDirectory ? (
+        'Ask an admin of your organization to invite them.'
       ) : (
         'Ask a workspace admin to invite them.'
       )}

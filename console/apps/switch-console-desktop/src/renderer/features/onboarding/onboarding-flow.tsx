@@ -1,5 +1,7 @@
 import { observer } from 'mobx-react-lite';
 import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { readFreeBetaBeforeLanding } from '@renderer/features/free-beta/free-beta-landing';
+import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
 import { BuddyStep } from '@renderer/features/switch-buddy/buddy-step';
 import { openBuddyAfterOnboarding } from '@renderer/features/switch-buddy/open-buddy';
 import { ExternalServerStep, SignInStep } from '@renderer/features/switch-servers/AddServerModal';
@@ -9,8 +11,9 @@ import { workspacesStore } from '@renderer/features/workspaces/workspaces-store'
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { queryClient } from '@renderer/lib/query-client';
 import { report } from '@renderer/lib/telemetry/report';
-import { WizardChromeProvider } from '@renderer/lib/ui/wizard-frame';
+import { WizardChromeProvider, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 import { log } from '@renderer/utils/logger';
 import type {
   AddServerChoiceName,
@@ -116,9 +119,10 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     log.info('onboarding: the server a resumed first run was setting up is gone; ending it');
     onboardingStore.reset();
   }, [lost]);
-  // switch-buddy runs on this computer at the end, whatever server is chosen:
-  // its providers are checked now, while the person signs in, so the buddy's
-  // page knows what is signed in by the time it opens.
+  // switch-buddy runs on this computer at the end unless the server offers
+  // the person a Switch Cloud box, and even then they can choose this
+  // computer: its providers are checked now, while the person signs in, so
+  // the buddy's page knows what is signed in here by the time it opens.
   useEffect(() => {
     void rpc.embeddedController.precheckProviders();
   }, []);
@@ -144,8 +148,41 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     reportPage(page);
   };
 
+  /**
+   * Leave a Cloud onboarding opened from the app, for the workspace it was
+   * opened from: the Cloud's entry stays, and the switcher offers it again.
+   */
+  const backToApp = () => {
+    const returnTo = onboardingStore.fromApp?.workspaceId ?? null;
+    reportOnboardingAction('back_to_app', onboardingStore.serverId);
+    if (returnTo === null) {
+      onboardingStore.reset();
+      return;
+    }
+    // Back in that workspace before the flow ends, so the Cloud's is not drawn
+    // for the moment in between.
+    const serverId = workspacesStore.serverIdFor(returnTo);
+    workspacesStore.setActive(returnTo).then(
+      () => {
+        if (serverId !== null) navigate('server', { serverId });
+        onboardingStore.reset();
+      },
+      (cause: unknown) => {
+        log.warn('onboarding: could not go back to the workspace the Cloud onboarding left', {
+          error: cause,
+        });
+        onboardingStore.reset();
+      }
+    );
+  };
+
   /** Back one page, as every page's Back goes: the flow decides where that is, not the page. */
   const back = () => {
+    // Opened from the app, the first page leads back to it.
+    if (onboardingStore.previousPage === null && onboardingStore.fromApp !== null) {
+      backToApp();
+      return;
+    }
     const from = onboardingStore.page;
     const to = onboardingStore.back();
     if (to !== from) reportPage(to);
@@ -163,18 +200,41 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     navigate('server', { serverId });
   };
 
+  /**
+   * Leave them for Home on `serverId`, where the flow ends by itself with
+   * nothing on screen but the backdrop: the Free Beta notice that may open
+   * over Home is decided first, as for the buddy's chat, so it does not open
+   * a moment after Home is drawn.
+   */
+  const finishOnHome = async (
+    serverId: string,
+    how: Extract<FinishAction, 'finished' | 'finished_buddy_not_offered'>
+  ) => {
+    reportOnboardingAction(how, serverId);
+    await switchServersStore.setActive(serverId);
+    await readFreeBetaBeforeLanding(serverId);
+    navigate('server', { serverId });
+    onboardingStore.reset();
+  };
+
   /** Leave them for the buddy's chat: its own once it exists, else the one waiting for a provider. */
   const finishWithBuddy = async (
     serverId: string,
     agent: { agentId: string; name: string } | null
   ) => {
-    // The destination is chosen, and its chat found or made, while the flow
-    // is still on screen: ending the flow first would draw the app's home
-    // page for the moment that takes, then jump to the buddy.
+    // The destination is chosen, its chat found or made, and what it draws
+    // first read (the Free Beta notice that may open over it, the agents list
+    // it finds the buddy in) while the flow is still on screen: ending the
+    // flow first would draw the app's home page, or the chat without the
+    // notice, for the moment that takes.
     reportOnboardingAction(agent ? 'finished_with_buddy' : 'finished_without_buddy', serverId);
     await switchServersStore.setActive(serverId);
     try {
-      await openBuddyAfterOnboarding(serverId, agent);
+      await Promise.all([
+        openBuddyAfterOnboarding(serverId, agent),
+        readFreeBetaBeforeLanding(serverId),
+        agent && queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, serverId] }),
+      ]);
     } catch (error) {
       reportOnboardingAction('buddy_open_failed', serverId, 'failure');
       throw error;
@@ -188,11 +248,13 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   const server = switchServersStore.serverById(pageServerId());
 
   const exit =
-    server !== null
-      ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
-      : onboardingStore.rehearsal
-        ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
-        : null;
+    onboardingStore.fromApp !== null
+      ? { label: 'Back to the app', onExit: backToApp }
+      : server !== null
+        ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
+        : onboardingStore.rehearsal
+          ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
+          : null;
 
   const cloud = useSwitchCloud();
   const [cloudAttempt, setCloudAttempt] = useState<{ connecting: boolean; error: string | null }>({
@@ -227,7 +289,18 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
           workspace pages share one key, so what the server asks in front of
           them is asked once for both rather than again on the way between. */}
       <Fragment key={page === 'createWorkspace' ? 'pickWorkspace' : page}>
-        {lost ? null : currentPage(server, cloudChoice, goTo, back, finish, finishWithBuddy)}
+        {lost
+          ? null
+          : currentPage(
+              server,
+              cloudChoice,
+              exit,
+              goTo,
+              back,
+              finish,
+              finishWithBuddy,
+              finishOnHome
+            )}
       </Fragment>
     </WizardChromeProvider>
   );
@@ -277,13 +350,15 @@ function reportPage(page: OnboardingPage): void {
 function currentPage(
   server: SwitchServer | null,
   cloud: CloudChoiceState,
+  exit: WizardExit | null,
   goTo: (page: OnboardingPage) => void,
   back: () => void,
   finish: (serverId: string | null, how?: FinishAction) => void,
   finishWithBuddy: (
     serverId: string,
     agent: { agentId: string; name: string } | null
-  ) => Promise<void>
+  ) => Promise<void>,
+  finishOnHome: (serverId: string, how: 'finished' | 'finished_buddy_not_offered') => Promise<void>
 ) {
   switch (onboardingStore.page) {
     case 'welcome':
@@ -343,24 +418,27 @@ function currentPage(
       return (
         <ServerSteps server={server} place="buddy">
           <MeetBuddyReached serverId={server.id}>
-            <BuddyStep
-              serverId={server.id}
-              workspaceId={workspaceId}
-              onCreated={(agent) => void finishWithBuddy(server.id, agent)}
-              onSetupOpened={() =>
-                report(
-                  'onboarding_page',
-                  {
-                    page: 'provider_setup',
-                    path: onboardingStore.via,
-                    rehearsal: onboardingStore.rehearsal,
-                  },
-                  server.id
-                )
-              }
-              onSkip={() => void finishWithBuddy(server.id, null)}
-              onNotOffered={() => finish(server.id, 'finished_buddy_not_offered')}
-            />
+            <GetStartedExit serverId={server.id} exit={exit}>
+              <BuddyStep
+                serverId={server.id}
+                workspaceId={workspaceId}
+                onCreated={(agent) => void finishWithBuddy(server.id, agent)}
+                onSetupOpened={() =>
+                  report(
+                    'onboarding_page',
+                    {
+                      page: 'provider_setup',
+                      path: onboardingStore.via,
+                      rehearsal: onboardingStore.rehearsal,
+                    },
+                    server.id
+                  )
+                }
+                onSkip={() => void finishWithBuddy(server.id, null)}
+                onHasBuddy={() => void finishOnHome(server.id, 'finished')}
+                onNotOffered={() => void finishOnHome(server.id, 'finished_buddy_not_offered')}
+              />
+            </GetStartedExit>
           </MeetBuddyReached>
         </ServerSteps>
       );
@@ -420,6 +498,35 @@ const OrganizationPlace = observer(function OrganizationPlace({
         />
       )}
     </ServerSteps>
+  );
+});
+
+/**
+ * The way out of getting started with switch-buddy, as the dashboard offers
+ * it: Finish later only on a test server (one where a test account can be
+ * reset), where getting started is tried out; elsewhere it has Skip for now
+ * and no way out. A flow opened from the app, or walked through again on
+ * purpose, keeps its way back to the app.
+ */
+const GetStartedExit = observer(function GetStartedExit({
+  serverId,
+  exit,
+  children,
+}: {
+  serverId: string;
+  /** The flow's way out, as every other page offers it. */
+  exit: WizardExit | null;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    void switchServersStore.ensureAuthConfig(serverId);
+  }, [serverId]);
+  const testServer = switchServersStore.authConfigFor(serverId)?.testAccountResetEnabled === true;
+  const kept = onboardingStore.fromApp !== null || onboardingStore.rehearsal || testServer;
+  return (
+    <WizardChromeProvider chrome="page" exit={kept ? exit : null}>
+      {children}
+    </WizardChromeProvider>
   );
 });
 

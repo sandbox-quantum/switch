@@ -20,9 +20,6 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   withoutManaged: () => [],
   useMachineLabel: () => null,
 }));
-vi.mock('@renderer/features/cloud-agents/use-cloud-agents', () => ({
-  useCloudMachines: () => ({ data: [] }),
-}));
 vi.mock('@renderer/features/locations/stores/agents-store', () => ({
   agentsStore: { agentsOnServer: () => [] },
 }));

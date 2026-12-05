@@ -13,7 +13,7 @@ import { isAllowedExternalUrl, isHttpUrl, isWebContentUrl } from './external-url
  * rather than inside the Electron window. Keeps app navigation scoped
  * to our renderer while preserving expected link behavior.
  */
-function requestExternalLinkOpen(url: string) {
+export function requestExternalLinkOpen(url: string) {
   const mainWindow = getMainWindow();
   if (mainWindow && !mainWindow.isDestroyed()) {
     events.emit(externalLinkOpenRequestedChannel, { url });

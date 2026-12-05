@@ -40,6 +40,12 @@ export const embeddedControllerController = createRPCController({
   precheckProviders: (): void => providerPrecheck.start(),
 
   /**
+   * Checks this computer's providers again now, ahead of any controller, as
+   * after the person signed in to one; resolves once every check is back.
+   */
+  precheckProvidersAgain: (): Promise<void> => providerPrecheck.again(),
+
+  /**
    * What that check has found so far, as a machine's providers read; null
    * when it was not started in this session.
    */

@@ -29,6 +29,7 @@ export function BuddySetupModal({
           serverId={serverId}
           workspaceId={workspaceId}
           onCreated={onSuccess}
+          handOff={null}
           thisComputer={thisComputer}
         />
       </DialogContentArea>

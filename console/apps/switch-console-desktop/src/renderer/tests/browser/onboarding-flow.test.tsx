@@ -10,6 +10,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
 const addServer = vi.hoisted(() => vi.fn());
 const updateServer = vi.hoisted(() => vi.fn());
@@ -282,8 +283,10 @@ describe('the first-run flow', () => {
       expect.stringContaining('Join an existing server'),
       expect.stringContaining('Switch Cloud'),
     ]);
-    const card = options.at(-1)!;
+    const card = options[2]!;
     expect(card.textContent).toContain('Coming soon');
+    // Beta is said only of a Cloud that can be chosen.
+    expect(card.textContent).not.toContain('Beta');
     expect(card.disabled).toBe(true);
     expect(card.getAttribute('aria-disabled')).toBe('true');
     expect(card.getAttribute('aria-checked')).toBe('false');
@@ -459,6 +462,15 @@ describe('the first-run flow with Switch Cloud named', () => {
     dashboardUrl: null,
   };
 
+  const CLOUD_SERVER: SwitchServer = {
+    ...CLOUD,
+    managed: false,
+    managementKind: null,
+    sshHost: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
   beforeEach(() => {
     switchCloud.mockResolvedValue({ url: 'https://cloud.example.com' });
     cloud.current = { kind: 'open', url: 'https://cloud.example.com' };
@@ -482,13 +494,14 @@ describe('the first-run flow with Switch Cloud named', () => {
     return card!;
   }
 
-  it('lists the Cloud last, recommended, choosable and preselected', async () => {
+  it('lists the Cloud first, in beta, recommended, choosable and preselected', async () => {
     const el = await atHowToRun();
 
     const options = [...el.querySelectorAll('[role="radio"]')];
-    expect(options.at(-1)).toBe(cloudCard(el));
+    expect(options[0]).toBe(cloudCard(el));
     expect(cloudCard(el).disabled).toBe(false);
     expect(cloudCard(el).textContent).toContain('Recommended');
+    expect(cloudCard(el).textContent).toContain('Beta');
     expect(el.textContent).not.toContain('Coming soon');
     expect(cloudCard(el).getAttribute('aria-checked')).toBe('true');
   });
@@ -510,6 +523,28 @@ describe('the first-run flow with Switch Cloud named', () => {
     await act(async () => button(el, 'Back').click());
 
     expect(onboardingStore.page).toBe('howToRun');
+  });
+
+  it('opened from the app, offers the way back to it, not Finish later, from signing in', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    expect(onboardingStore.page).toBe('signIn');
+    expect(labels(el)).not.toContain('Finish later');
+    await act(async () => button(el, 'Back to the app').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(onboardingStore.fromApp).toBeNull();
+  });
+
+  it('opened from the app, goes back to it from signing in rather than to the question', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    await act(async () => button(el, 'Back').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(el.textContent).not.toContain('How do you want to run Switch');
   });
 
   it('stays on the question and says why when the Cloud cannot be registered', async () => {
@@ -545,7 +580,9 @@ describe('the first-run flow when the Cloud configuration cannot be read', () =>
     await act(async () => {});
 
     const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1)!;
+    expect(card.textContent).toContain('Switch Cloud');
     expect(card.textContent).toContain('Unavailable');
+    expect(card.textContent).not.toContain('Beta');
     expect(card.textContent).toContain('SWITCH_CLOUD_URL is not a URL: nope');
     expect(card.disabled).toBe(true);
     expect(el.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain(

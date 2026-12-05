@@ -1296,6 +1296,34 @@ class TestAuthConfigEndpoint:
         )
         assert authkit.oidc_sign_up_screen is True
 
+    async def test_reports_who_signs_people_in(self) -> None:
+        generic = await auth_config(config=_config())
+        assert generic.sign_in_provider == "oidc"
+
+        authkit = await auth_config(
+            config=_config(
+                gateway_sign_in_provider="workos",
+                workos_client_id="client_123",
+                workos_api_key="sk_test_123",
+                gateway_oidc_redirect_url="https://switch.example/gateway/auth/oidc/callback",
+                gateway_oidc_issuer_url=None,
+                gateway_oidc_client_id=None,
+                gateway_oidc_client_secret=None,
+                gateway_oidc_scopes=None,
+            )
+        )
+        assert authkit.sign_in_provider == "workos"
+
+        password_only = await auth_config(
+            config=_config(
+                gateway_oidc_issuer_url=None,
+                gateway_oidc_client_id=None,
+                gateway_oidc_client_secret=None,
+                gateway_oidc_scopes=None,
+            )
+        )
+        assert password_only.sign_in_provider is None
+
 
 class _FakeAuthorize:
     """Stands in for the authlib OIDC client at the login."""
@@ -1496,6 +1524,20 @@ class TestLoginOptionsAndHandoff:
                 "provider": "GoogleOAuth",
             }
         ]
+
+    async def test_an_authkit_provider_is_refused_on_a_generic_oidc_server(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = _FakeAuthorizeClient()
+        monkeypatch.setattr(oidc_routes, "_client", lambda: client)
+        with pytest.raises(HTTPException) as exc:
+            await oidc_routes.oidc_login(
+                request=_login_request(),  # type: ignore[arg-type]
+                config=_config(),
+                authkit_provider="GoogleOAuth",
+            )
+        assert exc.value.status_code == 400
+        assert client.calls == []
 
     async def test_an_unknown_option_is_refused(
         self, monkeypatch: pytest.MonkeyPatch

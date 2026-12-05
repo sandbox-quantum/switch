@@ -130,6 +130,7 @@ _AFTER_SEVENTEENTH = (
     "b8d3f1a6c2e4",  # pending_agent_requests.lapsed_at and its lookup
     "038de743f2c5",  # tenants_with_login_checks_to_sweep
     "c35549201790",  # tenants.services_on_by_default on
+    "182e110d454d",  # users.free_beta_seen_at
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

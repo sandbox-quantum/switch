@@ -509,7 +509,7 @@ describe('picking a workspace after signing in', () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
     expect(onboardingStore.page).toBe('meetBuddy');
   });
@@ -727,7 +727,14 @@ describe('picking a workspace after signing in', () => {
     acceptInvitation.mockResolvedValue(workspace('ws-7', 'Skunkworks'));
 
     const el = await renderAtPickWorkspace();
-    const input = el.querySelector<HTMLInputElement>('#invite-link')!;
+    expect(el.querySelector('#invite-link')).toBeNull();
+    await click(el, 'Join with invite link');
+    // The invite link slides in once the form to create one has slid out.
+    const input = await vi.waitFor(() => {
+      const found = el.querySelector<HTMLInputElement>('#invite-link');
+      expect(found, 'no invite link field').not.toBeNull();
+      return found!;
+    });
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
       setter.call(input, 'https://switch.example.com/invite#token=tok-123');
@@ -739,6 +746,56 @@ describe('picking a workspace after signing in', () => {
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-7');
     expect(onboardingStore.page).toBe('meetBuddy');
     expect(createWorkspace).not.toHaveBeenCalled();
+  });
+  it('offers no invite link where organizations live in the shared account', async () => {
+    // As on the dashboard there: its own invitation email is the way in.
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: true,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsInDirectory: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).not.toContain('Join with invite link');
+    expect(el.querySelector('#invite-link')).toBeNull();
+  });
+});
+
+describe('in no organization where organizations live in the shared account', () => {
+  it('says what the dashboard says, offers a fresh sign-in, and no invite link', async () => {
+    resolveWorkspaces.mockResolvedValueOnce([]);
+    workspaceCreation.mockResolvedValueOnce({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      organizationsUnreadable: false,
+      inUnfollowedOrganization: false,
+      organizationsInDirectory: true,
+      workspaceId: 'ws-1',
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('pickWorkspace');
+    expect(el.textContent).toContain(
+      'Ask an admin of your organization to invite you. If you’ve just been invited or added, sign in again to pick it up.'
+    );
+    expect(el.textContent).not.toContain('Ask a workspace admin to invite you.');
+    expect(el.querySelector('#invite-link')).toBeNull();
+
+    // Invited since: the fresh sign-in brings the organization's workspace.
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    await click(el, 'Sign in again');
+
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
   });
 });
 

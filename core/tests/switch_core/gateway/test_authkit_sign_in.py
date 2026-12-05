@@ -272,6 +272,32 @@ class TestStartingASignIn:
         assert sign_in["screen_hint"] == "sign-in"
         assert bad.status_code == 400
 
+    @pytest.mark.parametrize(
+        "provider", ["GoogleOAuth", "GitHubOAuth", "MicrosoftOAuth", "AppleOAuth"]
+    )
+    async def test_an_authkit_provider_goes_straight_to_that_identity_provider(
+        self, session_factory: async_sessionmaker[AsyncSession], provider: str
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(client, f"?authkit_provider={provider}")
+        assert authorize["provider"] == provider
+        assert authorize["redirect_uri"] == CALLBACK
+        assert authorize["code_challenge_method"] == "S256"
+
+    @pytest.mark.parametrize(
+        "provider", ["authkit", "google", "GoogleOAuth ", "OktaSAML", "x" * 200]
+    )
+    async def test_an_authkit_provider_off_the_list_is_refused(
+        self, session_factory: async_sessionmaker[AsyncSession], provider: str
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            response = await client.get(
+                "/gateway/auth/oidc/login", params={"authkit_provider": provider}
+            )
+        assert response.status_code == 400
+
     async def test_there_are_no_login_options(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -465,6 +491,23 @@ class TestCompletingASignIn:
         async with _client(app) as client:
             response = await _come_back(client, await _start(client))
         assert _sign_in_error(response) == "unavailable"
+
+    async def test_one_sent_straight_to_an_identity_provider_is_handed_back_too(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        app = _app(session_factory, _WorkOS(), _config())
+        async with _client(app) as client:
+            authorize = await _start(
+                client, f"{_FROM_CONSOLE}&authkit_provider=GitHubOAuth"
+            )
+            handed = _back_at_console(await _come_back(client, authorize))
+            exchanged = await client.post(
+                "/gateway/auth/oidc/exchange",
+                json={"code": handed["code"], "verifier": _CONSOLE_VERIFIER},
+            )
+        assert authorize["provider"] == "GitHubOAuth"
+        assert handed["state"] == _CONSOLE_STATE
+        assert exchanged.status_code == 200
 
     @pytest.mark.parametrize(
         ("error", "code"), [("access_denied", "cancelled"), ("server_error", "refused")]

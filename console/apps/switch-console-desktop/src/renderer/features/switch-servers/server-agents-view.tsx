@@ -15,8 +15,6 @@ import { Bot, ExternalLink, RotateCcw, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
-import { CloudMachineCard } from '@renderer/features/cloud-agents/cloud-machine-card';
-import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
 import { useConfirmDeleteAgent } from '@renderer/features/locations/hooks/use-confirm-delete-agent';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { getLocationStore } from '@renderer/features/locations/stores/location-selectors';
@@ -73,7 +71,6 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
     void refreshSidebarRoomState(false);
   }, [serverId]);
 
-  const machines = useCloudMachines(serverId);
   const managed = useManagedAgents(serverId);
   const buddyPending = useBuddyPending(serverId);
   const buddyName = expectedBuddyName(buddyPerson(serverId));
@@ -93,16 +90,6 @@ const ServerAgentsPanel = observer(function ServerAgentsPanel() {
       term="agent"
       description={`Your agents created and registered on ${server?.name ?? 'this server'}.`}
     >
-      {machines.data
-        ?.filter((machine) => machine.state !== 'deleted')
-        .map((machine) => (
-          <CloudMachineCard key={machine.machine_id} machine={machine} serverId={serverId} />
-        ))}
-      {machines.error && (
-        <p role="alert" className="mb-3 text-sm text-destructive">
-          {failureText(machines.error, 'Could not load the cloud machine.')}
-        </p>
-      )}
       {any && (
         <SearchInput
           containerClassName="mb-4"

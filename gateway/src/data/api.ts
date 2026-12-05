@@ -1777,6 +1777,13 @@ export async function acceptLicense(version: string): Promise<LicenseAcceptance>
   return jsonRequest<LicenseAcceptance>("/auth/me/license", "PUT", { version });
 }
 
+/** Records on the server that the Free Beta notice has been shown to the
+ * caller, so neither the dashboard nor Switch Console shows it again by
+ * itself. Asking again changes nothing. */
+export async function markFreeBetaSeen(): Promise<{ free_beta_seen: boolean }> {
+  return jsonRequest<{ free_beta_seen: boolean }>("/auth/me/free-beta-seen", "PUT");
+}
+
 export async function changeMyName(name: string): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "PATCH", { name });
 }
@@ -2012,6 +2019,10 @@ export interface Session {
   // that account that Switch doesn't follow yet. Absent from a server from
   // before it said.
   in_unfollowed_organization?: boolean;
+  // Whether the Free Beta notice was already shown to the caller, by the
+  // dashboard or Switch Console, so neither opens it by itself again. Absent
+  // from a server from before it said.
+  free_beta_seen?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
