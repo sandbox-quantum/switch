@@ -600,6 +600,7 @@ describe.skipIf(process.platform === 'win32')('SystemdRuntime', () => {
 describe.skipIf(process.platform === 'win32')('environmentLine', () => {
   it('quotes a value so systemd reads it back as is', () => {
     expect(environmentLine('KEY', 'a b$c"d')).toBe(`KEY='a b$c"d'`);
+    expect(environmentLine('KEY', 'some_path\\')).toBe('KEY="some_path\\\\"');
     expect(environmentLine('KEY', `it's $x "y" \\z`)).toBe(`KEY="it's \\$x \\"y\\" \\\\z"`);
   });
 });

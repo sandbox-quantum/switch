@@ -655,10 +655,10 @@ async function isDirectory(path: string): Promise<boolean> {
 
 /**
  * `NAME='value'` as systemd's `EnvironmentFile=` reads it: single quotes keep
- * everything literal; a value holding one is double-quoted instead, with the
- * characters systemd unescapes there escaped.
+ * everything literal but `\'`; a value holding `'` or ending in `\` is
+ * double-quoted instead, with the characters systemd unescapes there escaped.
  */
 export function environmentLine(name: string, value: string): string {
-  if (!value.includes("'")) return `${name}='${value}'`;
+  if (!value.includes("'") && !value.endsWith('\\')) return `${name}='${value}'`;
   return `${name}="${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }
