@@ -458,7 +458,10 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
   it('takes a CLI’s own word that it signed in until its next check says otherwise', async () => {
     const { providers, runtime } = build(() => fails);
     expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
-    expect(providers.signedInByItsCli('claude')).toMatchObject({ auth: 'ok', auth_source: 'local' });
+    expect(providers.signedInByItsCli('claude')).toMatchObject({
+      auth: 'ok',
+      auth_source: 'local',
+    });
     expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
     // Fresh: starting an agent on it asks for its given login without checking again.
     const probes = runtime.probes;
