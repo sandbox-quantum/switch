@@ -1,5 +1,5 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
@@ -32,6 +32,17 @@ function Where() {
   return <span data-testid="where">{location.pathname}</span>;
 }
 
+/** Links on, as the page under the gate would follow them. */
+function Moves() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button onClick={() => navigate("/")}>Home</button>
+      <button onClick={() => navigate("/chats/agents/a1")}>Chat</button>
+    </>
+  );
+}
+
 async function renderGateAt(path: string) {
   const { FirstVisitGate } = await import("./CloudWarmUp");
   return render(
@@ -42,6 +53,7 @@ async function renderGateAt(path: string) {
           element={
             <FirstVisitGate>
               <Where />
+              <Moves />
             </FirstVisitGate>
           }
         />
@@ -81,6 +93,17 @@ describe("FirstVisitGate", () => {
     expect(localStorage.getItem(KEY)).not.toBeNull();
     // Not even for the moment the router takes to move.
     expect(drawn.every((path) => path === "/get-started")).toBe(true);
+  });
+
+  it("sends someone to Get started once, letting them leave it after", async () => {
+    await renderGateAt("/");
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/get-started"));
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await act(async () => {});
+    expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1");
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    await act(async () => {});
+    expect(screen.getByTestId("where").textContent).toBe("/");
   });
 
   it("shows the page asked for to someone who already has agents", async () => {

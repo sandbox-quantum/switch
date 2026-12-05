@@ -1275,6 +1275,16 @@ describe("the Free Beta on Switch Cloud", () => {
     expect(recordings()).toBe(0);
   });
 
+  it("lets someone sent to Get started finish later", async () => {
+    mockFetch(onCloud({ agents: [], seen: false }));
+    renderAt("/");
+    await arrivesAt("/get-started");
+    fireEvent.click(await screen.findByRole("button", { name: "Finish later" }, { timeout: 5_000 }));
+    await arrivesAt("/overview");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId("location").textContent).toBe("/overview");
+  }, 15_000);
+
   it("stays shut once the server says it was seen", async () => {
     mockFetch(onCloud({ agents: [{ agent_id: "a1", name: "Helper" }], seen: true }));
     renderAt("/");
