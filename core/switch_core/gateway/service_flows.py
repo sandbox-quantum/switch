@@ -130,7 +130,11 @@ class StartWebFlow(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # What the person picked before signing in, for an entry that asks
     # (`auth.oauth.choices`); a dashboard page from before them sends none.
-    choices: dict[str, str] = Field(default_factory=dict)
+    # An entry asks four at most (`OAuthClient.choices`); a value is one of
+    # its fixed list.
+    choices: dict[
+        Annotated[str, Field(max_length=64)], Annotated[str, Field(max_length=256)]
+    ] = Field(default_factory=dict, max_length=4)
 
 
 class FlowSecret(BaseModel):

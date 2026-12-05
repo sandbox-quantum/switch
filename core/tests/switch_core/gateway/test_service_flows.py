@@ -2486,6 +2486,23 @@ class TestChoices:
         assert refused.json()["detail"] == detail
         assert await _flow_ids(session_factory) == set()
 
+    async def test_a_web_start_with_oversized_choices_is_refused(
+        self, session_factory, tmp_path
+    ) -> None:
+        """More choices than any entry asks, or a name or value longer than
+        any list holds, is refused before the entry's choices are checked."""
+        world = _sites_world(session_factory, tmp_path / "catalog", web=True)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            for choices in (
+                {f"field{n}": "example.test" for n in range(5)},
+                {"x" * 65: "example.test"},
+                {"site": "x" * 257},
+            ):
+                refused = await Browser(client, ada).start(choices=choices)
+                assert refused.status_code == 422, choices
+        assert await _flow_ids(session_factory) == set()
+
     async def test_refreshes_and_revokes_at_the_connections_own_site(
         self, session_factory, tmp_path
     ) -> None:
