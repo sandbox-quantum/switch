@@ -104,14 +104,14 @@ export default function PasteDialog({
                 1. Create a {what} in {vendor}
               </Typography>
               <DialogContentText>
-                {vendor}&apos;s form opens filled in with what agents need. Choose what it can reach, then generate
-                it and copy it.
+                {vendor}&apos;s form opens filled in. Pick what it can reach, then copy the {what}.
               </DialogContentText>
               <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }} aria-label="Filled in for you">
                 {prefilledAccess(method.create_url).map((said) => (
                   <Chip key={said} size="small" variant="outlined" label={said} />
                 ))}
               </Stack>
+              {method.tip && <Alert severity="info">{method.tip}</Alert>}
               <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <Button
                   variant="outlined"
@@ -145,6 +145,7 @@ export default function PasteDialog({
               )}
             </DialogContentText>
           )}
+          {!method.create_url && method.tip && <Alert severity="info">{method.tip}</Alert>}
           {(connection.sign_in_choices ?? []).map((field) => (
             <TextField
               key={field.name}

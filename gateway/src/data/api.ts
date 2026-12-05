@@ -4130,6 +4130,8 @@ export interface ServicePasteMethod {
   create_url: string | null;
   /** The vendor's page listing the ones a person has made, where one is deleted. */
   manage_url: string | null;
+  /** One short line for what the vendor's form gets wrong most often. */
+  tip: string | null;
   expires: "vendor" | "never";
   access_note: string;
 }
@@ -4251,12 +4253,17 @@ export interface GitHubInstallation {
 
 /** The signed-in person's GitHub connection, and the repositories the App lets them reach. */
 export type GitHubConnection =
-  | { status: "not_connected"; install_url: string }
+  | { status: "not_connected"; install_url: string | null }
   | {
       status: "connected";
+      /** `oauth` through the App; a pasted token reaches no installations. */
+      method: "oauth" | "token" | "keys";
       login: string;
-      install_url: string;
+      /** Where the App is installed; null where this server has no App. */
+      install_url: string | null;
       installations: GitHubInstallation[];
+      /** Organizations whose single sign-on hides their installation from this sign-in. */
+      sso_hidden_organizations: string[];
     };
 
 export async function fetchGitHubConnection(): Promise<GitHubConnection> {

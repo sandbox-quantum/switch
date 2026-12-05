@@ -101,18 +101,15 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
     signIn: {
       title: "Switch GitHub App",
       points: [
-        "You pick the repositories each agent can use",
-        "Agents act as the Switch app, not as you",
-        "Access lasts an hour at a time, and Switch can revoke it",
+        "Choose repositories per agent",
+        "Agents act as the Switch app",
+        "Short-lived access Switch can revoke",
+        "Next, you install it on GitHub",
       ],
     },
     token: {
       title: "Personal access token",
-      points: [
-        "For when the App isn't installed in your organization",
-        "Agents act as you, wherever the token reaches",
-        "It ends on the date you set; only GitHub can revoke it",
-      ],
+      points: ["Nothing to install", "Agents act as you", "Expires on the date you set"],
     },
   },
 };

@@ -7,6 +7,7 @@ import {
   CircularProgress,
   Divider,
   FormControlLabel,
+  Link,
   Paper,
   Radio,
   RadioGroup,
@@ -509,6 +510,18 @@ export function GitHubGrantForm({
   if (github.status === "not_connected")
     return (
       <ConnectFirst slug="github" what="To grant GitHub, first connect your GitHub account" backLabel={backLabel} />
+    );
+
+  if (github.installations.length === 0)
+    return (
+      <Alert severity="info">
+        Install the Switch GitHub App to pick repositories.{" "}
+        {github.install_url && (
+          <Link href={github.install_url} target="_blank" rel="noopener noreferrer">
+            Install on GitHub
+          </Link>
+        )}
+      </Alert>
     );
 
   const installation = github.installations.find((i) => i.id === installationId) ?? null;

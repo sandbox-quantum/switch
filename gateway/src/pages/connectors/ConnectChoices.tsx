@@ -127,7 +127,7 @@ export default function ConnectChoices({
             signInBlocked
               ? {
                   ...choices.token,
-                  points: ["Works now, with nothing else to set up", ...choices.token.points.slice(1)],
+                  points: ["Works now, nothing to install", ...choices.token.points.slice(1)],
                 }
               : choices.token
           }

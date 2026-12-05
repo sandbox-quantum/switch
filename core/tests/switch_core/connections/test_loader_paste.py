@@ -161,6 +161,11 @@ def test_the_sign_ins_cap_still_bounds_the_oauth_token(catalog_copy):
             "      help_url: http://docs.example.test/tokens\n",
             "help_url",
         ),
+        (
+            "      help_url: https://docs.example.test/tokens\n",
+            "      help_url: https://docs.example.test/tokens\n      tip: " + "x" * 161 + "\n",
+            "tip",
+        ),
     ],
 )
 def test_refuses_a_paste_method_that_does_not_fit(catalog_copy, old, new, message):
@@ -280,6 +285,9 @@ def test_github_takes_a_personal_access_token_its_vendor_ends():
     assert "pull_requests=write" in method.create_url
     # Where a token made there is deleted, since Switch cannot revoke it.
     assert method.manage_url == "https://github.com/settings/personal-access-tokens"
+    # GitHub's form defaults to the person's own account.
+    assert method.tip is not None
+    assert "Resource owner" in method.tip
     assert definition.methods() == ["oauth", "token"]
 
 

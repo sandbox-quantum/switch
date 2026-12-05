@@ -42,6 +42,7 @@ import { formatDate } from "../../theme/format";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
+import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
@@ -250,6 +251,16 @@ export default function ConnectorPage() {
   // moved on from, which then changes nothing.
   const shown = useRef(connectorId);
 
+  const readGitHub = useCallback(() => {
+    fetchGitHubConnection().then(
+      (read) => {
+        setGitHub(read);
+        setGitHubError(null);
+      },
+      (err: unknown) => setGitHubError(err instanceof Error ? err.message : String(err)),
+    );
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const found = (await fetchServiceConnections()).find((entry) => entry.slug === connectorId);
@@ -268,16 +279,13 @@ export default function ConnectorPage() {
       setInWorkspace(workspace);
       setAgentTypes(new Map(listed.map((entry) => [entry.id, entry.connector_type])));
       setListsLoaded(true);
-      if (connectorId === "github" && found.status === "active")
-        fetchGitHubConnection().then(setGitHub, (err: unknown) =>
-          setGitHubError(err instanceof Error ? err.message : String(err)),
-        );
+      if (connectorId === "github" && found.status === "active") readGitHub();
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setListsLoaded(false);
     }
-  }, [connectorId, admin]);
+  }, [connectorId, admin, readGitHub]);
 
   useEffect(() => {
     void load();
@@ -560,6 +568,10 @@ export default function ConnectorPage() {
             ) : null
           }
         />
+      )}
+
+      {connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
+        <GitHubSetupSteps github={github} agentGranted={own.some((agent) => agent.granted)} onRefresh={readGitHub} />
       )}
 
       <ConnectorGeneral
