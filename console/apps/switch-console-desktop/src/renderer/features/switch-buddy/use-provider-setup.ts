@@ -42,12 +42,15 @@ export function useProviderSetup({
   serverId,
   workspaceId,
   onCreated,
+  handOff,
   computer,
   recheck,
 }: {
   serverId: string;
   workspaceId: string;
   onCreated: (agent: { agentId: string; name: string }) => void;
+  /** Takes the provider to the page that sets buddy up instead of creating buddy here; null to create it here. */
+  handOff: ((providerId: string) => void) | null;
   computer: ThisComputer;
   /** Has this computer check its providers again; a line when nothing new was found. */
   recheck: () => Promise<string | null>;
@@ -204,7 +207,8 @@ export function useProviderSetup({
   const start = (provider: BuddyProvider) => {
     if (computer.kind !== 'ready') return;
     setActionError(null);
-    started.start(provider.id);
+    if (handOff) handOff(provider.id);
+    else started.start(provider.id);
   };
 
   const sendSignInCode = async (code: string) => {

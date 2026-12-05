@@ -1567,8 +1567,9 @@ export async function fetchInviteEmailEnabled(server: SwitchServer): Promise<boo
  * here or in the dashboard: one marker on the server for both.
  *
  * Null on a server older than the marker (no session route, or no field),
- * which keeps no record of it — the notice is never shown there, since it
- * could not be kept from showing again.
+ * which keeps no record of it: the window then remembers on this computer
+ * that it showed the notice, per person, as the dashboard did before the
+ * marker.
  */
 export async function fetchFreeBetaSeen(server: SwitchServer): Promise<boolean | null> {
   let res: Response;

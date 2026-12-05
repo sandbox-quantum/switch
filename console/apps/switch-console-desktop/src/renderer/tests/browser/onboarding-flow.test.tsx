@@ -10,6 +10,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
 const addServer = vi.hoisted(() => vi.fn());
 const updateServer = vi.hoisted(() => vi.fn());
@@ -461,6 +462,15 @@ describe('the first-run flow with Switch Cloud named', () => {
     dashboardUrl: null,
   };
 
+  const CLOUD_SERVER: SwitchServer = {
+    ...CLOUD,
+    managed: false,
+    managementKind: null,
+    sshHost: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
   beforeEach(() => {
     switchCloud.mockResolvedValue({ url: 'https://cloud.example.com' });
     cloud.current = { kind: 'open', url: 'https://cloud.example.com' };
@@ -513,6 +523,28 @@ describe('the first-run flow with Switch Cloud named', () => {
     await act(async () => button(el, 'Back').click());
 
     expect(onboardingStore.page).toBe('howToRun');
+  });
+
+  it('opened from the app, offers the way back to it, not Finish later, from signing in', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    expect(onboardingStore.page).toBe('signIn');
+    expect(labels(el)).not.toContain('Finish later');
+    await act(async () => button(el, 'Back to the app').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(onboardingStore.fromApp).toBeNull();
+  });
+
+  it('opened from the app, goes back to it from signing in rather than to the question', async () => {
+    onboardingStore.startCloudFromApp(CLOUD_SERVER, false, null);
+    const el = await renderFlow();
+
+    await act(async () => button(el, 'Back').click());
+
+    expect(onboardingStore.inProgress).toBe(false);
+    expect(el.textContent).not.toContain('How do you want to run Switch');
   });
 
   it('stays on the question and says why when the Cloud cannot be registered', async () => {

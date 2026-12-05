@@ -1,4 +1,4 @@
-import { CircleAlert, TriangleAlert, Upload } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { MachineLoginInput } from '../contracts/machine-logins';
 import {
@@ -13,6 +13,7 @@ import { Button } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { SegmentedControl } from '../primitives/segmented-control';
 import { Textarea } from '../primitives/textarea';
+import { GetStartedAlert } from './get-started';
 
 /** What switch-buddy's provider is given: a login pasted or picked, or a browser sign-in on the machine. */
 export type BuddyLogin = MachineLoginInput | 'browser';
@@ -155,24 +156,21 @@ export function BuddyLoginForm({
 
   const filePicker = (
     <div className="flex items-center gap-2">
+      <Button variant="outline" onClick={() => picker.current?.click()}>
+        Choose JSON file
+      </Button>
       <input
         ref={picker}
         type="file"
         hidden
-        accept=".json,application/json"
+        accept="application/json,.json"
         aria-label={value === 'auth-json' ? `${name} sign-in file` : 'Service account key file'}
         onChange={(event) => {
           void pick(event.target.files?.[0]);
           event.target.value = '';
         }}
       />
-      <Button variant="outline" size="sm" onClick={() => picker.current?.click()}>
-        <Upload className="size-3.5" />
-        {value === 'auth-json' ? 'Choose JSON file' : 'Pick a file…'}
-      </Button>
-      <span className="truncate text-xs text-foreground-muted">
-        {file ?? (value === 'auth-json' ? 'No file chosen' : '')}
-      </span>
+      <span className="truncate text-xs text-foreground-muted">{file ?? 'No file chosen'}</span>
     </div>
   );
 
@@ -223,23 +221,6 @@ export function BuddyLoginForm({
           they choose. A key for a Vertex-only service account gives it only Vertex AI.
         </p>
       )}
-      {vertexKey && (
-        <>
-          <Textarea
-            aria-label="Service account key"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder='{"type": "service_account", …}'
-            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
-            value={credential}
-            onChange={(event) => {
-              setCredential(event.target.value);
-              setFile(null);
-            }}
-          />
-          {filePicker}
-        </>
-      )}
       {value === 'vertex' && (
         <div className="flex gap-2">
           <label className="flex-1 space-y-1 text-xs text-foreground-muted">
@@ -261,6 +242,23 @@ export function BuddyLoginForm({
           </label>
         </div>
       )}
+      {vertexKey && (
+        <>
+          <Textarea
+            aria-label="Service account key"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder='{"type": "service_account", …}'
+            className="max-h-32 font-mono text-xs [-webkit-text-security:disc]"
+            value={credential}
+            onChange={(event) => {
+              setCredential(event.target.value);
+              setFile(null);
+            }}
+          />
+          {filePicker}
+        </>
+      )}
       {value === 'auth-json' && filePicker}
       {(value === 'setup-token' || value === 'api-key') && (
         <Input
@@ -276,12 +274,7 @@ export function BuddyLoginForm({
       <p className="text-xs text-foreground-muted">
         {value === 'browser' ? notes.browser : notes.sealed}
       </p>
-      {error && (
-        <p role="alert" className="flex items-start gap-2 text-xs text-destructive">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span className="min-w-0 wrap-anywhere">{error}</span>
-        </p>
-      )}
+      {error && <GetStartedAlert>{error}</GetStartedAlert>}
       <div>
         <Button onClick={start} disabled={!ready}>
           Start with {name}

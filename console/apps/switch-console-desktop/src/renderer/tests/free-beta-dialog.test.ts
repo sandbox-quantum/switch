@@ -1,6 +1,7 @@
+import { useEntranceHeld } from '@switch-console/chat-ui/components/chat-entrance';
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, createElement } from 'react';
+import { act, createElement, type FunctionComponent, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,7 @@ vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc }));
 const state = vi.hoisted(() => ({
   userId: 'u-0' as string | null,
   switchCloud: true,
+  flagsKnown: true,
   onboarding: false,
   buddyOffered: true,
   agentsPending: false,
@@ -24,6 +26,11 @@ vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
     switch_buddy: state.buddyOffered,
     agent_management: true,
   }),
+  useFeatureFlagsKnown: () => state.flagsKnown,
+}));
+// The Switch Cloud invite is drawn from the same place, and tested with itself.
+vi.mock('@renderer/features/free-beta/cloud-invite-dialog', () => ({
+  CloudInviteDialog: () => null,
 }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   useManagedAgents: () => ({ isPending: state.agentsPending, data: [] }),
@@ -32,7 +39,11 @@ vi.mock('@renderer/features/switch-buddy/buddy-pending', () => ({
   useBuddyPending: () => state.buddyPending,
 }));
 vi.mock('@renderer/features/switch-buddy/buddy-intro-store', () => ({
-  buddyIntroStore: { skippedThisSession: false, isAnswered: () => state.buddyAnswered },
+  buddyIntroStore: {
+    skippedThisSession: false,
+    answeredThisSession: false,
+    isAnswered: () => state.buddyAnswered,
+  },
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
@@ -55,8 +66,26 @@ vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useCurrentViewId: () => 'home',
 }));
 
-const { FreeBetaDialog } = await import('@renderer/features/free-beta/free-beta-dialog');
+// Node has no localStorage: where an old server's notice is remembered.
+const stored = vi.hoisted(() => new Map<string, string>());
+vi.stubGlobal('localStorage', {
+  getItem: (key: string) => stored.get(key) ?? null,
+  setItem: (key: string, value: string) => void stored.set(key, value),
+});
+
+const { FreeBetaProvider } = await import('@renderer/features/free-beta/free-beta-dialog');
 const { freeBetaStore } = await import('@renderer/features/free-beta/free-beta');
+const { cloudInviteStore } = await import('@renderer/features/free-beta/cloud-invite');
+
+// Children passed as createElement's own argument, which its typing does not see.
+const Provider = FreeBetaProvider as FunctionComponent<{ mayOpen: boolean; children?: ReactNode }>;
+
+/** What a chat opening under the notice reads: whether to hold its first messages. */
+const holds: boolean[] = [];
+function Chat() {
+  holds.push(useEntranceHeld());
+  return null;
+}
 
 const TITLE = 'Build your human-agent hybrid team now.';
 let root: Root | null = null;
@@ -75,7 +104,11 @@ async function rerender(client: QueryClient): Promise<void> {
   draws += 1;
   await act(async () =>
     root!.render(
-      createElement(QueryClientProvider, { client }, createElement(FreeBetaDialog, { key: draws }))
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(Provider, { key: draws, mayOpen: true }, createElement(Chat))
+      )
     )
   );
   await act(async () => {
@@ -93,7 +126,11 @@ beforeEach(() => {
   // A person of their own per test: the notice opens once per person per run.
   state.userId = `u-${++users}`;
   state.switchCloud = true;
+  state.flagsKnown = true;
   state.onboarding = false;
+  holds.length = 0;
+  stored.clear();
+  cloudInviteStore.shownThisLaunch = false;
   state.buddyOffered = true;
   state.agentsPending = false;
   state.buddyPending = false;
@@ -135,11 +172,103 @@ describe('the Free Beta notice', () => {
     expect(rpc.switchServers.markFreeBetaSeen).not.toHaveBeenCalled();
   });
 
-  it('stays shut on a server too old to record it', async () => {
+  it('opens once on a server too old to record it, remembered on this computer', async () => {
     rpc.switchServers.freeBetaSeen.mockResolvedValue(null);
     await render();
-    expect(shown()).toBe(false);
+    expect(shown()).toBe(true);
     expect(rpc.switchServers.markFreeBetaSeen).not.toHaveBeenCalled();
+
+    // The next launch: nothing held in memory, only what this computer kept.
+    act(() => root?.unmount());
+    act(() => freeBetaStore.close());
+    vi.resetModules();
+    const fresh = await import('@renderer/features/free-beta/free-beta-dialog');
+    const freshStore = (await import('@renderer/features/free-beta/free-beta')).freeBetaStore;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(
+            fresh.FreeBetaProvider as typeof Provider,
+            { mayOpen: true },
+            createElement(Chat)
+          )
+        )
+      )
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(freshStore.openFor).toBeNull();
+    expect(shown()).toBe(false);
+  });
+
+  it('holds what plays under it while it may open, and lets it go once closed', async () => {
+    let answer: (seen: boolean | null) => void = () => {};
+    rpc.switchServers.freeBetaSeen.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const client = new QueryClient();
+    await render(client);
+    // Held from the first frame, while the server is still being asked.
+    expect(holds[0]).toBe(true);
+    expect(shown()).toBe(false);
+
+    await act(async () => answer(null));
+    await rerender(client);
+    expect(shown()).toBe(true);
+    expect(holds.at(-1)).toBe(true);
+
+    act(() => freeBetaStore.close());
+    await rerender(client);
+    expect(shown()).toBe(false);
+    expect(holds.at(-1)).toBe(false);
+  });
+
+  it('holds nothing where it will not open', async () => {
+    rpc.switchServers.freeBetaSeen.mockResolvedValue(true);
+    const client = new QueryClient();
+    await render(client);
+    await rerender(client);
+    expect(holds.at(-1)).toBe(false);
+  });
+
+  it('holds while the server flags that say whether it is Switch Cloud are read', async () => {
+    state.switchCloud = false;
+    state.flagsKnown = false;
+    await render();
+    expect(holds.at(-1)).toBe(true);
+    expect(rpc.switchServers.freeBetaSeen).not.toHaveBeenCalled();
+  });
+
+  it('does not open in a launch the Switch Cloud invite showed it, and records it shown', async () => {
+    cloudInviteStore.shownThisLaunch = true;
+    await render();
+    expect(shown()).toBe(false);
+    expect(holds.at(-1)).toBe(false);
+    expect(rpc.switchServers.markFreeBetaSeen).toHaveBeenCalledWith('cloud');
+  });
+
+  it('opens nothing, and holds nothing, while something else holds the window', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(Provider, { mayOpen: false }, createElement(Chat))
+        )
+      )
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(shown()).toBe(false);
+    expect(holds.every((held) => !held)).toBe(true);
   });
 
   it('stays shut once shown, here or in the dashboard', async () => {

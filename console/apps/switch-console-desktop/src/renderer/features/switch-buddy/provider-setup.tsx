@@ -11,17 +11,21 @@ import type { ThisComputer } from './use-this-computer';
  * and create the buddy with it (see `useProviderSetup`).
  *
  * `thisComputer` is the page's own `useThisComputer`, so a page that already
- * follows this computer does not set it up a second time.
+ * follows this computer does not set it up a second time. `handOff`, where
+ * set, takes the provider picked to the page that sets buddy up, rather than
+ * creating buddy here.
  */
 export const ProviderSetup = observer(function ProviderSetup({
   serverId,
   workspaceId,
   onCreated,
+  handOff,
   thisComputer,
 }: {
   serverId: string;
   workspaceId: string;
   onCreated: (agent: { agentId: string; name: string }) => void;
+  handOff: ((providerId: string) => void) | null;
   thisComputer: {
     state: ThisComputer;
     recheck: () => Promise<string | null>;
@@ -34,6 +38,7 @@ export const ProviderSetup = observer(function ProviderSetup({
     serverId,
     workspaceId,
     onCreated,
+    handOff,
     computer,
     recheck: thisComputer.recheck,
   });
@@ -46,7 +51,7 @@ export const ProviderSetup = observer(function ProviderSetup({
         onRetry={thisComputer.retry}
         onTurnOn={() => void thisComputer.turnOn()}
       />
-      <p className="flex items-center gap-1.5 text-sm text-foreground">
+      <p className="flex items-center gap-1.5 text-sm text-foreground-muted">
         Pick an AI provider to power switch-buddy:
         <TermInfo term="provider" />
       </p>

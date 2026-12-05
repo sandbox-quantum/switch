@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 /**
- * Where Meet switch-buddy puts the buddy: on the person's Switch Cloud box
- * where the server offers them one, set up as the dashboard's Get started
- * does it (buddy asks for a provider, a login is given and held while the box
- * starts, then buddy sets itself up there), with this computer as the other
- * choice beside the question; on this computer everywhere else; and nothing to
- * pick but Open switch-buddy for someone who already has one.
+ * Getting started with switch-buddy, page for page as the dashboard's Get
+ * started: on the person's Switch Cloud box where the server offers them one,
+ * it opens on Set up an AI provider (a login is given and held while the box
+ * starts, then Setting up switch-buddy hands it over and makes buddy there),
+ * with this computer at the foot of the card; on this computer everywhere
+ * else, it opens on Meet switch-buddy with the providers signed in here, and
+ * Setting up switch-buddy makes it here; and someone who already has one is
+ * offered nothing but Open switch-buddy.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactNode } from 'react';
@@ -84,18 +86,9 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     serverById: () => ({ name: 'Acme', url: 'https://switch.example.com' }),
   },
 }));
-vi.mock('@switch-console/chat-ui/components/meet-buddy-intro', () => ({
-  MeetBuddyIntro: ({ lines, after }: { lines: string[]; after: ReactNode }) =>
-    createElement(
-      'div',
-      null,
-      lines.map((line) => createElement('p', { key: line, 'data-line': '' }, line)),
-      after
-    ),
-}));
-// buddy's frame, drawn plainly: what buddy says, the card, and the buttons.
-vi.mock('@renderer/features/onboarding/first-run-frame', () => ({
-  FirstRunFrame: ({
+// buddy's frame, drawn plainly: which page, what buddy says, the card, and the buttons.
+vi.mock('@renderer/features/onboarding/first-run-frame', () => {
+  const frame = ({
     step,
     lines,
     actions,
@@ -112,8 +105,13 @@ vi.mock('@renderer/features/onboarding/first-run-frame', () => ({
       lines.map((line) => createElement('p', { key: line, 'data-line': '' }, line)),
       createElement('main', null, children),
       createElement('footer', null, actions)
-    ),
-}));
+    );
+  return {
+    FirstRunFrame: frame,
+    GetStartedWindowFrame: frame,
+    FirstRunBackdrop: () => createElement('div', { 'data-backdrop': '' }),
+  };
+});
 vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@renderer/lib/components/agent-icon', () => ({
   AgentIcon: ({ id }: { id: string }) => createElement('span', { 'data-provider-icon': id }),
@@ -129,7 +127,10 @@ const managedAgents = vi.hoisted(() => ({
   machineBrowserSignIn: vi.fn(),
   sendMachineSignInCode: vi.fn(),
 }));
-vi.mock('@renderer/lib/ipc', () => ({ rpc: { managedAgents }, events: { on: () => () => {} } }));
+vi.mock('@renderer/lib/ipc', () => ({
+  rpc: { managedAgents, providers: { cancelLogin: vi.fn() } },
+  events: { on: () => () => {} },
+}));
 
 const { MeetBuddyPage } = await import('@renderer/features/switch-buddy/meet-buddy-page');
 
@@ -288,25 +289,34 @@ async function click(text: string) {
   await settle();
 }
 
-describe('Meet switch-buddy on Switch Cloud', () => {
-  it('asks for an AI provider for the box straight away, with this computer beside the question', async () => {
+/** The page on screen, as buddy's frame names its step. */
+function frame(): string | null {
+  return container.querySelector('[data-frame]')?.getAttribute('data-frame') ?? null;
+}
+
+const ASK = 'To start things off, let’s set up an AI provider for me!';
+
+describe('getting started on Switch Cloud', () => {
+  it('opens on Set up an AI provider for the box, with this computer at the foot of the card', async () => {
     state.cloudMachines = [];
     await render(true);
 
-    expect(lines().at(-1)).toBe('To start things off, let’s set up an AI provider for me!');
+    expect(frame()).toBe('providers');
+    expect(lines()).toEqual([ASK]);
     expect(container.textContent).toContain(
       'Your Switch Cloud starts with no AI logins. Pick one and sign in to it:'
     );
-    expect(container.textContent).toContain('Rather run switch-buddy on this computer?');
+    expect(container.textContent).toContain('switch-buddy runs on your Switch Cloud.');
     // Picked while the box still starts: every cloud box installs these.
     expect(card('Claude Code').textContent).toContain('Not signed in');
     expect(card('Claude Code').disabled).toBe(false);
-    // The new agent form's picker is gone, and so is this computer's setup.
-    expect(container.textContent).not.toContain('Agent provider');
-    expect(container.textContent).not.toContain('Pick an AI provider for switch-buddy');
+    // Neither Console's old opening nor this computer's setup.
+    expect(container.textContent).not.toContain('Your first AI assistant in Switch Rooms');
     expect(container.textContent).not.toContain('Switch Console needs your OK');
-    expect(buttons()).toContain('Run it on this computer');
+    expect(buttons()).toContain('Run it on this computer instead');
+    // The first page: nothing to go back to.
     expect(buttons()).toContain('Skip for now');
+    expect(buttons()).not.toContain('Back');
     expect(state.cloudEnabled.at(-1)).toBe(true);
   });
 
@@ -325,6 +335,7 @@ describe('Meet switch-buddy on Switch Cloud', () => {
       expect.objectContaining({ machineId: 'box-1', provider: 'claude' })
     );
     expect(managedAgents.giveMachineLogin).not.toHaveBeenCalled();
+    expect(frame()).toBe('ready');
     expect(lines()).toEqual(['Everything is set up, let’s start!']);
     expect(onCreated).not.toHaveBeenCalled();
     await wait(1500);
@@ -348,10 +359,13 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     await type('API key', 'sk-ant-test');
     await click('Start with Claude Code');
 
+    expect(frame()).toBe('setup');
     expect(lines()).toEqual([
       'Great choice! I’m setting myself up on Switch Cloud with Claude Code.',
     ]);
     expect(container.textContent).toContain('Getting Switch Cloud ready');
+    expect(container.textContent).toContain('Connecting Claude Code');
+    expect(container.textContent).toContain('Finalizing your buddy');
     expect(container.textContent).toContain('Getting your cloud box ready…');
     // Held: nothing is sent before the box is up.
     expect(managedAgents.giveMachineLogin).not.toHaveBeenCalled();
@@ -421,6 +435,7 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     await click('Start with Claude Code');
     await wait(1600);
 
+    expect(frame()).toBe('providers');
     expect(container.textContent).toContain('Pick one and sign in to it');
     expect(buttons()).toContain('All providers');
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -436,24 +451,38 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     await click('Start with Claude Code');
 
     await click('Back');
+    expect(frame()).toBe('providers');
     expect(container.textContent).toContain('Pick one and sign in to it');
   });
 
-  it('says why the box failed, with Try again, and this computer as the way on', async () => {
+  it('says why the box failed under the providers, with Try again, and this computer as the way on', async () => {
     state.cloudMachines = [];
     state.cloudState = { kind: 'failed', error: 'Your cloud box did not start.', retryable: true };
     await render(true);
 
+    expect(frame()).toBe('providers');
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Your cloud box did not start.'
     );
-    expect(container.textContent).toContain('Rather run switch-buddy on this computer?');
+    expect(buttons()).toContain('Run it on this computer instead');
     await click('Try again');
     expect(state.cloudRetry).toHaveBeenCalledTimes(1);
     expect(state.createBuddy).not.toHaveBeenCalled();
   });
 
-  it('says the box limit as a limit, with this computer as the way on', async () => {
+  it('offers no Try again for a box an administrator stopped', async () => {
+    state.cloudMachines = [];
+    state.cloudState = {
+      kind: 'failed',
+      error: 'A Switch administrator stopped your cloud box. Contact them to have it released.',
+      retryable: false,
+    };
+    await render(true);
+    expect(buttons()).not.toContain('Try again');
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('administrator');
+  });
+
+  it('says the box limit as a limit on Meet switch-buddy, with this computer as the way on', async () => {
     state.cloudMachines = [];
     state.cloudState = {
       kind: 'full',
@@ -464,36 +493,42 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     };
     await render(true);
 
+    expect(frame()).toBe('meet');
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       'You’ve reached your cloud box limit'
     );
     expect(container.textContent).toContain('You can still run switch-buddy on this computer.');
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await click('Run it on this computer');
+    await click('Run it on this computer instead');
     expect(state.cloudEnabled.at(-1)).toBe(false);
   });
 
-  it('runs it on this computer instead when asked, in plain words, and can go back', async () => {
+  it('runs it on this computer instead when asked, asking first in plain words, and can go back', async () => {
     state.cloudMachines = [];
     await render(true);
 
-    await click('Run it on this computer');
+    await click('Run it on this computer instead');
     expect(state.cloudEnabled.at(-1)).toBe(false);
-    expect(lines()).not.toContain('To start things off, let’s set up an AI provider for me!');
-    expect(container.textContent).toContain(
-      'Switch Console needs your OK to let Switch start agents on this computer while Console is open'
-    );
-    expect(container.textContent).not.toContain('managed agents');
+    expect(frame()).toBe('meet');
+    expect(lines()[0]).toBe('Hey Max! I’ll be your assistant for everything Switch Rooms.');
+    expect(lines()).not.toContain(ASK);
+    expect(container.textContent).toContain('switch-buddy runs on this computer.');
+    expect(buttons()).toContain('Run it on Switch Cloud instead');
 
     await click('Claude Code');
     expect(container.textContent).toContain('Let Switch run agents on this computer?');
     expect(container.textContent).toContain(
       'Acme (switch.example.com) will be able to start, change and stop agents on this computer while Switch Console is open'
     );
+    expect(container.textContent).not.toContain('managed agents');
+    expect(state.turnOn).not.toHaveBeenCalled();
     await click('Allow and start');
     expect(state.turnOn).toHaveBeenCalledTimes(1);
-
-    expect(buttons()).toContain('Run switch-buddy on Switch Cloud instead');
+    expect(frame()).toBe('setup');
+    expect(lines()).toEqual([
+      'Great choice! I’m setting myself up on this computer with Claude Code.',
+    ]);
+    expect(container.textContent).toContain('Getting your device ready');
   });
 
   it('runs on this computer when the server has no cloud boxes for this person', async () => {
@@ -501,8 +536,8 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     await render(true);
 
     expect(state.cloudEnabled.at(-1)).toBe(false);
-    expect(buttons()).toContain('Run switch-buddy on this computer');
-    expect(buttons().some((label) => label.includes('instead'))).toBe(false);
+    expect(frame()).toBe('meet');
+    expect(buttons()).toEqual(['Claude CodeSigned in on this computer', 'use other providers']);
   });
 
   it('says so when it could not ask, rather than guessing', async () => {
@@ -514,11 +549,11 @@ describe('Meet switch-buddy on Switch Cloud', () => {
     );
     await click('Try again');
     expect(state.refetchCloudMachines).toHaveBeenCalledTimes(1);
-    expect(buttons()).toContain('Run switch-buddy on this computer instead');
+    expect(buttons()).toContain('Run it on this computer instead');
   });
 });
 
-describe('Meet switch-buddy once on the cloud box', () => {
+describe('getting started once on the cloud box', () => {
   it('stays on the box when a later answer says no box can be had, or fails', async () => {
     state.cloudMachines = [];
     await render(true);
@@ -542,10 +577,11 @@ describe('Meet switch-buddy once on the cloud box', () => {
     state.cloudMachines = null;
     await render(true);
 
-    await click('Run it on this computer');
+    await click('Run it on this computer instead');
     expect(state.cloudEnabled.at(-1)).toBe(false);
-    await click('Run switch-buddy on Switch Cloud instead');
+    await click('Run it on Switch Cloud instead');
     expect(state.cloudEnabled.at(-1)).toBe(true);
+    expect(frame()).toBe('providers');
   });
 });
 
@@ -570,7 +606,7 @@ describe('a box that has not said which AI providers it has', () => {
   });
 });
 
-describe('Meet switch-buddy on a self-hosted server with cloud boxes', () => {
+describe('getting started on a self-hosted server with cloud boxes', () => {
   it('does not call the box Switch Cloud', async () => {
     state.switchCloud = false;
     state.cloudMachines = [];
@@ -579,6 +615,7 @@ describe('Meet switch-buddy on a self-hosted server with cloud boxes', () => {
     expect(container.textContent).toContain(
       'Your cloud box starts with no AI logins. Pick one and sign in to it:'
     );
+    expect(container.textContent).toContain('switch-buddy runs on your cloud box.');
     expect(card('Claude Code').textContent).toContain('Signed in on your cloud box');
 
     await act(async () => card('Claude Code').click());
@@ -592,23 +629,137 @@ describe('Meet switch-buddy on a self-hosted server with cloud boxes', () => {
 
     await act(async () => root.render(createElement('div')));
     await render(true);
-    await click('Run it on this computer');
-    expect(buttons()).toContain('Run switch-buddy on your cloud box instead');
+    await click('Run it on this computer instead');
+    expect(buttons()).toContain('Run it on your cloud box instead');
     expect(container.textContent).not.toContain('Switch Cloud');
   });
 });
 
-describe('Meet switch-buddy elsewhere', () => {
-  it('runs on this computer on a server without cloud agents, as before', async () => {
-    state.cloudMachines = [];
+describe('getting started on this computer', () => {
+  it('opens on Meet switch-buddy with the providers signed in here, on a server without cloud agents', async () => {
     await render(false);
 
     expect(state.cloudEnabled.every((enabled) => !enabled)).toBe(true);
-    expect(buttons()).toEqual([
-      'Claude CodeSigned in locally',
-      'use other providers',
-      'Run switch-buddy on this computer',
-    ]);
+    expect(frame()).toBe('meet');
+    expect(lines()).toHaveLength(3);
+    expect(buttons()).toEqual(['Claude CodeSigned in on this computer', 'use other providers']);
+    // No other place to offer.
+    expect(container.textContent).not.toContain('instead');
+  });
+
+  it('sets itself up here with a provider signed in here, then opens', async () => {
+    state.computer = {
+      kind: 'ready',
+      machine: { id: 'm-1', providers: [ready('claude'), signedOut('codex')] },
+    };
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render(false);
+
+    await click('Claude Code');
+    expect(state.createBuddy).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm-1', provider: 'claude' })
+    );
+    expect(frame()).toBe('ready');
+    expect(lines()).toEqual(['Everything is set up, let’s start!']);
+    await wait(1500);
+    expect(onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    expect(state.turnOn).not.toHaveBeenCalled();
+  });
+
+  it('waits for this computer once allowed, then makes buddy on it', async () => {
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render(false);
+    await click('Claude Code');
+    await click('Allow and start');
+    state.computer = { kind: 'starting' };
+    await render(false);
+    expect(frame()).toBe('setup');
+    expect(container.textContent).toContain('Getting this computer ready to run switch-buddy…');
+    expect(state.createBuddy).not.toHaveBeenCalled();
+
+    state.computer = { kind: 'ready', machine: { id: 'm-1', providers: [ready('claude')] } };
+    await render(false);
+    expect(state.createBuddy).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm-1', provider: 'claude' })
+    );
+  });
+
+  it('starts nothing when the person will not let it run here', async () => {
+    await render(false);
+    await click('Claude Code');
+    await click('Cancel');
+    expect(state.turnOn).not.toHaveBeenCalled();
+    expect(frame()).toBe('meet');
+    expect(container.textContent).not.toContain('Let Switch run agents on this computer?');
+  });
+
+  it('goes back to the providers with why when the provider is not signed in here after all', async () => {
+    state.computer = {
+      kind: 'ready',
+      machine: { id: 'm-1', providers: [ready('claude'), signedOut('codex')] },
+    };
+    await render(false);
+    // Signed out since: the tile stays as it was first offered.
+    state.computer = {
+      kind: 'ready',
+      machine: { id: 'm-1', providers: [signedOut('claude'), signedOut('codex')] },
+    };
+    await render(false);
+    await click('Claude Code');
+
+    expect(frame()).toBe('providers');
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Claude Code is no longer signed in on this computer. Sign in again.'
+    );
+    expect(state.createBuddy).not.toHaveBeenCalled();
+  });
+
+  it('makes buddy anyway once this computer has been checking the provider too long', async () => {
+    vi.useFakeTimers();
+    state.createBuddy.mockReturnValue(new Promise(() => {}));
+    await render(false);
+    await click('Claude Code');
+    await click('Allow and start');
+    const checking: Reported = { ...signedOut('claude'), problem: 'login not checked yet' };
+    state.computer = { kind: 'ready', machine: { id: 'm-1', providers: [checking] } };
+    await render(false);
+    expect(frame()).toBe('setup');
+    expect(state.createBuddy).not.toHaveBeenCalled();
+
+    await act(async () => vi.advanceTimersByTime(45_000));
+    await settle();
+    expect(state.createBuddy).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm-1', provider: 'claude' })
+    );
+  });
+
+  it('opens the other providers a page further, with Back to Meet switch-buddy', async () => {
+    await render(false);
+    await click('use other providers');
+
+    expect(frame()).toBe('providers');
+    expect(lines()).toEqual([ASK]);
+    expect(container.textContent).toContain('Pick an AI provider to power switch-buddy:');
+    // This computer's consent, where the dashboard has nothing like it.
+    expect(container.textContent).toContain('Switch Console needs your OK');
+    expect(buttons()).toContain('Skip for now');
+    await click('Back');
+    expect(frame()).toBe('meet');
+  });
+
+  it('offers to set one up, or skip, when none is signed in here', async () => {
+    vi.useFakeTimers();
+    state.early = null;
+    state.computer = {
+      kind: 'ready',
+      machine: { id: 'm-1', providers: [signedOut('claude'), signedOut('codex')] },
+    };
+    await render(false);
+    // The providers this computer has not reported are waited on, for a while.
+    expect(container.textContent).toContain('Checking AI providers');
+    await act(async () => vi.advanceTimersByTime(45_000));
+    await settle();
+    expect(buttons()).toEqual(['Set up AI provider', 'Skip']);
   });
 });
 
@@ -618,6 +769,7 @@ describe('someone who already has a buddy', () => {
     state.cloudMachines = [];
     for (const cloudOffered of [true, false]) {
       await render(cloudOffered);
+      expect(frame()).toBe('meet');
       expect(buttons()).toEqual(['Open switch-buddy']);
       expect(container.querySelector('[role="alert"]')).toBeNull();
     }
@@ -625,13 +777,13 @@ describe('someone who already has a buddy', () => {
     expect(state.cloudEnabled.every((enabled) => !enabled)).toBe(true);
   });
 
-  it('is offered nothing to pick until their agents are known', async () => {
+  it('is offered nothing until their agents are known', async () => {
     state.agents = undefined;
     state.cloudMachines = [];
     state.computer = { kind: 'failed', error: 'This computer could not be set up.' };
     await render(true);
 
-    expect(container.textContent).toContain('Checking AI providers');
+    expect(container.querySelector('[data-backdrop]')).not.toBeNull();
     expect(buttons()).toEqual([]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(state.cloudEnabled.every((enabled) => !enabled)).toBe(true);

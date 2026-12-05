@@ -364,3 +364,37 @@ describe('the account a first run is on, deleted', () => {
     expect(onboardingStore.page).toBe('signIn');
   });
 });
+
+describe("Switch Cloud's onboarding, opened from the app", () => {
+  it('starts at signing in, in progress, and offers no page behind it but the app', () => {
+    onboardingStore.startCloudFromApp(SERVER, false, 'ws-1');
+
+    expect(onboardingStore.page).toBe('signIn');
+    expect(onboardingStore.via).toBe('cloud');
+    expect(onboardingStore.inProgress).toBe(true);
+    expect(onboardingStore.fromApp).toEqual({ workspaceId: 'ws-1' });
+    expect(onboardingStore.previousPage).toBeNull();
+
+    onboardingStore.goTo('pickWorkspace');
+    expect(onboardingStore.previousPage).toBe('signIn');
+    onboardingStore.reset();
+    expect(onboardingStore.fromApp).toBeNull();
+  });
+
+  it('starts at the workspace when this Console is signed in to the Cloud already', () => {
+    onboardingStore.startCloudFromApp(SERVER, true, null);
+
+    expect(onboardingStore.page).toBe('pickWorkspace');
+    expect(onboardingStore.previousPage).toBeNull();
+    onboardingStore.reset();
+  });
+
+  it('is not picked up at the next launch: the switcher offers it again', () => {
+    localStorage.removeItem(RESUME_KEY);
+    onboardingStore.startCloudFromApp(SERVER, false, 'ws-1');
+    onboardingStore.goTo('pickWorkspace');
+
+    expect(localStorage.getItem(RESUME_KEY)).toBeNull();
+    onboardingStore.reset();
+  });
+});

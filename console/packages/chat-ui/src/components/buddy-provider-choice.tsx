@@ -1,22 +1,14 @@
-import { ChevronLeft, CircleAlert } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import type { ProviderChoice } from '../model/buddy-setup';
 import type { LoginKind } from '../model/provider-catalogue';
 import { Button } from '../primitives/button';
 import { type BuddyLogin, BuddyLoginForm } from './buddy-login-form';
+import { GetStartedAlert } from './get-started';
 import { ProviderActionPanel, ProviderChoiceCard } from './provider-choice';
 
 /** A login setting up could not use: which provider it was for, and why. */
 export type BuddyLoginFailure = { provider: string; reason: string };
-
-function Failure({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
-      <CircleAlert className="mt-0.5 size-4 shrink-0" />
-      <span className="min-w-0 wrap-anywhere">{children}</span>
-    </p>
-  );
-}
 
 /**
  * Picking the AI provider switch-buddy runs on, and giving it its login, as
@@ -26,11 +18,15 @@ function Failure({ children }: { children: ReactNode }) {
  * or a login to give (`BuddyLoginForm`). Picking one that needs a login
  * leaves it alone above its login, with a way back to them all. Back from a
  * login setting up could not use (`failure`), that provider is open again,
- * with why.
+ * with why. Laid out as the dashboard's Set up an AI provider card: the line
+ * over the cards, the cards, what went wrong, the one picked, and a hint at
+ * the foot.
  */
 export function BuddyProviderChoice({
   lead,
-  aside,
+  note,
+  alert,
+  hint,
   choices,
   icon,
   deviceName,
@@ -43,8 +39,12 @@ export function BuddyProviderChoice({
 }: {
   /** The line over the cards (`providerChoiceLead`). */
   lead: string;
-  /** Said under the line, such as another place switch-buddy could run; null for nothing. */
-  aside: ReactNode;
+  /** Said under the line, such as that each workspace has its own cloud box; null for nothing. */
+  note: string | null;
+  /** Why the machine could not be had or read just now, under the cards; null when nothing is wrong. */
+  alert: string | null;
+  /** At the foot of the card, such as another place switch-buddy could run; null for nothing. */
+  hint: ReactNode;
   choices: readonly ProviderChoice[];
   icon: (provider: string) => ReactNode;
   deviceName: string;
@@ -80,10 +80,8 @@ export function BuddyProviderChoice({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <p className="text-sm text-foreground-muted">{lead}</p>
-        {aside}
-      </div>
+      <p className="text-sm text-foreground-muted">{lead}</p>
+      {note && <p className="text-sm text-foreground-muted">{note}</p>}
       {signingIn && (
         <Button variant="outline" size="sm" className="self-start" onClick={chooseAnother}>
           <ChevronLeft aria-hidden className="size-4" />
@@ -110,6 +108,7 @@ export function BuddyProviderChoice({
           />
         ))}
       </ul>
+      {alert && <GetStartedAlert>{alert}</GetStartedAlert>}
       {selected && (
         <ProviderActionPanel providerId={selected.id}>
           {selected.tone === 'ready' ? (
@@ -148,10 +147,11 @@ export function BuddyProviderChoice({
               />
             </>
           )}
-          {failedHere && <Failure>{failedHere}</Failure>}
+          {failedHere && <GetStartedAlert>{failedHere}</GetStartedAlert>}
         </ProviderActionPanel>
       )}
-      {failedAbove && <Failure>{failedAbove}</Failure>}
+      {failedAbove && <GetStartedAlert>{failedAbove}</GetStartedAlert>}
+      {hint}
     </div>
   );
 }

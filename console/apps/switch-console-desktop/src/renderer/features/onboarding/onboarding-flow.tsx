@@ -145,8 +145,41 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
     reportPage(page);
   };
 
+  /**
+   * Leave a Cloud onboarding opened from the app, for the workspace it was
+   * opened from: the Cloud's entry stays, and the switcher offers it again.
+   */
+  const backToApp = () => {
+    const returnTo = onboardingStore.fromApp?.workspaceId ?? null;
+    reportOnboardingAction('back_to_app', onboardingStore.serverId);
+    if (returnTo === null) {
+      onboardingStore.reset();
+      return;
+    }
+    // Back in that workspace before the flow ends, so the Cloud's is not drawn
+    // for the moment in between.
+    const serverId = workspacesStore.serverIdFor(returnTo);
+    workspacesStore.setActive(returnTo).then(
+      () => {
+        if (serverId !== null) navigate('server', { serverId });
+        onboardingStore.reset();
+      },
+      (cause: unknown) => {
+        log.warn('onboarding: could not go back to the workspace the Cloud onboarding left', {
+          error: cause,
+        });
+        onboardingStore.reset();
+      }
+    );
+  };
+
   /** Back one page, as every page's Back goes: the flow decides where that is, not the page. */
   const back = () => {
+    // Opened from the app, the first page leads back to it.
+    if (onboardingStore.previousPage === null && onboardingStore.fromApp !== null) {
+      backToApp();
+      return;
+    }
     const from = onboardingStore.page;
     const to = onboardingStore.back();
     if (to !== from) reportPage(to);
@@ -189,11 +222,13 @@ export const OnboardingFlow = observer(function OnboardingFlow() {
   const server = switchServersStore.serverById(pageServerId());
 
   const exit =
-    server !== null
-      ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
-      : onboardingStore.rehearsal
-        ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
-        : null;
+    onboardingStore.fromApp !== null
+      ? { label: 'Back to the app', onExit: backToApp }
+      : server !== null
+        ? { label: 'Finish later', onExit: () => finish(server.id, 'finish_later') }
+        : onboardingStore.rehearsal
+          ? { label: 'Back to the app', onExit: () => finish(null, 'back_to_app') }
+          : null;
 
   const cloud = useSwitchCloud();
   const [cloudAttempt, setCloudAttempt] = useState<{ connecting: boolean; error: string | null }>({

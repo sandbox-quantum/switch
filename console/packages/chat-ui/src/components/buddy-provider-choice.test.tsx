@@ -27,13 +27,18 @@ const CODEX: ProviderChoice = {
 };
 const PI: ProviderChoice = { ...CLAUDE, id: 'pi', name: 'Pi', tag: 'Coming soon', disabled: true };
 
-function renderChoice(failure: { provider: string; reason: string } | null = null) {
+function renderChoice(
+  failure: { provider: string; reason: string } | null = null,
+  alert: string | null = null
+) {
   const onStart = vi.fn();
   const onUnusable = vi.fn();
   render(
     <BuddyProviderChoice
       lead="Your Switch Cloud starts with no AI logins. Pick one and sign in to it:"
-      aside={<p>Rather run switch-buddy on this computer?</p>}
+      note={null}
+      alert={alert}
+      hint={<p>switch-buddy runs on your Switch Cloud.</p>}
       choices={[CLAUDE, CODEX, PI]}
       icon={(id) => <span data-icon={id} />}
       deviceName="Switch Cloud"
@@ -53,9 +58,15 @@ function card(name: string): HTMLButtonElement {
 }
 
 describe('BuddyProviderChoice', () => {
-  it('shows every provider with where it stands, and the other place beside the question', () => {
+  it('shows every provider with where it stands, and the hint at the foot of the card', () => {
     renderChoice();
-    expect(screen.getByText('Rather run switch-buddy on this computer?')).toBeTruthy();
+    const hint = screen.getByText('switch-buddy runs on your Switch Cloud.');
+    const lead = screen.getByText(
+      'Your Switch Cloud starts with no AI logins. Pick one and sign in to it:'
+    );
+    // The line over the cards first, the hint last, as on the dashboard.
+    expect(lead.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint.parentElement!.lastElementChild).toBe(hint);
     expect(card('Claude Code').textContent).toContain('Not signed in');
     expect(card('Codex').textContent).toContain('Signed in on Switch Cloud');
     expect(card('Pi').disabled).toBe(true);
@@ -116,5 +127,11 @@ describe('BuddyProviderChoice', () => {
     });
     expect(screen.getByText('All providers')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('could not sign in with that login');
+  });
+
+  it('says why the machine could not be had under the providers, which can still be picked', () => {
+    renderChoice(null, 'Your cloud box did not start.');
+    expect(screen.getByRole('alert').textContent).toBe('Your cloud box did not start.');
+    expect(card('Claude Code').disabled).toBe(false);
   });
 });

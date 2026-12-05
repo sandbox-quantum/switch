@@ -1,18 +1,21 @@
 import { BrowserSignInPanel } from '@switch-console/chat-ui/components/browser-sign-in';
 import type { BuddyLogin } from '@switch-console/chat-ui/components/buddy-login-form';
-import { SetupChecklist } from '@switch-console/chat-ui/components/setup-checklist';
+import {
+  GetStartedAlert,
+  SettingUpScreen,
+  SettingUpSignIn,
+} from '@switch-console/chat-ui/components/get-started';
 import { buddySetupLines, buddySetupStages } from '@switch-console/chat-ui/model/buddy-setup';
 import { type BuddySetupStep, useBuddySetup } from '@switch-console/chat-ui/model/use-buddy-setup';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleAlert } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   browserSignInHost,
   SealingKeyNote,
 } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents-key';
-import { FirstRunFrame } from '@renderer/features/onboarding/first-run-frame';
+import { GetStartedWindowFrame } from '@renderer/features/onboarding/first-run-frame';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import {
@@ -26,23 +29,17 @@ import { createBuddy } from './create-buddy';
 import type { CloudBuddyMachine } from './use-cloud-buddy-machine';
 
 /** What setting up reports, as the steps Meet switch-buddy already counts. */
-const REPORTED: Partial<Record<BuddySetupStep, 'sign_in_succeeded' | 'sign_in_failed'>> = {
+export const REPORTED: Partial<
+  Record<BuddySetupStep, 'sign_in_succeeded' | 'sign_in_failed' | 'create_failed'>
+> = {
   login_given: 'sign_in_succeeded',
   login_failed: 'sign_in_failed',
+  create_failed: 'create_failed',
 };
-
-function Alert({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="flex items-start justify-center gap-2 text-sm text-destructive">
-      <CircleAlert className="mt-0.5 size-4 shrink-0" />
-      <span className="min-w-0 wrap-anywhere">{children}</span>
-    </p>
-  );
-}
 
 /**
  * Setting switch-buddy up on the person's cloud box, as the web dashboard's
- * Get started does, in buddy's own frame: the box gets ready (the wait
+ * Get started does, on its Setting up switch-buddy page: the box gets ready (the wait
  * Meet switch-buddy already started), takes the login held for it, sealed
  * here to the box's own key, or runs the browser sign-in picked, and buddy is
  * made there; buddy says so, then its chat opens (`onCreated`). A login the
@@ -198,10 +195,17 @@ export function CloudBuddySettingUp({
   });
 
   return (
-    <FirstRunFrame
-      step={setup.done ? 'buddy-ready' : 'buddy-setup'}
-      title="Setting up switch-buddy"
+    <SettingUpScreen
+      Frame={GetStartedWindowFrame}
+      done={setup.done}
+      leaving={false}
       lines={lines}
+      stages={buddySetupStages({
+        deviceLabel: `Getting ${place} ready`,
+        providerName,
+        stage: setup.stage,
+      })}
+      note={state.kind === 'starting' ? state.line : null}
       actions={
         setup.creating || setup.done ? null : (
           <>
@@ -232,58 +236,44 @@ export function CloudBuddySettingUp({
         )
       }
     >
-      {setup.done ? null : (
-        <div className="flex flex-col gap-5">
-          <SetupChecklist
-            title="Setting up switch-buddy…"
-            showTitle={false}
-            stages={buddySetupStages({
-              deviceLabel: `Getting ${place} ready`,
-              providerName,
-              stage: setup.stage,
-            })}
-            note={state.kind === 'starting' ? state.line : null}
+      {setup.signIn !== null && machine !== null && (
+        <SettingUpSignIn>
+          <BrowserSignInPanel
+            machineName={place}
+            provider={provider}
+            providerName={providerName}
+            state={setup.signIn.state}
+            sendCode={(code) =>
+              rpc.managedAgents.sendMachineSignInCode({
+                serverId,
+                operationId: setup.signIn!.id,
+                code,
+              })
+            }
+            openPage={browserSignInHost(serverId, machine, provider).openPage}
+            failureText={failureText}
+            centered
           />
-          {setup.signIn !== null && machine !== null && (
-            <div className="border-t border-black/10 pt-5 emdark:border-white/10">
-              <BrowserSignInPanel
-                machineName={place}
-                provider={provider}
-                providerName={providerName}
-                state={setup.signIn.state}
-                sendCode={(code) =>
-                  rpc.managedAgents.sendMachineSignInCode({
-                    serverId,
-                    operationId: setup.signIn!.id,
-                    code,
-                  })
-                }
-                openPage={browserSignInHost(serverId, machine, provider).openPage}
-                failureText={failureText}
-                centered
-              />
-            </div>
-          )}
-          {sealed && machine !== null && key?.state === 'changed' && (
-            <SealingKeyNote
-              machineName={place}
-              cloud={machine.cloud}
-              sealingKey={key}
-              error={sealingKey.error}
-              trusting={trust.isPending}
-              trustError={trust.error}
-              onTrust={(fingerprint) => trust.mutate(fingerprint)}
-            />
-          )}
-          {deviceError && <Alert>{deviceError}</Alert>}
-          {setup.error && <Alert>{setup.error}</Alert>}
-          {unreported && !deviceError && !setup.error && (
-            <Alert>
-              {`${place.charAt(0).toUpperCase()}${place.slice(1)} is online but has not said which AI providers it has. It may still be starting them.`}
-            </Alert>
-          )}
-        </div>
+        </SettingUpSignIn>
       )}
-    </FirstRunFrame>
+      {sealed && machine !== null && key?.state === 'changed' && (
+        <SealingKeyNote
+          machineName={place}
+          cloud={machine.cloud}
+          sealingKey={key}
+          error={sealingKey.error}
+          trusting={trust.isPending}
+          trustError={trust.error}
+          onTrust={(fingerprint) => trust.mutate(fingerprint)}
+        />
+      )}
+      {deviceError && <GetStartedAlert>{deviceError}</GetStartedAlert>}
+      {setup.error && <GetStartedAlert>{setup.error}</GetStartedAlert>}
+      {unreported && !deviceError && !setup.error && (
+        <GetStartedAlert>
+          {`${place.charAt(0).toUpperCase()}${place.slice(1)} is online but has not said which AI providers it has. It may still be starting them.`}
+        </GetStartedAlert>
+      )}
+    </SettingUpScreen>
   );
 }

@@ -88,6 +88,7 @@ async function render() {
         serverId="srv-1"
         workspaceId="ws-1"
         onCreated={state.onCreated}
+        handOff={null}
         thisComputer={{
           state: { kind: 'ready', machine: { id: 'm-1', providers: state.providers } as never },
           recheck: state.recheck,

@@ -125,19 +125,22 @@ async function findOrMakeBuddyChat(
  * Opens the person's buddy's page, in its chat. When the chat cannot
  * be had the agent's page still opens, and a toast says why.
  *
- * `entrance` is how its first message appears: sliding in when the chat is
- * arrived at from elsewhere, at once where it is already on screen (the
- * buddy's page before it existed draws the same message).
+ * `entrance` is how its first message appears: said a paragraph at a time on
+ * arriving from first run, as the dashboard brings buddy's welcome in (held
+ * while the Free Beta notice that may open then is up); sliding in when the
+ * chat is arrived at from elsewhere; at once where it is already on screen
+ * (the buddy's page before it existed draws the same message).
  */
 export async function openBuddyChat(
   serverId: string,
   agent: { agentId: string; name: string },
-  entrance: 'slide-in' | 'in-place'
+  entrance: 'typed' | 'slide-in' | 'in-place'
 ): Promise<void> {
   let roomId: string | null = null;
   try {
     roomId = (await buddyChat(serverId, agent)).roomId;
     focusComposerWhenOpened(roomId);
+    if (entrance === 'typed') introduceChat(roomId, 'agent-typed');
     if (entrance === 'slide-in') introduceChat(roomId, 'agent');
   } catch (cause) {
     toast({
@@ -212,7 +215,7 @@ export async function openBuddyAfterOnboarding(
   agent: { agentId: string; name: string } | null
 ): Promise<void> {
   if (agent) {
-    await openBuddyChat(serverId, agent, 'slide-in');
+    await openBuddyChat(serverId, agent, 'typed');
     return;
   }
   buddyIntroStore.skipped();

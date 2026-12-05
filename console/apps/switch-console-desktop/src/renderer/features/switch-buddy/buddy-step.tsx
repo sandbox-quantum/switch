@@ -1,9 +1,9 @@
+import { GetStartedAlert } from '@switch-console/chat-ui/components/get-started';
 import { Button } from '@switch-console/chat-ui/primitives/button';
-import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useEffect, useRef, useState } from 'react';
+import { FirstRunBackdrop, FirstRunFrame } from '@renderer/features/onboarding/first-run-frame';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
-import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
 import { buddyOffered } from './buddy-identity';
 import { reportBuddyStep } from './buddy-telemetry';
 import { MeetBuddyPage } from './meet-buddy-page';
@@ -36,7 +36,6 @@ export function BuddyStep({
   onSetupOpened: () => void;
   onNotOffered: () => void;
 }) {
-  const exit = useWizardExit();
   const [offered, setOffered] = useState<boolean | { error: string } | null>(null);
   const [cloudOffered, setCloudOffered] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -73,34 +72,28 @@ export function BuddyStep({
     onNotOffered();
   }, [offered, onNotOffered, serverId]);
 
+  // buddy's frame with nothing said yet while the server is asked, so it runs
+  // straight on into the page it opens on.
+  if (offered === null || offered === false) return <FirstRunBackdrop />;
   if (offered !== true)
     return (
-      <OnboardingSurface
-        exit={exit}
-        footer={
-          typeof offered === 'object' && offered !== null ? (
-            <Button
-              onClick={() => {
-                reportBuddyStep('flags_retry', null, serverId);
-                setAttempt((n) => n + 1);
-              }}
-            >
-              Try again
-            </Button>
-          ) : null
+      <FirstRunFrame
+        step="buddy-flags"
+        title="Meet switch-buddy"
+        lines={[]}
+        actions={
+          <Button
+            onClick={() => {
+              reportBuddyStep('flags_retry', null, serverId);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Try again
+          </Button>
         }
       >
-        {typeof offered === 'object' && offered !== null ? (
-          <p role="alert" className="text-center text-sm text-destructive">
-            {offered.error}
-          </p>
-        ) : (
-          <p className="flex items-center justify-center gap-2 text-sm text-foreground-muted">
-            <Spinner className="size-3.5" />
-            Getting your workspace ready…
-          </p>
-        )}
-      </OnboardingSurface>
+        <GetStartedAlert>{offered.error}</GetStartedAlert>
+      </FirstRunFrame>
     );
   return (
     <MeetBuddyPage

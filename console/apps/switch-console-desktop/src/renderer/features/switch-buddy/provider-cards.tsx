@@ -63,7 +63,7 @@ export function ComputerNote({
 }
 
 const TAG: Record<BuddyProvider['state'], string> = {
-  ready: 'Signed in locally',
+  ready: 'Signed in on this computer',
   'sign-in': 'Not signed in',
   install: 'Not installed',
   checking: 'Checking…',

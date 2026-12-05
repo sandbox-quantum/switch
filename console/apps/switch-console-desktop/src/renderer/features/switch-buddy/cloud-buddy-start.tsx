@@ -9,10 +9,9 @@ import {
   providerChoices,
 } from '@switch-console/chat-ui/model/buddy-setup';
 import { machineProviderOptions } from '@switch-console/chat-ui/model/provider-catalogue';
-import { Button } from '@switch-console/chat-ui/primitives/button';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
-import { CircleAlert } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   machineLoginKinds,
   vertexFirst,
@@ -84,23 +83,21 @@ function boxLogins(machine: OwnedMachine | null, provider: AgentProviderId, onVe
 }
 
 /**
- * Meet switch-buddy's last turn on a cloud box, as the web dashboard's Get
- * started asks it: which AI provider buddy runs on, and its login, given
- * here and held while the box starts (`onStart`; the box cannot use the
- * sign-ins on this computer). The box need not be up to pick: a provider
- * every cloud box installs can be picked straight away. Running buddy on this
- * computer instead is offered beside the question (`onHere`). A box that
- * could not be had says why, with Try again where that can help, and the
- * person's box limit is said as a limit.
+ * The card of Set up an AI provider on a cloud box, as the web dashboard's
+ * Get started fills it: which AI provider buddy runs on, and its login,
+ * given here and held while the box starts (`onStart`; the box cannot use
+ * the sign-ins on this computer). The box need not be up to pick: a provider
+ * every cloud box installs can be picked straight away. Why the box could
+ * not be had is said under the providers (the page offers Try again); the
+ * other place switch-buddy can run is at the foot of the card (`hint`).
  */
-export function CloudBuddyStart({
+export function CloudProviderChoice({
   serverId,
   switchCloud,
   state,
   failure,
-  onRetry,
+  hint,
   onStart,
-  onHere,
 }: {
   serverId: string;
   /** The server is Switch Cloud (its `switch_cloud` flag), not a self-hosted one with cloud boxes. */
@@ -108,10 +105,8 @@ export function CloudBuddyStart({
   state: CloudBuddyMachine;
   /** The login setting up could not use, if it just could not. */
   failure: BuddyLoginFailure | null;
-  onRetry: () => void;
+  hint: ReactNode;
   onStart: (provider: AgentProviderId, login: BuddyLogin | null) => void;
-  /** The person would rather run switch-buddy on this computer. */
-  onHere: () => void;
 }) {
   const names = cloudBoxNames(switchCloud);
   const flags = useFeatureFlags(serverId);
@@ -148,70 +143,35 @@ export function CloudBuddyStart({
     [offered, machine, settled, names.place, claudeOnVertex.data]
   );
 
-  const here = (lead: string) => (
-    <p className="text-xs text-foreground-muted">
-      {lead}{' '}
-      <button
-        type="button"
-        className="cursor-pointer font-medium text-foreground underline underline-offset-2"
-        onClick={onHere}
-      >
-        Run it on this computer
-      </button>
-    </p>
-  );
-
-  if (state.kind === 'full')
-    return (
-      <div className="flex flex-col gap-2">
-        <p role="status" className="text-sm text-foreground">
-          <strong className="block">{state.notice.title}</strong>
-          {state.notice.line}
-        </p>
-        {here('You can still run switch-buddy on this computer.')}
-      </div>
-    );
-  if (state.kind === 'failed')
-    return (
-      <div className="flex flex-col items-start gap-2">
-        <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
-          <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          <span>{state.error}</span>
-        </p>
-        {state.retryable && (
-          <Button variant="outline" size="sm" onClick={onRetry}>
-            Try again
-          </Button>
-        )}
-        {here('Rather run switch-buddy on this computer?')}
-      </div>
-    );
   // Waiting for the provider check to settle would hold Claude behind it.
-  if (claudeOffered && claudeOnVertex.isPending) return null;
+  if (claudeOffered && claudeOnVertex.isPending)
+    return (
+      <p className="flex items-center gap-2 text-xs text-foreground-muted">
+        <Spinner className="size-3" />
+        Listing the AI providers Switch runs…
+      </p>
+    );
   return (
-    <section
-      aria-label="Set up an AI provider"
-      className="rounded-2xl bg-foreground/[0.04] p-3 emdark:bg-background-2/60"
-    >
-      <BuddyProviderChoice
-        lead={providerChoiceLead(true, names.box)}
-        aside={here('Rather run switch-buddy on this computer?')}
-        choices={choices}
-        icon={(id) => <AgentIcon id={id} size={28} />}
-        deviceName={names.place}
-        thisComputer
-        notes={{
-          browser: heldLoginNote('browser', 'console', names.device),
-          sealed: heldLoginNote('sealed', 'console', names.device),
-        }}
-        failure={failure}
-        onPicked={() => {}}
-        onStart={(provider, login) => {
-          reportBuddyStep('start', provider, serverId);
-          onStart(provider as AgentProviderId, login);
-        }}
-        onUnusable={(provider) => reportBuddyStep('sign_in_failed', provider, serverId)}
-      />
-    </section>
+    <BuddyProviderChoice
+      lead={providerChoiceLead(true, names.box)}
+      note={null}
+      alert={state.kind === 'failed' ? state.error : null}
+      hint={hint}
+      choices={choices}
+      icon={(id) => <AgentIcon id={id} size={28} />}
+      deviceName={names.place}
+      thisComputer
+      notes={{
+        browser: heldLoginNote('browser', 'console', names.device),
+        sealed: heldLoginNote('sealed', 'console', names.device),
+      }}
+      failure={failure}
+      onPicked={() => {}}
+      onStart={(provider, login) => {
+        reportBuddyStep('start', provider, serverId);
+        onStart(provider as AgentProviderId, login);
+      }}
+      onUnusable={(provider) => reportBuddyStep('sign_in_failed', provider, serverId)}
+    />
   );
 }

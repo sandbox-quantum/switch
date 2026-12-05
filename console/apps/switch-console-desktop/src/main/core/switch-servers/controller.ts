@@ -782,7 +782,7 @@ export const switchServersController = createRPCController({
   /**
    * Whether the signed-in person has been shown Switch Cloud's Free Beta
    * notice, here or in the dashboard; null on a server too old to keep a
-   * record of it, where it is never shown.
+   * record of it, where the window remembers it on this computer instead.
    */
   freeBetaSeen: async (serverId: string): Promise<boolean | null> =>
     fetchFreeBetaSeen(await requireReachableServer(serverId)),
