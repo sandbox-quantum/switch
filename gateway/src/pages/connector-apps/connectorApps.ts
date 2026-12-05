@@ -731,8 +731,12 @@ export function isGitHubLogin(name: string): boolean {
 }
 
 /** Whether a set-up can go through GitHub's manifest: a GitHub App set up
- * for the first time. Switching apps, or an organization taking over from
- * the server's, first shows who reconnects, which needs the client ID. */
+ * where none is saved. Switching apps first shows who reconnects, which
+ * needs the client ID. */
 export function offersOneClick(app: ConnectorApp, mode: "set_up" | "switch" | "enter_again"): boolean {
-  return app.kind === "github_app" && mode === "set_up" && app.server_app !== true;
+  return app.kind === "github_app" && mode === "set_up";
 }
+
+/** Said before an organization's own GitHub App takes over from Switch's. */
+export const TAKES_OVER_NOTE =
+  "Anyone in your organization connected through Switch's GitHub App will need to reconnect through yours, and their agents lose GitHub until they do.";

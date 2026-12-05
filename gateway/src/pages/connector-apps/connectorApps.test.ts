@@ -631,11 +631,11 @@ describe("one-click GitHub setup", () => {
     expect(isGitHubLogin("org/evil")).toBe(false);
   });
 
-  it("is offered for a GitHub App set up for the first time, and nothing else", () => {
+  it("is offered for setting up a GitHub App, and not for switching one", () => {
     const github = app({ kind: "github_app", slug: "github" });
     expect(offersOneClick(github, "set_up")).toBe(true);
     expect(offersOneClick(github, "switch")).toBe(false);
-    expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(false);
+    expect(offersOneClick({ ...github, server_app: true }, "set_up")).toBe(true);
     expect(offersOneClick(app(), "set_up")).toBe(false);
   });
 });

@@ -23,7 +23,7 @@ import {
   convertGitHubAppManifest,
   startGitHubAppManifest,
 } from "../../data/api";
-import { isGitHubLogin, manifestSummary } from "./connectorApps";
+import { isGitHubLogin, manifestSummary, TAKES_OVER_NOTE } from "./connectorApps";
 
 /** Where a started manifest waits for GitHub to send the person back. */
 const PENDING_KEY = "switch.github-app-manifest";
@@ -70,12 +70,15 @@ export function GitHubOneClick({
   service,
   scope,
   publicUrl,
+  takesOver,
   onByHand,
   onCancel,
 }: {
   service: string;
   scope: ConnectorAppScope;
   publicUrl: string;
+  /** An organization's App replacing Switch's, which its people are connected through. */
+  takesOver: boolean;
   onByHand: () => void;
   onCancel: () => void;
 }) {
@@ -169,6 +172,7 @@ export function GitHubOneClick({
               </Box>
             ))}
           </Box>
+          {takesOver && <Alert severity="warning">{TAKES_OVER_NOTE}</Alert>}
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>

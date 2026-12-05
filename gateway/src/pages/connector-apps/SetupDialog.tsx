@@ -275,6 +275,7 @@ export default function SetupDialog({
           service={app.slug}
           scope={scope}
           publicUrl={publicUrl}
+          takesOver={app.server_app === true}
           onByHand={() => setByHand(true)}
           onCancel={onClose}
         />
