@@ -9,6 +9,8 @@ import {
   configuredSentence,
   githubAppName,
   isGitHubLogin,
+  organizationHint,
+  ownerMismatch,
   confirmBeforeCheck,
   menuActions,
   menuLabel,
@@ -629,6 +631,19 @@ describe("one-click GitHub setup", () => {
     expect(isGitHubLogin("example-org")).toBe(true);
     expect(isGitHubLogin("-org")).toBe(false);
     expect(isGitHubLogin("org/evil")).toBe(false);
+  });
+
+  it("says what's wrong with an organization name, and what an unknown one does", () => {
+    expect(organizationHint("acme")).toMatch(/owner of it.*your own account/);
+    expect(organizationHint("acme!")).toMatch(/letters, numbers and hyphens only/);
+  });
+
+  it("warns when GitHub put the App somewhere other than the organization asked for", () => {
+    expect(ownerMismatch(null, "ada")).toBeNull();
+    expect(ownerMismatch("Acme", "acme")).toBeNull();
+    expect(ownerMismatch("acme", "ada")).toBe(
+      "You asked for acme, but GitHub created the App on ada. To move it, transfer it in the App's settings on GitHub.",
+    );
   });
 
   it("is offered for setting up a GitHub App, and not for switching one", () => {

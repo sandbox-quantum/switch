@@ -1,3 +1,4 @@
+import { Alert, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
@@ -15,10 +16,13 @@ import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import { RadioGroup, RadioGroupItem } from '@renderer/lib/ui/radio-group';
 import type { CreatedGitHubApp } from '@shared/core/switch-servers/connector-apps';
-import { isGitHubLogin, manifestSummary } from './connector-apps';
+import { isGitHubLogin, manifestSummary, organizationHint, ownerMismatch } from './connector-apps';
 import { useReloadConnectorApps } from './connector-apps-queries';
 
-type Shown = { kind: 'choose' } | { kind: 'waiting' } | { kind: 'done'; created: CreatedGitHubApp };
+type Shown =
+  | { kind: 'choose' }
+  | { kind: 'waiting' }
+  | { kind: 'done'; created: CreatedGitHubApp; asked: string | null };
 
 /**
  * Setting up GitHub in one click: whose account the App goes on and what
@@ -53,13 +57,14 @@ export function GitHubOneClick({
     setShown({ kind: 'waiting' });
     setError(null);
     try {
+      const asked = owner === 'organization' ? orgName : null;
       const { created } = await rpc.switchServers.createGitHubAppFromManifest({
         serverId,
         service,
-        organization: owner === 'organization' ? orgName : null,
+        organization: asked,
       });
       await reload();
-      setShown({ kind: 'done', created });
+      setShown({ kind: 'done', created, asked });
     } catch (cause) {
       setError(failureText(cause, 'Could not create the GitHub App.'));
       setShown({ kind: 'choose' });
@@ -110,6 +115,11 @@ export function GitHubOneClick({
             {shown.created.name} was created on {shown.created.owner} and saved. People can connect
             GitHub now.
           </p>
+          {ownerMismatch(shown.asked, shown.created.owner) && (
+            <Alert variant="warning" className="mt-3">
+              <AlertDescription>{ownerMismatch(shown.asked, shown.created.owner)}</AlertDescription>
+            </Alert>
+          )}
         </DialogContentArea>
         <DialogFooter>
           <Button
@@ -163,7 +173,15 @@ export function GitHubOneClick({
                 aria-invalid={(orgName !== '' && !isGitHubLogin(orgName)) || undefined}
                 onChange={(event) => setOrganization(event.target.value)}
               />
-              <p className="text-xs text-foreground-muted">You need to be an owner of it.</p>
+              <p
+                className={
+                  orgName !== '' && !isGitHubLogin(orgName)
+                    ? 'text-xs text-foreground-destructive'
+                    : 'text-xs text-foreground-muted'
+                }
+              >
+                {organizationHint(orgName)}
+              </p>
             </div>
           )}
         </fieldset>

@@ -730,6 +730,19 @@ export function isGitHubLogin(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(name);
 }
 
+/** Under the organization field: what to type, or why what's typed won't do. */
+export function organizationHint(name: string): string {
+  return name !== "" && !isGitHubLogin(name)
+    ? "Use the organization's name as on GitHub: letters, numbers and hyphens only."
+    : "You need to be an owner of it. If GitHub doesn't find it, the App goes on your own account instead.";
+}
+
+/** Shown when GitHub put the App somewhere other than the organization asked for. */
+export function ownerMismatch(asked: string | null, owner: string): string | null {
+  if (asked === null || asked.toLowerCase() === owner.toLowerCase()) return null;
+  return `You asked for ${asked}, but GitHub created the App on ${owner}. To move it, transfer it in the App's settings on GitHub.`;
+}
+
 /** Whether a set-up can go through GitHub's manifest: a GitHub App set up
  * where none is saved. Switching apps first shows who reconnects, which
  * needs the client ID. */

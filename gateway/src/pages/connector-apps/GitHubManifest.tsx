@@ -23,7 +23,7 @@ import {
   convertGitHubAppManifest,
   startGitHubAppManifest,
 } from "../../data/api";
-import { isGitHubLogin, manifestSummary, TAKES_OVER_NOTE } from "./connectorApps";
+import { isGitHubLogin, manifestSummary, organizationHint, ownerMismatch, TAKES_OVER_NOTE } from "./connectorApps";
 
 /** Where a started manifest waits for GitHub to send the person back. */
 const PENDING_KEY = "switch.github-app-manifest";
@@ -32,6 +32,7 @@ interface Pending {
   state: string;
   scope: ConnectorAppScope;
   service: string;
+  organization: string | null;
   startedAt: number;
 }
 
@@ -53,7 +54,8 @@ function readPending(scope: ConnectorAppScope): Pending | null {
     pending.scope !== scope ||
     typeof pending.state !== "string" ||
     typeof pending.service !== "string" ||
-    typeof pending.startedAt !== "number"
+    typeof pending.startedAt !== "number" ||
+    (pending.organization !== null && typeof pending.organization !== "string")
   )
     return null;
   window.sessionStorage.removeItem(PENDING_KEY);
@@ -124,7 +126,13 @@ export function GitHubOneClick({
         redirect_url: returnAddress(),
         organization: owner === "organization" ? orgName : null,
       });
-      const pending: Pending = { state, scope, service, startedAt: Date.now() };
+      const pending: Pending = {
+        state,
+        scope,
+        service,
+        organization: owner === "organization" ? orgName : null,
+        startedAt: Date.now(),
+      };
       window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
       postToGitHub(form.action, state, form.manifest);
     } catch (err) {
@@ -165,7 +173,7 @@ export function GitHubOneClick({
                 size="small"
                 label="Organization"
                 placeholder="acme"
-                helperText="You need to be an owner of it."
+                helperText={organizationHint(orgName)}
                 value={organization}
                 autoComplete="off"
                 error={orgName !== "" && !isGitHubLogin(orgName)}
@@ -224,7 +232,7 @@ export function GitHubOneClick({
 
 type Return =
   | { kind: "saving" }
-  | { kind: "done"; created: CreatedGitHubApp }
+  | { kind: "done"; created: CreatedGitHubApp; asked: string | null }
   | { kind: "failed"; message: string };
 
 /**
@@ -267,7 +275,7 @@ export function GitHubManifestReturn({
     setShown({ kind: "saving" });
     convertGitHubAppManifest(scope, pending.service, code).then(
       ({ created }) => {
-        setShown({ kind: "done", created });
+        setShown({ kind: "done", created, asked: pending.organization });
         onSaved();
       },
       (err: unknown) =>
@@ -298,6 +306,11 @@ export function GitHubManifestReturn({
             {shown.created.name} was created on {shown.created.owner} and saved. People can
             connect GitHub now.
           </Typography>
+        )}
+        {shown.kind === "done" && ownerMismatch(shown.asked, shown.created.owner) && (
+          <Alert severity="warning" sx={{ mt: 2 }}>
+            {ownerMismatch(shown.asked, shown.created.owner)}
+          </Alert>
         )}
         {shown.kind === "failed" && <Alert severity="error">{shown.message}</Alert>}
       </DialogContent>

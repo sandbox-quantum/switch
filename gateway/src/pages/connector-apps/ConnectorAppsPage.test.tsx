@@ -343,7 +343,7 @@ describe("ConnectorAppsPage", () => {
     const github: ConnectorApp = { ...GITHUB, ...NONE_GOOGLE, slug: "github", name: "GitHub", kind: "github_app" };
     window.sessionStorage.setItem(
       "switch.github-app-manifest",
-      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: Date.now() }),
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: "acme", startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
     const calls = serve(listOf(github), {
@@ -363,6 +363,7 @@ describe("ConnectorAppsPage", () => {
     render(<ConnectorAppsPage />);
     expect(await screen.findByText("GitHub is set up")).toBeTruthy();
     expect(screen.getByText(/Switch \(example\) was created on example-org and saved/)).toBeTruthy();
+    expect(screen.getByText(/You asked for acme, but GitHub created the App on example-org/)).toBeTruthy();
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       code: "example-code",
       replace: false,
@@ -374,7 +375,7 @@ describe("ConnectorAppsPage", () => {
   it("refuses a code that comes back with another state", async () => {
     window.sessionStorage.setItem(
       "switch.github-app-manifest",
-      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: Date.now() }),
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: Date.now() }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=other");
     const calls = serve(listOf(app()), {});
@@ -386,7 +387,7 @@ describe("ConnectorAppsPage", () => {
   it("says so when GitHub sends back a setup this tab didn't start in the last hour", async () => {
     window.sessionStorage.setItem(
       "switch.github-app-manifest",
-      JSON.stringify({ state: "example-state", scope: "server", service: "github", startedAt: 0 }),
+      JSON.stringify({ state: "example-state", scope: "server", service: "github", organization: null, startedAt: 0 }),
     );
     window.history.replaceState(null, "", "/settings/org/connector-apps?code=example-code&state=example-state");
     const calls = serve(listOf(app()), {});
