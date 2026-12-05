@@ -1546,16 +1546,42 @@ class TestPassThrough:
             await session.commit()
             grant = await STORE.get_grant(session, pt.world.agent.id, "example")
             assert grant is not None
-            written = await pt.broker.summary(session, "planner", grant)
+
+            async def summary() -> str:
+                connection = await STORE.get_connection(
+                    session, pt.world.owner.id, "example"
+                )
+                assert grant is not None
+                return await pt.broker.summary(session, "planner", grant, connection)
+
+            written = await summary()
             await session.execute(
                 update(ServiceConnection)
                 .where(ServiceConnection.user_id == pt.world.owner.id)
                 .values(consent="read")
             )
             await session.commit()
-            read = await pt.broker.summary(session, "planner", grant)
+            read = await summary()
+            # Made for another account: it gives nothing, so its own level stands.
+            await session.execute(
+                update(ServiceConnection)
+                .where(ServiceConnection.user_id == pt.world.owner.id)
+                .values(consent="write", account_id="someone-else")
+            )
+            await session.commit()
+            other_account = await summary()
+            # Not connected at all: the grant's own level.
+            await session.execute(
+                delete(ServiceConnection).where(
+                    ServiceConnection.user_id == pt.world.owner.id
+                )
+            )
+            await session.commit()
+            disconnected = await pt.broker.summary(session, "planner", grant, None)
         assert written == "planner can push to 0 repositories, as the GitHub App."
         assert read == "planner can read 0 repositories, as the GitHub App."
+        assert other_account == read
+        assert disconnected == read
 
     async def test_removing_the_grant_or_the_sweep_never_revokes_the_owners_token(
         self, session_factory, tmp_path
