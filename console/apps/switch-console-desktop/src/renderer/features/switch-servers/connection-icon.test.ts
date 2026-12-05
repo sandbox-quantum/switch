@@ -18,6 +18,7 @@ const AWAITING_LOGO = [
   'azure-devops',
   'launchdarkly',
   'marketo',
+  'mixpanel',
   'monday',
   'pendo',
   'servicenow',

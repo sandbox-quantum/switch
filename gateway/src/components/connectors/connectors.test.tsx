@@ -27,6 +27,7 @@ const awaitingLogo = new Set([
   "azure-devops",
   "launchdarkly",
   "marketo",
+  "mixpanel",
   "monday",
   "pendo",
   "servicenow",

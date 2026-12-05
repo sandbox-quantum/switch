@@ -1,0 +1,94 @@
+slug: mixpanel
+name: Mixpanel
+category: Analytics
+description: Query Mixpanel events, funnels, retention and dashboards, and change dashboards, Lexicon, cohorts, experiments and flags, as you.
+enabled: true
+publisher: Mixpanel
+links:
+  documentation: https://docs.mixpanel.com/docs/mcp
+  support: https://mixpanel.com/get-support
+  privacy: https://mixpanel.com/legal/privacy-policy
+adapter: oauth
+auth:
+  type: oauth
+  # TODO(measure): whether a refresh spends the old refresh token.
+  refresh: rotating
+  oauth:
+    # The MCP server's authorization server metadata (one per region)
+    # advertises a registration endpoint, PKCE S256 and the authorization_code
+    # and refresh_token grants with token auth `none`, so Core registers its
+    # own public client in each region and nothing is set up on the server.
+    registration: dynamic
+    # Back through Core where the server has a public address, else straight
+    # to Switch Console on fixed loopback ports.
+    redirect: [core, loopback]
+    loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    prompt: consent
+    # Mixpanel keeps US, EU and India data apart: each region has its own
+    # accounts, MCP server and authorization server, and a sign-in at the
+    # wrong one shows no projects. The value is the MCP server's host label.
+    # TODO(measure): that the MCP host also answers /api/app/me; if not, the
+    # identity host (mixpanel.com, eu.mixpanel.com, in.mixpanel.com) needs a
+    # value of its own per region.
+    choices:
+      - name: region
+        label: Mixpanel region
+        secret: false
+        help: "Pick mcp-eu if you open Mixpanel at eu.mixpanel.com, mcp-in at in.mixpanel.com, else mcp (US)."
+        choices:
+          - mcp
+          - mcp-eu
+          - mcp-in
+    # No region's metadata names a revocation endpoint.
+    # TODO(measure): where a person removes the sign-in in Mixpanel, and
+    # whether that ends its tokens.
+    remove_access: "TODO: where to remove Switch's sign-in in Mixpanel."
+  # Mixpanel's app API answers whose credential this is (the user_details
+  # scope). One sign-in reaches every organization and project the person
+  # can open, so the account is the person, not one organization.
+  identity:
+    url: "https://{region}.mixpanel.com/api/app/me"
+    account_id: results.user_id
+    label: results.user_email
+# TODO(measure): expires_in of the first and of a refreshed access token.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    # One Streamable HTTP endpoint per region. An organization admin turns
+    # MCP on under Settings, Org, AI Settings; free and Growth organizations
+    # made after 1 August 2026 have it on already. Each person's project
+    # roles decide what they may read and change through it.
+    - { name: mixpanel, url: "https://{region}.mixpanel.com/mcp" }
+access:
+  # One write level and no read level. Mixpanel's scopes name product areas,
+  # and none limits a sign-in to reading: what a sign-in can change is set by
+  # the person's project roles. So every connection is write, and Console
+  # labels it "Read and write". These are the scopes every region offers; the
+  # US alone also offers agent_flows.
+  write:
+    scopes:
+      - projects
+      - analysis
+      - events
+      - insights
+      - segmentation
+      - retention
+      - "data:read"
+      - funnels
+      - flows
+      - data_definitions
+      - alerts
+      - annotations
+      - bookmarks
+      - business_context
+      - cohorts
+      - context
+      - custom_alerts
+      - custom_events
+      - custom_properties
+      - dashboard_reports
+      - experiments
+      - feature_flags
+      - metrics
+      - user_details
+tools: { mode: pass_through }
