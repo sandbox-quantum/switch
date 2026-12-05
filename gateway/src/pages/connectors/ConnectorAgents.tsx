@@ -111,7 +111,13 @@ function AgentCard({
     <Stack
       direction="row"
       spacing={1.5}
-      sx={{ alignItems: "flex-start", p: 1.5, border: "1px solid var(--sw-border)", borderRadius: "10px" }}
+      sx={{
+        position: "relative",
+        alignItems: "flex-start",
+        p: 1.5,
+        border: "1px solid var(--sw-border)",
+        borderRadius: "10px",
+      }}
       data-testid={`connector-agent-${entry.agentId}`}
     >
       <Box
@@ -132,7 +138,8 @@ function AgentCard({
         <Bot size={18} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+        {/* Clear of the buttons, which the line below may run under. */}
+        <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap>
           {entry.name}
         </Typography>
         <Typography
@@ -149,7 +156,7 @@ function AgentCard({
           </Typography>
         )}
       </Box>
-      <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+      <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 6, right: 28 }}>
         {onManage && (
           <Button size="small" disabled={busy} onClick={onManage}>
             Manage
@@ -251,7 +258,13 @@ export default function ConnectorAgents({
             : `None of your agents uses ${connection.name} yet.`}
         </Typography>
       ) : (
-        <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: "minmax(0, 1fr)" }}>
+        <Box
+          sx={{
+            display: "grid",
+            gap: 1.5,
+            gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" },
+          }}
+        >
           {entries.map((entry) => (
             <AgentCard
               key={entry.agentId}
