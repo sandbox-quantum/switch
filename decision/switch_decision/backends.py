@@ -599,7 +599,9 @@ def read_anthropic(message: Any, options: list[str]) -> ModelAnswer:
 
 # One client per API key, cached by a hash of the key so the raw key is never
 # a dict key that could end up in a log or a traceback.
+_MAX_ANTHROPIC_CLIENTS = 64
 _anthropic_clients: dict[str, anthropic.AsyncAnthropic] = {}
+_closing_clients: set[asyncio.Task[None]] = set()
 _SERVICE_KEY = "service"
 
 
@@ -607,18 +609,31 @@ def key_fingerprint(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()
 
 
+def _close_anthropic_client(client: anthropic.AsyncAnthropic) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(client.close())
+    _closing_clients.add(task)
+    task.add_done_callback(_closing_clients.discard)
+
+
 def anthropic_client(
     settings: Settings, api_key: str | None = None
 ) -> anthropic.AsyncAnthropic:
     """The client for a per-request key, or the service-wide one (ANTHROPIC_API_KEY)."""
     cache_key = key_fingerprint(api_key) if api_key else _SERVICE_KEY
-    client = _anthropic_clients.get(cache_key)
+    client = _anthropic_clients.pop(cache_key, None)
     if client is None:
         kwargs: dict[str, Any] = {"timeout": settings.timeout_s, "max_retries": 1}
         if api_key:
             kwargs["api_key"] = api_key
         client = anthropic.AsyncAnthropic(**kwargs)
-        _anthropic_clients[cache_key] = client
+        while len(_anthropic_clients) >= _MAX_ANTHROPIC_CLIENTS:
+            evicted = _anthropic_clients.pop(next(iter(_anthropic_clients)))
+            _close_anthropic_client(evicted)
+    _anthropic_clients[cache_key] = client
     return client
 
 
