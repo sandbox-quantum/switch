@@ -19,9 +19,14 @@ export type BrowserLoginDeps = {
   keys: SealingKeyPair | null;
   controllerId: string;
   binaryPath: (provider: BrowserSignInProvider) => Promise<string | null>;
-  /** Takes up the login given to the machine for the provider now, as a `sealed` one is. */
+  /**
+   * Takes up the login given to the machine for the provider now, as a
+   * `sealed` one is. `verify` also tries it with a test prompt; without it, the
+   * provider's own sign-in check is the whole answer.
+   */
   takeUpLogin: (
-    provider: BrowserSignInProvider
+    provider: BrowserSignInProvider,
+    options: { verify: boolean }
   ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
   signal: AbortSignal;
   timeoutMs: number;
@@ -52,13 +57,17 @@ export type BrowserLoginDeps = {
 
 /** The progress a box's sign-in reports while its proxy still refuses the login. */
 export const PROXY_WAIT_MESSAGE = 'Switch Cloud is still getting its network ready';
+/** The progress before the CLI names its page: Cursor's takes about 20 s to. */
+export const STARTING_MESSAGE = 'Starting the sign-in; its page can take up to half a minute';
+/** The progress once the CLI has its login, while it is checked. */
+export const CHECKING_MESSAGE = 'Signed in, checking it';
 
 function failed(code: string, message: string): OperationResult {
   return { outcome: 'failed', error: { code, message } };
 }
 
 function progressOf(page: SignInPage | null, codeTaken: boolean): OperationProgress {
-  if (!page) return { message: 'Starting the sign-in' };
+  if (!page) return { message: STARTING_MESSAGE };
   const needsCode = page.needsCode && !codeTaken;
   return {
     message: needsCode
@@ -267,7 +276,19 @@ export async function signInWithBrowser(
     );
     deps.log.info('Kept the login a browser sign-in ended with', { operationId, provider });
   }
-  const { status, problem } = await deps.takeUpLogin(provider);
+  try {
+    await deps.client.operationProgress(operationId, { message: CHECKING_MESSAGE });
+  } catch (error) {
+    deps.log.warn('Could not report a browser sign-in’s progress', {
+      operationId,
+      error: errorMessage(error),
+    });
+  }
+  // A login the CLI keeps itself (Cursor, Antigravity) is proven by its own
+  // sign-in check, which names the account: a test prompt on top only adds
+  // its round trips to Cursor's or Google's servers to the wait.
+  const kept = login.kind === 'login-files' || login.kind === 'kept-on-machine';
+  const { status, problem } = await deps.takeUpLogin(provider, { verify: !kept });
   if (status.auth === 'ok') return { outcome: 'succeeded', output: { provider: status } };
   return failed(
     problem?.code ?? status.reason ?? 'provider_login_missing',
