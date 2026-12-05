@@ -82,7 +82,7 @@ import {
 import { cloudOnboardingDone, managedCloudServerId } from './switch-cloud-origin';
 import { isSwitchCloudServer, switchCloudStore } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
-import { administersWorkspaceById } from './workspace-admin';
+import { mayInviteToWorkspace } from './workspace-admin';
 
 /**
  * A server this Console does not run, said only when something is wrong with
@@ -452,10 +452,18 @@ const NO_OFFERS: { invitations: PendingInvitation[]; joinable: JoinableWorkspace
 type Creation = {
   canCreate: boolean;
   organizations: boolean;
+  /** The server keeps organizations in the account every Switch product
+   * shares; false until it has said. */
+  inDirectory: boolean;
   answer: CreationAnswer | null;
 };
 
-const NO_CREATION: Creation = { canCreate: false, organizations: false, answer: null };
+const NO_CREATION: Creation = {
+  canCreate: false,
+  organizations: false,
+  inDirectory: false,
+  answer: null,
+};
 
 function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer; query: string }) {
   const invitations = usePendingInvitations(server.id);
@@ -479,11 +487,13 @@ function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer
     ? {
         canCreate: answer.data.canCreate,
         organizations: answer.data.organizations,
+        inDirectory: answer.data.organizationsInDirectory,
         answer: answer.data,
       }
     : {
         canCreate: true,
         organizations: onServer.some((w) => w.organizationId !== null),
+        inDirectory: false,
         answer: null,
       };
   return (
@@ -615,6 +625,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
             server={server}
             onServerCount={all.length}
             dormant
+            inDirectory={creation.inDirectory}
           />
         ))
       ) : !available ? (
@@ -629,11 +640,16 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
         <>
           {noMembership && whole && (
             <div className="px-2 py-1.5 text-xs text-foreground-muted">
-              {creation.canCreate
-                ? creation.organizations
-                  ? 'No workspace yet — create an organization, or accept an invitation below.'
-                  : 'No workspace yet — create one, or accept an invitation below.'
-                : 'No workspace yet — accept an invitation below.'}
+              {creation.inDirectory
+                ? // Its invitation email is the way in there, not an invitation listed here.
+                  creation.canCreate
+                  ? 'No workspace yet — create an organization, or ask an admin of your organization to invite you.'
+                  : 'No workspace yet — ask an admin of your organization to invite you.'
+                : creation.canCreate
+                  ? creation.organizations
+                    ? 'No workspace yet — create an organization, or accept an invitation below.'
+                    : 'No workspace yet — create one, or accept an invitation below.'
+                  : 'No workspace yet — accept an invitation below.'}
             </div>
           )}
           {all.length === 0 ? (
@@ -663,6 +679,7 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
                       server={server}
                       onServerCount={all.length}
                       dormant={false}
+                      inDirectory={creation.inDirectory}
                     />
                   ))}
                   {through && (
@@ -834,6 +851,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   server,
   onServerCount,
   dormant,
+  inDirectory,
 }: {
   workspace: Workspace;
   server: SwitchServer;
@@ -841,6 +859,9 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   /** Its server is managed here and not running: dimmed, and opens the
    * server's page rather than the workspace's home. */
   dormant: boolean;
+  /** Its server keeps organizations in the account every Switch product
+   * shares, where only an Org Admin invites anyone, as on the dashboard. */
+  inDirectory: boolean;
 }) {
   const { navigate } = useNavigate();
   const { toast } = useToast();
@@ -856,7 +877,7 @@ const WorkspaceMenuItem = observer(function WorkspaceMenuItem({
   const canInvite =
     !dormant &&
     unavailable === null &&
-    administersWorkspaceById(workspace.id) &&
+    mayInviteToWorkspace(workspace.id, inDirectory) &&
     !runsOnThisComputer(server);
 
   return (

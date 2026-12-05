@@ -441,6 +441,25 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
                     </Button>
                     {signInError && <p className="text-sm text-destructive">{signInError}</p>}
                   </div>
+                ) : creation.data?.organizationsInDirectory ? (
+                  // The dashboard's words there: its invitation email is the way
+                  // in, and a fresh sign-in picks up the organization it joined.
+                  <div className="flex flex-col items-start gap-3">
+                    <p className="text-sm text-foreground-muted">
+                      You’re not in an organization yet. Ask an admin of your organization to invite
+                      you. If you’ve just been invited or added, sign in again to pick it up.
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={signingIn || opening !== null}
+                      onClick={() => void signInThenAskAgain()}
+                    >
+                      {signingIn && <Spinner className="size-3.5" />}
+                      Sign in again
+                    </Button>
+                    {signInError && <p className="text-sm text-destructive">{signInError}</p>}
+                  </div>
                 ) : (
                   <p className="text-sm text-foreground-muted">
                     You’re not in a workspace here yet. Ask a workspace admin to invite you.

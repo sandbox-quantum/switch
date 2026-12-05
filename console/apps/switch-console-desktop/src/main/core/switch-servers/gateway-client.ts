@@ -176,7 +176,9 @@ import type {
   EmailConfirmationRequested,
   Invitation,
   InvitationEmailDelivery,
+  InvitingOrganization,
   JoinableWorkspaces,
+  OrganizationInvitation,
   PendingInvitations,
   WorkspaceJoinDomains,
 } from '@shared/core/workspaces/invitations';
@@ -1538,6 +1540,87 @@ export async function revokeInvitation(
     { authenticated: true, method: 'DELETE' }
   );
   return mapInvitation((await res.json()) as InvitationJson);
+}
+
+/**
+ * The organization of the workspace the session is bound to, where its
+ * members come from the account every Switch product shares; null where they
+ * do not, where the workspace is in no organization, and on a server older
+ * than the route. Each of those invites with the workspace's own links.
+ */
+export async function fetchDirectoryOrganization(
+  server: SwitchServer
+): Promise<InvitingOrganization | null> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/current', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return null;
+    throw cause;
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  const flag = (key: string): boolean => {
+    const value = json[key];
+    if (typeof value !== 'boolean') {
+      throw new GatewayError(
+        'http',
+        `${server.name} reported an unreadable ${key}: ${String(value)}`
+      );
+    }
+    return value;
+  };
+  if (!flag('members_from_directory')) return null;
+  if (typeof json.id !== 'string' || typeof json.name !== 'string') {
+    throw new GatewayError(
+      'http',
+      `${server.name} reported an organization without an id or a name`
+    );
+  }
+  return {
+    id: json.id,
+    name: json.name,
+    administers: flag('administers'),
+    directoryTakesChanges: flag('directory_takes_changes'),
+  };
+}
+
+/**
+ * Invite `email` to the bound workspace's organization through the account
+ * every Switch product shares, which sends the invitation e-mail: the
+ * dashboard's Invite users there. Org Admins only. Where the admin's sign-in
+ * there has to be done again first, raises {@link DirectorySignInRequiredError}.
+ */
+export async function inviteToOrganization(
+  server: SwitchServer,
+  email: string,
+  role: OrganizationRole
+): Promise<OrganizationInvitation> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations/current/invitations', {
+      authenticated: true,
+      method: 'POST',
+      body: { email, role },
+    });
+  } catch (cause) {
+    throw directorySignInRequired(cause) ?? cause;
+  }
+  const json = (await res.json()) as {
+    id: string;
+    email: string;
+    role: string;
+    state: string;
+    created_at: string;
+    expires_at: string;
+  };
+  return {
+    id: json.id,
+    email: json.email,
+    role: json.role === 'org_admin' ? 'org_admin' : 'member',
+    state: json.state,
+    createdAt: json.created_at,
+    expiresAt: json.expires_at,
+  };
 }
 
 /**

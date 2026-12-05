@@ -38,6 +38,8 @@ const state = vi.hoisted(() => ({
   noAdd: new Set<string>(),
   /** Servers that give each organization one workspace. */
   oneWorkspace: new Set<string>(),
+  /** Servers that keep organizations in the account every Switch product shares. */
+  inDirectory: new Set<string>(),
   showModal: vi.fn(),
   listPendingInvitations: vi.fn(),
   acceptPendingInvitation: vi.fn(),
@@ -62,6 +64,7 @@ vi.mock('@renderer/lib/ipc', () => ({
           canAddWorkspace: !state.noAdd.has(serverId),
           oneWorkspacePerOrganization: state.oneWorkspace.has(serverId),
           organizations: state.organizations.has(serverId),
+          organizationsInDirectory: state.inDirectory.has(serverId),
           workspaceId: state.activeId,
         }),
     },
@@ -290,6 +293,7 @@ beforeEach(() => {
   state.organizations.clear();
   state.noAdd.clear();
   state.oneWorkspace.clear();
+  state.inDirectory.clear();
   state.showModal.mockReset();
   state.listPendingInvitations.mockReset().mockResolvedValue({ kind: 'listed', invitations: [] });
   state.acceptPendingInvitation.mockReset();
@@ -490,6 +494,28 @@ describe('inviting people from the switcher', () => {
     await openSwitcher([server('srv-1', 'Acme')], [workspace('ws-a', 'srv-1')], 'ws-a');
 
     expect(inviteButton('ws-a')).toBeUndefined();
+  });
+
+  it('is offered only to Org Admins where organizations live in the shared account', async () => {
+    // As on the dashboard there: only an Org Admin invites, to the organization.
+    state.inDirectory.add('srv-1');
+    await openSwitcher(
+      [server('srv-1', 'Acme')],
+      [
+        workspace('ws-a', 'srv-1', {
+          role: 'admin',
+          organization: { id: 'org-a', name: 'A', role: 'member' },
+        }),
+        workspace('ws-b', 'srv-1', {
+          role: 'member',
+          organization: { id: 'org-b', name: 'B', role: 'org_admin' },
+        }),
+      ],
+      'ws-a'
+    );
+
+    expect(inviteButton('ws-a')).toBeUndefined();
+    expect(inviteButton('ws-b')).toBeDefined();
   });
 });
 
@@ -988,6 +1014,22 @@ describe('a server with no workspace to show yet', () => {
     expect(document.body.textContent).toContain('No workspace yet');
     expect(menuText()).toContain('New workspace');
     expect(names()).not.toContain('Switch Cloud');
+  });
+
+  it('points at an organization admin, not an invitation here, where organizations live in the shared account', async () => {
+    state.noMembership.add('cloud');
+    state.inDirectory.add('cloud');
+    state.noCreate.add('cloud');
+    await openSwitcher(
+      [server('srv-1', 'Acme'), server('cloud', 'Switch Cloud')],
+      [workspace('ws-a', 'srv-1'), workspace('Switch Cloud', 'cloud', { tenantId: null })],
+      'ws-a'
+    );
+
+    expect(document.body.textContent).toContain(
+      'No workspace yet — ask an admin of your organization to invite you.'
+    );
+    expect(document.body.textContent).not.toContain('accept an invitation below');
   });
 
   it('names the button after the missing workspace while the placeholder is open', async () => {
