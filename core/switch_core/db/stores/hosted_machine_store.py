@@ -1417,6 +1417,15 @@ class CloudMachineStore:
         self.start(machine, now)
         await session.flush()
 
+    async def lift_move_hold(
+        self, factory: async_sessionmaker[AsyncSession], machine_id: str
+    ) -> None:
+        """A rollback before the flip: lift any hold on the agents that a
+        flip left behind when it died after its per-workspace commits and
+        before its own, so the v1 machine's next controller takes them.
+        Nothing to do when no flip ran. Each workspace commits its own."""
+        await self._set_moving_from(factory, machine_id, hold=False)
+
     async def _set_moving_from(
         self,
         factory: async_sessionmaker[AsyncSession],

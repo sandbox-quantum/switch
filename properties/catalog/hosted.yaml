@@ -214,7 +214,6 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      code: no state machine over the migration steps with crashes yet
       system: >
         deploy/hosted/migration-e2e drives the move on kind with traps, but
         names no property and checks no history
@@ -222,4 +221,20 @@ properties:
       `visibility/hosted_migration.py`: freeze, snapshot, flip, hold, copy,
       release, with a row lock and an advisory lock per person and two
       retries, each with a new box generation; agent ids are kept through
-      `moving_from_controller_id`.
+      `moving_from_controller_id`. The flip, the release and the rollback
+      revoke controllers and set or lift that hold in each workspace's own
+      commit before the step's own, so a run that dies leaves them done
+      under a step not yet recorded. `hosted_migration_machine.py` drives
+      runs, good and failed copies, rollbacks, retries and the clean-up, one
+      run at a time or two at once, an operator that dies at a revoke or
+      just before a step commits, the machine converging and enrolling, the
+      removal step and the person clicking in either workspace, and checks
+      the step's edges, the hold, that a claim mid-move changes nothing, and
+      what a move done, released or rolled back leaves. It found a rollback
+      after a flip that died leaving the agent held on the revoked v1
+      controller, fixed by the rollback lifting the hold
+      (`lift_move_hold`; pinned by a fixed scenario). It fails on the
+      planted bugs: that lift removed (the fixed scenario only), claims not
+      refusing a person mid-move, a rollback past the flip naming no box for
+      removal, the release keeping the hold, and the freeze not stopping
+      the machine.

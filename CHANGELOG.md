@@ -770,6 +770,11 @@ version of their own to them without also giving them a release of their own.
   the deletion could finish with the credential still valid on the box's disk.
   The controllers are now revoked again when the box reaches zero, before it
   counts as deleted and its disk is removed.
+- **Rolling back a move to a box gives the agents back after an interrupted
+  flip.** If the move's flip stopped partway (the v1 controller already
+  revoked and the agents held on it, the move still recorded at its snapshot),
+  a rollback restarted the v1 machine but left the agents held, so its new
+  controller never took them. The rollback now lets go of them.
 - **A cached controller token or room membership no longer outlives its TTL
   after a slow read.** The TTL counted from when the read was stored, so a
   change missed while the read was in flight could be served for the TTL plus
