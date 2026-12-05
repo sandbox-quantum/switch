@@ -509,7 +509,7 @@ describe('picking a workspace after signing in', () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
     expect(onboardingStore.page).toBe('meetBuddy');
   });

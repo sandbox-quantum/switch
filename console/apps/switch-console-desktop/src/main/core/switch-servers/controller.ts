@@ -94,6 +94,7 @@ import {
   cancelOidcLogin,
   type LoginError,
   oidcLogin,
+  type OidcSignInPlace,
   passwordLogin,
   type SignupError,
   signup,
@@ -209,6 +210,28 @@ const SIGN_IN_FAILURE: Record<LoginError['kind'], TelemetrySignInFailure> = {
   cancelled: 'cancelled',
   failed: 'failed',
 };
+
+/**
+ * Where a browser sign-in to `server` is done: in Console's own window on a
+ * server that cannot hand one back to this computer; WorkOS AuthKit's page in
+ * Console's window when that was asked for and the server signs in through
+ * AuthKit; the system browser otherwise. A server that stopped signing in
+ * through AuthKit since the screen asked gets the browser, and the log says so.
+ */
+function oidcSignInPlace(
+  server: SwitchServer,
+  config: SwitchAuthConfig,
+  inApp: boolean
+): OidcSignInPlace {
+  if (!config.oidcBrowserHandoff) return 'window';
+  if (!inApp) return 'browser';
+  if (config.signInProvider === 'workos') return 'authKitWindow';
+  log.warn('switch-servers: the server no longer signs in through AuthKit; using the browser', {
+    server: server.id,
+    signInProvider: config.signInProvider,
+  });
+  return 'browser';
+}
 
 function signInFailureReason(result: Result<unknown, LoginError>): TelemetrySignInFailure {
   return result.success ? 'none' : SIGN_IN_FAILURE[result.error.kind];
@@ -1075,10 +1098,15 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `inApp`: show WorkOS AuthKit's page in a window of Console's own
+   * rather than the system browser, on a server signing in through AuthKit.
+   */
   oidcLogin: async (
     serverId: string,
-    provider: string | null
+    provider: string | null,
+    inApp: boolean
   ): Promise<Result<true, LoginError>> => {
     const server = await requireServer(serverId);
     const unreachable = hostUnreachable(server);
@@ -1089,7 +1117,7 @@ export const switchServersController = createRPCController({
     let result: Result<true, LoginError>;
     try {
       const config = await readAuthConfig(server);
-      result = await oidcLogin(server, provider, config.oidcBrowserHandoff);
+      result = await oidcLogin(server, provider, oidcSignInPlace(server, config, inApp));
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.
       reportSignIn('oidc', server, 'failed');
@@ -1100,7 +1128,7 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** Gives up a sign-in waiting on the system browser. */
+  /** Gives up a sign-in waiting on the system browser or in the AuthKit window. */
   cancelOidcLogin: (serverId: string): void => cancelOidcLogin(serverId),
 
   signup: async (params: SignupParams): Promise<Result<SignupResult, SignupError>> => {

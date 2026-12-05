@@ -37,6 +37,7 @@ const stopForDeletedAccount = vi.hoisted(() => vi.fn());
 const OWNED = { agents: new Set(['sw-scout']), unconfirmed: [], machine: 'yes' as const };
 const ownedBySignedInAccount = vi.hoisted(() => vi.fn(async (_server: unknown) => OWNED));
 const passwordLogin = vi.hoisted(() => vi.fn());
+const oidcLogin = vi.hoisted(() => vi.fn());
 const signup = vi.hoisted(() => vi.fn());
 const reconcileServerWorkspaces = vi.hoisted(() => vi.fn());
 const listWorkspacesForServer = vi.hoisted(() => vi.fn());
@@ -112,7 +113,7 @@ vi.mock('@main/core/workspaces/workspaces-store', () => ({
 vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock('./auth', () => ({ oidcLogin: vi.fn(), passwordLogin, signup }));
+vi.mock('./auth', () => ({ oidcLogin, passwordLogin, signup }));
 // Reads this install's own agent rows, and through them the database client.
 vi.mock('./backfill-agent-icons', () => ({ backfillAgentIcons: vi.fn() }));
 // Reaches the encrypted secrets store, and through it the database client.
@@ -303,6 +304,56 @@ describe('gateway calls on an unreachable host', () => {
   });
 });
 
+describe('where a browser sign-in is done', () => {
+  const CANCELLED = { success: false, error: { kind: 'cancelled', message: 'Cancelled.' } };
+  const config = (fields: Record<string, unknown>) => ({
+    deploymentKind: null,
+    oidcBrowserHandoff: true,
+    signInProvider: 'workos',
+    ...fields,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getServer.mockResolvedValue(server({}));
+    managedServerHostBlocked.mockReturnValue(null);
+    oidcLogin.mockResolvedValue(CANCELLED);
+  });
+
+  it.each([
+    ['AuthKit’s page in Console’s window, asked for', config({}), true, 'authKitWindow'],
+    ['the browser, when the browser was asked for', config({}), false, 'browser'],
+    [
+      'the browser on a server signing in through another provider',
+      config({ signInProvider: 'oidc' }),
+      true,
+      'browser',
+    ],
+    [
+      'the browser on a server predating the field',
+      config({ signInProvider: null }),
+      true,
+      'browser',
+    ],
+    [
+      'the cookie-reading window on a server that cannot hand back',
+      config({ oidcBrowserHandoff: false }),
+      true,
+      'window',
+    ],
+  ])('signs in in %s', async (_case, authConfig, inApp, place) => {
+    fetchAuthConfig.mockResolvedValue(authConfig);
+
+    await expect(switchServersController.oidcLogin('srv', null, inApp)).resolves.toEqual(CANCELLED);
+
+    expect(oidcLogin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'srv' }),
+      null,
+      place
+    );
+  });
+});
+
 describe('an action a server whose host has gone down cannot take', () => {
   const blocked = {
     sshHost: 'h',
@@ -369,7 +420,7 @@ describe('an action a server whose host has gone down cannot take', () => {
     managedServerHostBlocked.mockReturnValue(null);
     fetchAuthConfig.mockRejectedValue(new Error('502 from the server'));
 
-    await expect(switchServersController.oidcLogin('srv', null)).rejects.toThrow('502');
+    await expect(switchServersController.oidcLogin('srv', null, false)).rejects.toThrow('502');
 
     expect(trackEvent).toHaveBeenCalledWith(
       'server_sign_in',

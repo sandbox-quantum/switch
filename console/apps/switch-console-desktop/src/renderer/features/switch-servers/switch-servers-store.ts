@@ -783,10 +783,14 @@ export class SwitchServersStore {
     return result.data.machine;
   }
 
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
-  async oidcLogin(serverId: string, provider: string | null): Promise<boolean> {
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `inApp`: WorkOS AuthKit's page in a window of Console's own rather
+   * than the system browser, for a server signing in through AuthKit.
+   */
+  async oidcLogin(serverId: string, provider: string | null, inApp: boolean): Promise<boolean> {
     runInAction(() => this.signInErrors.delete(serverId));
-    const result = await rpc.switchServers.oidcLogin(serverId, provider);
+    const result = await rpc.switchServers.oidcLogin(serverId, provider, inApp);
     if (!result.success) {
       // A user-cancelled window is not an error worth shouting about.
       if (result.error.kind !== 'cancelled') {
@@ -807,7 +811,8 @@ export class SwitchServersStore {
     return true;
   }
 
-  /** Gives up a sign-in waiting on the system browser; its `oidcLogin` resolves as cancelled. */
+  /** Gives up a sign-in waiting on the system browser or in the AuthKit window; its
+   * `oidcLogin` resolves as cancelled. */
   cancelOidcLogin(serverId: string): void {
     void rpc.switchServers.cancelOidcLogin(serverId);
   }

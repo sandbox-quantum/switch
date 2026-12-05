@@ -110,6 +110,14 @@ class AuthKitTokens:
 #: them, in the order to try them; none to refuse.
 ChooseOrganization = Callable[[list[AuthKitOrganization]], Awaitable[list[str]]]
 
+#: The identity providers a sign-in may go straight to, past AuthKit's own
+#: page, by WorkOS's names for them. Switch Console sends someone there in the
+#: system browser when they choose one on AuthKit's page in its sign-in window,
+#: where those providers refuse to sign anyone in.
+DIRECT_PROVIDERS = frozenset(
+    {"GoogleOAuth", "GitHubOAuth", "MicrosoftOAuth", "AppleOAuth"}
+)
+
 #: What WorkOS answers for an organization whose own policy the sign-in, or a
 #: session as it stands, does not meet: single sign-on, MFA, or a way of
 #: signing in it allows. Another organization, or signing in again its way,
@@ -180,18 +188,23 @@ class AuthKit:
         redirect_uri: str,
         state: str,
         challenge: str,
+        provider: str,
         extra: Mapping[str, str],
     ) -> str:
         """AuthKit's hosted sign-in, coming back to `redirect_uri` with a code
-        only the verifier behind `challenge` exchanges. `extra` carries what
-        WorkOS sent to the Initiate login URI for the sign-in to continue
+        only the verifier behind `challenge` exchanges. `provider` is
+        `authkit` for AuthKit's own page, or one of `DIRECT_PROVIDERS` to go
+        straight to that identity provider. `extra` carries what WorkOS sent
+        to the Initiate login URI for the sign-in to continue
         (`invitation_token`, `organization_id`, `login_hint`)."""
+        if provider != "authkit" and provider not in DIRECT_PROVIDERS:
+            raise ValueError(f"Not a provider AuthKit signs in through: {provider}")
         query = {
             **extra,
             "client_id": self.client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "provider": "authkit",
+            "provider": provider,
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",

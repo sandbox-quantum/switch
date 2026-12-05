@@ -2461,8 +2461,18 @@ describe('sign-up support', () => {
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      signInProvider: null,
       deploymentKind: null,
     });
+  });
+
+  it('reads who signs people in, and nothing it does not know', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'workos' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('workos');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'oidc' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBe('oidc');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, sign_in_provider: 'okta' }));
+    expect((await fetchAuthConfig(SERVER)).signInProvider).toBeNull();
   });
 
   it('reads which kind of server it says it is, and nothing it does not know', async () => {

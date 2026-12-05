@@ -490,7 +490,7 @@ describe('a server whose organizations live in the shared directory (production)
     expect(onboardingStore.page).toBe('createWorkspace');
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
     expect(createWorkspace).toHaveBeenCalledTimes(2);
     expect(createWorkspace).toHaveBeenLastCalledWith('srv-1', 'Acme');
     // It does not onboard people, so there are no team questions.

@@ -614,6 +614,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
+    sign_in_provider?: unknown;
     deployment_kind?: unknown;
   };
   return {
@@ -625,6 +626,10 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),
     oidcBrowserHandoff: json.oidc_browser_handoff === true,
+    signInProvider:
+      json.sign_in_provider === 'workos' || json.sign_in_provider === 'oidc'
+        ? json.sign_in_provider
+        : null,
     // Absent on a server predating it, whose kind is then worked out as before.
     deploymentKind: asDeploymentKind(json.deployment_kind),
   };

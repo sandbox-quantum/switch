@@ -75,10 +75,17 @@ export type ServerSignIn = {
   canSubmitPassword: boolean;
   /** Both resolve true only when the session is live afterwards. */
   signInWithPassword: () => Promise<boolean>;
-  /** `provider`: one of the server's sign-in options, or null for its one SSO button. */
-  signInWithOidc: (provider: string | null) => Promise<boolean>;
-  /** The sign-in option waiting on the browser, or null; `undefined` for none. */
+  /**
+   * `provider`: one of the server's sign-in options, or null for its one SSO
+   * button. `inApp`: WorkOS AuthKit's page in a window of Console's own, on a
+   * server signing in through it (`signsInWithAuthKit`), rather than the
+   * system browser.
+   */
+  signInWithOidc: (provider: string | null, inApp: boolean) => Promise<boolean>;
+  /** The sign-in option waiting on the browser or the window, or null; `undefined` for none. */
   oidcWaiting: string | null | undefined;
+  /** Whether the sign-in waited on is in Console's AuthKit window. */
+  oidcWaitingInApp: boolean;
   /** Gives up the sign-in this form is waiting on in the browser, if it is
    * waiting on one. Leaving the form does it too. */
   cancelOidc: () => void;
@@ -107,6 +114,7 @@ export function useServerSignIn(serverId: string): ServerSignIn {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcWaiting, setOidcWaiting] = useState<string | null | undefined>(undefined);
+  const [oidcWaitingInApp, setOidcWaitingInApp] = useState(false);
   // Read when the form goes, where state would be the first render's.
   const waitingOnBrowser = useRef(false);
 
@@ -187,17 +195,20 @@ export function useServerSignIn(serverId: string): ServerSignIn {
     error,
     canSubmitPassword,
     signInWithPassword,
-    signInWithOidc: async (provider) => {
+    signInWithOidc: async (provider, inApp) => {
       setOidcWaiting(provider);
+      setOidcWaitingInApp(inApp);
       waitingOnBrowser.current = true;
       try {
-        return await attempt(() => switchServersStore.oidcLogin(serverId, provider));
+        return await attempt(() => switchServersStore.oidcLogin(serverId, provider, inApp));
       } finally {
         waitingOnBrowser.current = false;
         setOidcWaiting(undefined);
+        setOidcWaitingInApp(false);
       }
     },
     oidcWaiting,
+    oidcWaitingInApp,
     cancelOidc,
     submitForm: async () => {
       if (mode === 'signUp') {
@@ -216,6 +227,15 @@ export function useServerSignIn(serverId: string): ServerSignIn {
           ? 'Signing in…'
           : 'Sign in',
   };
+}
+
+/**
+ * Whether the server signs people in through WorkOS AuthKit's hosted page and
+ * can hand a sign-in back to this computer, so Console can show that page in a
+ * window of its own. False for a server predating `signInProvider`.
+ */
+export function signsInWithAuthKit(config: SwitchAuthConfig): boolean {
+  return config.signInProvider === 'workos' && config.oidcBrowserHandoff;
 }
 
 function FieldError({ id, message }: { id: string; message: string | undefined }) {
@@ -269,9 +289,9 @@ export const ServerSignInFields = observer(function ServerSignInFields({
     if (signedIn) onSignedIn(signedIn);
   };
 
-  const submitOidc = async (provider: string | null) => {
+  const submitOidc = async (provider: string | null, inApp: boolean) => {
     if (signIn.submitting) return;
-    if (await signIn.signInWithOidc(provider)) onSignedIn({ machine: null });
+    if (await signIn.signInWithOidc(provider, inApp)) onSignedIn({ machine: null });
   };
   const oidcButtons = oidcSignInButtons(
     config?.oidcLoginOptions ?? [],
@@ -291,6 +311,16 @@ export const ServerSignInFields = observer(function ServerSignInFields({
 
   const showEmailForm = signingUp || config.passwordLoginEnabled;
   const showOidc = !signingUp && config.oidcEnabled;
+  // AuthKit's page opens in Console's window, where an email and password, a
+  // new account and its emailed code are done; a provider picked there goes
+  // on in the browser. The browser stays on offer for the whole sign-in.
+  const inApp = signsInWithAuthKit(config);
+  const oidcLabel = (label: string) =>
+    cloudBrowserButton
+      ? inApp
+        ? 'Continue'
+        : 'Continue in your browser'
+      : `Continue with ${label}`;
 
   return (
     <div className="flex flex-col gap-4">
@@ -309,14 +339,14 @@ export const ServerSignInFields = observer(function ServerSignInFields({
               variant="outline"
               className="w-full justify-center gap-2"
               disabled={signIn.submitting}
-              onClick={() => void submitOidc(option.id)}
+              onClick={() => void submitOidc(option.id, inApp)}
             >
               {signIn.oidcWaiting === option.id ? (
                 <Spinner className="size-4" />
               ) : (
                 <SignInProviderLogo id={option.id} label={option.label} />
               )}
-              {cloudBrowserButton ? 'Continue in your browser' : `Continue with ${option.label}`}
+              {oidcLabel(option.label)}
             </Button>
           ))}
           {cloudBrowserButton && signIn.oidcWaiting === undefined && (
@@ -324,9 +354,23 @@ export const ServerSignInFields = observer(function ServerSignInFields({
               New to Switch Cloud? You create your account there too.
             </p>
           )}
+          {inApp && signIn.oidcWaiting === undefined && (
+            <button
+              type="button"
+              className="self-start bg-transparent p-0 text-xs font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"
+              disabled={signIn.submitting}
+              onClick={() => void submitOidc(null, false)}
+            >
+              Sign in with your browser instead
+            </button>
+          )}
           {signIn.oidcWaiting !== undefined && config.oidcBrowserHandoff && (
             <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
-              <span>Finish signing in in your browser. This page moves on once you're done.</span>
+              <span>
+                {signIn.oidcWaitingInApp
+                  ? 'Finish signing in in the window that opened. Choosing Google, GitHub, Microsoft or your company’s sign-in there goes on in your browser. This page moves on once you’re done.'
+                  : "Finish signing in in your browser. This page moves on once you're done."}
+              </span>
               <button
                 type="button"
                 className="bg-transparent p-0 font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"

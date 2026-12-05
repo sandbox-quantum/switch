@@ -25,6 +25,7 @@ from switch_core.gateway.sign_in_flow import (
 )
 from switch_core.keys import Keyring
 from switch_core.workos_authkit import (
+    DIRECT_PROVIDERS,
     AuthKit,
     AuthKitOrganization,
     AuthKitRefused,
@@ -61,6 +62,19 @@ def forwarded_from(request: Request) -> dict[str, str]:
             raise HTTPException(status_code=400, detail=f"Malformed {name}")
         found[name] = value
     return found
+
+
+def authorize_provider(value: str | None) -> str:
+    """The provider AuthKit's authorize endpoint is sent to: its own page
+    (`authkit`) when the sign-in names none, else the identity provider it
+    names, which must be one of `DIRECT_PROVIDERS`."""
+    if value is None:
+        return "authkit"
+    if value not in DIRECT_PROVIDERS:
+        raise HTTPException(
+            status_code=400, detail=f"Unknown AuthKit provider: {value[:64]}"
+        )
+    return value
 
 
 # AuthKit's own sign-in, PKCE on the server. Each sign-in under way is kept in
@@ -142,6 +156,7 @@ def authkit_login(
     forwarded: dict[str, str],
     keyring: Keyring,
     *,
+    provider: str,
     restarted: bool,
 ) -> RedirectResponse:
     now = int(time.time())
@@ -168,6 +183,7 @@ def authkit_login(
             redirect_uri=redirect_uri,
             state=state,
             challenge=challenge_of(verifier),
+            provider=provider,
             extra=forwarded,
         ),
         status_code=302,
