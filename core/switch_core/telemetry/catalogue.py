@@ -303,7 +303,7 @@ class _Registered(PropertyType):
         if not isinstance(value, str):
             return f"expected a registered slug, got {type(value).__name__}"
         if value not in self.values:
-            return f"expected a registered slug or one of {sorted(self.extra)}, got {value!r}"
+            return _outside(self.values)
         return None
 
 
