@@ -138,7 +138,19 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   );
   const agents = useManagedAgents(serverId);
   const existing = findBuddy(agents.data);
-  const agentsKnown = agents.data !== undefined;
+  // A list read before this page, or for the workspace main read before the
+  // first run picked one, may not hold a buddy made on the dashboard: wait for
+  // one read since this page opened, so no start screen shows for a moment
+  // before the buddy is found.
+  const [agentsSettled, setAgentsSettled] = useState(false);
+  if (
+    !agentsSettled &&
+    agents.data !== undefined &&
+    agents.isFetchedAfterMount &&
+    !agents.isFetching
+  )
+    setAgentsSettled(true);
+  const agentsKnown = agentsSettled || existing !== null;
   // Once: leaving the flow unmounts this page. Not for the buddy this page is
   // setting up, which can turn up among the agents before it is ready.
   const settingUp = page.kind === 'setting-up';

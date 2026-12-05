@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
     | { kind: 'failed'; error: string },
   early: null as Reported[] | null,
   agents: [] as { agentId: string; name: string }[] | undefined,
+  agentsFresh: true,
   cloudMachines: undefined as CloudMachine[] | null | undefined,
   cloudMachinesError: null as unknown,
   cloudState: { kind: 'starting', line: 'Getting your cloud box ready…' } as unknown,
@@ -61,7 +62,13 @@ vi.mock('@renderer/features/switch-buddy/create-buddy', () => ({
   createBuddy: state.createBuddy,
 }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
-  useManagedAgents: () => ({ data: state.agents, error: null, refetch: vi.fn() }),
+  useManagedAgents: () => ({
+    data: state.agents,
+    error: null,
+    refetch: vi.fn(),
+    isFetchedAfterMount: state.agents !== undefined && state.agentsFresh,
+    isFetching: false,
+  }),
 }));
 vi.mock('@renderer/features/cloud-agents/use-cloud-agents', () => ({
   useCloudMachines: (serverId: string | null) => ({
@@ -184,6 +191,7 @@ beforeEach(() => {
   state.computer = { kind: 'off' };
   state.early = [ready('claude'), signedOut('codex')];
   state.agents = [];
+  state.agentsFresh = true;
   state.cloudMachines = undefined;
   state.cloudMachinesError = null;
   state.cloudState = { kind: 'starting', line: 'Getting your cloud box ready…' };
@@ -816,6 +824,18 @@ describe('someone who already has a buddy', () => {
     await render(true);
     await render(true);
     expect(onHasBuddy).toHaveBeenCalledTimes(1);
+  });
+
+  it('is offered nothing while only a list read before the page is known', async () => {
+    // Read for the workspace main had before the first run picked one: no buddy in it yet.
+    state.agents = [];
+    state.agentsFresh = false;
+    state.cloudMachines = [];
+    await render(true);
+
+    expect(container.querySelector('[data-backdrop]')).not.toBeNull();
+    expect(frame()).toBeNull();
+    expect(buttons()).toEqual([]);
   });
 
   it('is offered nothing until their agents are known', async () => {

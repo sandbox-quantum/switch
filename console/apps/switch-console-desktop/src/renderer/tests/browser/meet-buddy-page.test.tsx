@@ -68,7 +68,13 @@ vi.mock('@renderer/features/switch-buddy/create-buddy', () => ({
 }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
   MANAGED_AGENTS_KEY: 'managed-agents',
-  useManagedAgents: () => ({ data: state.agents, error: null, refetch: vi.fn() }),
+  useManagedAgents: () => ({
+    data: state.agents,
+    error: null,
+    refetch: vi.fn(),
+    isFetchedAfterMount: state.agents !== undefined,
+    isFetching: false,
+  }),
 }));
 // A server without cloud agents: the buddy runs on this computer. Where it
 // runs on Switch Cloud is covered by `meet-buddy-placement.test.ts`.
