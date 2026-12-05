@@ -40,7 +40,7 @@ export function systemdEnvironment(assignment: string): string {
 /** A free-text value such as `Description=`, written unquoted. */
 export function systemdText(value: string): string {
   refuseControlCharacters(value);
-  if (value.endsWith('\\')) {
+  if (value.trimEnd().endsWith('\\')) {
     throw new Error(
       `Cannot write a value ending in a backslash into a systemd unit: ${JSON.stringify(value)}`
     );
