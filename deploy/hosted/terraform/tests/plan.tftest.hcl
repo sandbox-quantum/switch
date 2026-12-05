@@ -90,7 +90,7 @@ run "rendered_permissions" {
     error_message = "Data creation must be constrained to the approved capacity."
   }
   assert {
-    condition     = one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "RequireMetadataTokens"]).Condition.StringNotEquals["ec2:MetadataHttpTokens"] == "required"
+    condition     = one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "RequireMetadataTokens"]).Condition.StringNotEqualsIfExists["ec2:MetadataHttpTokens"] == "required"
     error_message = "Controller launch must require IMDSv2."
   }
   assert {
