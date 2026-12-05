@@ -376,6 +376,20 @@ class AuthKit:
         ]
         return organizations, pending
 
+    async def invitation_organization(self, token: str) -> str | None:
+        """The WorkOS organization the invitation `token` is to, or None for
+        one to the application alone."""
+        path = f"/user_management/invitations/by_token/{quote(token, safe='')}"
+        response = await self._request("GET", path, authorized=True)
+        if response.status_code != 200:
+            raise self._refusal(response, path)
+        organization_id = _body(response).get("organization_id")
+        return (
+            organization_id
+            if isinstance(organization_id, str) and organization_id
+            else None
+        )
+
     async def active_session_ids(self, user_id: str) -> set[str]:
         """The ids of the AuthKit sessions of WorkOS user `user_id` (a
         `user_…` id, not a Switch account's) that are still active, across
