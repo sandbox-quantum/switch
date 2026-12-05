@@ -6422,6 +6422,9 @@ version of their own to them without also giving them a release of their own.
   protocol instead of being asked again before every heal, about every five
   minutes per machine; a no is still asked again each time.
 
+- **On Windows, an SSH Linux host's agent CLIs are found.** Provider readiness
+  looked for them as if the host ran Windows, so an installed CLI read as
+  "CLI not installed".
 - **Connecting a messaging app through its own install is counted.**
   `bridge_connected` gains `method` (`credentials` or `app_install`): an
   install that started and failed is reported, and one that finished is

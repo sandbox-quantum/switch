@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   deploy: vi.fn(),
   exec: vi.fn(),
   dispose: vi.fn(),
+  probe: vi.fn(),
   resolved: { path: '/usr/bin/claude', selectionProblem: null as string | null },
   found: '/usr/bin/claude' as string | null,
   plugin: {
@@ -24,7 +25,10 @@ vi.mock('@main/core/agent-runtime/impl/resolve-agent-executable', () => ({
   resolveAgentExecutableWithReason: async () => mocks.resolved,
 }));
 vi.mock('@switch-console/core/deps/runtime', () => ({
-  resolveCommandPath: async () => mocks.found,
+  resolveCommandPath: mocks.probe,
+}));
+vi.mock('@main/core/agent-runtime/impl/remote-node-platform', () => ({
+  hostPlatform: async (connectionId: string | undefined) => (connectionId ? 'linux' : 'windows'),
 }));
 vi.mock('@main/core/providers/plugin-registry', () => ({
   getPlugin: () => mocks.plugin,
@@ -50,6 +54,7 @@ beforeEach(() => {
   mocks.plugin.metadata = { name: 'Claude Code' };
   mocks.resolved = { path: '/usr/bin/claude', selectionProblem: null };
   mocks.found = '/usr/bin/claude';
+  mocks.probe.mockImplementation(async () => mocks.found);
   mocks.exec.mockResolvedValue({
     stdout: JSON.stringify({ status: 'authenticated', message: 'Signed in', models: [] }),
   });
@@ -161,4 +166,12 @@ it('keeps the plain not-installed message when nothing was chosen', async () => 
   expect(readiness.message).toBe(
     'Claude Code is not installed or its selected executable cannot be found.'
   );
+});
+
+it("checks that the CLI is installed using the SSH host's platform", async () => {
+  mocks.locate.mockResolvedValue(null);
+
+  await getProviderReadiness(remote, false);
+
+  expect(mocks.probe).toHaveBeenCalledWith('/usr/bin/claude', expect.anything(), 'linux');
 });
