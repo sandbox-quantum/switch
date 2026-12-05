@@ -407,9 +407,9 @@ describe("OrganizationUsersSettings", () => {
       });
       renderPage(TRUST);
 
-      expect(within(await screen.findByTestId("row-me")).getByText("Org Admin")).toBeTruthy();
-      expect(within(screen.getByTestId("row-drifter")).getByText("Viewer")).toBeTruthy();
-      expect(menuItems("Drifter").map((i) => i.label)).toContain("Make Org Admin");
+      expect(within(await screen.findByTestId("row-me")).getByText("Admin")).toBeTruthy();
+      expect(within(screen.getByTestId("row-drifter")).getByText("Member")).toBeTruthy();
+      expect(menuItems("Drifter").map((i) => i.label)).toContain("Make Admin");
     });
 
     it("says a promotion gives billing permissions in Switch Trust, and sends nothing on cancel", async () => {
@@ -420,7 +420,7 @@ describe("OrganizationUsersSettings", () => {
       renderPage(TRUST);
       await screen.findByTestId("row-drifter");
 
-      fireEvent.click(within(openMenu("Drifter")).getByText("Make Org Admin"));
+      fireEvent.click(within(openMenu("Drifter")).getByText("Make Admin"));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(/Org Admin in Switch Trust, with billing permissions/)).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -438,10 +438,10 @@ describe("OrganizationUsersSettings", () => {
       renderPage(TRUST);
       await screen.findByTestId("row-bob");
 
-      fireEvent.click(within(openMenu("Bob")).getByText("Make Viewer"));
+      fireEvent.click(within(openMenu("Bob")).getByText("Make Member"));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(/earlier Switch Trust role is not kept/)).toBeTruthy();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Make Viewer" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Make Member" }));
 
       await waitFor(() =>
         expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ role: "member" }),
@@ -457,7 +457,7 @@ describe("OrganizationUsersSettings", () => {
       await screen.findByTestId("row-bob");
 
       expect(menuItems("Bob").map((i) => i.label)).toEqual([
-        "Make Org Admin",
+        "Make Admin",
         "Remove from organization",
       ]);
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
@@ -545,10 +545,10 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
       typeEmails(dialog, "pat@example.com, sam@example.com");
-      expect(within(dialog).getByRole("combobox", { name: "Role" }).textContent).toBe("Viewer");
-      choose("Role", "Org Admin");
+      expect(within(dialog).getByRole("combobox", { name: "Role" }).textContent).toBe("Member");
+      choose("Role", "Admin");
       expect(within(dialog).getByText(/also becomes Org Admin in Switch Trust, with billing/)).toBeTruthy();
-      choose("Role", "Viewer");
+      choose("Role", "Member");
       expect(within(dialog).queryByText(/billing/)).toBeNull();
       // The account settings send the e-mail: nothing about mail not being set up.
       expect(within(dialog).queryByText(/isn't set up/)).toBeNull();
@@ -610,7 +610,7 @@ describe("OrganizationUsersSettings", () => {
 
       const row = await screen.findByTestId("row-invitation_1");
       expect(screen.queryByTestId("row-invitation_2")).toBeNull();
-      expect(within(row).getByText("Viewer")).toBeTruthy();
+      expect(within(row).getByText("Member")).toBeTruthy();
       expect(within(row).getByText("Active")).toBeTruthy();
       fireEvent.click(within(row).getByRole("button", { name: "Actions for the invite for pat@example.com" }));
       fireEvent.click(screen.getByText("Resend invite"));
@@ -752,7 +752,7 @@ describe("OrganizationUsersSettings", () => {
         fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
         const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
         typeEmails(dialog, "pat@example.com, sam@example.com, kim@example.com");
-        choose("Role", "Org Admin");
+        choose("Role", "Admin");
         fireEvent.click(within(dialog).getByRole("button", { name: "Send invites" }));
 
         await waitFor(() => expect(window.location.href).toBe(LOGIN));
