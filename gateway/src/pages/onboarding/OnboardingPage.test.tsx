@@ -226,6 +226,36 @@ describe("OnboardingPage where the dashboard onboards people", () => {
     expect(await screen.findByLabelText("Organization name")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Review the license" })).toBeNull();
   });
+
+  it("asks for the organization's name and the invite link one at a time", async () => {
+    answer({
+      "GET /organizations/without-workspace": NONE_LEFT,
+      ...NO_OFFERS,
+      "GET /auth/me/license": [200, { version: "v2", accepted_version: "v2", accepted_at: null }],
+    });
+    vi.mocked(useAuth).mockReturnValue({
+      session: {
+        user: { id: "u1", name: "Ada", email: "ada@example.com", is_operator: false },
+        tenant: null,
+        tenants: [],
+        state: "needs_workspace",
+        can_create_workspace: true,
+      },
+      refresh: vi.fn(),
+      capabilities: { features: { hosted_agents: true } },
+    } as unknown as ReturnType<typeof useAuth>);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+    expect(screen.queryByText(/one workspace of the same name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Join with invite link" }));
+
+    expect(await screen.findByLabelText("Invite link")).toBeTruthy();
+    expect(screen.queryByLabelText("Organization name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
+    expect(await screen.findByLabelText("Organization name")).toBeTruthy();
+  });
 });
 
 describe("OnboardingPage where organizations are kept in the shared account", () => {
@@ -274,6 +304,17 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
 
     expect(await screen.findByRole("heading", { name: "Welcome to Switch Rooms!" })).toBeTruthy();
     expect(asked).toContain("PUT /auth/me/license");
+  });
+
+  it("offers no invite link, as people join through the account's own invitations", async () => {
+    answer({ "GET /organizations/without-workspace": NONE_LEFT, ...NO_OFFERS, ...ACCEPTED });
+    signedInHere(true);
+    render(<OnboardingPage />, { wrapper: MemoryRouter });
+
+    expect(await screen.findByText("Create a new organization for your team.")).toBeTruthy();
+    expect(screen.queryByText(/invited to/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
+    expect(screen.queryByRole("button", { name: /invite/i })).toBeNull();
   });
 
   it("sets up the organization by its name, as Switch Trust asks it", async () => {
@@ -392,6 +433,7 @@ describe("OnboardingPage where organizations are kept in the shared account", ()
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(location.assign).toHaveBeenCalledWith("/gateway/auth/oidc/login?next=%2F");
     expect(screen.queryByLabelText(/^Organization name/)).toBeNull();
+    expect(screen.queryByLabelText("Invite link")).toBeNull();
   });
 });
 

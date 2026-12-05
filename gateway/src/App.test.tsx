@@ -459,12 +459,13 @@ describe("signing up", () => {
 
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
     expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
-    const continueButton = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
-    expect(continueButton.disabled).toBe(true);
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Company size" })).getByRole("radio", { name: "11-50" }));
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Your role" })).getByRole("radio", { name: "Other" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
-    fireEvent.click(continueButton);
+    fireEvent.click(next);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     // The whole sign-up runs in this one test, so a busy full run gets longer.
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/overview"), {

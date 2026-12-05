@@ -162,13 +162,6 @@ export default function GetStartedPage() {
   useEffect(() => {
     if (user && tenantId) noteSentToGetStarted(user.id, tenantId);
   }, [user, tenantId]);
-  const exit: WizardExit = {
-    label: "Finish later",
-    onExit: () => {
-      reportDone("finish_later");
-      navigate("/");
-    },
-  };
   const cloudBuddy = buddyOf(cloud.snapshot?.agents);
   const unavailable = cloud.snapshot?.available === false;
   const useLocal = unavailable;
@@ -181,6 +174,16 @@ export default function GetStartedPage() {
   const refresh = useLocal ? local.refresh : cloud.refresh;
   const buddy = cloudBuddy;
   const [testServer, setTestServer] = useState(false);
+  // Leaving getting started half done is for trying it out on a test server.
+  const exit: WizardExit | null = testServer
+    ? {
+        label: "Finish later",
+        onExit: () => {
+          reportDone("finish_later");
+          navigate("/");
+        },
+      }
+    : null;
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | null>(null);
   useEffect(() => {
@@ -400,7 +403,7 @@ function MeetPage({
   testServer,
   onStartOver,
 }: {
-  exit: WizardExit;
+  exit: WizardExit | null;
   firstName: string | null;
   snapshot: CloudSnapshot | null;
   localDevice: ReturnType<typeof useLocalDevice> | null;
@@ -753,7 +756,7 @@ function ProviderPage({
   onSkip,
   onStart,
 }: {
-  exit: WizardExit;
+  exit: WizardExit | null;
   /** Getting started opened here, rather than on Meet switch-buddy: buddy asks
    * afresh, and there is nowhere to go back to. */
   firstPage: boolean;
@@ -869,11 +872,9 @@ function ProviderPage({
       leaving={false}
     >
       <div className="flex flex-col gap-4">
-        <p className="text-sm text-foreground-muted">
-          {localDevice === null
-            ? "Your Switch Cloud starts with no AI logins. Pick one and sign in to it:"
-            : "Pick an AI provider to power switch-buddy:"}
-        </p>
+        {localDevice !== null && (
+          <p className="text-sm text-foreground-muted">Pick an AI provider to power switch-buddy:</p>
+        )}
         {localDevice === null && snapshot?.boxElsewhere && (
           <p className="text-sm text-foreground-muted">
             Each workspace has its own cloud box, so sign in to your AI provider once here.
@@ -1115,6 +1116,15 @@ function WithCode({ text }: { text: string }) {
   );
 }
 
+/** Whose account a browser sign-in is with, by provider, where it isn't the provider's own name. */
+const SIGN_IN_ACCOUNTS: Record<string, string> = {
+  claude: "Claude",
+  codex: "ChatGPT",
+  opencode: "ChatGPT",
+  cursor: "Cursor",
+  antigravity: "Google",
+};
+
 const INPUT_CLASS =
   "h-9 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-foreground";
 
@@ -1149,6 +1159,7 @@ function LoginForm({
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const browser = shown.value === "browser";
+  const account = SIGN_IN_ACCOUNTS[provider] ?? name;
   const vertex = shown.value === "vertex";
   const signInFile = shown.value === "auth-json";
   const typed = shown.value === "setup-token" || shown.value === "api-key" ? shown.value : null;
@@ -1229,7 +1240,9 @@ function LoginForm({
       <p className="text-xs text-foreground-muted">
         <WithCode
           text={
-            vertex
+            browser
+              ? `Sign in with your ${account} account`
+              : vertex
               ? `${name} signs in to Google Vertex AI. Pick the JSON key of a service account that can use only Vertex AI (roles/aiplatform.user), or the sign-in \`gcloud auth application-default login\` writes.`
               : loginHint(provider, name, shown.value, "key")
           }
@@ -1275,15 +1288,15 @@ function LoginForm({
           onChange={(event) => setCredential(event.target.value)}
         />
       )}
-      <p className="text-xs text-foreground-muted">
-        {browser
-          ? "Your device runs the sign-in once it is up; this page shows you where to sign in."
-          : "It is encrypted here, in your browser, for your device alone: Switch only passes it on."}
-      </p>
+      {!browser && (
+        <p className="text-xs text-foreground-muted">
+          It is encrypted here, in your browser, for your device alone: Switch only passes it on.
+        </p>
+      )}
       {error && <Alert>{error}</Alert>}
       <div>
         <Button onClick={start} disabled={!ready}>
-          Start with {name}
+          {browser ? `Sign in with ${account}` : `Start with ${name}`}
         </Button>
       </div>
     </>
@@ -1326,7 +1339,7 @@ function SettingUpPage({
   onBack,
   onCreated,
 }: {
-  exit: WizardExit;
+  exit: WizardExit | null;
   snapshot: CloudSnapshot | null;
   localDevice: ReturnType<typeof useLocalDevice> | null;
   refresh: () => void;
