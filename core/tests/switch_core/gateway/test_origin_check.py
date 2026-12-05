@@ -382,6 +382,24 @@ def test_a_malformed_cookie_beside_switch_auth_cant_hide_it(cookie: str) -> None
     assert calls == []
 
 
+def test_repeated_cookie_headers_cannot_hide_switch_auth() -> None:
+    """HTTP/2 allows splitting `Cookie` across multiple header lines, and
+    Starlette's `request.cookies` reads every one of them."""
+    from switch_core.gateway.origin_check import refusal_rule
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/change",
+        "headers": [
+            (b"cookie", b"prefix=1"),
+            (b"cookie", b"switch_auth=session-token-zz7"),
+            (b"origin", b"https://evil.example.com"),
+        ],
+    }
+    assert refusal_rule(scope, frozenset({SERVER})) == "origin"
+
+
 # ── Sign-in is checked with no cookie ───────────────────────────────
 
 

@@ -152,12 +152,16 @@ def log_origin_setup(config: SwitchConfig, allowed: frozenset[str]) -> None:
 
 
 def _headers(scope: Scope) -> dict[str, str]:
-    """The request's headers by lower-case name; a repeated header keeps its
-    first value."""
+    """The request's headers by lower-case name; repeated `cookie` headers are
+    joined with `; ` and any other repeated header keeps its first value."""
     out: dict[str, str] = {}
     for raw_name, raw_value in scope.get("headers") or []:
         name = raw_name.decode("latin-1").lower()
-        out.setdefault(name, raw_value.decode("latin-1"))
+        value = raw_value.decode("latin-1")
+        if name == "cookie" and name in out:
+            out[name] = f"{out[name]}; {value}"
+        else:
+            out.setdefault(name, value)
     return out
 
 
