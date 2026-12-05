@@ -455,6 +455,15 @@ describe('ProviderStatuses trying a login with a test prompt', () => {
     expect(tried).toHaveLength(0);
   });
 
+  it('takes a CLI’s own word that it signed in until its next check says otherwise', async () => {
+    const { providers } = build(() => fails);
+    expect((await providers.check('claude', { verify: false })).auth).toBe('ok');
+    expect(providers.signedInByItsCli('claude')).toMatchObject({ auth: 'ok', auth_source: 'local' });
+    // Stale at once: the next check replaces it.
+    expect(providers.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('ok');
+    expect((await providers.check('claude', { verify: true })).auth).toBe('missing');
+  });
+
   it('keeps trying a login that has not worked yet', async () => {
     let answer = fails;
     const { providers, tried } = build(() => answer);

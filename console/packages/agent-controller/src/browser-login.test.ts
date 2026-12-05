@@ -100,6 +100,8 @@ function harness(overrides: Partial<BrowserLoginDeps> & { code?: string } = {}) 
       verified.push(options.verify);
       return { status: signedIn, problem: null };
     },
+    // Off by default: the sign-in then waits for its check, as before.
+    signedInByItsCli: async () => null,
     signal: new AbortController().signal,
     timeoutMs: 20_000,
     progressEveryMs: 20,
@@ -169,6 +171,44 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
     await expect(signInWithBrowser('op-1', 'claude', deps)).rejects.toBe(cancelled);
     expect(kept).toEqual([]);
   });
+
+  it.runIf(unix)(
+    'succeeds as soon as a CLI that keeps its own login says it signed in, and checks it behind',
+    async () => {
+      const path = join(dir, 'agent');
+      await writeFile(
+        path,
+        '#!/bin/sh\necho "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"\nsleep 0.2\n'
+      );
+      await chmod(path, 0o755);
+      let release: () => void = () => {};
+      const checkHeld = new Promise<void>((resolve) => (release = resolve));
+      const marked: string[] = [];
+      const { deps, reports, takenUp, verified } = harness({
+        binaryPath: async () => path,
+        signedInByItsCli: async (provider) => {
+          marked.push(provider);
+          return signedIn;
+        },
+      });
+      const checking = deps.takeUpLogin;
+      deps.takeUpLogin = async (provider, options) => {
+        await checkHeld;
+        return checking(provider, options);
+      };
+      // Resolves while the check is still held: nobody waits for it.
+      expect(await signInWithBrowser('op-1', 'cursor', deps)).toEqual({
+        outcome: 'succeeded',
+        output: { provider: signedIn },
+      });
+      expect(marked).toEqual(['cursor']);
+      expect(reports.map((report) => report.message)).not.toContain(CHECKING_MESSAGE);
+      release();
+      await vi.waitFor(() => expect(takenUp).toEqual(['cursor']));
+      expect(verified).toEqual([false]);
+    },
+    SLOW
+  );
 
   it.runIf(unix)(
     'leaves a CLI that keeps its own login signed in here, sealing nothing, and checks it',
