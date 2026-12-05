@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import AddressingRule, owner_only_policy
 from switch_core.agent_refusals import AgentRefused
@@ -45,6 +49,7 @@ from switch_core.db.audit import (
 from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_service import FIXED_MEMBERSHIP
+from switch_core.telemetry.buddies import BUDDY_TEMPLATE_ID, buddy_of
 from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
@@ -249,6 +254,57 @@ def owner_confirmation_problems(plans: Sequence[NewAgentPlan]) -> list[Problem]:
                 )
             )
     return problems
+
+
+@asynccontextmanager
+async def one_buddy_per_person(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    owner_id: str,
+    template_id: str | None,
+    plans: Sequence[NewAgentPlan],
+) -> AsyncIterator[None]:
+    """Around a run of `template_id` that creates `plans` for `owner_id`:
+    a run of switch-buddy's template is refused (`buddy_exists`) when the
+    owner already has a switch-buddy in the workspace, since each person has
+    one. Any other run passes straight through.
+
+    The block is the whole run, up to and including recording its install,
+    which is what marks the new agent as a buddy (`telemetry.buddies`). A
+    session-level advisory lock on the owner and workspace is held for all
+    of it, on a connection of its own, so of two runs at once (the dashboard
+    and Switch Console both setting up the same person), the second waits for
+    the first to finish and then finds its buddy. The lock goes with the
+    connection if the process dies."""
+    if template_id != BUDDY_TEMPLATE_ID or not plans:
+        yield
+        return
+    lock_key = {"key": f"switch-buddy:{tenant_id}:{owner_id}"}
+    async with session_factory() as lock:
+        await lock.execute(
+            text("SELECT pg_advisory_lock(hashtextextended(:key, 0))"), lock_key
+        )
+        try:
+            async with tenant_session(session_factory, tenant_id) as session:
+                existing = await buddy_of(session, tenant_id, owner_id)
+            if existing is not None:
+                raise AgentsNotCreated(
+                    [
+                        Problem(
+                            plan.slot,
+                            "buddy_exists",
+                            "A switch-buddy already exists for this person in "
+                            f"this workspace: '{existing.name}'. Each person has "
+                            "one; use it rather than creating another.",
+                        )
+                        for plan in plans
+                    ]
+                )
+            yield
+        finally:
+            await lock.execute(
+                text("SELECT pg_advisory_unlock(hashtextextended(:key, 0))"), lock_key
+            )
 
 
 def pending_addressing(

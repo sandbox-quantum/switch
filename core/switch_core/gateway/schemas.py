@@ -1791,6 +1791,9 @@ class SessionStateResponse(BaseModel):
     # in that account that Switch doesn't follow yet: creating one is
     # refused, and onboarding says why.
     in_unfollowed_organization: bool
+    # Whether the caller has been shown the "Free Beta for Switch Cloud"
+    # dialog, by the dashboard or Switch Console (`gateway/free_beta.py`).
+    free_beta_seen: bool
 
 
 MAX_INVITATION_USES = 100

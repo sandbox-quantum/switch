@@ -648,6 +648,15 @@ class UserStore:
         user.license_accepted_at = datetime.now(UTC)
         await session.flush()
 
+    async def record_free_beta_seen(self, session: AsyncSession, user: User) -> None:
+        """Record that `user` has seen the Free Beta dialog, now, unless they
+        had before: the first time is kept, however often it is asked."""
+        await session.execute(
+            update(User)
+            .where(User.id == user.id, User.free_beta_seen_at.is_(None))
+            .values(free_beta_seen_at=func.now())
+        )
+
     async def lock_operators(self, session: AsyncSession) -> set[str]:
         """The platform operators' ids, with each of their `users` rows locked
         until the transaction ends, in id order so two callers lock them in

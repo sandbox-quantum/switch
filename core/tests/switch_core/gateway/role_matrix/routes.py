@@ -256,6 +256,11 @@ ROUTES: dict[str, Case] = {
         json={"version": "not-the-current-one"},
         why="Your own: refused, the version not being the current license's.",
     ),
+    "PUT /gateway/auth/me/free-beta-seen": put(
+        f"{G}/auth/me/free-beta-seen",
+        SELF,
+        why="Your own: that you have seen the Free Beta dialog.",
+    ),
     "GET /gateway/auth/me/deletion": get(f"{G}/auth/me/deletion", SELF),
     "DELETE /gateway/auth/me": Case(
         Ask("DELETE", f"{G}/auth/me"),

@@ -773,6 +773,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again_and_allow
         user.team_survey_answered_at = datetime.now(UTC)
         user.license_accepted_version = "v1"
         user.license_accepted_at = datetime.now(UTC)
+        user.free_beta_seen_at = datetime.now(UTC)
         user.organizations_created = 1
         await session.commit()
 
@@ -792,6 +793,7 @@ async def test_starting_over_asks_about_the_team_and_the_license_again_and_allow
         assert user.team_survey_answered_at is None
         assert user.license_accepted_version is None
         assert user.license_accepted_at is None
+        assert user.free_beta_seen_at is None
         assert user.organizations_created == 0
 
 
