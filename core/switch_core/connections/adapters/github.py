@@ -226,6 +226,11 @@ class GitHubAdapter:
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return None if self._connections is None else self._connections.client_id
 
+    @property
+    def app_slug(self) -> str | None:
+        """The App's name as its GitHub URL has it, or None with no App."""
+        return None if self._connections is None else self._connections.slug
+
     # ── A personal access token pasted in place of the sign-in ───────────────
 
     def paste_method(self, name: str) -> PasteMethod:

@@ -39,6 +39,8 @@ const switchServers = vi.hoisted(() => ({
   getConnectorApps: vi.fn(),
   checkConnectorApp: vi.fn(),
   saveConnectorApp: vi.fn(),
+  createGitHubAppFromManifest: vi.fn(),
+  cancelGitHubAppManifest: vi.fn(),
   getConnectorAppImpact: vi.fn(),
   getTrustSettings: vi.fn(),
   getWorkspaceGuardrails: vi.fn(),
@@ -705,6 +707,104 @@ const SAVED_CHECK = {
   field: null,
   note: "Switch can't check the redirect URI. Connect once to confirm.",
 };
+
+it('sets GitHub up in one click: the App made on GitHub, saved, and named', async () => {
+  const onSuccess = vi.fn();
+  let finish: (value: unknown) => void = () => {};
+  switchServers.createGitHubAppFromManifest.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  switchServers.getConnectorApps.mockResolvedValue({ public_url: null, apps: [] });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client}>
+        <Dialog open>
+          <DialogContent>
+            <ConnectorAppSetupDialog
+              serverId="server"
+              app={GITHUB_NOT_SET_UP}
+              publicUrl="https://switch.example.test"
+              mode="set_up"
+              onSuccess={onSuccess}
+              onClose={() => {}}
+            />
+          </DialogContent>
+        </Dialog>
+      </QueryClientProvider>
+    )
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('Switch (switch.example.test)');
+  expect(dialog.textContent).toContain('Contents, Pull requests: read and write');
+  expect(dialog.textContent).toContain('Only my account can install it');
+  expect(dialog.textContent).toContain('Any account');
+  const onlyOwner = dialog.querySelector<HTMLElement>('[role="checkbox"]')!;
+  expect(onlyOwner.getAttribute('aria-checked')).toBe('false');
+  await act(async () => onlyOwner.click());
+  expect(dialog.textContent).toContain('Only my account');
+  expect(dialog.textContent).not.toContain('Any account');
+
+  await act(async () => button(/^Create on GitHub/, dialog)!.click());
+  expect(switchServers.createGitHubAppFromManifest).toHaveBeenCalledWith({
+    serverId: 'server',
+    service: 'github',
+    organization: null,
+    onlyOwner: true,
+  });
+  expect(dialog.textContent).toContain('Waiting for GitHub…');
+
+  await act(async () =>
+    finish({
+      app: GITHUB_NOT_SET_UP,
+      checks: [],
+      created: {
+        name: 'Switch (switch.example.test)',
+        owner: 'example-org',
+        html_url: 'https://github.com/apps/example',
+      },
+    })
+  );
+  await vi.waitFor(() => expect(dialog.textContent).toContain('GitHub is set up'));
+  expect(dialog.textContent).toContain('was created on example-org and saved');
+  await act(async () => button(/^Done$/, dialog)!.click());
+  expect(onSuccess).toHaveBeenCalledWith('GitHub is ready.');
+});
+
+it('keeps the steps by hand one click away', async () => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await act(async () =>
+    root!.render(
+      <QueryClientProvider client={client}>
+        <Dialog open>
+          <DialogContent>
+            <ConnectorAppSetupDialog
+              serverId="server"
+              app={GITHUB_NOT_SET_UP}
+              publicUrl="https://switch.example.test"
+              mode="set_up"
+              onSuccess={() => {}}
+              onClose={() => {}}
+            />
+          </DialogContent>
+        </Dialog>
+      </QueryClientProvider>
+    )
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => button(/^Set up by hand instead$/, dialog)!.click());
+  expect(dialog.textContent).toContain('Step 1 of 2');
+  expect(dialog.textContent).toContain('Fill in these fields:');
+  expect(dialog.textContent).toContain('Pull requests: Read and write');
+});
 
 it('marks the value the vendor refused, and saves once it is right', async () => {
   const onSuccess = vi.fn();

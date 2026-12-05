@@ -6,6 +6,7 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
+import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -36,12 +37,14 @@ import {
   loadAgents,
   revokeServiceConnection,
   setWorkspaceService,
+  githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
+import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
@@ -254,6 +257,16 @@ export default function ConnectorPage() {
   // moved on from, which then changes nothing.
   const shown = useRef(connectorId);
 
+  const readGitHub = useCallback(() => {
+    fetchGitHubConnection().then(
+      (read) => {
+        setGitHub(read);
+        setGitHubError(null);
+      },
+      (err: unknown) => setGitHubError(err instanceof Error ? err.message : String(err)),
+    );
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const found = (await fetchServiceConnections()).find((entry) => entry.slug === connectorId);
@@ -272,16 +285,19 @@ export default function ConnectorPage() {
       setInWorkspace(workspace);
       setAgentTypes(new Map(listed.map((entry) => [entry.id, entry.connector_type])));
       setListsLoaded(true);
-      if (connectorId === "github" && found.status === "active")
-        fetchGitHubConnection().then(setGitHub, (err: unknown) =>
-          setGitHubError(err instanceof Error ? err.message : String(err)),
-        );
+      if (connectorId === "github" && found.status === "active") readGitHub();
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setListsLoaded(false);
     }
-  }, [connectorId, admin]);
+  }, [connectorId, admin, readGitHub]);
+
+  const isGitHubPage = connectorId === "github";
+  useEffect(() => {
+    setGitHub(null);
+    setGitHubError(null);
+  }, [connectorId]);
 
   useEffect(() => {
     void load();
@@ -571,6 +587,15 @@ export default function ConnectorPage() {
         />
       )}
 
+      {isGitHubPage && connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
+        <GitHubSetupSteps
+          github={github}
+          agentGranted={own.some((agent) => agent.granted)}
+          canAddAgent={own.some((agent) => !agent.granted && agent.grantable)}
+          onRefresh={readGitHub}
+        />
+      )}
+
       <ConnectorGeneral
         category={connection.category}
         // How one not built yet signs in, and for how long, is not known.
@@ -583,7 +608,34 @@ export default function ConnectorPage() {
             : []
         }
         note={null}
-        more={<MoreAbout connection={connection} />}
+        more={
+          <>
+            {githubThroughApp(connection) && github?.status === "connected" && (
+              <ConnectorReach
+                summary={reachSummary(github.installations)}
+                note={
+                  github.sso_hidden_organizations.length > 0
+                    ? `Single sign-on hides ${github.sso_hidden_organizations.join(", ")}. Reconnect and authorize ${github.sso_hidden_organizations.length === 1 ? "it" : "them"}.`
+                    : null
+                }
+                action={
+                  github.install_url === null ? null : (
+                    <a
+                      href={github.install_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                    >
+                      {github.installations.length > 0 ? "Manage on GitHub" : "Install on GitHub"}
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  )
+                }
+              />
+            )}
+            <MoreAbout connection={connection} />
+          </>
+        }
       />
 
       {connected && connection.auth_type === "api_key" && connection.key && (

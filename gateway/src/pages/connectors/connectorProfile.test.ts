@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { prefilledAccess } from "./connectorProfile";
+import { serviceConnection } from "../../test/serviceConnection";
+import { prefilledAccess, signInLabel } from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -14,5 +15,20 @@ describe("prefilledAccess", () => {
     expect(prefilledAccess("https://github.com/settings/personal-access-tokens/new?expires_in=none&some_thing=admin")).toEqual([
       "some thing: admin",
     ]);
+  });
+});
+
+describe("signInLabel", () => {
+  const github = (overrides: Parameters<typeof serviceConnection>[0]) =>
+    serviceConnection({ slug: "github", name: "GitHub", auth_type: "oauth", pass_through: false, status: "active", ...overrides });
+
+  it("names whose GitHub App the sign-in goes through", () => {
+    expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe(
+      "Sign in with GitHub, through your organization's App (acme-switch)",
+    );
+    expect(signInLabel(github({ app_source: "server", github_app_slug: "switch-example" }))).toBe(
+      "Sign in with GitHub, through Switch's App (switch-example)",
+    );
+    expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's App");
   });
 });

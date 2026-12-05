@@ -37,10 +37,13 @@ import {
   peopleIn,
   type SecretField,
   secretFields,
+  type SetupField,
   setupInstructions,
+  offersOneClick,
   switchWarning,
   vendorName,
 } from "./connectorApps";
+import { GitHubOneClick } from "./GitHubManifest";
 import { useConnectorAppScope } from "./scope";
 
 export type SetupMode = "set_up" | "switch" | "enter_again";
@@ -68,6 +71,52 @@ function Copyable({ value }: { value: string }) {
         </IconButton>
       </Tooltip>
     </Stack>
+  );
+}
+
+/** Fields to fill in at the vendor, one row each: its label, then what goes in it. */
+function SetupFields({ fields }: { fields: SetupField[] }) {
+  return (
+    <Box
+      component="dl"
+      sx={{ m: 0, mt: 1, border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}
+    >
+      {fields.map((field) => (
+        <Box
+          key={field.label}
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 11rem) minmax(0, 1fr)",
+            columnGap: 1.5,
+            alignItems: "center",
+            px: 1.5,
+            py: 1,
+            "& + &": { borderTop: 1, borderColor: "divider" },
+          }}
+        >
+          <Typography component="dt" variant="body2" color="text.secondary">
+            {field.label}
+          </Typography>
+          <Box component="dd" sx={{ m: 0, minWidth: 0 }}>
+            {field.copy ? (
+              field.values.map((value) => <Copyable key={value} value={value} />)
+            ) : field.values.length === 1 ? (
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                {field.values[0]}
+              </Typography>
+            ) : (
+              <Box component="ul" sx={{ pl: 2, m: 0 }}>
+                {field.values.map((value) => (
+                  <Typography component="li" key={value} variant="body2" sx={{ fontWeight: 600 }}>
+                    {value}
+                  </Typography>
+                ))}
+              </Box>
+            )}
+          </Box>
+        </Box>
+      ))}
+    </Box>
   );
 }
 
@@ -161,10 +210,12 @@ export default function SetupDialog({
   const [busy, setBusy] = useState(false);
   const [impact, setImpact] = useState<ConnectorAppImpact | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [byHand, setByHand] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(first);
+    setByHand(false);
     setConfirmed(false);
     setClientId(mode === "enter_again" ? (app.saved_client_id ?? "") : "");
     setSecrets({});
@@ -215,6 +266,21 @@ export default function SetupDialog({
       : mode === "enter_again"
         ? `Enter ${app.name}'s app again`
         : `Set up ${app.kind === "github_app" ? "GitHub" : app.name}`;
+
+  if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
+    return (
+      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+        <DialogTitle>{title}</DialogTitle>
+        <GitHubOneClick
+          service={app.slug}
+          scope={scope}
+          publicUrl={publicUrl}
+          takesOver={app.server_app === true}
+          onByHand={() => setByHand(true)}
+          onCancel={onClose}
+        />
+      </Dialog>
+    );
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
@@ -299,6 +365,7 @@ export default function SetupDialog({
                     {instruction.copy.map((value) => (
                       <Copyable key={value} value={value} />
                     ))}
+                    {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
                   </Box>
                 ))}
               </Box>

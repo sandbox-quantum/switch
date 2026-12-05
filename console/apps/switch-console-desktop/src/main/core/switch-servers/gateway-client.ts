@@ -74,7 +74,10 @@ import {
 } from '@shared/core/switch-servers/connection-catalog';
 import {
   type ConnectorApp,
+  type ConnectorAppCheck,
   type ConnectorAppCheckResult,
+  type CreatedGitHubApp,
+  type GitHubAppManifestForm,
   type ConnectorAppImpact,
   type ConnectorAppManagement,
   type ConnectorApps,
@@ -86,6 +89,8 @@ import {
   connectorAppSchema,
   savedConnectorAppSchema,
   connectorAppsSchema,
+  convertedGitHubAppSchema,
+  gitHubAppManifestFormSchema,
 } from '@shared/core/switch-servers/connector-apps';
 import {
   gitHubConnectionSchema,
@@ -5026,6 +5031,8 @@ export async function getConnectionCatalog(
     unavailable_code: entry.enabled ? knownUnavailableCode(entry.unavailable_code) : null,
     sign_in_unavailable_reason: entry.enabled ? entry.sign_in_unavailable_reason : null,
     server_setup_needed: entry.enabled && entry.server_setup_needed,
+    app_source: entry.app_source,
+    github_app_slug: entry.github_app_slug,
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
     token_lifetime: entry.token_lifetime,
@@ -5063,6 +5070,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         unavailable_code: null,
         sign_in_unavailable_reason: null,
         server_setup_needed: false,
+        app_source: null,
+        github_app_slug: null,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,
@@ -5192,6 +5201,39 @@ export async function saveConnectorApp(
   }
   const saved = savedConnectorAppSchema.parse(await response.json());
   return { kind: 'saved', app: connectorAppSchema.parse(saved), checks: saved.checks };
+}
+
+/** The form to post to GitHub for the server's GitHub App, made from Switch's manifest. */
+export async function startGitHubAppManifest(
+  server: SwitchServer,
+  service: string,
+  input: { redirect_url: string; organization: string | null; only_owner: boolean }
+): Promise<GitHubAppManifestForm> {
+  const response = await gatewayFetch(server, connectorAppPath(service, '/manifest'), {
+    authenticated: true,
+    method: 'POST',
+    body: input,
+  });
+  return gitHubAppManifestFormSchema.parse(await response.json());
+}
+
+/** Trade the code GitHub sent back for the App it made, and save it. */
+export async function convertGitHubAppManifest(
+  server: SwitchServer,
+  service: string,
+  code: string
+): Promise<{ app: ConnectorApp; checks: ConnectorAppCheck[]; created: CreatedGitHubApp }> {
+  const response = await gatewayFetch(server, connectorAppPath(service, '/manifest/conversion'), {
+    authenticated: true,
+    method: 'POST',
+    body: { code, replace: false },
+  });
+  const converted = convertedGitHubAppSchema.parse(await response.json());
+  return {
+    app: connectorAppSchema.parse(converted),
+    checks: converted.checks,
+    created: converted.created,
+  };
 }
 
 function safeJson(body: string): unknown {

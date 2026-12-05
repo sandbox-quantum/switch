@@ -36,6 +36,8 @@ export const servicePasteMethodSchema = z.object({
    * for, where it has one; a server from before it sends none.
    */
   create_url: z.string().nullable().default(null),
+  /** One short line for what the vendor's form gets wrong most often; a server from before it sends none. */
+  tip: z.string().nullable().default(null),
   /** `vendor`: it ends on the date it was made to end; `never`: only the vendor can revoke it. */
   expires: z.enum(['vendor', 'never']),
   /** What a connection made with it reaches, said in place of an access level. */
@@ -140,6 +142,16 @@ export const connectionCatalogEntrySchema = z.object({
    */
   server_setup_needed: z.boolean(),
   /**
+   * Whose app it signs in through here: the workspace's organization's own,
+   * or the server's. Null from a server that predates it.
+   */
+  app_source: z.enum(['organization', 'server']).nullish(),
+  /**
+   * GitHub only: the App it signs in through, as its URL names it
+   * (github.com/apps/<slug>). Null otherwise, and from older servers.
+   */
+  github_app_slug: z.string().nullish(),
+  /**
    * Why it can be granted for reading only on the server (its GitHub App
    * lacks the write permissions), for a form to say beside the write choice
    * it disables. Null where writing can be granted too, and from a server
@@ -235,6 +247,8 @@ export const connectionCatalogSchema = z.object({
         unavailable_code: true,
         sign_in_unavailable_reason: true,
         server_setup_needed: true,
+        app_source: true,
+        github_app_slug: true,
         read_only_reason: true,
         pass_through: true,
         token_lifetime: true,
@@ -275,6 +289,8 @@ export const serviceConnectionsSchema = z.object({
       unavailable_code: z.string().nullable().default(null),
       sign_in_unavailable_reason: z.string().nullable().default(null),
       server_setup_needed: z.boolean().default(false),
+      app_source: z.enum(['organization', 'server']).nullable().default(null),
+      github_app_slug: z.string().nullable().default(null),
       read_only_reason: z.string().nullable().default(null),
       pass_through: z.boolean().default(false),
       token_lifetime: z.number().nullable().default(null),
@@ -316,6 +332,14 @@ export const connectionAgentsSchema = z.array(
     name: z.string(),
     /** Whether the agent has a grant on the service. */
     granted: z.boolean(),
+    /** What it is granted, where it is: GitHub's names the repositories. An older server leaves it out. */
+    grant: z
+      .object({
+        access: z.enum(['read', 'write']),
+        resources: z.record(z.string(), z.unknown()),
+      })
+      .nullable()
+      .default(null),
     /**
      * The grant was made for another account than the one connected now, so it
      * gives no access. An older server leaves it out.

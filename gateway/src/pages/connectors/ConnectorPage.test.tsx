@@ -348,7 +348,7 @@ describe("a connector's page", () => {
 
     const card = await screen.findByTestId("connector-agent-a1");
     expect(within(card).getByText("On")).toBeTruthy();
-    expect(within(card).getByText("builder can read and write Example.")).toBeTruthy();
+    expect(within(card).getByText("On").getAttribute("title")).toContain("builder can read and write Example.");
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
@@ -372,6 +372,7 @@ describe("a connector's page", () => {
       status: "connected",
       login: "ada-gh",
       install_url: "https://github.com/apps/example/installations/new",
+      sso_hidden_organizations: [],
       installations: [
         {
           id: 7,
@@ -410,16 +411,16 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByText("Read")).toBeTruthy();
-    expect(await within(card).findByText("example-org/project")).toBeTruthy();
+    expect(await within(card).findByText("1 repository · Read")).toBeTruthy();
+    expect(await screen.findByText("2 repositories on example-org")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Manage on GitHub/ }).getAttribute("href")).toBe(
+      "https://github.com/apps/example/installations/new",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Add agent" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.mouseDown(within(dialog).getByLabelText("Your agent"));
     fireEvent.click(await screen.findByRole("option", { name: "planner" }));
-    fireEvent.mouseDown(within(dialog).getByLabelText("GitHub account"));
-    fireEvent.click(await screen.findByRole("option", { name: "example-org" }));
-    fireEvent.mouseDown(within(dialog).getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByRole("option", { name: "example-org/docs" }));
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
 
     await waitFor(() =>
@@ -429,6 +430,108 @@ describe("a connector's page", () => {
         body: { access: "read", resources: { installation_id: 7, repository_ids: [71] } },
       }),
     );
+  });
+
+  describe("GitHub's setup steps after signing in through the App", () => {
+    const signedInThroughApp = serviceConnection({
+      slug: "github",
+      name: "GitHub",
+      pass_through: false,
+      status: "active",
+      method: "oauth",
+      consent: "write",
+      can_revoke: true,
+    });
+    const reach = (installations: unknown[], extra: Record<string, unknown> = {}) => ({
+      status: "connected",
+      method: "oauth",
+      login: "ada-gh",
+      install_url: "https://github.com/apps/example/installations/new",
+      installations,
+      sso_hidden_organizations: [],
+      ...extra,
+    });
+    const installation = { id: 7, account: "example-org", repositories: [{ id: 70, name: "example-org/project" }] };
+
+    it("asks for the install, and ticks it once GitHub reports one", async () => {
+      signedIn();
+      let installed = false;
+      server(signedInThroughApp, [agent({ agent_id: "a1", name: "builder" })], null, {
+        "GET /provider-connections/github": () => reach(installed ? [installation] : []),
+      });
+      renderPage("github");
+
+      const steps = await screen.findByRole("region", { name: "Set up GitHub" });
+      expect(within(steps).getByText("ada-gh")).toBeTruthy();
+      const install = within(steps).getByRole("link", { name: /Install on GitHub/ });
+      expect(install.getAttribute("href")).toBe("https://github.com/apps/example/installations/new");
+      expect(within(steps).getByText("Available once repositories appear.")).toBeTruthy();
+      fireEvent.click(install);
+      expect(await within(steps).findByText(/Waiting for GitHub/)).toBeTruthy();
+
+      installed = true;
+      fireEvent.focus(window);
+      expect(await within(steps).findByText("1 repository")).toBeTruthy();
+      expect(within(steps).getByText("Add an agent below.")).toBeTruthy();
+      expect(within(steps).queryByText(/Waiting for GitHub/)).toBeNull();
+    });
+
+    it("sends someone with no agent to add to Agents", async () => {
+      signedIn();
+      server(signedInThroughApp, [], null, {
+        "GET /provider-connections/github": reach([installation]),
+      });
+      renderPage("github");
+
+      const steps = await screen.findByRole("region", { name: "Set up GitHub" });
+      expect(within(steps).getByText(/You have no agent to add yet/)).toBeTruthy();
+      expect(within(steps).getByRole("link", { name: "Create one" }).getAttribute("href")).toBe("/agents");
+      expect(within(steps).queryByText("Add an agent below.")).toBeNull();
+    });
+
+    it("names the organizations single sign-on hides", async () => {
+      signedIn();
+      server(signedInThroughApp, [], null, {
+        "GET /provider-connections/github": reach([], { sso_hidden_organizations: ["example-org"] }),
+      });
+      renderPage("github");
+
+      const steps = await screen.findByRole("region", { name: "Set up GitHub" });
+      expect(within(steps).getByText("Single sign-on hides example-org. Reconnect and authorize it.")).toBeTruthy();
+    });
+
+    it("goes once the App reaches a repository and an agent uses it", async () => {
+      signedIn();
+      server(
+        signedInThroughApp,
+        [
+          agent({
+            agent_id: "a1",
+            name: "builder",
+            granted: true,
+            grant: grant({ service: "github", access: "read", resources: { installation_id: 7, repository_ids: [70] } }),
+          }),
+        ],
+        null,
+        { "GET /provider-connections/github": reach([installation]) },
+      );
+      renderPage("github");
+
+      expect(await screen.findByTestId("connector-agent-a1")).toBeTruthy();
+      await waitFor(() => expect(screen.getByText("1 repository · Read")).toBeTruthy());
+      expect(screen.queryByRole("region", { name: "Set up GitHub" })).toBeNull();
+    });
+
+    it("is not shown for a token, which installs nothing", async () => {
+      signedIn();
+      server({ ...signedInThroughApp, method: "token", pass_through: true }, [], null, {
+        "GET /provider-connections/github": { ...reach([]), method: "token" },
+      });
+      renderPage("github");
+
+      expect(await screen.findByRole("region", { name: "Agents" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Set up GitHub" })).toBeNull();
+    });
   });
 
   it("shows an admin every agent and everyone else connected, and revokes one", async () => {
@@ -453,7 +556,7 @@ describe("a connector's page", () => {
     renderPage();
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("Codex CLI · Bob")).toBeTruthy();
+    expect(within(card).getByText(/^Codex CLI · Bob · /)).toBeTruthy();
     // Others can have Bob's agent act as Bob: the admin is told, in Bob's name.
     expect(within(card).getByText("Others can address it; it would act as Bob.")).toBeTruthy();
     // Nobody grants on someone else's connector, admins included.
@@ -511,7 +614,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("Bob · 2 repositories")).toBeTruthy();
+    expect(within(card).getByText(/^Bob · 2 repositories · /)).toBeTruthy();
     expect(within(card).queryByText(/repository 90/)).toBeNull();
   });
 
@@ -884,6 +987,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
             ...token,
             help_url: "https://docs.github.com/tokens",
             create_url: "https://github.com/settings/personal-access-tokens/new?name=Switch&expires_in=30&contents=write",
+            tip: "Org repositories? Set Resource owner to the org.",
           },
         ],
       }),
@@ -895,7 +999,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
 
     const choices = await screen.findByRole("region", { name: "Connect GitHub" });
     expect(within(choices).getByRole("region", { name: "Switch GitHub App" })).toBeTruthy();
-    expect(within(choices).getByText("Agents act as you, wherever the token reaches")).toBeTruthy();
+    expect(within(choices).getByText("Agents act as you, on every repo the token reaches")).toBeTruthy();
     expect(within(choices).getByRole("button", { name: "Sign in with GitHub" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Connect( |$)/ })).toBeNull();
     fireEvent.click(within(choices).getByRole("button", { name: "Use a token" }));
@@ -906,6 +1010,7 @@ describe("connecting by pasting a token in place of a sign-in", () => {
     );
     expect(within(dialog).getByText("Code: read and write")).toBeTruthy();
     expect(within(dialog).getByText("Expires in 30 days")).toBeTruthy();
+    expect(within(dialog).getByText("Org repositories? Set Resource owner to the org.")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("Personal access token"), {
       target: { value: "github_pat_example" },
     });

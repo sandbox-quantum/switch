@@ -1,5 +1,5 @@
 {
-  "revision": 9,
+  "revision": 10,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -58,11 +58,20 @@
     "switch_core.gateway.browser_handoff.MintHandoffBody": [
       "next"
     ],
+    "switch_core.gateway.connector_apps.ConvertManifest": [
+      "code",
+      "replace"
+    ],
     "switch_core.gateway.connector_apps.SaveApp": [
       "client_id",
       "client_secret",
       "private_key",
       "replace"
+    ],
+    "switch_core.gateway.connector_apps.StartManifest": [
+      "only_owner",
+      "organization",
+      "redirect_url"
     ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",

@@ -115,19 +115,11 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
   github: {
     signIn: {
       title: "Switch GitHub App",
-      points: [
-        "You pick the repositories each agent can use",
-        "Agents act as the Switch app, not as you",
-        "Access lasts an hour at a time, and Switch can revoke it",
-      ],
+      points: ["Agents act as the Switch app, on repos you pick", "Switch can revoke access"],
     },
     token: {
       title: "Personal access token",
-      points: [
-        "For when the App isn't installed in your organization",
-        "Agents act as you, wherever the token reaches",
-        "It ends on the date you set; only GitHub can revoke it",
-      ],
+      points: ["Agents act as you, on every repo the token reaches", "Only GitHub can revoke it", "Nothing to install"],
     },
   },
 };
@@ -218,6 +210,12 @@ export function offNotice(
   return { text: `${why} ${after} A workspace admin can turn it on.`, fixedIn: "workspace" };
 }
 
+/** "your organization's App (acme-switch)", "Switch's App (switch-example)". */
+function githubAppLabel(connection: Pick<ServiceConnection, "app_source" | "github_app_slug">): string {
+  const whose = connection.app_source === "organization" ? "your organization's App" : "Switch's App";
+  return connection.github_app_slug ? `${whose} (${connection.github_app_slug})` : whose;
+}
+
 export function signInLabel(
   connection: Pick<
     ServiceConnection,
@@ -230,6 +228,8 @@ export function signInLabel(
     | "status"
     | "paste"
     | "sign_in_unavailable_reason"
+    | "app_source"
+    | "github_app_slug"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -240,7 +240,7 @@ export function signInLabel(
       ? "A personal access token (the Switch GitHub App isn't set up here)"
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
-      : "Sign in with GitHub, through the Switch GitHub App";
+      : `Sign in with GitHub, through ${githubAppLabel(connection)}`;
   return `Sign in at ${connection.publisher ?? connection.name}`;
 }
 

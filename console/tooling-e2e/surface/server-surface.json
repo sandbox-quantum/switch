@@ -1430,6 +1430,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/connector-apps/{service}/manifest",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/connector-apps/{service}/manifest/conversion",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/decision-settings/test",
       "auth": "session",
       "flags": []
@@ -1620,6 +1630,16 @@
     },
     {
       "route": "POST /gateway/organizations/current/connector-apps/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/connector-apps/{service}/manifest",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion",
       "auth": "session",
       "flags": []
     },

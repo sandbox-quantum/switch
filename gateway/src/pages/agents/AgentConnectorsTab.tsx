@@ -97,6 +97,7 @@ export default function AgentConnectorsTab({
       renderGitHubForm={(form) => (
         <GitHubGrantForm
           backLabel={agentName}
+          agentName={agentName}
           github={github.data ?? null}
           githubError={github.isError ? failureText(github.error, "Could not load your GitHub repositories.") : null}
           {...form}

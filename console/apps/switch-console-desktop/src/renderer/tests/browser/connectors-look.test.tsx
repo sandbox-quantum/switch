@@ -186,7 +186,7 @@ beforeEach(async () => {
   for (const mock of Object.values(workspaces)) mock.mockReset();
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.getConnectionAgents.mockResolvedValue([
-    { agent_id: 'reviewer', name: 'reviewer', granted: true, addressing_open: false },
+    { agent_id: 'reviewer', name: 'reviewer', granted: true, grant: null, addressing_open: false },
   ]);
 });
 
