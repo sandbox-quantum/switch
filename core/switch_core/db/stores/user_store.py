@@ -339,6 +339,12 @@ class UserStore:
         )
         return subject
 
+    async def _has_oidc_identity(self, session: AsyncSession, user_id: str) -> bool:
+        result = await session.execute(
+            select(OidcIdentity.id).where(OidcIdentity.user_id == user_id).limit(1)
+        )
+        return result.first() is not None
+
     async def get_or_create_oidc_user(
         self,
         session: AsyncSession,
@@ -434,16 +440,16 @@ class UserStore:
                         f"An account with email {email!r} already exists and "
                         "this identity's email is not verified."
                     )
-                if (
+                if existing.email_verified_at is None and (
                     existing.password_hash is not None
-                    and existing.email_verified_at is None
+                    or await self._has_oidc_identity(session, existing.id)
                 ):
                     raise UnconfirmedAccountLinkError(
                         f"An account with email {email!r} already exists, has a "
-                        "password, and has never confirmed that address, so "
-                        "this sign-in is not linked to it. Sign in with its "
-                        "password and confirm the address first, or ask your "
-                        "administrator."
+                        "password or linked identity, and has never confirmed "
+                        "that address, so this sign-in is not linked to it. "
+                        "Sign in the way it was created and confirm the "
+                        "address first, or ask your administrator."
                     )
                 try:
                     async with session.begin_nested():
