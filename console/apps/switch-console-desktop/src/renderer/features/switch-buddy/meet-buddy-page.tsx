@@ -1,5 +1,8 @@
 import { buddyIntroLines } from '@switch-console/chat-ui/components/buddy-intro-lines';
+import type { BuddyLogin } from '@switch-console/chat-ui/components/buddy-login-form';
+import type { BuddyLoginFailure } from '@switch-console/chat-ui/components/buddy-provider-choice';
 import { MeetBuddyIntro } from '@switch-console/chat-ui/components/meet-buddy-intro';
+import { BUDDY_PROVIDER_ASK } from '@switch-console/chat-ui/model/buddy-setup';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +11,10 @@ import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { OnboardingSurface, useWizardExit } from '@renderer/lib/ui/wizard-frame';
-import { offeredAgentProviders } from '@shared/core/providers/agent-provider-registry';
+import {
+  type AgentProviderId,
+  offeredAgentProviders,
+} from '@shared/core/providers/agent-provider-registry';
 import { BuddyAvatar } from './buddy-avatar';
 import { BuddyComputerConsent } from './buddy-computer-consent';
 import { findBuddy, firstNameOf } from './buddy-identity';
@@ -16,11 +22,12 @@ import { buddyPerson } from './buddy-person';
 import { buddyPlacement } from './buddy-placement';
 import { buddyProviders, startButtons } from './buddy-providers';
 import { reportBuddyStep } from './buddy-telemetry';
+import { CloudBuddySettingUp } from './cloud-buddy-setting-up';
 import { CloudBuddyStart } from './cloud-buddy-start';
 import { ComputerNote } from './provider-cards';
 import { ProviderSetup } from './provider-setup';
 import { StartChoices } from './start-choices';
-import { cloudAsComputer, useCloudBuddyMachine } from './use-cloud-buddy-machine';
+import { useCloudBuddyMachine } from './use-cloud-buddy-machine';
 import { useStartBuddy } from './use-start-buddy';
 import { useThisComputer } from './use-this-computer';
 
@@ -34,11 +41,18 @@ const CHECK_PATIENCE_MS = 45_000;
  * Meet switch-buddy: who it is, in its own short lines, and the quickest way
  * to start it.
  *
- * Where the buddy runs follows the server, as on the web dashboard: on Switch
- * Cloud, where the server offers this person a cloud box (`cloudOffered`, its
- * `hosted_agents` flag, and its answer that they can have one), the buddy
- * goes on that box, with "Run switch-buddy on this computer instead" as the
- * other choice; everywhere else it runs on this computer.
+ * Where the buddy runs follows the server, as on the web dashboard: where the
+ * server offers this person a cloud box (`cloudOffered`, its `hosted_agents`
+ * flag, and its answer that they can have one or already have one), the buddy
+ * goes on that box; everywhere else it runs on this computer. On the box it
+ * is set up as the dashboard's Get started does it: buddy asks for an AI
+ * provider, the person picks one and gives it a login, held while the box
+ * starts, then buddy sets itself up there in its own frame
+ * (`CloudBuddySettingUp`) and its chat opens. "Rather run switch-buddy on
+ * this computer?" is asked beside the providers. Once on the box for this
+ * visit it stays there unless the person picks this computer. The box is
+ * called Switch Cloud only on Switch Cloud (its `switch_cloud` flag): a
+ * self-hosted server can have cloud boxes too.
  *
  * Someone who already has a buddy (made on the dashboard, or replaying these
  * pages) is offered to open it and nothing else; until their agents are known
@@ -64,7 +78,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
 }: {
   serverId: string;
   workspaceId: string;
-  /** The server's flags offer agents on Switch Cloud (`hosted_agents`), as read before this page. */
+  /** The server's flags offer agents on cloud boxes (`hosted_agents`), as read before this page. */
   cloudOffered: boolean;
   onCreated: (agent: { agentId: string; name: string }) => void;
   onSkip: () => void;
@@ -121,11 +135,17 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       : null;
 
   const cloudMachines = useCloudMachines(cloudOffered ? serverId : null);
+  const [placedInCloud, setPlacedInCloud] = useState(false);
   const placement = buddyPlacement({
     cloudOffered,
     cloudMachines: cloudMachines.data,
     error: cloudMachines.error,
+    placedInCloud,
   });
+  if (placement.kind === 'cloud' && !placedInCloud) setPlacedInCloud(true);
+  // Switch Cloud by name only on Switch Cloud: a self-hosted server can run
+  // cloud boxes too.
+  const cloudPlace = flags.switch_cloud ? 'Switch Cloud' : 'your cloud box';
   // The person chose this computer over their cloud box.
   const [hereInstead, setHereInstead] = useState(false);
   const where = !agentsKnown ? 'checking' : hereInstead ? 'local' : placement.kind;
@@ -135,6 +155,12 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     enabled: where === 'cloud' && existing === null,
   });
   const local = where === 'local' && existing === null;
+  // On the cloud box: the providers to pick from, or setting up with the one picked.
+  const [cloudPage, setCloudPage] = useState<
+    | { kind: 'choose'; failure: BuddyLoginFailure | null }
+    | { kind: 'setting-up'; provider: AgentProviderId; login: BuddyLogin | null }
+  >({ kind: 'choose', failure: null });
+  const onCloud = where === 'cloud' && existing === null;
 
   // Where the check of this computer's providers left the person, once each:
   // it gave up waiting for the computer, or found nothing signed in to start with.
@@ -152,7 +178,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   const { starting, error, start } = useStartBuddy({
     serverId,
     workspaceId,
-    computer: where === 'cloud' ? cloudAsComputer(cloud.state) : computer,
+    computer,
     onCreated,
   });
   // A provider picked while this computer runs no agents for Switch: it waits
@@ -197,6 +223,25 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     </div>
   );
 
+  // Kept up once started, even when the buddy it makes turns up among the
+  // person's agents before buddy has said it is ready.
+  if (where === 'cloud' && cloudPage.kind === 'setting-up') {
+    const { provider } = cloudPage;
+    return (
+      <CloudBuddySettingUp
+        serverId={serverId}
+        workspaceId={workspaceId}
+        switchCloud={flags.switch_cloud}
+        cloud={cloud}
+        provider={provider}
+        login={cloudPage.login}
+        onRefused={(reason) => setCloudPage({ kind: 'choose', failure: { provider, reason } })}
+        onBack={() => setCloudPage({ kind: 'choose', failure: null })}
+        onCreated={onCreated}
+      />
+    );
+  }
+
   if (settingUp)
     return (
       <OnboardingSurface
@@ -229,14 +274,15 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       </OnboardingSurface>
     );
 
-  // The other place it can run, once the person's agents are known to hold no buddy.
+  // The other place it can run, once the person's agents are known to hold no
+  // buddy. On the cloud box it is offered beside the question instead.
   const otherPlace =
     existing !== null || !agentsKnown
       ? null
-      : where === 'cloud' || where === 'unknown'
+      : where === 'unknown'
         ? { label: 'Run switch-buddy on this computer instead', here: true }
         : hereInstead
-          ? { label: 'Run switch-buddy on Switch Cloud instead', here: false }
+          ? { label: `Run switch-buddy on ${cloudPlace} instead`, here: false }
           : null;
 
   return (
@@ -255,13 +301,21 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
           >
             Open switch-buddy
           </Button>
+        ) : onCloud ? (
+          <Button variant="ghost" onClick={skip}>
+            Skip for now
+          </Button>
         ) : null
       }
     >
       <MeetBuddyIntro
         avatar={false}
         lastLineId={null}
-        lines={buddyIntroLines(firstName, 'Console')}
+        lines={
+          onCloud
+            ? [...buddyIntroLines(firstName, 'Console'), BUDDY_PROVIDER_ASK]
+            : buddyIntroLines(firstName, 'Console')
+        }
         play={!introPlayed.current}
         onPlayed={() => {
           introPlayed.current = true;
@@ -280,15 +334,15 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
           ) : where === 'cloud' ? (
             <CloudBuddyStart
               serverId={serverId}
+              switchCloud={flags.switch_cloud}
               state={cloud.state}
-              starting={starting}
+              failure={cloudPage.kind === 'choose' ? cloudPage.failure : null}
               onRetry={cloud.retry}
-              onStart={start}
-              onSetupOpened={() => {
-                reportBuddyStep('setup_opened', null, serverId);
-                onSetupOpened();
+              onStart={(provider, login) => setCloudPage({ kind: 'setting-up', provider, login })}
+              onHere={() => {
+                setPickedWhileOff(null);
+                setHereInstead(true);
               }}
-              onSkip={skip}
             />
           ) : (
             <div className="flex flex-col gap-3">
@@ -339,7 +393,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         <Failure
           message={failureText(
             placement.error,
-            'Could not check whether switch-buddy can run on Switch Cloud for you.'
+            'Could not check whether switch-buddy can run on a cloud box for you.'
           )}
           onRetry={() => void cloudMachines.refetch()}
         />

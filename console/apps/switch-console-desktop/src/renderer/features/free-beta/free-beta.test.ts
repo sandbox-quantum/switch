@@ -18,6 +18,7 @@ const DUE: Moment = {
   onboardingInProgress: false,
   switchCloud: true,
   signedIn: true,
+  userId: 'u-1',
   seen: false,
   buddyIntroAhead: false,
 };
@@ -51,6 +52,10 @@ describe('when the Free Beta notice is owed', () => {
     expect(freeBetaDue({ ...DUE, workspaceId: null })).toBe(false);
     expect(freeBetaDue({ ...DUE, serverId: null })).toBe(false);
     expect(freeBetaDue({ ...DUE, signedIn: false })).toBe(false);
+  });
+
+  it('waits until the server names the signed-in person, whose marker it is', () => {
+    expect(freeBetaDue({ ...DUE, userId: null })).toBe(false);
   });
 
   it('waits for the switch-buddy pop-up', () => {

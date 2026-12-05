@@ -10,7 +10,7 @@ const rpc = vi.hoisted(() => ({
 vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc }));
 
 const state = vi.hoisted(() => ({
-  userId: 'u-0',
+  userId: 'u-0' as string | null,
   switchCloud: true,
   onboarding: false,
   buddyOffered: true,
@@ -38,7 +38,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
     activeServerId: 'cloud',
     isConnected: () => true,
-    statusFor: () => ({ user: { id: state.userId } }),
+    statusFor: () => ({ user: state.userId === null ? null : { id: state.userId } }),
   },
 }));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
@@ -62,17 +62,20 @@ const TITLE = 'Build your human-agent hybrid team now.';
 let root: Root | null = null;
 let users = 0;
 
-async function render(): Promise<void> {
+async function render(client = new QueryClient()): Promise<void> {
   const container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  await rerender(client);
+}
+
+/** Drawn again, as the store's status changing would draw it: the mocked store is not observable. */
+let draws = 0;
+async function rerender(client: QueryClient): Promise<void> {
+  draws += 1;
   await act(async () =>
     root!.render(
-      createElement(
-        QueryClientProvider,
-        { client: new QueryClient() },
-        createElement(FreeBetaDialog)
-      )
+      createElement(QueryClientProvider, { client }, createElement(FreeBetaDialog, { key: draws }))
     )
   );
   await act(async () => {
@@ -164,6 +167,27 @@ describe('the Free Beta notice', () => {
     state.agentsPending = true;
     await render();
     expect(shown()).toBe(false);
+  });
+
+  it('waits for the server to name the person, and opens once when it does', async () => {
+    const person = state.userId;
+    state.userId = null;
+    // The record of it being shown has not landed when the person is named.
+    rpc.switchServers.markFreeBetaSeen.mockReturnValue(new Promise(() => {}));
+    const client = new QueryClient();
+    await render(client);
+    expect(shown()).toBe(false);
+    expect(rpc.switchServers.freeBetaSeen).not.toHaveBeenCalled();
+
+    state.userId = person;
+    await rerender(client);
+    expect(shown()).toBe(true);
+    expect(rpc.switchServers.freeBetaSeen).toHaveBeenCalledTimes(1);
+
+    act(() => freeBetaStore.close());
+    await rerender(client);
+    expect(shown()).toBe(false);
+    expect(rpc.switchServers.markFreeBetaSeen).toHaveBeenCalledTimes(1);
   });
 
   it('opens once the switch-buddy pop-up has been answered', async () => {

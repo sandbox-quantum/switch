@@ -1335,15 +1335,41 @@ describe('cloud machines', () => {
 
   it('refuses to claim one, without asking, while the account is in no workspace', async () => {
     serversWithoutMembership.add('srv-new');
+    reconcileServerWorkspaces.mockResolvedValue(undefined);
     try {
       await expect(switchServersController.ensureCloudMachine('srv-new')).rejects.toMatchObject({
         name: 'CloudMachineNeedsWorkspaceError',
       });
+      // Asked again first: the account may have joined one since.
+      expect(reconcileServerWorkspaces).toHaveBeenCalledWith('srv-new');
       expect(ensureCloudMachine).not.toHaveBeenCalled();
       expect(trackEventAt).not.toHaveBeenCalled();
     } finally {
       serversWithoutMembership.delete('srv-new');
     }
+  });
+
+  it('claims one once asking again finds the workspace joined since the last reconcile', async () => {
+    serversWithoutMembership.add('srv');
+    reconcileServerWorkspaces.mockImplementation(async () => {
+      serversWithoutMembership.delete('srv');
+    });
+    ensureCloudMachine.mockResolvedValue({ machine_id: 'm' });
+    try {
+      expect(await switchServersController.ensureCloudMachine('srv')).toEqual({
+        machine_id: 'm',
+      });
+      expect(reconcileServerWorkspaces).toHaveBeenCalledWith('srv');
+    } finally {
+      serversWithoutMembership.delete('srv');
+      reconcileServerWorkspaces.mockReset().mockResolvedValue(undefined);
+    }
+  });
+
+  it('does not ask for the workspaces again while the account is known to be in one', async () => {
+    ensureCloudMachine.mockResolvedValue({ machine_id: 'm' });
+    await switchServersController.ensureCloudMachine('srv');
+    expect(reconcileServerWorkspaces).not.toHaveBeenCalled();
   });
 
   it('refuses to claim one when the server turns them off', async () => {

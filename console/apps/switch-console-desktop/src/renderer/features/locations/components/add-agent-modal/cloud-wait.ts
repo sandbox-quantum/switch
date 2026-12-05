@@ -17,14 +17,16 @@ export const ENSURE_MAX_BACKOFF_MS = 60_000;
 /**
  * Whether a failed claim is the server's last word, so asking again cannot
  * change it while the form is open: the person's cloud box limit, cloud
- * machines not offered here (by the server's own refusal, or its settings), or
- * a session that has to be signed in again. Anything else (the network, a
- * gateway timeout, a 5xx, a conflict that clears) is asked again.
+ * machines not offered here (by the server's own refusal, or its settings),
+ * an account the server, asked again as the claim was refused, says is in no
+ * workspace, or a session that has to be signed in again. Anything else (the
+ * network, a gateway timeout, a 5xx, a conflict that clears) is asked again.
  */
 export function ensureRefusedForGood(error: unknown): boolean {
   if (cloudBoxesFull(error)) return true;
   if (!(error instanceof RpcError)) return false;
   if (error.code === 'CloudMachinesOffError') return true;
+  if (error.code === 'CloudMachineNeedsWorkspaceError') return true;
   if (error.code === 'CloudMachineRefusedError') return error.numberField('status') === 503;
   return error.code === 'GatewayError' && error.stringField('kind') === 'unauthorized';
 }

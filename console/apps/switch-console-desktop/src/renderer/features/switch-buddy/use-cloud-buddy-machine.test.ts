@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ensurePollDelay } from '@renderer/features/locations/components/add-agent-modal/cloud-wait';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
-import { cloudAsComputer, cloudBuddyMachine, needsWaking } from './use-cloud-buddy-machine';
+import { cloudBuddyMachine, NO_WORKSPACE_LINE, needsWaking } from './use-cloud-buddy-machine';
 
 vi.mock('@renderer/lib/ipc', () => ({ rpc: {}, events: { on: () => () => {} } }));
 
@@ -63,7 +64,7 @@ describe('cloudBuddyMachine', () => {
   it('says how far the box is while it gets ready, in plain words', () => {
     expect(cloudBuddyMachine({ ...base, claimed: undefined })).toEqual({
       kind: 'starting',
-      line: 'Asking Switch Cloud for your cloud box…',
+      line: 'Asking for your cloud box…',
     });
     expect(
       cloudBuddyMachine({
@@ -124,14 +125,23 @@ describe('cloudBuddyMachine', () => {
   });
 });
 
-describe('cloudAsComputer', () => {
-  it('waits on the box as on this computer', () => {
-    const machine = controller('online');
-    expect(cloudAsComputer({ kind: 'ready', machine })).toEqual({ kind: 'ready', machine });
-    expect(cloudAsComputer({ kind: 'starting', line: '…' })).toEqual({ kind: 'starting' });
-    expect(cloudAsComputer({ kind: 'failed', error: 'No.', retryable: true })).toEqual({
+describe('a claim refused for an account in no workspace', () => {
+  const noWorkspace = new RpcError({
+    __switchConsoleRpcError: true,
+    code: 'CloudMachineNeedsWorkspaceError',
+    message: 'A cloud machine is started in a workspace, and this account is in none on X yet.',
+  });
+
+  it('is said plainly, with Try again, which asks the server once more', () => {
+    expect(cloudBuddyMachine({ ...base, claimed: undefined, claimError: noWorkspace })).toEqual({
       kind: 'failed',
-      error: 'No.',
+      error: NO_WORKSPACE_LINE,
+      retryable: true,
     });
+  });
+
+  it('is not asked again by itself, since main asked the server before refusing', () => {
+    expect(ensurePollDelay({ hasData: false, error: noWorkspace, failuresInARow: 1 })).toBe(false);
+    expect(ensurePollDelay({ hasData: false, error: noWorkspace, failuresInARow: 5 })).toBe(false);
   });
 });

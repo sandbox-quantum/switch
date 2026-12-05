@@ -1,3 +1,4 @@
+import type * as MeetBuddyIntroModule from '@switch-console/chat-ui/components/meet-buddy-intro';
 /**
  * Meet switch-buddy's start choices settle once and stay as they first were:
  * the row of providers does not change under the eye as later checks come
@@ -43,6 +44,7 @@ vi.mock('@renderer/features/switch-buddy/create-buddy', () => ({
   createBuddy: state.createBuddy,
 }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
+  MANAGED_AGENTS_KEY: 'managed-agents',
   useManagedAgents: () => ({ data: state.agents, error: null, refetch: vi.fn() }),
 }));
 // A server without cloud agents: the buddy runs on this computer. Where it
@@ -52,7 +54,11 @@ vi.mock('@renderer/features/cloud-agents/use-cloud-agents', () => ({
 }));
 vi.mock('@renderer/features/switch-buddy/use-cloud-buddy-machine', async (importOriginal) => ({
   ...(await importOriginal<typeof CloudBuddyMachineModule>()),
-  useCloudBuddyMachine: () => ({ state: { kind: 'starting', line: '' }, retry: vi.fn() }),
+  useCloudBuddyMachine: () => ({
+    state: { kind: 'starting', line: '' },
+    retry: vi.fn(),
+    refresh: vi.fn(),
+  }),
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
@@ -60,7 +66,8 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
     serverById: () => ({ name: 'Acme', url: 'https://switch.example.com' }),
   },
 }));
-vi.mock('@switch-console/chat-ui/components/meet-buddy-intro', () => ({
+vi.mock('@switch-console/chat-ui/components/meet-buddy-intro', async (importOriginal) => ({
+  ...(await importOriginal<typeof MeetBuddyIntroModule>()),
   MeetBuddyIntro: ({ after }: { after: React.ReactNode }) => <div>{after}</div>,
 }));
 vi.mock('@renderer/lib/components/agent-icon', () => ({

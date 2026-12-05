@@ -67,7 +67,7 @@ export const FreeBetaDialog = observer(function FreeBetaDialog() {
   const userId =
     serverId === null ? null : (switchServersStore.statusFor(serverId)?.user?.id ?? null);
   const onboardingInProgress = onboardingStore.inProgress;
-  const asking = signedIn && flags.switch_cloud && !onboardingInProgress;
+  const asking = signedIn && userId !== null && flags.switch_cloud && !onboardingInProgress;
   const seen = useQuery({
     queryKey: freeBetaSeenKey(serverId, userId),
     queryFn: () => rpc.switchServers.freeBetaSeen(serverId!),
@@ -76,7 +76,7 @@ export const FreeBetaDialog = observer(function FreeBetaDialog() {
     retry: false,
   });
   const buddyIntroAhead = useBuddyIntroAhead(serverId, workspaceId);
-  const key = serverId === null ? null : freeBetaPersonKey(serverId, userId);
+  const key = serverId === null || userId === null ? null : freeBetaPersonKey(serverId, userId);
   const due =
     key !== null &&
     !freeBetaStore.hasShown(key) &&
@@ -86,6 +86,7 @@ export const FreeBetaDialog = observer(function FreeBetaDialog() {
       onboardingInProgress,
       switchCloud: flags.switch_cloud,
       signedIn,
+      userId,
       seen: asking ? seen.data : undefined,
       buddyIntroAhead,
     });

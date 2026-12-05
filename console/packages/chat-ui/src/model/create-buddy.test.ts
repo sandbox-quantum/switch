@@ -3,6 +3,7 @@ import {
   BOX_NOT_READY_MESSAGE,
   BOX_READY_RETRY_MS,
   BOX_READY_WAIT_MS,
+  BUDDY_BEING_CREATED_MESSAGE,
   BUDDY_EXISTS_UNLISTED_MESSAGE,
   BuddyTemplateRefused,
   createBuddy,
@@ -235,6 +236,63 @@ describe('createBuddy', () => {
         'switch-buddy-alice',
         'switch-buddy-alice-3',
       ]);
+    });
+  });
+
+  describe('while another run is making the buddy (buddy_being_created)', () => {
+    function fakeClock() {
+      let clock = 0;
+      const waits: number[] = [];
+      deps.now = () => clock;
+      deps.sleep = async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      };
+      return waits;
+    }
+    const made = {
+      agentId: 'agent-other',
+      name: 'switch-buddy-alice',
+      template: { id: 'official:switch-buddy', key: 'buddy' },
+    };
+
+    it('answers the buddy that run made, once it is listed', async () => {
+      vi.mocked(deps.listAgents).mockResolvedValueOnce([]).mockResolvedValueOnce([made]);
+      vi.mocked(deps.runTemplate).mockResolvedValue({ kind: 'being_created' });
+      const waits = fakeClock();
+
+      const result = await createBuddy(person, provider, machine, deps);
+
+      expect(result).toEqual({ agentId: 'agent-other', name: 'switch-buddy-alice' });
+      expect(deps.runTemplate).toHaveBeenCalledTimes(1);
+      expect(waits).toEqual([]);
+      expect(deps.recordRun).not.toHaveBeenCalled();
+    });
+
+    it('waits and tries again while it is not listed, then makes it when the run is free', async () => {
+      vi.mocked(deps.listAgents).mockResolvedValue([]);
+      vi.mocked(deps.runTemplate)
+        .mockResolvedValueOnce({ kind: 'being_created' })
+        .mockResolvedValueOnce({ kind: 'created', agentId: 'agent-4', name: 'switch-buddy-alice' });
+      const waits = fakeClock();
+
+      const result = await createBuddy(person, provider, machine, deps);
+
+      expect(result).toEqual({ agentId: 'agent-4', name: 'switch-buddy-alice' });
+      expect(waits).toEqual([BOX_READY_RETRY_MS]);
+    });
+
+    it('fails loud once the wait runs out with no buddy listed', async () => {
+      vi.mocked(deps.listAgents).mockResolvedValue([]);
+      vi.mocked(deps.runTemplate).mockResolvedValue({ kind: 'being_created' });
+      const waits = fakeClock();
+
+      const caught = await createBuddy(person, provider, machine, deps).catch((e: unknown) => e);
+
+      expect(caught).toBeInstanceOf(BuddyTemplateRefused);
+      expect((caught as Error).message).toBe(BUDDY_BEING_CREATED_MESSAGE);
+      expect(waits.reduce((a, b) => a + b, 0)).toBe(BOX_READY_WAIT_MS);
+      expect(deps.recordRun).not.toHaveBeenCalled();
     });
   });
 

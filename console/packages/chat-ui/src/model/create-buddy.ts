@@ -13,6 +13,12 @@ export type TemplateRunResult =
   | { kind: 'buddy_exists' }
   /** The Switch Cloud box is starting or coming back (`machine_starting`): try again shortly. */
   | { kind: 'starting' }
+  /**
+   * Another run making this person's switch-buddy is still going and the
+   * server stopped waiting for it (`buddy_being_created`): it is looked for
+   * among their agents, and this run tried again shortly.
+   */
+  | { kind: 'being_created' }
   | { kind: 'failed'; message: string };
 
 export type CreateBuddyDeps = {
@@ -39,6 +45,10 @@ export const BOX_READY_RETRY_MS = 5 * 1000;
 /** The designer's words when the box didn't come back in time (10a, copy v1). */
 export const BOX_NOT_READY_MESSAGE =
   "We couldn't get your cloud box ready. Try again, or contact us if it keeps happening.";
+
+/** What creating switch-buddy says when another run making it never finished in time. */
+export const BUDDY_BEING_CREATED_MESSAGE =
+  'switch-buddy is still being created elsewhere and did not appear in time. Try again in a moment.';
 
 /** What creating switch-buddy says when the server has one for the person that their agents do not list. */
 export const BUDDY_EXISTS_UNLISTED_MESSAGE =
@@ -80,12 +90,23 @@ export async function createBuddy(
       });
     // A Switch Cloud box still starting or coming back can't take switch-buddy
     // yet: wait for it, trying again, rather than failing with "never connected".
+    // Another run making the buddy (another window, the dashboard) is waited
+    // out the same way, answering its buddy as soon as it is listed.
     let result = await run();
-    while (result.kind === 'starting' && now() < giveUpAt) {
+    while ((result.kind === 'starting' || result.kind === 'being_created') && now() < giveUpAt) {
+      if (result.kind === 'being_created') {
+        const found = findBuddy(await deps.listAgents());
+        if (found) return { agentId: found.agentId, name: found.name };
+      }
       await sleep(BOX_READY_RETRY_MS);
       result = await run();
     }
     if (result.kind === 'starting') throw new Error(BOX_NOT_READY_MESSAGE);
+    if (result.kind === 'being_created') {
+      const found = findBuddy(await deps.listAgents());
+      if (found) return { agentId: found.agentId, name: found.name };
+      throw new BuddyTemplateRefused(BUDDY_BEING_CREATED_MESSAGE);
+    }
     if (result.kind === 'created') {
       void deps.recordRun?.();
       return { agentId: result.agentId, name: result.name };

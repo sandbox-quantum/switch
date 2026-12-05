@@ -272,18 +272,20 @@ describe('the first-run flow', () => {
     expect(listHosts).not.toHaveBeenCalled();
   });
 
-  it('lists Switch Cloud last, as coming soon, and not choosable', async () => {
+  it('lists Switch Cloud first, as coming soon, and not choosable', async () => {
     const el = await renderFlow();
     await act(async () => button(el, 'Get started').click());
 
     const options = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(options.map((o) => o.textContent)).toEqual([
+      expect.stringContaining('Switch Cloud'),
       expect.stringContaining('On this computer'),
       expect.stringContaining('Join an existing server'),
-      expect.stringContaining('Switch Cloud'),
     ]);
-    const card = options.at(-1)!;
+    const card = options[0]!;
     expect(card.textContent).toContain('Coming soon');
+    // Beta is said only of a Cloud that can be chosen.
+    expect(card.textContent).not.toContain('Beta');
     expect(card.disabled).toBe(true);
     expect(card.getAttribute('aria-disabled')).toBe('true');
     expect(card.getAttribute('aria-checked')).toBe('false');
@@ -482,13 +484,14 @@ describe('the first-run flow with Switch Cloud named', () => {
     return card!;
   }
 
-  it('lists the Cloud last, recommended, choosable and preselected', async () => {
+  it('lists the Cloud first, in beta, recommended, choosable and preselected', async () => {
     const el = await atHowToRun();
 
     const options = [...el.querySelectorAll('[role="radio"]')];
-    expect(options.at(-1)).toBe(cloudCard(el));
+    expect(options[0]).toBe(cloudCard(el));
     expect(cloudCard(el).disabled).toBe(false);
     expect(cloudCard(el).textContent).toContain('Recommended');
+    expect(cloudCard(el).textContent).toContain('Beta');
     expect(el.textContent).not.toContain('Coming soon');
     expect(cloudCard(el).getAttribute('aria-checked')).toBe('true');
   });
@@ -544,8 +547,10 @@ describe('the first-run flow when the Cloud configuration cannot be read', () =>
     await act(async () => button(el, 'Get started').click());
     await act(async () => {});
 
-    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].at(-1)!;
+    const card = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')][0]!;
+    expect(card.textContent).toContain('Switch Cloud');
     expect(card.textContent).toContain('Unavailable');
+    expect(card.textContent).not.toContain('Beta');
     expect(card.textContent).toContain('SWITCH_CLOUD_URL is not a URL: nope');
     expect(card.disabled).toBe(true);
     expect(el.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toContain(

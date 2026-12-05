@@ -9,7 +9,7 @@ import { Input } from '@switch-console/chat-ui/primitives/input';
 import { Label } from '@switch-console/chat-ui/primitives/label';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { describeFailure } from '@renderer/lib/errors/describe-failure';
@@ -48,13 +48,24 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
   const [deleted, setDeleted] = useState<StoppedForDeletedAccount | null>(null);
   const matches = typed.trim().toLowerCase() === email.toLowerCase();
   // A reset left waiting keeps the server reading as signed out; leaving the
-  // dialog gives that up.
-  useEffect(() => () => void switchServersStore.abandonAccountEnding(serverId), [serverId]);
+  // dialog gives that up. A request still going holds it until it settles:
+  // the account may be half gone, and the store ends the wait itself unless
+  // the reset is left waiting.
+  const inFlight = useRef(false);
+  const closed = useRef(false);
+  useEffect(
+    () => () => {
+      closed.current = true;
+      if (!inFlight.current) void switchServersStore.abandonAccountEnding(serverId);
+    },
+    [serverId]
+  );
 
   const confirm = async () => {
     if (!matches || deleting) return;
     setDeleting(true);
     setError(null);
+    inFlight.current = true;
     try {
       if (reset) {
         const progress = await switchServersStore.resetTestAccount(serverId, typed.trim());
@@ -83,6 +94,8 @@ export const DeleteAccountModal = observer(function DeleteAccountModal({
       );
       setError(detail ?? headline);
     } finally {
+      inFlight.current = false;
+      if (closed.current) void switchServersStore.abandonAccountEnding(serverId);
       setDeleting(false);
     }
   };

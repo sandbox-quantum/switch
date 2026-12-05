@@ -17,6 +17,8 @@ vi.hoisted(() => {
 
 const deleteAccount = vi.hoisted(() => vi.fn());
 const resetTestAccount = vi.hoisted(() => vi.fn());
+const abandonAccountEnding = vi.hoisted(() => vi.fn(async () => {}));
+const forgetServer = vi.hoisted(() => vi.fn());
 const rehearse = vi.hoisted(() => vi.fn());
 const connected = vi.hoisted(() => vi.fn());
 const toastSuccess = vi.hoisted(() => vi.fn());
@@ -28,6 +30,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
     deleteAccount,
     resetTestAccount,
+    abandonAccountEnding,
     serverById: (id: string) => (id === server.id ? server : null),
   },
 }));
@@ -35,7 +38,7 @@ vi.mock('@renderer/features/switch-servers/switch-cloud-store', () => ({
   isSwitchCloudServer: () => cloud.is,
 }));
 vi.mock('@renderer/features/onboarding/onboarding-store', () => ({
-  onboardingStore: { rehearse, connected },
+  onboardingStore: { rehearse, connected, forgetServer },
 }));
 vi.mock('sonner', () => ({ toast: { success: toastSuccess } }));
 vi.mock('@renderer/lib/stores/app-state', () => ({
@@ -261,5 +264,68 @@ describe('DeleteAccountModal in reset mode', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('closing DeleteAccountModal', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  async function close() {
+    await act(async () => root?.unmount());
+    root = null;
+  }
+
+  it('gives up a reset left waiting', async () => {
+    resetTestAccount.mockResolvedValueOnce({ finished: false, waiting: 'Tearing down.' });
+    await render('reset');
+    await type('ada@example.test');
+    await act(async () => button('Reset test account').click());
+    expect(abandonAccountEnding).not.toHaveBeenCalled();
+
+    await close();
+    expect(abandonAccountEnding).toHaveBeenCalledWith('srv-1');
+  });
+
+  it('keeps the account reading as ending while the deletion is still under way', async () => {
+    const request = deferred<unknown>();
+    deleteAccount.mockReturnValueOnce(request.promise);
+    await render();
+    await type('ada@example.test');
+    await act(async () => button('Delete my account').click());
+
+    await close();
+    expect(abandonAccountEnding).not.toHaveBeenCalled();
+
+    await act(async () =>
+      request.resolve({
+        stopped: [],
+        failed: [],
+        unconfirmed: [],
+        machine: false,
+        machineLeftRunning: null,
+      })
+    );
+    // Settled: what is left to give up (nothing, once it finished) is given up then.
+    expect(abandonAccountEnding).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up a reset that comes back waiting after the dialog closed', async () => {
+    const request = deferred<unknown>();
+    resetTestAccount.mockReturnValueOnce(request.promise);
+    await render('reset');
+    await type('ada@example.test');
+    await act(async () => button('Reset test account').click());
+
+    await close();
+    expect(abandonAccountEnding).not.toHaveBeenCalled();
+
+    await act(async () => request.resolve({ finished: false, waiting: 'Tearing down.' }));
+    expect(abandonAccountEnding).toHaveBeenCalledWith('srv-1');
   });
 });

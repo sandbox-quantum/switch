@@ -14,7 +14,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
-import type { ThisComputer } from './use-this-computer';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 /** How often the box's controller is looked for among the person's machines while it starts. */
 const MACHINES_POLL_MS = 3000;
@@ -35,6 +35,13 @@ export type CloudBuddyMachine =
   | { kind: 'ready'; machine: OwnedMachine }
   | { kind: 'full'; notice: CloudBoxesFull }
   | { kind: 'failed'; error: string; retryable: boolean };
+
+/**
+ * What the page says when the server, asked again as the claim was refused,
+ * says the account is in no workspace: a box is started in one.
+ */
+export const NO_WORKSPACE_LINE =
+  'Your account is not in a workspace on this server, and a cloud box is started in one. Join or create a workspace, then try again.';
 
 /** Whether the box is asleep or its owner stopped it, and so is started again for the buddy. */
 export function needsWaking(machine: CloudMachine): boolean {
@@ -62,8 +69,10 @@ export function cloudBuddyMachine(input: {
       retryable: true,
     };
   if (claimed === undefined) {
+    if (claimError instanceof RpcError && claimError.code === 'CloudMachineNeedsWorkspaceError')
+      return { kind: 'failed', error: NO_WORKSPACE_LINE, retryable: true };
     if (claimError) return { kind: 'failed', error: cloudFailureLine(claimError), retryable: true };
-    return { kind: 'starting', line: 'Asking Switch Cloud for your cloud box…' };
+    return { kind: 'starting', line: 'Asking for your cloud box…' };
   }
   if (claimed.stopped_by_admin)
     return {
@@ -83,19 +92,14 @@ export function cloudBuddyMachine(input: {
   return { kind: 'starting', line: cloudWaitLine(claimed, now) };
 }
 
-/** The box as `useStartBuddy` waits on a machine: ready, on its way, or failed. */
-export function cloudAsComputer(state: CloudBuddyMachine): ThisComputer {
-  if (state.kind === 'ready') return { kind: 'ready', machine: state.machine };
-  if (state.kind === 'starting') return { kind: 'starting' };
-  return { kind: 'failed', error: state.kind === 'full' ? state.notice.line : state.error };
-}
-
 /**
- * Claims the person's Switch Cloud box for the buddy and follows it until its
+ * Claims the person's cloud box for the buddy and follows it until its
  * controller is online, as the dashboard's Get started does: one asleep or
  * stopped by its owner is started again, and a claim that fails is asked
  * again, less often each time, until the server refuses it for good
- * (`ensurePollDelay`). Nothing is claimed until `enabled`: the page holds it
+ * (`ensurePollDelay`). A claim refused for an account in no workspace is
+ * refused only once main has asked the server again, so it stops there, and
+ * Try again asks once more. Nothing is claimed until `enabled`: the page holds it
  * back while the person may already have a buddy, or chose this computer.
  */
 export function useCloudBuddyMachine({
@@ -106,7 +110,7 @@ export function useCloudBuddyMachine({
   serverId: string;
   workspaceId: string;
   enabled: boolean;
-}): { state: CloudBuddyMachine; retry: () => void } {
+}): { state: CloudBuddyMachine; retry: () => void; refresh: () => void } {
   const failures = useRef(0);
   const claim = useQuery({
     queryKey: ['buddy-cloud-machine', serverId, workspaceId],
@@ -178,5 +182,8 @@ export function useCloudBuddyMachine({
     void refetchClaim();
   }, [claimed, serverId, refetchClaim]);
 
-  return { state, retry };
+  const refetchMachines = machines.refetch;
+  const refresh = useCallback(() => void refetchMachines(), [refetchMachines]);
+
+  return { state, retry, refresh };
 }

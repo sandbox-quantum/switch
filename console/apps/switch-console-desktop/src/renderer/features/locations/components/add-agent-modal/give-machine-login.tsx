@@ -28,7 +28,7 @@ function Fingerprint({ value }: { value: string }) {
  * Console takes that key for the machine's. A key Switch changed since the
  * first login is shown beside the old one, and sealed to only once trusted.
  */
-function SealingKeyNote({
+export function SealingKeyNote({
   machineName,
   cloud,
   sealingKey,
@@ -167,7 +167,7 @@ export function machineLoginKinds(
  * computer runs on Vertex: their company has them on Claude through Google
  * Cloud, so Anthropic's own sign-in page would turn them away.
  */
-function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
+export function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
   const vertex = kinds.find((kind) => kind.value === 'vertex');
   return vertex ? [vertex, ...kinds.filter((kind) => kind !== vertex)] : kinds;
 }
@@ -178,7 +178,7 @@ function vertexFirst(kinds: LoginKindOption[]): LoginKindOption[] {
  * in the system browser. Console's window opens no tabs, and a link it
  * follows goes through a confirmation that would close the dialog this runs in.
  */
-function browserSignInHost(
+export function browserSignInHost(
   serverId: string,
   machine: OwnedMachine,
   provider: AgentProviderId

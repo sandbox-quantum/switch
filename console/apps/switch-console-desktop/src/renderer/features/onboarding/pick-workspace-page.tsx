@@ -9,14 +9,16 @@ import {
 } from '@switch-console/chat-ui/model/workspace-offers';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { useQuery } from '@tanstack/react-query';
+import { type QueryClient, useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ConfirmEmailNotice,
   emailUnverifiedMessage,
   InvitedBadge,
+  joinableWorkspacesKey,
+  pendingInvitationsKey,
   useJoinableWorkspaces,
   usePendingInvitations,
 } from '@renderer/features/workspaces/pending-invitations';
@@ -32,10 +34,54 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { enterFirstRunWorkspace } from './enter-workspace';
+import { FirstRunBackdrop } from './first-run-frame';
 import { onboardingStore } from './onboarding-store';
 import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
 import { signInAgain } from './sign-in-again';
+
+function workspacesQuery(serverId: string) {
+  return {
+    queryKey: ['onboarding-workspaces', serverId],
+    queryFn: () => rpc.switchServers.resolveWorkspaces(serverId),
+  };
+}
+
+function workspaceCreationQuery(serverId: string) {
+  return {
+    queryKey: workspaceCreationKey(serverId, null),
+    queryFn: () => rpc.switchServers.workspaceCreation(serverId),
+  };
+}
+
+/**
+ * Asks the server ahead what the workspace picker asks it, under the same
+ * keys, so the picker opens on its answers: the page in front of it (the
+ * license) stays up meanwhile, rather than the picker drawing its own
+ * "checking" page for a moment before it goes on by itself.
+ */
+export async function prefetchWorkspaceChoices(client: QueryClient, serverId: string) {
+  await Promise.all([
+    client.prefetchQuery(workspacesQuery(serverId)),
+    client.prefetchQuery({
+      queryKey: pendingInvitationsKey(serverId),
+      queryFn: () => rpc.switchServers.listPendingInvitations(serverId),
+    }),
+    client.prefetchQuery({
+      queryKey: joinableWorkspacesKey(serverId),
+      queryFn: () => rpc.switchServers.listJoinableWorkspaces(serverId),
+    }),
+    client.prefetchQuery(workspaceCreationQuery(serverId)),
+  ]);
+}
+
+/**
+ * What the picker does with the server's answers: wait for them, go on by
+ * itself (to the form when there is nothing to choose, into the one
+ * workspace there is), or show the choice. A failed check, an address not
+ * confirmed, or an offer to join is shown, never chosen past.
+ */
+type PickDecision = 'wait' | 'create' | 'open' | 'show';
 
 /**
  * Which of the server's workspaces the window should be scoped to.
@@ -75,20 +121,14 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
 
-  const query = useQuery({
-    queryKey: ['onboarding-workspaces', server.id],
-    queryFn: () => rpc.switchServers.resolveWorkspaces(server.id),
-  });
+  const query = useQuery(workspacesQuery(server.id));
   const workspaces = query.data ?? null;
   const invitationsQuery = usePendingInvitations(server.id);
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
   const joinable = listedJoinable(joinableQuery.data);
   const unconfirmed = emailUnverifiedMessage(invitationsQuery.data, joinableQuery.data);
-  const creation = useQuery({
-    queryKey: workspaceCreationKey(server.id, null),
-    queryFn: () => rpc.switchServers.workspaceCreation(server.id),
-  });
+  const creation = useQuery(workspaceCreationQuery(server.id));
   const canCreate = creation.data?.canCreate ?? true;
 
   const open = useCallback(
@@ -173,42 +213,45 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   // An address not confirmed yet hides offers that may be there, so the page
   // stops to say so, as it does for a check that failed.
   const offersFailed = invitationsQuery.isError || joinableQuery.isError || unconfirmed !== null;
-  useEffect(() => {
-    if (workspaces === null || offersPending || creation.isPending || settled.current) return;
+  // Decided as the page draws, so a page about to go on by itself is never
+  // painted as a picker first.
+  const decision: PickDecision =
+    query.isPending || (workspaces !== null && (offersPending || creation.isPending))
+      ? 'wait'
+      : workspaces === null || offersFailed || offers > 0
+        ? 'show'
+        : workspaces.length === 0 && canCreate
+          ? 'create'
+          : workspaces.length === 1
+            ? 'open'
+            : 'show';
+  // What the page settled on, which later answers (a Retry) do not take back.
+  const [settledAs, setSettledAs] = useState<PickDecision | null>(null);
+  // Before the next paint, so nothing of the picker is drawn on the way.
+  useLayoutEffect(() => {
+    if (workspaces === null || decision === 'wait' || settled.current) return;
     settled.current = true;
+    setSettledAs(decision);
     onboardingStore.resolved(workspaces, offers);
-    const shown = () =>
-      report(
-        'onboarding_page',
-        {
-          page: 'choose_workspace',
-          path: onboardingStore.via,
-          rehearsal: onboardingStore.rehearsal,
-        },
-        server.id
-      );
-    if (offersFailed || offers > 0) {
-      shown();
-      return;
-    }
-    // A question with one answer is not a question, and with none there is
-    // nothing here to answer it with.
-    if (workspaces.length === 0 && canCreate) {
+    if (decision === 'create') {
       reportOnboardingAction('sent_to_create_workspace', server.id);
       onCreate();
-    } else if (workspaces.length === 1) void open(workspaces[0]!, true);
-    else shown();
-  }, [
-    workspaces,
-    offers,
-    offersPending,
-    offersFailed,
-    creation.isPending,
-    canCreate,
-    open,
-    onCreate,
-    server.id,
-  ]);
+      return;
+    }
+    if (decision === 'open') {
+      void open(workspaces[0]!, true);
+      return;
+    }
+    report(
+      'onboarding_page',
+      {
+        page: 'choose_workspace',
+        path: onboardingStore.via,
+        rehearsal: onboardingStore.rehearsal,
+      },
+      server.id
+    );
+  }, [workspaces, offers, decision, open, onCreate, server.id]);
 
   const [signingIn, setSigningIn] = useState(false);
   const [signInError, setSignInError] = useState<string | null>(null);
@@ -233,6 +276,12 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     }
   };
 
+  // Going on by itself: the neutral frame, until the next page is drawn. A
+  // workspace that could not be opened is shown on the picker, with why.
+  const going = settledAs ?? decision;
+  if (going === 'wait' || going === 'create' || (going === 'open' && openError === null))
+    return <FirstRunBackdrop />;
+
   return (
     <WizardFrame
       title="Choose your workspace"
@@ -252,12 +301,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
         onNext: null,
       }}
     >
-      {query.isPending ? (
-        <p className="flex items-center gap-2 text-sm text-foreground-muted">
-          <Spinner className="size-3.5" />
-          Checking which workspaces you’re in…
-        </p>
-      ) : query.isError ? (
+      {query.isError ? (
         <div className="flex flex-col items-start gap-3">
           <p className="text-sm text-destructive">
             {failureText(query.error, `Could not ask ${server.name} which workspaces you’re in.`)}

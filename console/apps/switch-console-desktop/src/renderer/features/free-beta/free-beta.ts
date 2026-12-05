@@ -13,6 +13,11 @@ export type FreeBetaMoment = {
   switchCloud: boolean;
   signedIn: boolean;
   /**
+   * The signed-in person, or null until the server's status names them: the
+   * marker is theirs, so it is not asked, nor the notice owed, before then.
+   */
+  userId: string | null;
+  /**
    * The server's marker: false until the person has been shown the notice,
    * here or in the dashboard. Null on a server too old to keep one, where it
    * is never shown, and undefined while it is being asked.
@@ -30,6 +35,7 @@ export function freeBetaDue(moment: FreeBetaMoment): boolean {
     !moment.onboardingInProgress &&
     moment.switchCloud &&
     moment.signedIn &&
+    moment.userId !== null &&
     moment.seen === false &&
     !moment.buddyIntroAhead
   );
@@ -84,6 +90,6 @@ class FreeBetaStore {
 export const freeBetaStore = new FreeBetaStore();
 
 /** Who a notice is for: one person on one server. */
-export function freeBetaPersonKey(serverId: string, userId: string | null): string {
-  return `${serverId}\u0000${userId ?? ''}`;
+export function freeBetaPersonKey(serverId: string, userId: string): string {
+  return `${serverId}\u0000${userId}`;
 }

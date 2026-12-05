@@ -2847,6 +2847,29 @@ describe('sign-up support', () => {
     await expect(listCloudMachines(SERVER)).resolves.toEqual([]);
   });
 
+  it('still reads the machine the person has where the server says no new one can be claimed', async () => {
+    const machine = {
+      machine_id: 'm-1',
+      state: 'ready',
+      desired_state: 'running',
+      stop_reason: null,
+      stopped_by_admin: false,
+      sleeping: false,
+      revision: 2,
+      instance_type: null,
+      error: null,
+      error_code: null,
+      retain_until: null,
+      heartbeat_at: null,
+      disk: null,
+      memory: null,
+      agents: [],
+      controller_id: null,
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ available: false, machines: [machine] }));
+    await expect(listCloudMachines(SERVER)).resolves.toEqual([machine]);
+  });
+
   it('raises the server’s explanation when no machine can be had', async () => {
     fetchMock.mockResolvedValueOnce(
       errorResponse(503, JSON.stringify({ detail: 'Cloud machines are not offered here.' }))

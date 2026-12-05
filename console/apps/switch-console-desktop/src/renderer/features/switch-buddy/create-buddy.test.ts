@@ -141,6 +141,22 @@ describe('createBuddy', () => {
     expect(recordTemplateRun).not.toHaveBeenCalled();
   });
 
+  it('opens the buddy another run was making (buddy_being_created)', async () => {
+    list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ agentId: 'a-other', name: 'switch-buddy-max-tam' }]);
+    runTemplateDocument.mockResolvedValue(
+      refused({ code: 'buddy_being_created', message: 'switch-buddy is being created.' })
+    );
+
+    await expect(createBuddy(input)).resolves.toEqual({
+      agentId: 'a-other',
+      name: 'switch-buddy-max-tam',
+    });
+    expect(runTemplateDocument).toHaveBeenCalledTimes(1);
+    expect(recordTemplateRun).not.toHaveBeenCalled();
+  });
+
   it("fails with the server's own reasons for any other refusal", async () => {
     runTemplateDocument.mockResolvedValue(
       refused(

@@ -619,3 +619,99 @@ describe('arriving part-way', () => {
     expect(createWorkspace).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Every piece of text put on the page from now on, whether or not it is still
+ * there: a page drawn for a moment and replaced before anyone could read it
+ * is still caught.
+ */
+function watchPainted(): { painted: () => string; stop: () => void } {
+  const texts: string[] = [];
+  const keep = (records: MutationRecord[]) => {
+    for (const record of records)
+      for (const node of record.addedNodes) texts.push(node.textContent ?? '');
+  };
+  const observer = new MutationObserver(keep);
+  observer.observe(document.body, { childList: true, subtree: true });
+  return {
+    painted: () => {
+      keep(observer.takeRecords());
+      return texts.join('\n');
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+const PICKER_TEXT = ['Choose your workspace', 'Checking which workspaces you’re in'];
+
+describe('between the license and the organization', () => {
+  beforeEach(() => serverKind({ onboarding: true }));
+
+  it('keeps the license up while the workspaces are asked, and never draws the picker', async () => {
+    // The first ask is held; any after it (the picker reading again) answers at once.
+    let answerWorkspaces!: () => void;
+    resolveWorkspaces.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerWorkspaces = () => resolve(server.workspaces);
+        })
+    );
+    const el = await renderSignedIn();
+    const watch = watchPainted();
+
+    await acceptTheLicense(el);
+    // Accepted, and the workspaces still being asked: the license stays.
+    expect(acceptLicense).toHaveBeenCalledOnce();
+    expect(el.textContent).toContain('TERMS AND CONDITIONS FOR USE');
+    expect(onboardingState).toHaveBeenCalledOnce();
+
+    await act(async () => answerWorkspaces());
+    await settle();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).toContain('Thanks! Now let’s set up your organization.');
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+});
+
+describe('a first run picked up at the picker', () => {
+  beforeEach(() => serverKind({ onboarding: true, acceptedVersion: 'v2' }));
+
+  it('goes on to the organization without drawing the picker first', async () => {
+    const watch = watchPainted();
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.querySelector('#org-name')).not.toBeNull();
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+
+  it('goes into the one workspace there is without drawing the picker first', async () => {
+    server.workspaces = [workspace('ws-1', 'Acme')];
+    server.createdOrganization = true;
+    server.surveyAnswered = true;
+    const watch = watchPainted();
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+    expect(el.textContent).toContain('Meet switch-buddy');
+    const painted = watch.painted();
+    watch.stop();
+    for (const text of PICKER_TEXT) expect(painted).not.toContain(text);
+  });
+
+  it('still shows the choice when there is one to make', async () => {
+    server.workspaces = [workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunkworks')];
+
+    const el = await renderResumedAt('pickWorkspace');
+
+    expect(el.textContent).toContain('Choose your workspace');
+    expect(el.textContent).toContain('Skunkworks');
+  });
+});

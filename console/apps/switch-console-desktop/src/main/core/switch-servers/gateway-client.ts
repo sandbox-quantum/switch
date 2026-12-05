@@ -4763,8 +4763,10 @@ export async function createRoom(
 
 /**
  * The caller's cloud machines, or null when the server offers none: it says
- * this workspace cannot claim one (`available: false`), or, from before it
- * said so, answers the route with 404.
+ * this workspace cannot claim one (`available: false`) and lists none, or,
+ * from before it said so, answers the route with 404. A machine it still lists
+ * is the person's all the same, so it is answered even where no new one could
+ * be claimed, as the dashboard reads it.
  */
 export async function listCloudMachines(server: SwitchServer): Promise<CloudMachine[] | null> {
   let response: Response;
@@ -4777,7 +4779,7 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
   const listed = z
     .object({ available: z.boolean().optional(), machines: z.array(cloudMachineSchema) })
     .parse(await response.json());
-  return listed.available === false ? null : listed.machines;
+  return listed.available === false && listed.machines.length === 0 ? null : listed.machines;
 }
 
 /**

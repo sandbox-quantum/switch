@@ -443,9 +443,9 @@ class CloudMachinesOffError extends Error {
 }
 
 /**
- * A cloud machine is started in a workspace, and the server last said the
- * account is in none. Refused before it is sent: the server could only answer
- * that it cannot tell which workspace to start it in.
+ * A cloud machine is started in a workspace, and the server, asked again just
+ * now, says the account is in none. Refused before the claim is sent: the
+ * server could only answer that it cannot tell which workspace to start it in.
  */
 class CloudMachineNeedsWorkspaceError extends Error {
   constructor(server: SwitchServer) {
@@ -1131,9 +1131,14 @@ export const switchServersController = createRPCController({
   },
 
   ensureCloudMachine: async (serverId: string) => {
-    // Not counted as a warm-up: nothing is asked of the server.
-    if (listServersWithoutMembership().includes(serverId))
-      throw new CloudMachineNeedsWorkspaceError(await requireServer(serverId));
+    // The set is what the last reconcile found, so a membership gained since
+    // is asked for before refusing. Not counted as a warm-up either way:
+    // nothing is asked of the cloud machines.
+    if (listServersWithoutMembership().includes(serverId)) {
+      await reconcileServerWorkspaces(serverId);
+      if (listServersWithoutMembership().includes(serverId))
+        throw new CloudMachineNeedsWorkspaceError(await requireServer(serverId));
+    }
     return reportingCloudMachine(serverId, 'warm', () =>
       withReachableServerWorkspaceSession(serverId, async (server) => {
         if (!(await hostedAgentsOn(server))) throw new CloudMachinesOffError(server);
