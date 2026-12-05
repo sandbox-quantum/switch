@@ -27,6 +27,7 @@ import type {
 import {
   type Audience,
   type SecretField,
+  type SetupField,
   UPDATE_SECRET_NOTE,
   asksForOrgAddress,
   asksWhoConnects,
@@ -77,6 +78,40 @@ function Copyable({ value }: { value: string }) {
       <code className="min-w-0 flex-1 font-mono text-xs break-all">{value}</code>
       <CopyButton value={value} />
     </span>
+  );
+}
+
+/** Fields to fill in at the vendor, one row each: its label, then what goes in it. */
+function SetupFields({ fields }: { fields: SetupField[] }) {
+  return (
+    <dl className="mt-1.5 divide-y divide-border overflow-hidden rounded-md border border-border">
+      {fields.map((field) => (
+        <div
+          key={field.label}
+          className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] items-center gap-x-3 px-3 py-2"
+        >
+          <dt className="text-foreground-muted">{field.label}</dt>
+          <dd className="min-w-0">
+            {field.copy ? (
+              field.values.map((value) => (
+                <span key={value} className="flex items-center gap-1">
+                  <code className="min-w-0 flex-1 font-mono text-xs break-all">{value}</code>
+                  <CopyButton value={value} />
+                </span>
+              ))
+            ) : field.values.length === 1 ? (
+              <span className="font-medium">{field.values[0]}</span>
+            ) : (
+              <ul className="list-disc space-y-0.5 pl-4 font-medium">
+                {field.values.map((value) => (
+                  <li key={value}>{value}</li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -357,6 +392,7 @@ export function ConnectorAppSetupDialog({
                   {instruction.copy.map((value) => (
                     <Copyable key={value} value={value} />
                   ))}
+                  {instruction.fields.length > 0 && <SetupFields fields={instruction.fields} />}
                 </li>
               ))}
             </ol>

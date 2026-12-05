@@ -281,15 +281,20 @@ describe("wording", () => {
     const steps = setupInstructions(GITHUB, "internal", PUBLIC_URL);
     expect(steps[0]!.link).toEqual({ label: "Open GitHub", href: "https://github.com/settings/apps/new" });
     expect(steps.slice(1).every((s) => s.link === null)).toBe(true);
-    expect(steps.flatMap((s) => s.copy)).toEqual([PUBLIC_URL, GITHUB.redirect_uri]);
-    const texts = steps.map((s) => s.text);
-    expect(texts[1]).toMatch(/^Set the Homepage URL/);
-    expect(texts[2]).toMatch(/^Set the Callback URL/);
-    expect(texts[3]).toMatch(/Expire user authorization tokens turned on/);
-    expect(texts[4]).toMatch(/^Under Webhook, untick Active/);
-    expect(texts[5]).toMatch(/Contents and Pull requests to Read and write/);
-    expect(texts[6]).toMatch(/Where can this GitHub App be installed, choose Any account/);
-    expect(texts[7]).toMatch(/generate a client secret, then a private key/);
+    expect(steps).toHaveLength(3);
+    expect(steps[1]!.fields).toEqual([
+      { label: "Homepage URL", values: [PUBLIC_URL], copy: true },
+      { label: "Callback URL", values: [GITHUB.redirect_uri], copy: true },
+      { label: "Expire user authorization tokens", values: ["Leave on"], copy: false },
+      { label: "Webhook", values: ["Untick Active"], copy: false },
+      {
+        label: "Repository permissions",
+        values: ["Contents: Read and write", "Pull requests: Read and write"],
+        copy: false,
+      },
+      { label: "Where can it be installed", values: ["Any account"], copy: false },
+    ]);
+    expect(steps[2]!.text).toMatch(/generate a client secret and a private key/);
   });
 
   it("links only to the vendors' public pages", () => {
