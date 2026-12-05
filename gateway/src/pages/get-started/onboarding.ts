@@ -192,6 +192,8 @@ export async function createBuddy(input: {
           : null;
       if (refused?.problems?.some((problem) => problem.code === "buddy_exists"))
         return { kind: "buddy_exists" };
+      if (refused?.problems?.some((problem) => problem.code === "buddy_being_created"))
+        return { kind: "being_created" };
       if (refused?.problems?.some((problem) => problem.code === "name_taken"))
         return { kind: "name_taken" };
       if (refused?.problems?.some((problem) => problem.code === "machine_starting"))
