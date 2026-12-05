@@ -997,6 +997,13 @@ export interface HostModeOptions {
   waits?: RoomWaitList;
   /** Outside a box: the sessions this machine has room for; the one this process shares unless a test gives its own. */
   room?: SessionRoom;
+  /**
+   * How long the host waits before it looks again at what it could not do: a
+   * session that did not answer, a room it was not yet allowed to start one for.
+   * A test sets it past its own length, so that only what the host does at once
+   * is seen.
+   */
+  retryMs?: number;
 }
 
 /**
@@ -1021,6 +1028,7 @@ export async function runAgentHost(
 ): Promise<void> {
   // Box mode's own modules load here and only here, so Console's hosts never load them.
   const bx = options.box ? await import('./box/agent-host-box') : null;
+  const retryMs = options.retryMs ?? OWNERSHIP_RETRY_MS;
   /** A start the box had no room for, or outside a box this machine (`session-room.ts`). */
   const isBoxFull = (error: unknown): boolean =>
     bx !== null ? error instanceof bx.BoxFullError : error instanceof NoRoomHereError;
@@ -2125,7 +2133,7 @@ export async function runAgentHost(
                 await waitForRoom(config, entry, queuedEvent);
               break;
             }
-            await new Promise((resolve) => setTimeout(resolve, OWNERSHIP_RETRY_MS));
+            await new Promise((resolve) => setTimeout(resolve, retryMs));
           }
         }
         entry.running = false;
@@ -2926,7 +2934,7 @@ export async function runAgentHost(
       if (!held.size) return;
       pending = pending.then(resolveHeld);
       void pending.catch((error: Error) => fail(error));
-    }, OWNERSHIP_RETRY_MS);
+    }, retryMs);
     retry.unref();
     /**
      * Brings this watcher's live sessions in step with its agent's definition, as

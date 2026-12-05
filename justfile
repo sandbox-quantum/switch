@@ -194,6 +194,37 @@ test_workers := env("SWITCH_TEST_WORKERS", "6")
 test *args:
     uv run --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal {{ args }}
 
+# ── Property catalog ───────────────────────────────────────────────────────────
+# `just properties` checks the catalog in properties/catalog against the checkers'
+# tags (nothing runs); `just properties table` prints each property by level.
+properties command="check":
+    uv run --no-project --with 'pyyaml>=6,<7' --with 'pydantic>=2,<3' python properties/gate/gate.py {{ command }}
+
+# `just properties-machine` runs the Hypothesis state machines over the real router
+# and event buffer (`nightly` for the long search) and checks the assertions the
+# server logged while they ran.
+properties-machine profile="ci":
+    properties/run-machine.sh {{ profile }}
+
+# `just properties-model` has TLC search every state the Quint models in
+# properties/specs can reach in their bounds, and checks each invariant in all of
+# them (`--deep` adds the bounds that take minutes); `just properties-mutants`
+# checks that each invariant fails on the bug it is there for. Both need quint
+# (`npm install --global @informalsystems/quint`) and Java.
+properties-model *args:
+    python3 properties/specs/run.py verify {{ args }}
+
+properties-mutants:
+    python3 properties/specs/run.py mutants
+
+# `just properties-http` fuzzes the gateway from its OpenAPI schema with
+# Schemathesis, as people in two workspaces (minutes; needs Docker). The
+# failures accepted for now are in properties/http/baseline.json.
+properties-http *args:
+    uv run --project core --group schemathesis pytest -c core/pyproject.toml \
+      core/tests/switch_core/properties/test_http_surface.py -m schemathesis \
+      -p no:cacheprovider {{ args }}
+
 # ── End-to-end proof for "follow the conversation" ─────────────────────────────
 # Plays every journey as two people in a fresh local Mattermost against
 # switch-core from this checkout, then writes a report with the server's log

@@ -1,0 +1,24 @@
+properties:
+  - id: signal.loss-only-delays
+    title: A lost wake-up only delays
+    statement: >
+      A dropped or coalesced `NOTIFY`, or a `LISTEN` connection that drops and
+      comes back, delays an update by at most the periodic re-check and never
+      causes a wrong answer: every handler and re-check reads the database and
+      none acts on the payload, and every committed row is still read by every
+      consumer subscribed to its room.
+    kind: safety
+    formality: semi-formal
+    levels: [model, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: no lane drops `NOTIFY` yet; it comes with the two-replica lane
+    notes: >
+      One rule on two channels: the signal bus (`signals.py`) and the room
+      wake-ups (`messages/notify.py`). One model, `signals.qnt`, covers both,
+      one family at a time: what a process holds and re-reads, the held cache
+      (`held_rows.py`), and the room wake-up. Each family's re-reads apply
+      only over what an older re-read or change brought, so whichever began
+      last wins; the bound on a process's view includes how long its reads
+      take.

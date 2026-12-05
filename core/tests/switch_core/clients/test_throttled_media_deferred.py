@@ -28,6 +28,8 @@ def _consumer(raises: Exception) -> WorkspaceConsumer:
     consumer._collaboration_core = SimpleNamespace(  # type: ignore[assignment]
         bridge_type="slack", handle_outbound_media=handle_outbound_media
     )
+    consumer._held = {}
+    consumer._workers = {}
     return consumer
 
 
