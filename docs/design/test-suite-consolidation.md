@@ -1,0 +1,218 @@
+# Test suite consolidation: from unit tests to properties
+
+Status: in progress. Phase 0 (measurement and tooling) is built; phase 1 has not started.
+
+Switch's core test suite has grown one unit test at a time. Property-based
+testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
+many of the same behaviours at a higher level: Hypothesis state machines on
+real Postgres, Quint models, pure properties over generated inputs, the HTTP
+surface fuzzer and the fast lane. New work prefers those checkers. This plan
+cleans up the existing suite to match. It deletes or merges unit tests whose
+claims a higher-level checker already holds, and writes the missing checkers
+where it does not.
+
+The aim is a better return on the suite: fewer lines to maintain, less CI time
+and fewer tests that break on a refactor while the behaviour stays the same.
+**Correctness is not traded for it.** Each deletion has to show that something
+still catches what the deleted test caught (see "Gates").
+
+Scope: the core test suites, which are `core/tests/` and
+`deploy/hosted/controller/tests/`. Console's TypeScript tests are out of scope
+for now.
+
+## Where we start
+
+Measured on main on 6 December 2026 with `just test-baseline` and
+`just test-inventory --ci-runs 15`.
+
+| | |
+| --- | --- |
+| Test files | 1,220 (1,172 in `core/tests/`, 48 in `deploy/hosted/controller/tests/`), plus their helper modules |
+| Lines | about 455k |
+| Collected tests | 22,651, of which 8,915 reach the database |
+| Files using mocks or `monkeypatch` | 429 |
+| Test time | about 4,050 seconds summed over workers, measured under coverage, so higher than a plain run |
+| PR CI | three shards of about five minutes each |
+| Failures in the last 15 failed PR CI runs on main | 7, in four files |
+
+By area, largest first (seconds are under coverage, summed over workers;
+"unique lines" are product lines that only that area's files run):
+
+| Area | Files | Lines | Tests | Seconds | Unique lines |
+| --- | --- | --- | --- | --- | --- |
+| bridges/collaboration | 230 | 100,033 | 5,236 | 241 | 15,547 |
+| gateway | 173 | 80,143 | 3,611 | 1,777 | 7,996 |
+| hosted (core and controller) | 82 | 43,553 | 2,534 | 247 | 7,671 |
+| top-level | 146 | 41,165 | 2,155 | 402 | 4,070 |
+| bridges/agent | 136 | 38,783 | 1,551 | 151 | 4,611 |
+| db | 80 | 22,862 | 779 | 113 | 1,132 |
+| management | 47 | 22,237 | 910 | 349 | 3,010 |
+| delivery-bus | 58 | 20,726 | 899 | 129 | 1,788 |
+| connections | 22 | 15,230 | 986 | 89 | 1,127 |
+| everything else | 246 | 70,330 | 3,990 | 554 | 10,537 |
+
+What stands out:
+
+- **Lines and time are in different places.** `bridges/collaboration` has
+  the most lines but takes only 6% of the time. `gateway` has 18% of the
+  lines and 44% of the time. One file, `gateway/role_matrix/test_role_matrix.py`
+  (412 tests), takes 554 seconds alone, 14% of the suite. The next slowest
+  are `role_matrix/test_flags_match_routes.py` (139 s),
+  `tests/test_e2e_surface.py` (131 s) and `gateway/test_name_rules.py`
+  (101 s). For CI time, phase 6 pays most. For maintenance, phase 4 does.
+- **Few failures on main.** CI failures on main cluster in
+  `management/test_controllers_across_processes.py` and
+  `gateway/test_authkit_sign_in.py`. Flaky tests are not a major cost
+  today.
+- **`deploy/hosted/controller/tests/test_migration_copy.py` fails on macOS.**
+  The copy reads its SQLite store through `/proc/self/fd`, which exists only
+  on Linux. CI runs on Linux. `just test-baseline` therefore exits non-zero
+  on a Mac after writing everything it measured.
+
+## Principles
+
+- **Group by claim, not by function.** For each area, list what the tests
+  claim about Switch's behaviour, then decide where each claim should be
+  checked. A claim checked in three layers (route, service, store) needs one
+  good checker, not three.
+- **Choose the level the `testing` skill gives.** A property for anything that
+  crosses processes, tenants, the bridge, the bus, leases or retries. The fast
+  lane for a user-visible flow. A unit test for pure logic (parsing, mapping,
+  formatting, error classification) and for fail-loud behaviour (missing
+  config raises).
+- **Unit tests that earn their place stay.** The cleanup is not about deleting
+  unit tests. It is about removing the ones that repeat a higher-level check
+  or only pin how the code is written.
+- **Cleanup PRs do not change behaviour.** If the work finds a bug, it is fixed
+  in its own PR with a regression check and a CHANGELOG entry.
+
+## Gates
+
+A test is deleted only when all of these hold. Each cleanup PR reports them.
+
+1. **Mutation parity.** Run mutation testing on the area's product modules,
+   once with the old tests and once with the tests that remain plus the
+   checkers that replace them. Every mutant the old tests killed must still be
+   killed. Where one is not, the PR either keeps a test for it or says why the
+   mutant does not matter, for example because it is equivalent to the
+   original code. Mutation runs are slow, so they run locally for each cleanup
+   PR, not in CI.
+2. **Deterministic kills only.** A machine at the `ci` profile draws only a few
+   random examples, so it may catch a mutant in one run and miss it in the
+   next, where a unit test always fails. For parity, machines run
+   derandomized, and a mutant counts as killed only if it is killed on every
+   run. A mutant caught only sometimes keeps its old test, or gets a fixed
+   scenario beside the machine.
+3. **Only PR-gating checkers replace a test.** These run on every pull request:
+   machines at the `ci` profile, pure properties, the PR Quint checks, the HTTP
+   surface run and the fast lane. These do not: the system lanes and their
+   history checks, the migration end-to-end run, machines at the nightly
+   profile and the deep Quint bounds. They add depth, but deleting a test in
+   their favour would move a failure from the pull request to the next
+   morning.
+4. **Unique coverage is replaced.** Per-test coverage contexts show which lines
+   only one test reaches. Those lines need another checker before the test
+   goes. Tests that reach nothing unique are the first candidates.
+5. **Regression pins stay.** A test that reproduces a specific bug (a race, a
+   lost message, a cross-tenant read) is kept, or moved into a machine's fixed
+   scenarios. It is never just dropped.
+6. **Shared harnesses are not test files to clean up.** Checkers import
+   `tests/conftest.py`, `tests/switch_core/hosted_machine_helpers.py`,
+   `properties/hosted_core.py`, `bridges/collaboration/bridge_processes.py` and
+   `deploy/hosted/controller/tests/fake_cluster.py`, among others. Before a
+   file is deleted, check that no checker imports from it.
+
+## Phase 0: measure and build the tools
+
+Built in `scripts/test_suite/`, with tests in
+`core/tests/test_test_suite_tools.py`. None of the output is committed: it
+goes to `build/test-suite/`.
+
+- **`just test-baseline`** runs both suites once under coverage with
+  per-test contexts (`pytest-cov`, `--cov-context=test`) and JUnit timings.
+  It takes noticeably longer than `just test`.
+- **`just test-inventory`** (`inventory.py`) writes one row per file in
+  `files.csv`, and a total for each area in `areas.csv` and `summary.md`:
+  - lines and test count;
+  - tests that reach the database (their fixtures include `postgres_url`);
+  - Hypothesis tests and property tags;
+  - uses of mocks and `monkeypatch`;
+  - seconds, and product lines that no other file's tests run (from the
+    baseline run, if there is one);
+  - failures in the last N failed PR CI runs on main (`--ci-runs N`);
+  - which test files import it, and whether a property checker does (gate
+    6).
+
+  The areas follow the phase table below (`CORE_AREAS` in the script).
+- **`just mutation-parity`** (`mutation_parity.py`) mutates the given product
+  modules and runs each mutant against two selections, `--old` and `--new`:
+  - It exits 1 on any mutant that the old selection kills and the new one
+    does not.
+  - Each mutant runs only the tests that coverage shows reach its lines.
+  - A mutant is loaded at import time by a pytest plugin, so nothing in the
+    tree is edited and several mutants run at once.
+  - Where Hypothesis is installed, a kill must hold under every seed in
+    `--seeds` (gate 2).
+  - The operators are in `mutants.py`. They leave alone what is not behaviour:
+    annotations, logging calls, docstrings and `@dataclass` arguments.
+
+  The tool was checked by planting bugs in the runner. One counted a survivor
+  as killed, another skipped the check for mutants no test runs. Each made
+  the tests fail.
+
+Speed: a pilot on `delivery/addressing.py` took about six seconds per mutant
+per selection at four jobs. The largest modules have several hundred mutants,
+so a parity run for one module can take up to an hour.
+
+Mutation scores are measured when an area's phase starts, not for the whole
+suite up front: that would mean running every mutant of every module.
+
+## Phases
+
+One area at a time, in order of how much the existing checkers already cover.
+Each phase is one PR or more, one per sub-area if it is large.
+
+| # | Area | What replaces the unit tests | Notes |
+| --- | --- | --- | --- |
+| 1 | `delivery/`, `transport/`, `messages/`, the message and cursor stores | Delivery machine, Quint delivery model, addressing oracle | Well covered. Proves the steps before the big areas |
+| 2 | Hosted boxes: `gateway/test_hosted_*`, `gateway/test_cloud_controller*`, `visibility/test_hosted_*`, `visibility/test_box_*`, `db/stores/test_hosted_*`, `accounts/test_organization_purge.py`, and `deploy/hosted/controller/tests/` | The hosted claim, fence, deletion, migration, update, cluster and rollout machines, and the `hosted_bind` model | The system lane and migration end-to-end run only nightly, so they do not replace PR tests (gate 3) |
+| 3 | Ownership, leases, presence (`management/`, ownership tests in `bridges/collaboration`) | Ownership, takeover and lease/presence machines, ownership models | Mostly mock-driven race tests |
+| 4 | `bridges/collaboration` | Bridge machine, bridge format properties, and one adapter contract test run against all five platforms | The largest area. Each platform's tests repeat the same cases |
+| 5 | `bridges/agent` | Agent surface and controller stream machines, the MCP tool surface test | |
+| 6 | `gateway` (everything not in phase 2) | HTTP surface fuzzing, tenancy properties, a table-driven role matrix, fast-lane scenarios for user flows | Per-route authorization and tenant checks repeat across many files |
+| 7 | `connections` | Broker, refresh and revocation machines | |
+| 8 | `visibility`, `telemetry`, `observability`, `session_activity`, `accounts`, `retention`, and the rest | Case by case. New catalog entries where there is a real promise to check, the erasure machine for retention | |
+| 9 | Top-level files, including `test_config_*` | Merged into table-driven or `@given` tests | |
+
+## Steps for each area
+
+1. Run the inventory for the area and group its tests by claim.
+2. Map each claim to an existing property, a new catalog entry and checker, a
+   fast-lane scenario, or "stays a unit test".
+3. Write the missing checkers first. Prove each one by planting the bug it is
+   meant to catch (the `testing` skill, section 5).
+4. Run mutation parity and the coverage check (gates 1, 2 and 4).
+5. Delete or merge the old tests.
+6. In the PR, report lines and runtime before and after, mutation score
+   before and after, any mutants accepted and why, and the plants table.
+
+Once phase 1 has proven the steps, areas in later phases can be worked in
+parallel, each in its own branch.
+
+## Measuring progress
+
+The table below is filled in from the Phase 0 baseline and updated by each
+cleanup PR.
+
+Lines and seconds "before" are the baseline above. Mutation scores are
+measured when a phase starts.
+
+| Area | Lines before | Lines after | Seconds before | Seconds after | Mutation score before | Mutation score after |
+| --- | --- | --- | --- | --- | --- | --- |
+| delivery-bus | 20,726 | | 129 | | | |
+| hosted | 43,553 | | 247 | | | |
+| ownership | 5,512 | | 67 | | | |
+| bridges/collaboration | 100,033 | | 241 | | | |
+| bridges/agent | 38,783 | | 151 | | | |
+| gateway | 80,143 | | 1,777 | | | |
+| connections | 15,230 | | 89 | | | |

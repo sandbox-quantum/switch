@@ -242,6 +242,10 @@ Tests live in `core/tests/switch_core/` mirroring the module structure. Uses pyt
   message-retention window, the orphaned-file sweep, the leftover records
   pruned after a grace period, how erasing a person works, and a GDPR design
   note for what is not built (export, audit-log horizon)
+- `docs/design/test-suite-consolidation.md` — cleaning up the existing core
+  test suite now that properties check the same behaviour: the gates a
+  deletion must pass (mutation parity, PR-gating checkers only), the phases
+  by area, and progress
 - `docs/old/rds-migration.md` — moving a deployment's Postgres to RDS: the
   proposal and the cutover runbook
 
