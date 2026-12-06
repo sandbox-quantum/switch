@@ -6,9 +6,14 @@
 #   ./lane.sh up        # make (or refresh) the cluster, build and push the images, apply, wait
 #   ./lane.sh down      # delete the cluster and the registry
 #   ./lane.sh state     # print the state directory (tokens, CA, images.json)
+#   ./lane.sh rollout CANARY   # roll the boxes to the second stub image, as a critical update past its deadline
 #   ./lane.sh check     # the history check (properties/history/hosted.py) on what the lane holds now
 #
-# A run: `./lane.sh up`, `python3 drive.py "$(./lane.sh state)" people`, `./lane.sh check`.
+# A run: `./lane.sh up`, `python3 drive.py "$(./lane.sh state)" people`, `./lane.sh check`. The `rollout` scenario
+# calls `./lane.sh rollout` itself.
+#
+# The API server keeps an audit log of every StatefulSet write (`audit-policy.yaml`); `check` reads it. A cluster made
+# before the policy was added has none: `./lane.sh down` and `up` again.
 #
 # The cluster is `kind-switch-system-lane`. Every kubectl call names that context, and the script refuses one
 # that points anywhere but this machine.
@@ -76,6 +81,28 @@ nodes:
     labels:
       switch.dev/pool: agents
       topology.kubernetes.io/zone: $zone
+    extraMounts:
+      - hostPath: $here/audit-policy.yaml
+        containerPath: /etc/kubernetes/lane-audit/policy.yaml
+        readOnly: true
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiServer:
+          extraArgs:
+            audit-policy-file: /etc/kubernetes/lane-audit/policy.yaml
+            audit-log-path: /var/log/kubernetes/audit/audit.log
+            audit-log-maxsize: "1000"
+          extraVolumes:
+            - name: lane-audit-policy
+              hostPath: /etc/kubernetes/lane-audit
+              mountPath: /etc/kubernetes/lane-audit
+              readOnly: true
+              pathType: Directory
+            - name: lane-audit-log
+              hostPath: /var/log/kubernetes/audit
+              mountPath: /var/log/kubernetes/audit
+              pathType: DirectoryOrCreate
 YAML
   fi
   local_only
@@ -92,18 +119,20 @@ TOML
   docker build -q -f "$repo/deploy/shared_resources/images/Dockerfile.switch" -t switch-lane/core:dev "$repo" >/dev/null
   docker build -q -t switch-lane/controller:dev "$repo/deploy/hosted/controller" >/dev/null
   docker build -q -t switch-lane/stub-box:dev "$here/stub-box" >/dev/null
+  # The same stub as a second image (one label apart, so its own digest): what a rollout moves the boxes to.
+  docker build -q --label dev.switch.lane/stub=next -t switch-lane/stub-box:next "$here/stub-box" >/dev/null
   mkdir -p "$state"; chmod 700 "$state"
-  local core controller stub
+  local core controller stub stub_next
   core=$(push switch-lane/core:dev core)
   controller=$(push switch-lane/controller:dev controller)
   stub=$(push switch-lane/stub-box:dev stub-box)
+  stub_next=$(push switch-lane/stub-box:next stub-box-next)
   cat > "$state/images.json" <<JSON
-{"core": "$core", "controller": "$controller", "stub_box": "$stub", "nginx": "$nginx_image", "postgres": "$postgres_image", "squid": "$squid_image"}
+{"core": "$core", "controller": "$controller", "stub_box": "$stub", "stub_box_next": "$stub_next", "nginx": "$nginx_image", "postgres": "$postgres_image", "squid": "$squid_image"}
 JSON
 
   say "applying RBAC and workloads"
-  python3 -I "$here/lane_rbac.py" | kctl apply -f - >/dev/null
-  uv run --quiet --project "$repo/core" python -I "$here/manifests.py" "$state" apply | kctl apply -f - >/dev/null
+  apply
   uv run --quiet --project "$repo/core" python -I "$here/manifests.py" "$state" seed \
     | kctl create -f - 2>&1 | grep -v AlreadyExists >&2 || true
   kctl -n switch-core rollout restart deployment/switch-core >/dev/null
@@ -125,9 +154,43 @@ JSON
   say "up: $context, state in $state"
 }
 
-check() {
+apply() {
+  python3 -I "$here/lane_rbac.py" | kctl apply -f - >/dev/null
+  uv run --quiet --project "$repo/core" python -I "$here/manifests.py" "$state" apply | kctl apply -f - >/dev/null
+}
+
+rollout() { # canary-namespace
   need kubectl; need uv
   local_only
+  [ -n "${1:-}" ] || fail "rollout needs the canary box's namespace"
+  [ ! -e "$state/rollout.json" ] || fail "a rollout was already applied to this lane; ./lane.sh down and up for another"
+  # Critical, published a day and a minute ago: past its deadline, so Core stops every idle box on the old image at
+  # once, and inside the 15 minutes before it would stop a box mid-turn.
+  python3 -I -c '
+import datetime, json, sys
+published = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=24, minutes=1)
+json.dump({"severity": "critical", "published_at": published.isoformat(), "canary": [sys.argv[1]]}, sys.stdout)
+' "$1" > "$state/rollout.json"
+  say "rolling the boxes to the next stub image (canary $1)"
+  apply
+  kctl -n switch-core rollout restart deployment/switch-core >/dev/null
+  kctl -n switch-hosted rollout restart deployment/switch-box-operator >/dev/null
+  kctl -n switch-core rollout status deployment/switch-core --timeout=600s >/dev/null || fail "Core didn't come back"
+  kctl -n switch-hosted rollout status deployment/switch-box-operator --timeout=180s >/dev/null \
+    || fail "the box operator didn't come back"
+}
+
+check() {
+  need kubectl; need uv; need kind
+  local_only
+  local node
+  node=$(kind get nodes --name "$cluster" | head -1)
+  docker exec "$node" sh -c 'ls /var/log/kubernetes/audit/audit*.log >/dev/null 2>&1' \
+    || fail "the API server keeps no audit log: the cluster predates audit-policy.yaml (./lane.sh down, then up)"
+  docker exec "$node" sh -c 'cat /var/log/kubernetes/audit/audit*.log' > "$state/audit.log"
+  chmod 600 "$state/audit.log"
+  local turns=()
+  [ ! -e "$state/turns.json" ] || turns=(--turns "$state/turns.json")
   kctl get namespaces,secrets,networkpolicies -A -o json > "$state/cluster.json"
   chmod 600 "$state/cluster.json"
   python3 -I -c 'import json,sys; open(sys.argv[2],"wb").write(bytes.fromhex(json.load(open(sys.argv[1]))["keyed_id_key"]))' \
@@ -143,7 +206,8 @@ check() {
   DB_HOST=127.0.0.1 DB_PORT=15432 DB_NAME=switch DB_OWNER_USER=switch_owner \
     DB_OWNER_PASSWORD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["db_owner_password"])' "$state/secrets.json")" \
     uv run --quiet --project "$repo/core" python "$repo/properties/history/hosted.py" \
-      --cluster "$state/cluster.json" --keyed-id-key "$state/keyed-id.key" --settle-limit-s 600
+      --cluster "$state/cluster.json" --keyed-id-key "$state/keyed-id.key" --settle-limit-s 600 \
+      --audit "$state/audit.log" ${turns[@]+"${turns[@]}"}
 }
 
 down() {
@@ -158,6 +222,7 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   state) echo "$state" ;;
+  rollout) rollout "${2:-}" ;;
   check) check ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

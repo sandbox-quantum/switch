@@ -3,7 +3,7 @@
 It does what Core sees of a real box's controller and nothing else: `POST /v1/management/controllers/enroll` with
 the one-time code from `/etc/switch/enrol/code`, the credential kept on the box's controller disk so a restart
 doesn't need a new code, the credential exchanged for an access token, and a status report every few seconds saying
-no session runs. It reaches `SWITCH_SERVER` the way the real controller does: through the box's proxy
+no session runs, or one while `stub-busy` is on the controller disk (the lane's driver touches it to hold a turn). It reaches `SWITCH_SERVER` the way the real controller does: through the box's proxy
 (`HTTPS_PROXY`, squid, the box's one way out; it has no DNS), trusting the box's CA (`NODE_EXTRA_CA_CERTS`). It logs
 fixed words and HTTP statuses only, never a code, credential or token.
 """
@@ -26,6 +26,7 @@ CA = os.environ.get("NODE_EXTRA_CA_CERTS", "/etc/switch/ca/ca.crt")
 DATA = Path(os.environ.get("SWITCH_CONTROLLER_DATA_DIR", "/data/controller"))
 CODE = Path("/etc/switch/enrol/code")
 CREDENTIAL = DATA / "stub-credential.json"
+BUSY = DATA / "stub-busy"
 REPORT_EVERY_S = 5.0
 VERSION = "0.0.0-system-lane"
 PLATFORM = {"os": "linux", "arch": "x64", "os_version": "6.1.0"}
@@ -92,7 +93,7 @@ def status(seq: int) -> dict[str, Any]:
             "disk_total_bytes": 20 * 2**30,
             "mem_free_bytes": 2**30,
             "mem_total_bytes": 2 * 2**30,
-            "sessions_running": 0,
+            "sessions_running": 1 if BUSY.exists() else 0,
             "sessions_max": 4,
         },
         "providers": [],

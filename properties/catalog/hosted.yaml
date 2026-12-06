@@ -219,8 +219,6 @@ properties:
     levels: [code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       `hosted_update_machine.py` drives Core's half: messages starting turns
       the controller reports only later, the update sweep's stops, and the
@@ -233,7 +231,14 @@ properties:
       its image patch. The patch's `resourceVersion` precondition is what
       holds: the pass's re-read before it only spares the 409. The model
       (`specs/hosted_bind.qnt`) checks the bind's window exhaustively in its
-      bounds: one live box per person, the pool box claimed once.
+      bounds: one live box per person, the pool box claimed once. In the
+      system lane, `drive.py rollout` makes a critical update past its
+      deadline while one box holds a turn, and `history/hosted.py` reads the
+      API server's audit log of every box StatefulSet write: an image may
+      change only in a write that finds the box at zero replicas and leaves
+      it there. Core's update stops are held against the turns the run
+      recorded, allowed during one only for a critical update past its
+      deadline's 15-minute cut-in.
   - id: hosted.claim-settles
     title: A wanted box becomes ready or fails
     statement: >

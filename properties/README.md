@@ -86,8 +86,9 @@ from its env file): `properties/history/check.sh`.
 `history/hosted.py` does the same for hosted boxes, on what the hosted
 system lane (`deploy/hosted/system-lane`) leaves: Core's machines, pool boxes,
 controllers and box requests, and the cluster's lists and box namespaces as
-`kubectl get namespaces,secrets,networkpolicies -A -o json` prints them. It
-prints no secret value, and a run with no live box and no controller fails,
+`kubectl get namespaces,secrets,networkpolicies -A -o json` prints them, and
+the API server's audit log of writes to box StatefulSets. It prints no secret
+value, and a run with no live box and no controller fails,
 as an empty history would pass anything. Run it with `lane.sh check` after a
 scenario (`drive.py`).
 

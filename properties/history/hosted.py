@@ -2,17 +2,21 @@
 
 The run's end state is read once into a `History`: Core's machines, pool boxes, the workspaces' controllers and the
 boxes Core asked for, and the cluster's lists (`box-map`, `box-owners`, `box-removals`) and box namespaces, as
-`kubectl get namespaces,secrets,networkpolicies -A -o json` printed them after the run. Each check states a property
+`kubectl get namespaces,secrets,networkpolicies -A -o json` printed them after the run, and the API server's audit
+log of every write to a box's StatefulSet (`deploy/hosted/system-lane/audit-policy.yaml`). Each check states a property
 of the whole of it. They look at the end state, not the steps: the models (`specs/hosted_bind.qnt`) and the state
 machines (`core/tests/switch_core/properties/hosted_*_machine.py`) check the steps. What this level adds is that the
 real services, on the RBAC the cluster contract records, on a real API server, left a state that keeps them.
 
     DB_HOST=... DB_PORT=... DB_OWNER_USER=... DB_OWNER_PASSWORD=... DB_NAME=... \\
-        uv run --project core python properties/history/hosted.py --cluster cluster.json --keyed-id-key key
+        uv run --project core python properties/history/hosted.py --cluster cluster.json --keyed-id-key key \\
+        --audit audit.log [--turns turns.json]
 
 reads every tenant, so it connects as the schema owner, and exits 1 with one line per violation. `--keyed-id-key`
 is the file Core reads its keyed-id key from (`VISIBILITY_KEYED_ID_KEY_PATH`), to work out the owner a box's entry
-must name. No secret value is printed: only machine ids, namespaces and keyed ids. `--json` prints one object (the
+must name. `--turns` lists the turns the run held on its boxes (`[{"machine_id", "start", "end"}]`, the times
+from Core's clock: from when Core had the box's report of a running session to just before it ended), which the
+rollout check holds Core's update stops against; without it, those stops aren't judged. No secret value is printed: only machine ids, namespaces and keyed ids. `--json` prints one object (the
 counts of what was read, and the violations) and exits 0 whenever it could read.
 """
 
@@ -34,6 +38,7 @@ from typing import Any
 
 import asyncpg
 
+from switch_core.visibility.box_updates import CRITICAL_CUT_IN
 from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 
 HOME = "switch-hosted"
@@ -48,6 +53,7 @@ ENROL_SECRET, LOGIN_SECRET, AGENT_EGRESS = (
 )
 BOX_PROVISION = "hosted.box_provision"
 TEARDOWN = "user.machines_teardown"
+UPDATE_STOPPED = "hosted.box_update_stopped"
 SETTLED = ("ready", "error")
 
 CHECKS: list[tuple[str, Callable[[History], list[str]]]] = []
@@ -142,6 +148,37 @@ class Namespace:
     has_egress: bool
 
 
+@dataclass(frozen=True)
+class BoxWrite:
+    """One write the API server accepted to a box's `box` StatefulSet or its scale, as its audit log answered it:
+    the revision it made, and the replicas and images it left (None for what a scale write doesn't show)."""
+
+    namespace: str
+    revision: int
+    at: datetime
+    verb: str
+    user: str
+    replicas: int | None
+    images: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class UpdateStop:
+    """Core putting a box to sleep for an image update (`hosted.box_update_stopped`)."""
+
+    machine_id: str
+    at: datetime
+    severity: str
+    deadline: datetime
+
+
+@dataclass(frozen=True)
+class Turn:
+    machine_id: str
+    start: datetime
+    end: datetime
+
+
 @dataclass
 class History:
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -158,6 +195,9 @@ class History:
     box_owners: dict[str, str] = field(default_factory=dict)
     removals: dict[str, str] = field(default_factory=dict)
     namespaces: dict[str, Namespace] = field(default_factory=dict)
+    box_writes: list[BoxWrite] = field(default_factory=list)
+    update_stops: list[UpdateStop] = field(default_factory=list)
+    turns: list[Turn] = field(default_factory=list)
     owner_of: Callable[[str], str] = lambda user_id: ""
 
 
@@ -201,6 +241,61 @@ def read_cluster(listed: dict[str, Any], history: History) -> None:
             has_login=any(login.values()),
             has_egress=name in egress,
         )
+
+
+def _box_images(sts: dict[str, Any]) -> tuple[str, ...]:
+    spec = ((sts.get("spec") or {}).get("template") or {}).get("spec") or {}
+    return tuple(
+        str(c.get("image"))
+        for group in ("initContainers", "containers")
+        for c in spec.get(group) or []
+    )
+
+
+def read_audit(lines: list[str], history: History) -> None:
+    """The writes to box StatefulSets the API server accepted, from its audit log (one JSON event per line)."""
+    for line in lines:
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        ref = event.get("objectRef") or {}
+        answer = event.get("responseObject") or {}
+        if (
+            event.get("stage") != "ResponseComplete"
+            or ref.get("resource") != "statefulsets"
+            or ref.get("subresource") not in (None, "scale")
+            or ref.get("name") != "box"
+            or not BOX_KEYED_RE.fullmatch(ref.get("namespace") or "")
+            or (event.get("responseStatus") or {}).get("code", 0) >= 300
+            or answer.get("kind") not in ("StatefulSet", "Scale")
+        ):
+            continue
+        replicas = (answer.get("spec") or {}).get("replicas")
+        if answer["kind"] == "Scale" and replicas is None:
+            # A Scale's `spec.replicas` is left out at zero.
+            replicas = 0
+        history.box_writes.append(
+            BoxWrite(
+                namespace=ref["namespace"],
+                revision=int(answer["metadata"]["resourceVersion"]),
+                at=datetime.fromisoformat(event["stageTimestamp"]),
+                verb=event["verb"],
+                user=(event.get("user") or {}).get("username", ""),
+                replicas=replicas if isinstance(replicas, int) else None,
+                images=_box_images(answer) if answer["kind"] == "StatefulSet" else None,
+            )
+        )
+
+
+def read_turns(listed: list[dict[str, str]], history: History) -> None:
+    history.turns = [
+        Turn(
+            t["machine_id"],
+            datetime.fromisoformat(t["start"]),
+            datetime.fromisoformat(t["end"]),
+        )
+        for t in listed
+    ]
 
 
 async def read_core(connection: asyncpg.Connection, history: History) -> None:
@@ -253,6 +348,14 @@ async def read_core(connection: asyncpg.Connection, history: History) -> None:
                 "UNION ALL SELECT target_id, occurred_at FROM server_audit_events WHERE action = $1"
                 ") t LEFT JOIN users u ON u.id = t.user_id GROUP BY t.user_id",
                 TEARDOWN,
+            )
+        ]
+        history.update_stops = [
+            UpdateStop(**dict(row))
+            for row in await connection.fetch(
+                "SELECT target_id AS machine_id, occurred_at AS at, details->>'severity' AS severity, "
+                "(details->>'stop_at')::timestamptz AS deadline FROM server_audit_events WHERE action = $1",
+                UPDATE_STOPPED,
             )
         ]
         history.owned_controllers = [
@@ -524,6 +627,46 @@ def claim_settles(history: History) -> list[str]:
     return found
 
 
+@checks("hosted.rollout-spares-running")
+def rollout_spares_running(history: History) -> list[str]:
+    """A box's image changes only in a write that finds it at zero replicas and leaves it there, and Core stops a box
+    for an update during one of the run's turns only for a critical update past its deadline's cut-in."""
+    found = []
+    by_box: dict[str, list[BoxWrite]] = defaultdict(list)
+    for write in history.box_writes:
+        by_box[write.namespace].append(write)
+    for namespace, writes in sorted(by_box.items()):
+        replicas: int | None = None
+        images: tuple[str, ...] | None = None
+        for write in sorted(writes, key=lambda w: w.revision):
+            after = write.replicas if write.replicas is not None else replicas
+            if (
+                write.verb != "create"
+                and images is not None
+                and write.images is not None
+                and write.images != images
+                and (replicas != 0 or after != 0)
+            ):
+                found.append(
+                    f"box {namespace}'s image changed at revision {write.revision} ({write.at.isoformat()}, "
+                    f"{write.verb} by {write.user}) with {replicas} replicas before and {after} after"
+                )
+            replicas = after
+            if write.images is not None:
+                images = write.images
+    for stop in sorted(history.update_stops, key=lambda s: s.at):
+        if stop.severity == "critical" and stop.at >= stop.deadline + CRITICAL_CUT_IN:
+            continue
+        for turn in history.turns:
+            if turn.machine_id == stop.machine_id and turn.start <= stop.at <= turn.end:
+                found.append(
+                    f"Core stopped box {stop.machine_id} for a {stop.severity} update at {stop.at.isoformat()}, "
+                    f"during a turn from {turn.start.isoformat()} to {turn.end.isoformat()} "
+                    f"(deadline {stop.deadline.isoformat()})"
+                )
+    return found
+
+
 def violations(history: History) -> list[str]:
     return [
         f"{property_id}: {line}"
@@ -543,6 +686,13 @@ async def main(argv: list[str]) -> int:
         required=True,
         help="how long the run's last step may still be under way: anything unsettled and older is a violation",
     )
+    parser.add_argument(
+        "--audit",
+        type=Path,
+        required=True,
+        help="the API server's audit log of StatefulSet writes",
+    )
+    parser.add_argument("--turns", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     names = ("DB_HOST", "DB_PORT", "DB_OWNER_USER", "DB_OWNER_PASSWORD", "DB_NAME")
@@ -556,6 +706,14 @@ async def main(argv: list[str]) -> int:
         settle_limit=timedelta(seconds=args.settle_limit_s),
     )
     read_cluster(json.loads(args.cluster.read_text()), history)
+    read_audit(args.audit.read_text().splitlines(), history)
+    if args.turns is not None:
+        read_turns(json.loads(args.turns.read_text()), history)
+    else:
+        print(
+            "history: no --turns, so Core's update stops aren't held against any turn",
+            file=sys.stderr,
+        )
     connection = await asyncpg.connect(
         host=os.environ["DB_HOST"],
         port=int(os.environ["DB_PORT"]),
@@ -581,6 +739,9 @@ async def main(argv: list[str]) -> int:
         "namespaces": len(history.namespaces),
         "controllers": len(history.controllers),
         "asks": len(history.asks),
+        "box_writes": len(history.box_writes),
+        "update_stops": len(history.update_stops),
+        "turns": len(history.turns),
     }
     if args.json:
         print(json.dumps({**counts, "violations": found}))
@@ -589,7 +750,8 @@ async def main(argv: list[str]) -> int:
         print(line)
     print(
         f"history: {counts['live']} live of {counts['machines']} boxes, {counts['pool_boxes']} pool boxes, {counts['deletions']} deletions, "
-        f"{counts['namespaces']} box namespaces, {counts['controllers']} controllers, {counts['asks']} boxes asked for; "
+        f"{counts['namespaces']} box namespaces, {counts['controllers']} controllers, {counts['asks']} boxes asked for, "
+        f"{counts['box_writes']} box StatefulSet writes, {counts['update_stops']} update stops, {counts['turns']} turns; "
         f"checked {len(CHECKS)} properties: {len(found)} violations"
     )
     return 1 if found else 0

@@ -5,6 +5,8 @@
                                                          # each, twice at once
     python3 drive.py STATE_DIR faults                    # two people race for the warm pool's box while the box
                                                          # operator is killed, then one deletes their account
+    python3 drive.py STATE_DIR rollout                   # the boxes roll to the next stub image while one holds
+                                                         # a turn
 
 `people` makes its accounts with `switch-accounts create` in Core's pod (named for the run, so a second run on the
 same lane makes new ones), signs each in, makes two workspaces through `POST /gateway/organizations`, and in each
@@ -18,6 +20,13 @@ first person deletes their account (`DELETE /gateway/auth/me`, asked again until
 of theirs keeps asking for a box: no ask may be granted. Last, it waits until nothing is left provisioning and no bind
 is open. Core's rows are read with `psql` in the Postgres pod.
 
+`rollout` gives three new people a box each and waits until the box scaler has reported each box's image. Ada's box
+then holds a turn (its stub reports a running session) from when Core has that report, and `lane.sh rollout` makes
+the next stub image a critical update past its deadline, Bob's box the canary. Core must stop Bob's and Cy's boxes
+and leave Ada's running on its old image while the turn lasts; Bob's box, once moved, is woken and must come ready on
+the new image. Then the turn ends: Ada's box must be stopped and moved too, and Ada's and Cy's boxes woken on the new
+image. The turn is added to `turns.json` in the state directory for the history check.
+
 Talks to Core over HTTPS through a `kubectl port-forward` of its own (127.0.0.1:18443, the lane's context only),
 trusting the lane's CA. Prints one JSON line per state change and exits 0 once every machine is ready with a
 controller that has reported, 1 if one fails, an answer is refused, or the timeout passes. Prints no token or
@@ -29,6 +38,7 @@ from __future__ import annotations
 import argparse
 import http.cookiejar
 import json
+import re
 import secrets
 import ssl
 import subprocess
@@ -337,30 +347,182 @@ def faults(state: Path, timeout_s: float) -> int:
     return 0 if _quiet(timeout_s) else 1
 
 
+MACHINE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+BUSY = "/data/controller/stub-busy"
+
+
+def _machine_row(machine_id: str) -> dict[str, Any]:
+    """Core's view of a box: its clock now, wanted and actual state, sessions its controllers report, image digest."""
+    if not MACHINE_ID_RE.fullmatch(machine_id):
+        raise SystemExit(f"unexpected machine id {machine_id!r}")
+    row = _sql(
+        "SELECT now(), desired_state, state, coalesce(heartbeat->'controllers', '{}'), "
+        f"coalesce(heartbeat->'box'->>'image', '') FROM cloud_machines WHERE id = '{machine_id}'"
+    )[0]
+    return {
+        "now": row[0],
+        "desired": row[1],
+        "state": row[2],
+        "sessions": [r.get("sessions_running") for r in json.loads(row[3]).values()],
+        "image": row[4],
+    }
+
+
+def _box_namespace(machine_id: str) -> str:
+    for ns in json.loads(_kubectl("get", "namespaces", "-o", "json"))["items"]:
+        if (ns["metadata"].get("annotations") or {}).get(
+            "switch.dev/machine-id"
+        ) == machine_id:
+            return str(ns["metadata"]["name"])
+    raise SystemExit(f"no box namespace for machine {machine_id}")
+
+
+def _box_spec(namespace: str) -> tuple[int, str]:
+    """The box StatefulSet's replicas and the digest of its controller's image."""
+    sts = json.loads(
+        _kubectl("-n", namespace, "get", "statefulset", "box", "-o", "json")
+    )
+    image = next(
+        c["image"]
+        for c in sts["spec"]["template"]["spec"]["containers"]
+        if c["name"] == "controller"
+    )
+    return int(sts["spec"]["replicas"]), image.rsplit("@", 1)[-1]
+
+
+def _in_box(namespace: str, command: str) -> None:
+    _kubectl(
+        "-n", namespace, "exec", "box-0", "-c", "controller", "--", "sh", "-c", command
+    )
+
+
+def _wake(core: Core, machine_id: str) -> None:
+    revision = core.call("GET", f"/gateway/hosted-machines/{machine_id}")["revision"]
+    core.call(
+        "POST",
+        f"/gateway/hosted-machines/{machine_id}/lifecycle",
+        {"action": "start", "revision": revision},
+    )
+
+
+def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
+    run = secrets.token_hex(3)
+    images = json.loads((state / "images.json").read_text())
+    old, new = (images[k].rsplit("@", 1)[-1] for k in ("stub_box", "stub_box_next"))
+    people = {name: _person(state, run, name) for name in ("ada", "bob", "cy")}
+    boxes = {
+        name: p[2].call("POST", "/gateway/hosted-machines/ensure", {})["machine_id"]
+        for name, p in people.items()
+    }
+    if wait_ready([(people[n][2], m) for n, m in boxes.items()], timeout_s):
+        return 1
+    if not _until("each box's image in its facts", lambda: all(
+            _machine_row(m)["image"] == old for m in boxes.values()), timeout_s):  # fmt: skip
+        return 1
+    ns = {name: _box_namespace(m) for name, m in boxes.items()}
+    _in_box(ns["ada"], f"touch {BUSY}")
+    if not _until(
+        "Core to have Ada's turn",
+        lambda: _machine_row(boxes["ada"])["sessions"] == [1],
+        timeout_s,
+    ):
+        return 1
+    start = _machine_row(boxes["ada"])["now"]
+    _say(turn="started", machine=boxes["ada"], at=start)
+    subprocess.run(
+        [str(Path(__file__).parent / "lane.sh"), "rollout", ns["bob"]], check=True
+    )
+    forward.restart()
+
+    def stopped(name: str) -> bool:
+        return bool(_machine_row(boxes[name])["desired"] != "running")
+
+    def spared() -> bool:
+        row, (replicas, image) = _machine_row(boxes["ada"]), _box_spec(ns["ada"])
+        if row["desired"] != "running" or replicas != 1 or image != old:
+            raise SystemExit(
+                f"Ada's box was touched during its turn: {row['desired']}, {replicas} replicas, {image}"
+            )
+        return False
+
+    if not _until("Core to stop Bob's and Cy's boxes", lambda: spared() or (stopped("bob") and stopped("cy")),
+                  timeout_s):  # fmt: skip
+        return 1
+    _say(stopped=["bob", "cy"], spared="ada")
+    # Five more of Core's sweeps (every 15 s) while the turn lasts: Ada's box stays as it was.
+    held = time.monotonic() + 75
+    while time.monotonic() < held:
+        spared()
+        time.sleep(3)
+    if not _until(
+        "Bob's box to move", lambda: _box_spec(ns["bob"]) == (0, new), timeout_s
+    ):
+        return 1
+    _wake(people["bob"][2], boxes["bob"])
+    if wait_ready([(people["bob"][2], boxes["bob"])], timeout_s) or not _until(
+        "Bob's box on the new image",
+        lambda: _machine_row(boxes["bob"])["image"] == new,
+        timeout_s,
+    ):
+        return 1
+    end = _machine_row(boxes["ada"])["now"]
+    turns = state / "turns.json"
+    kept = json.loads(turns.read_text()) if turns.exists() else []
+    kept.append({"machine_id": boxes["ada"], "start": start, "end": end})
+    turns.write_text(json.dumps(kept))
+    _in_box(ns["ada"], f"rm {BUSY}")
+    _say(turn="ended", machine=boxes["ada"], at=end)
+    if not _until("Ada's and Cy's boxes to move", lambda: all(
+            _box_spec(ns[n]) == (0, new) for n in ("ada", "cy")), timeout_s):  # fmt: skip
+        return 1
+    for name in ("ada", "cy"):
+        _wake(people[name][2], boxes[name])
+    if wait_ready([(people[n][2], boxes[n]) for n in ("ada", "cy")], timeout_s):
+        return 1
+    if not _until("every box on the new image", lambda: all(
+            _machine_row(m)["image"] == new for m in boxes.values()), timeout_s):  # fmt: skip
+        return 1
+    _say(rolled=sorted(boxes.values()))
+    return 0
+
+
+class Forward:
+    """`kubectl port-forward` to Core's Service, restarted when Core's pod is replaced."""
+
+    def __init__(self, state: Path) -> None:
+        self._state = state
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def start(self) -> None:
+        self._process = subprocess.Popen(
+            ["kubectl", "--context", CONTEXT, "-n", "switch-core", "port-forward", "svc/switch-core", f"{PORT}:443"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        _wait_for_forward(Core(self._state))
+
+    def stop(self) -> None:
+        if self._process is not None:
+            self._process.terminate()
+            self._process.wait()
+
+    def restart(self) -> None:
+        self.stop()
+        self.start()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
-    parser.add_argument("scenario", choices=["claim", "people", "faults"])
+    parser.add_argument("scenario", choices=["claim", "people", "faults", "rollout"])
     parser.add_argument("--people", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=420.0)
     args = parser.parse_args()
     kept = json.loads((args.state / "secrets.json").read_text())
-    forward = subprocess.Popen(
-        [
-            "kubectl",
-            "--context",
-            CONTEXT,
-            "-n",
-            "switch-core",
-            "port-forward",
-            "svc/switch-core",
-            f"{PORT}:443",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    forward = Forward(args.state)
     try:
-        _wait_for_forward(Core(args.state))
+        forward.start()
+        if args.scenario == "rollout":
+            return rollout(args.state, forward, args.timeout)
         if args.scenario == "claim":
             return claim(args.state, kept["admin_password"], args.timeout)
         if args.scenario == "faults":
@@ -370,7 +532,7 @@ def main() -> int:
         print(json.dumps({"refused": error.code, "url": error.url}), flush=True)
         return 1
     finally:
-        forward.terminate()
+        forward.stop()
 
 
 def _wait_for_forward(core: Core) -> None:

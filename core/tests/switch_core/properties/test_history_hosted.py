@@ -1,12 +1,14 @@
 """The history checks in `properties/history/hosted.py`: a consistent end state passes them, and each fails on the
 same state with one bug planted (a bug may break another property too: a deleted box is also missing). The cluster half is read through `read_cluster`, from what `kubectl get
-namespaces,secrets,networkpolicies -A -o json` prints, so the parsing is checked too."""
+namespaces,secrets,networkpolicies -A -o json` prints, and the box writes through `read_audit`, from audit events as
+the API server logs them, so the parsing is checked too."""
 
 from __future__ import annotations
 
 import base64
 import copy
 import importlib.util
+import json
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -34,6 +36,12 @@ RETIRED = "agents-box-k1-00000000000000d1"
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 EARLIER = NOW - timedelta(minutes=30)
 JUST_NOW = NOW - timedelta(seconds=30)
+OLD_IMAGE = "lane.registry/stub@sha256:" + "a" * 64
+NEW_IMAGE = "lane.registry/stub@sha256:" + "b" * 64
+OPERATOR = "system:serviceaccount:switch-hosted:switch-hosted-provisioner"
+SCALER = "system:serviceaccount:switch-hosted:switch-hosted-controller"
+# A critical update published a day before its deadline, which falls 20 minutes before NOW.
+DEADLINE = NOW - timedelta(minutes=20)
 
 
 def _owner(user_id: str) -> str:
@@ -124,11 +132,87 @@ def _machine(
     return history_hosted.Machine(machine_id, owner, tenant, state, desired, at, at)
 
 
-def _history(cluster: dict[str, Any]) -> Any:
+def _audit_event(
+    namespace: str,
+    revision: int,
+    verb: str,
+    user: str,
+    *,
+    replicas: int,
+    image: str | None,
+    code: int = 200,
+) -> dict[str, Any]:
+    """An audit event as the API server logs a write to a box's StatefulSet (`image`) or its scale (None)."""
+    if image is None:
+        # As the API server answers it: a Scale at zero replicas has no `spec.replicas`.
+        answer: dict[str, Any] = {
+            "kind": "Scale",
+            "spec": {"replicas": replicas} if replicas else {},
+        }
+    else:
+        answer = {
+            "kind": "StatefulSet",
+            "spec": {
+                "replicas": replicas,
+                "template": {
+                    "spec": {
+                        "containers": [
+                            {"name": "controller", "image": image},
+                            {"name": "agents", "image": image},
+                        ]
+                    }
+                },
+            },
+        }
+    answer["metadata"] = {
+        "name": "box",
+        "namespace": namespace,
+        "resourceVersion": str(revision),
+    }
+    return {
+        "kind": "Event",
+        "stage": "ResponseComplete",
+        "verb": verb,
+        "user": {"username": user},
+        "objectRef": {
+            "resource": "statefulsets",
+            "subresource": "scale" if image is None else None,
+            "namespace": namespace,
+            "name": "box",
+            "apiGroup": "apps",
+        },
+        "responseStatus": {"code": code},
+        "responseObject": answer,
+        "stageTimestamp": (EARLIER + timedelta(seconds=revision)).isoformat(),
+    }
+
+
+def _audit() -> list[dict[str, Any]]:
+    """Ada's box made, woken, put to sleep, moved to the new image asleep and woken on it; Bob's made and woken."""
+    return [
+        _audit_event(BOX_ADA, 100, "create", OPERATOR, replicas=0, image=OLD_IMAGE),
+        _audit_event(BOX_ADA, 110, "patch", SCALER, replicas=1, image=None),
+        _audit_event(BOX_BOB, 115, "create", OPERATOR, replicas=0, image=OLD_IMAGE),
+        _audit_event(BOX_BOB, 118, "patch", SCALER, replicas=1, image=None),
+        _audit_event(BOX_ADA, 120, "patch", SCALER, replicas=0, image=None),
+        _audit_event(BOX_ADA, 130, "patch", OPERATOR, replicas=0, image=NEW_IMAGE),
+        # Refused: Ada's box was woken between the operator's read and its write.
+        _audit_event(
+            BOX_ADA, 135, "patch", OPERATOR, replicas=1, image=NEW_IMAGE, code=409
+        ),
+        _audit_event(BOX_ADA, 140, "patch", SCALER, replicas=1, image=None),
+    ]
+
+
+def _history(cluster: dict[str, Any], audit: list[dict[str, Any]] | None = None) -> Any:
     history = history_hosted.History(
         owner_of=_owner, now=NOW, settle_limit=timedelta(minutes=10)
     )
     history_hosted.read_cluster(cluster, history)
+    # Out of order, as rotated files may be read: the check orders by revision.
+    history_hosted.read_audit(
+        [json.dumps(e) for e in reversed(_audit() if audit is None else audit)], history
+    )
     PoolBox, Controller = history_hosted.PoolBox, history_hosted.Controller
     history.machines = {
         "m-ada": _machine("m-ada", ADA, WS_A, "ready", "running"),
@@ -150,6 +234,16 @@ def _history(cluster: dict[str, Any]) -> Any:
     ]
     history.asks.append(_ask("a3", "m-carol", CAROL, None))
     history.owned_controllers = [history_hosted.OwnedController("c-carol", CAROL, True)]
+    # Bob's box held a turn through the deadline; Core stopped Ada's idle box for the update, and Bob's once the
+    # turn was over.
+    Turn, UpdateStop = history_hosted.Turn, history_hosted.UpdateStop
+    history.turns = [
+        Turn("m-bob", DEADLINE - timedelta(minutes=5), DEADLINE + timedelta(minutes=8))
+    ]
+    history.update_stops = [
+        UpdateStop("m-ada", DEADLINE + timedelta(seconds=15), "critical", DEADLINE),
+        UpdateStop("m-bob", DEADLINE + timedelta(minutes=9), "critical", DEADLINE),
+    ]
     return history
 
 
@@ -244,6 +338,50 @@ def _bind_open(h: Any) -> None:
 
 def _pool_box_stuck(h: Any) -> None:
     h.pool["pool-3"] = history_hosted.PoolBox("pool-3", "requested", None, EARLIER)
+
+
+def _plant_audit(change: Callable[[list[dict[str, Any]]], None]) -> Callable[[], Any]:
+    def build() -> Any:
+        audit = _audit()
+        change(audit)
+        return _history(_cluster(), audit)
+
+    return build
+
+
+def _moved_awake(audit: list[dict[str, Any]]) -> None:
+    audit.append(
+        _audit_event(BOX_BOB, 150, "patch", OPERATOR, replicas=1, image=NEW_IMAGE)
+    )
+
+
+def _moved_and_woken_at_once(audit: list[dict[str, Any]]) -> None:
+    audit[5] = _audit_event(
+        BOX_ADA, 130, "patch", OPERATOR, replicas=1, image=NEW_IMAGE
+    )
+
+
+def _moved_and_put_to_sleep_at_once(audit: list[dict[str, Any]]) -> None:
+    audit.append(
+        _audit_event(BOX_BOB, 150, "update", OPERATOR, replicas=0, image=NEW_IMAGE)
+    )
+
+
+def _stopped_mid_turn(h: Any) -> None:
+    h.update_stops.append(
+        history_hosted.UpdateStop(
+            "m-bob", DEADLINE + timedelta(minutes=2), "critical", DEADLINE
+        )
+    )
+
+
+def _high_stopped_mid_turn(h: Any) -> None:
+    deadline = DEADLINE - timedelta(hours=1)
+    h.update_stops.append(
+        history_hosted.UpdateStop(
+            "m-bob", DEADLINE + timedelta(minutes=7), "high", deadline
+        )
+    )
 
 
 def _namespace(cluster: dict[str, Any], name: str) -> dict[str, Any]:
@@ -351,6 +489,26 @@ PLANTED = {
     ),
     "a bind left open": ("hosted.claim-settles", _plant_core(_bind_open)),
     "a pool box left asked for": ("hosted.claim-settles", _plant_core(_pool_box_stuck)),
+    "an awake box's image changed": (
+        "hosted.rollout-spares-running",
+        _plant_audit(_moved_awake),
+    ),
+    "a box moved and woken in one write": (
+        "hosted.rollout-spares-running",
+        _plant_audit(_moved_and_woken_at_once),
+    ),
+    "an awake box moved and put to sleep in one write": (
+        "hosted.rollout-spares-running",
+        _plant_audit(_moved_and_put_to_sleep_at_once),
+    ),
+    "a box stopped for a critical update mid-turn before the cut-in": (
+        "hosted.rollout-spares-running",
+        _plant_core(_stopped_mid_turn),
+    ),
+    "a box stopped for a high update mid-turn": (
+        "hosted.rollout-spares-running",
+        _plant_core(_high_stopped_mid_turn),
+    ),
 }
 
 
@@ -373,6 +531,22 @@ def test_what_is_still_under_way_is_not_waiting_forever() -> None:
     )
     history.asks.append(_ask("a6", "m-bob", BOB, "bind", at=JUST_NOW, decided=False))
     assert history_hosted.violations(history) == []
+
+
+def test_a_critical_update_may_cut_into_a_turn_once_past_its_cut_in() -> None:
+    history = _history(_cluster())
+    history.update_stops.append(
+        history_hosted.UpdateStop(
+            "m-bob", DEADLINE + timedelta(minutes=15), "critical", DEADLINE
+        )
+    )
+    assert history_hosted.violations(history) == []
+
+
+def test_a_box_first_seen_without_its_creation_is_not_judged() -> None:
+    """A log that starts after a box was made: its first write is where the check starts from, not a change."""
+    audit = [e for e in _audit() if e["verb"] != "create"]
+    assert history_hosted.violations(_history(_cluster(), audit)) == []
 
 
 def test_no_secret_value_reaches_a_violation() -> None:

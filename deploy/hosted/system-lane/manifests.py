@@ -5,7 +5,10 @@
 
 STATE_DIR holds what one lane keeps between runs, made here on first use: a throwaway CA and Core's certificate under
 it, every token and key, and `images.json` (`{"core", "controller", "stub_box", "nginx", "postgres", "squid"}`, each pinned by
-digest), which `lane.sh` writes after pushing. Everything is placeholder material for a local cluster and never leaves
+digest; `stub_box_next` is the same stub built as a second image, the target of a rollout), which `lane.sh` writes
+after pushing. With `rollout.json` there too (`{"severity", "published_at", "canary"}`, written by `lane.sh rollout`),
+the box operator's `image` is `stub_box_next`, `stub_box` stays allowed for the boxes made before, and Core's
+`HOSTED_BOX_UPDATE` names the update. Everything is placeholder material for a local cluster and never leaves
 it. The RBAC comes from `lane_rbac.py`; this adds the namespaces' contents.
 
 Core runs as a pod (`switch-core` namespace) with an nginx sidecar terminating TLS, at a fixed ClusterIP so the box
@@ -41,8 +44,8 @@ CORE_IP = "10.96.200.10"
 SQUID_IP = "10.96.200.20"
 SQUID_PORT = 3128
 ZONE = "xx-lane-1a"
-# Room for the `people` and `faults` scenarios in one run (six boxes) and the pool's one.
-CEILING = 9
+# Room for the `people`, `faults` and `rollout` scenarios in one run (nine boxes), the pool's one, and spare.
+CEILING = 12
 POOL = 1
 DB_NAME = "switch"
 CORE_UID = 10001
@@ -305,6 +308,11 @@ http {
 """
 
 
+def _rollout(state: Path) -> dict[str, Any] | None:
+    path = state / "rollout.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def _core(
     images: dict[str, str], s: dict[str, str], state: Path
 ) -> list[dict[str, Any]]:
@@ -332,6 +340,15 @@ def _core(
         "VISIBILITY_KEYED_ID_KEY_PATH": "/etc/switch-core-secrets/keyed-id.key",
         "LOG_FORMAT": "text",
     }
+    rollout = _rollout(state)
+    if rollout is not None:
+        env["HOSTED_BOX_UPDATE"] = json.dumps(
+            {
+                "image": images["stub_box_next"],
+                "severity": rollout["severity"],
+                "published_at": rollout["published_at"],
+            }
+        )
     from_secret = {
         "DB_PASSWORD": "db_password",
         "DB_OWNER_PASSWORD": "db_owner_password",
@@ -466,7 +483,16 @@ def _core(
     ]
 
 
-def operator_config(images: dict[str, str]) -> dict[str, Any]:
+def operator_config(
+    images: dict[str, str], rollout: dict[str, Any] | None
+) -> dict[str, Any]:
+    if rollout is not None:
+        return {
+            **operator_config(images, None),
+            "image": images["stub_box_next"],
+            "allowed_images": [images["stub_box"]],
+            "rollout": {"canary": rollout["canary"], "ready_within_s": 60},
+        }
     return {
         "server_host": BOX_CORE_HOST,
         "server_cidrs": [f"{CORE_IP}/32"],
@@ -648,7 +674,7 @@ def _hosted(
     objects.extend(_squid(images))
     files = {
         "operator": {
-            "config.json": json.dumps(operator_config(images)),
+            "config.json": json.dumps(operator_config(images, _rollout(state))),
             "box-ca.crt": ca,
             "managed-settings.json": "{}",
             "core-ca.crt": ca,
@@ -707,6 +733,9 @@ def _hosted(
                 "SWITCH_HOSTED_WORKERS_CORE_CA": "/etc/lane/core-ca.crt",
                 "SWITCH_HOSTED_WORKERS_SCALER": "1",
                 "SWITCH_HOSTED_WORKERS_INTERVAL_SECONDS": "5",
+                # Each box's image digest in its facts, which Core's update sweep reads.
+                "SWITCH_HOSTED_WORKERS_EVICTIONS": "1",
+                "SWITCH_SCALER_REPORT_BOX_FACTS": "1",
             },
             "lane-workers",
         )
