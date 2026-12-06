@@ -257,7 +257,17 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     assert served[0].chunks_sent == 3
 
 
-def test_a_url_off_slacks_hosts_is_refused(served: list[_Served]) -> None:
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://example.com/x",
+        "https://attacker-slack.com/files/malicious_payload",
+        "https://evil-slack-gov.com/files/malicious_payload",
+        "https://.slack.com/x",
+        "https://@files.slack.com/x",
+    ],
+)
+def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], bad_url: str) -> None:
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Slack file URL"):
         _run(
@@ -266,7 +276,7 @@ def test_a_url_off_slacks_hosts_is_refused(served: list[_Served]) -> None:
                     filename="x",
                     mimetype="image/png",
                     size=None,
-                    source="https://example.com/x",
+                    source=bad_url,
                 )
             )
         )
