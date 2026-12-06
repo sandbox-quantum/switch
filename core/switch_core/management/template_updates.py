@@ -58,6 +58,7 @@ from switch_core.official_templates import (
     released_agent_fingerprints,
     slug_of,
 )
+from switch_core.telemetry.buddies import BUDDY_KEY
 from switch_core.template_installs import (
     AGENT_FIELDS,
     Held,
@@ -76,7 +77,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 BUDDY_ID = f"{OFFICIAL_PREFIX}switch-buddy"
-BUDDY_KEY = "buddy"
 _BUDDY_NAME = re.compile(r"^switch-buddy(-[a-z0-9._-]+)?$")
 
 

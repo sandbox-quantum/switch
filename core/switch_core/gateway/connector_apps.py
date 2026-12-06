@@ -22,8 +22,9 @@ last four characters, a private key its fingerprint.
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, cast
@@ -49,6 +50,14 @@ from switch_core.connections.app_credentials import (
     github_needs_https,
 )
 from switch_core.connections.broker import ServiceBroker, get_service_broker
+from switch_core.connections.github_manifest import (
+    CreatedApp,
+    ManifestCodeRefusedError,
+    convert_manifest_code,
+    github_app_manifest,
+    manifest_form_action,
+    redirect_allowed,
+)
 from switch_core.connections.oauth_clients import preferred_mode, redirect_uris
 from switch_core.connections.registry import every_scope
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
@@ -136,9 +145,11 @@ class Reach:
 
 @dataclass(frozen=True)
 class Usage:
-    """The connections a service has across every workspace."""
+    """The connections a service has across every workspace, and how many
+    organizations use an app of their own for it in place of the server's."""
 
     rows: list[Connected]
+    organizations_with_own_app: int
 
     def through(self, client_id: str | None) -> Reach:
         """Live connections that go through `client_id`; one recorded before
@@ -179,9 +190,10 @@ class Usages:
     """Every service's connections across some workspaces."""
 
     rows: dict[str, list[Connected]]
+    own_apps: dict[str, set[str]]
 
     def of(self, service: str) -> Usage:
-        return Usage(self.rows.get(service, []))
+        return Usage(self.rows.get(service, []), len(self.own_apps.get(service, set())))
 
 
 async def usages_in(
@@ -195,21 +207,25 @@ async def usages_in(
     a workspace's connections to a service its organization saved its own app
     for are left out: they never went through the server's."""
     rows: dict[str, list[Connected]] = {}
+    own_apps: dict[str, set[str]] = {}
     for tenant_id in tenant_ids:
         async with tenant_session(session_factory, tenant_id) as session:
             own: set[str] = set()
             if leave_out_organization_apps:
-                own = set(
-                    await session.scalars(
-                        select(OrganizationAppCredential.service)
-                        .join(
-                            Tenant,
-                            Tenant.organization_id
-                            == OrganizationAppCredential.organization_id,
-                        )
-                        .where(Tenant.id == tenant_id)
+                for service, organization_id in await session.execute(
+                    select(
+                        OrganizationAppCredential.service,
+                        OrganizationAppCredential.organization_id,
                     )
-                )
+                    .join(
+                        Tenant,
+                        Tenant.organization_id
+                        == OrganizationAppCredential.organization_id,
+                    )
+                    .where(Tenant.id == tenant_id)
+                ):
+                    own.add(service)
+                    own_apps.setdefault(service, set()).add(organization_id)
             result = await session.execute(
                 select(
                     ServiceConnection.service,
@@ -238,7 +254,7 @@ async def usages_in(
                     rows.setdefault(service, []).append(
                         Connected(tenant_id, person, status, client, grants)
                     )
-    return Usages(rows)
+    return Usages(rows, own_apps)
 
 
 def organization_apps_on(request: Request) -> bool:
@@ -458,6 +474,9 @@ def entry_body(
         "updated_at": None if saved is None else saved.updated_at.isoformat(),
         **reach.body(),
         "stale_connections": usage.stale(current),
+        # Organizations whose workspaces go through an app of their own, so
+        # the server's doesn't apply there. Always 0 on an organization's page.
+        "organizations_with_own_app": usage.organizations_with_own_app,
     }
 
 
@@ -750,6 +769,33 @@ async def save_connector_app(
     spec = app_spec(apps, service)
     refuse_while_configured(apps.effective(service))
     refuse_while_blocked(spec, apps.public_url)
+    return await _save(
+        spec,
+        body,
+        request,
+        session,
+        session_factory,
+        apps,
+        broker,
+        organization_apps,
+        manager,
+        {},
+    )
+
+
+async def _save(
+    spec: AppSpec,
+    body: SaveApp,
+    request: Request,
+    session: AsyncSession,
+    session_factory: Any,
+    apps: ConnectorApps,
+    broker: ServiceBroker,
+    organization_apps: bool,
+    manager: DeploymentManager,
+    audit: dict[str, str],
+) -> dict[str, Any] | JSONResponse:
+    service = spec.service
     row = await apps.store.get(session, service)
     checked = await checked_save(
         apps,
@@ -777,6 +823,7 @@ async def save_connector_app(
     details = {
         **checked.details(service, body.client_id),
         **manager.audit_details(),
+        **audit,
     }
     await record_server_audit_event(
         session,
@@ -800,6 +847,167 @@ async def save_connector_app(
         **await _one_entry(session, session_factory, apps, spec, organization_apps),
         "checks": checks_body(checked.result),
     }
+
+
+class StartManifest(BaseModel):
+    """Where GitHub sends the person once the App is made (the page, or
+    Switch Console's listener on this computer), the organization to make it
+    on, or None for their own account, and whether only that account may
+    install it."""
+
+    model_config = ConfigDict(extra="forbid")
+    redirect_url: str = Field(min_length=1, max_length=2048, pattern=r"^https?://\S+$")
+    organization: str | None = Field(
+        default=None, min_length=1, max_length=39, pattern=r"^[A-Za-z0-9-]+$"
+    )
+    only_owner: bool
+
+
+class ConvertManifest(BaseModel):
+    """The code GitHub sent back with the person, and whether it may take the
+    place of an app saved before (see `SaveApp.replace`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=256, pattern=r"^[A-Za-z0-9_-]+$")
+    replace: bool
+
+
+def github_spec(apps: ConnectorApps, service: str) -> AppSpec:
+    spec = app_spec(apps, service)
+    if spec.kind != "github_app":
+        raise HTTPException(404, f"{spec.name} can't be created from a manifest.")
+    return spec
+
+
+def manifest_body(
+    apps: ConnectorApps, redirects: list[str], body: StartManifest
+) -> dict[str, Any]:
+    """The form to post to GitHub: where, and the manifest to post."""
+    if apps.public_url is None or not redirects:
+        raise HTTPException(
+            409,
+            "Set GATEWAY_PUBLIC_URL first: GitHub needs to know where to send "
+            "people back to Switch.",
+        )
+    if not redirect_allowed(apps.public_url, body.redirect_url):
+        raise HTTPException(
+            422,
+            "GitHub can only send people back to this Switch server or to "
+            "Switch Console on their own computer.",
+        )
+    return {
+        "action": manifest_form_action(body.organization),
+        "manifest": github_app_manifest(
+            apps.public_url, redirects[0], body.redirect_url, body.only_owner
+        ),
+    }
+
+
+async def created_app(apps: ConnectorApps, code: str) -> CreatedApp:
+    """The App GitHub made for `code`, or the refusal to send back."""
+    try:
+        return await convert_manifest_code(apps.http, code)
+    except ManifestCodeRefusedError as error:
+        raise HTTPException(422, str(error)) from None
+    except VendorUnreachableError as error:
+        raise HTTPException(503, str(error)) from None
+
+
+def created_body(app: CreatedApp) -> dict[str, str]:
+    return {"name": app.name, "owner": app.owner, "html_url": app.html_url}
+
+
+def refuse_replacing(saved: bool, replace: bool) -> None:
+    """Checked before GitHub's one-time code is traded: once it is, a refused
+    save loses the new App's secret and key for good."""
+    if saved and not replace:
+        raise HTTPException(
+            409,
+            "A GitHub App is already saved here. Reload to see it, or remove it "
+            "before creating another.",
+        )
+
+
+def manifest_audit(app: CreatedApp) -> dict[str, str]:
+    return {"via": "manifest", "app_owner": app.owner, "html_url": app.html_url}
+
+
+async def save_created(
+    app: CreatedApp, save: Awaitable[dict[str, Any] | JSONResponse]
+) -> dict[str, Any] | JSONResponse:
+    """Save an App GitHub has already made. A refusal now leaves it on GitHub
+    with keys nobody holds, so it says where to delete it."""
+    unsaved = (
+        f"GitHub made {app.name}, but Switch didn't save it: delete it on GitHub "
+        f"({app.html_url}) and create it again."
+    )
+    try:
+        saved = await save
+    except HTTPException as error:
+        raise HTTPException(error.status_code, f"{error.detail} {unsaved}") from None
+    if isinstance(saved, JSONResponse):
+        content = json.loads(bytes(saved.body))
+        content["detail"] = f"{content['detail']} {unsaved}"
+        return JSONResponse(
+            status_code=saved.status_code,
+            content={**content, "created": created_body(app)},
+        )
+    return {**saved, "created": created_body(app)}
+
+
+@router.post("/{service}/manifest")
+async def start_connector_app_manifest(
+    service: str,
+    body: StartManifest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    _manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
+) -> dict[str, Any]:
+    spec = github_spec(apps, service)
+    effective = apps.effective(service)
+    refuse_while_configured(effective)
+    refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(await apps.store.get(session, service) is not None, False)
+    return manifest_body(apps, server_app_redirects(apps, spec, effective), body)
+
+
+@router.post("/{service}/manifest/conversion", response_model=None)
+async def convert_connector_app_manifest(
+    service: str,
+    body: ConvertManifest,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_factory: Annotated[Any, Depends(get_session_factory)],
+    apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    organization_apps: Annotated[bool, Depends(organization_apps_on)],
+    manager: Annotated[DeploymentManager, Depends(require_deployment_manager)],
+) -> dict[str, Any] | JSONResponse:
+    spec = github_spec(apps, service)
+    refuse_while_configured(apps.effective(service))
+    refuse_while_blocked(spec, apps.public_url)
+    refuse_replacing(await apps.store.get(session, service) is not None, body.replace)
+    app = await created_app(apps, body.code)
+    return await save_created(
+        app,
+        _save(
+            spec,
+            SaveApp(
+                client_id=app.client_id,
+                client_secret=app.client_secret,
+                private_key=app.pem,
+                replace=body.replace,
+            ),
+            request,
+            session,
+            session_factory,
+            apps,
+            broker,
+            organization_apps,
+            manager,
+            manifest_audit(app),
+        ),
+    )
 
 
 @router.post("/{service}/import")

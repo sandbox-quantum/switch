@@ -1777,6 +1777,13 @@ export async function acceptLicense(version: string): Promise<LicenseAcceptance>
   return jsonRequest<LicenseAcceptance>("/auth/me/license", "PUT", { version });
 }
 
+/** Records on the server that the Free Beta notice has been shown to the
+ * caller, so neither the dashboard nor Switch Console shows it again by
+ * itself. Asking again changes nothing. */
+export async function markFreeBetaSeen(): Promise<{ free_beta_seen: boolean }> {
+  return jsonRequest<{ free_beta_seen: boolean }>("/auth/me/free-beta-seen", "PUT");
+}
+
 export async function changeMyName(name: string): Promise<Me> {
   return jsonRequest<Me>("/auth/me", "PATCH", { name });
 }
@@ -1798,6 +1805,16 @@ export interface AccountDeletionCheck {
   /** How many go: a box in each workspace the person uses. */
   cloudCount: number;
   movedRecently: boolean;
+  /** The organizations only this person is in, which can go with the account. */
+  organizations: OwnOrganization[];
+  /** What deleting with those organizations would be refused with; `refusal` keeps them. */
+  refusalWithOrganizations: string | null;
+}
+
+export interface OwnOrganization {
+  id: string;
+  name: string;
+  workspaces: string[];
 }
 
 export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<AccountDeletionCheck> {
@@ -1807,12 +1824,16 @@ export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<Ac
     machine?: string | null;
     machines?: number;
     moved_recently?: boolean;
+    organizations?: OwnOrganization[];
+    refusal_with_organizations?: string | null;
   }>(path, "GET");
   return {
     refusal: check.refusal,
     cloud: check.machine === "box" || check.machine === "cloud_machine" ? check.machine : null,
     cloudCount: typeof check.machines === "number" ? check.machines : 0,
     movedRecently: check.moved_recently === true,
+    organizations: Array.isArray(check.organizations) ? check.organizations : [],
+    refusalWithOrganizations: check.refusal_with_organizations ?? null,
   };
 }
 
@@ -1820,13 +1841,16 @@ export async function accountDeletionCheck(mode: "delete" | "reset"): Promise<Ac
  * the account's Switch Cloud is still being removed it answers `finished:
  * false` with what it waits on, having deleted nothing yet: asking again
  * carries on, and the account goes only once its cloud machine has. */
-export async function deleteMyAccount(email: string): Promise<StartOverProgress> {
+export async function deleteMyAccount(
+  email: string,
+  deleteOrganizations: boolean,
+): Promise<StartOverProgress> {
   const res = await gatewayFetch(
     `${BASE}/auth/me?progress=1`,
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, delete_organizations: deleteOrganizations }),
     },
     LONG_REQUEST_TIMEOUT_MS,
   );
@@ -2012,6 +2036,10 @@ export interface Session {
   // that account that Switch doesn't follow yet. Absent from a server from
   // before it said.
   in_unfollowed_organization?: boolean;
+  // Whether the Free Beta notice was already shown to the caller, by the
+  // dashboard or Switch Console, so neither opens it by itself again. Absent
+  // from a server from before it said.
+  free_beta_seen?: boolean;
 }
 
 /** The signed-in session, or null when nobody is signed in. Any other
@@ -4056,6 +4084,8 @@ export interface ServiceConnection {
   server_setup_needed: boolean;
   /** Whose app it signs in through here: the workspace's organization's own, or the server's. */
   app_source: "organization" | "server";
+  /** GitHub only: the App it signs in through, as its URL names it; absent from older servers. */
+  github_app_slug?: string | null;
   /**
    * Why it can be granted for reading only here (its GitHub App lacks the
    * write permissions), said beside the write choice it disables; null where
@@ -4130,6 +4160,8 @@ export interface ServicePasteMethod {
   create_url: string | null;
   /** The vendor's page listing the ones a person has made, where one is deleted. */
   manage_url: string | null;
+  /** One short line for what the vendor's form gets wrong most often. */
+  tip: string | null;
   expires: "vendor" | "never";
   access_note: string;
 }
@@ -4251,12 +4283,17 @@ export interface GitHubInstallation {
 
 /** The signed-in person's GitHub connection, and the repositories the App lets them reach. */
 export type GitHubConnection =
-  | { status: "not_connected"; install_url: string }
+  | { status: "not_connected"; install_url: string | null }
   | {
       status: "connected";
+      /** `oauth` through the App; a pasted token reaches no installations. */
+      method: "oauth" | "token" | "keys";
       login: string;
-      install_url: string;
+      /** Where the App is installed; null where this server has no App. */
+      install_url: string | null;
       installations: GitHubInstallation[];
+      /** Organizations whose single sign-on hides their installation from this sign-in. */
+      sso_hidden_organizations: string[];
     };
 
 export async function fetchGitHubConnection(): Promise<GitHubConnection> {
@@ -4402,6 +4439,9 @@ export interface ConnectorApp {
   agent_grants: number;
   /** Connections made through an app this server no longer uses. */
   stale_connections: number;
+  /** The server's page only: organizations that use an app of their own,
+   * so this one doesn't apply in their workspaces. Absent from older servers. */
+  organizations_with_own_app?: number;
   /** An organization's page only: whether the server has an app its
    * workspaces use while the organization saves none of its own. */
   server_app?: boolean;
@@ -4501,6 +4541,45 @@ export async function checkConnectorApp(
   return jsonRequest(`${CONNECTOR_APPS_PATH[scope]}/${service}/check`, "POST");
 }
 
+/** GitHub's new-App form and the manifest to post to it (`POST …/manifest`). */
+export interface GitHubAppManifestForm {
+  action: string;
+  manifest: Record<string, unknown>;
+}
+
+export async function startGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  input: { redirect_url: string; organization: string | null; only_owner: boolean },
+): Promise<GitHubAppManifestForm> {
+  return jsonRequest<GitHubAppManifestForm>(
+    `${CONNECTOR_APPS_PATH[scope]}/${service}/manifest`,
+    "POST",
+    input,
+  );
+}
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export interface CreatedGitHubApp {
+  name: string;
+  owner: string;
+  html_url: string;
+}
+
+export async function convertGitHubAppManifest(
+  scope: ConnectorAppScope,
+  service: string,
+  code: string,
+): Promise<{ app: ConnectorApp; checks: ConnectorAppCheck[]; created: CreatedGitHubApp }> {
+  const { checks, created, ...app } = await jsonRequest<
+    ConnectorApp & { checks: ConnectorAppCheck[]; created: CreatedGitHubApp }
+  >(`${CONNECTOR_APPS_PATH[scope]}/${service}/manifest/conversion`, "POST", {
+    code,
+    replace: false,
+  });
+  return { app, checks, created };
+}
+
 export async function fetchConnectorAppImpact(
   scope: ConnectorAppScope,
   service: string,
@@ -4591,8 +4670,13 @@ function signInFlows(service: string): string {
   return service === "github" ? "/provider-connections/github/flows" : `/service-connections/${service}/flows`;
 }
 
-export async function startWebSignIn(service: string): Promise<{ id: string; url: string }> {
-  return jsonRequest(`${signInFlows(service)}/web`, "POST");
+/** Start a sign-in here with what the person picked for the service's
+ * choices (a site), or none where it asks nothing. */
+export async function startWebSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

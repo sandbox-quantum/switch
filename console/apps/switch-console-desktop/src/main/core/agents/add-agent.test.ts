@@ -130,7 +130,7 @@ vi.mock('@main/core/workspaces/workspaces-store', () => ({
 
 const mockServer = vi.hoisted(() => ({ id: 'srv-1', url: 'https://switch.example.com' }));
 
-const { addAgent } = await import('./add-agent');
+const { addAgent, checkNewAgent, writeNewAgentConfigFile } = await import('./add-agent');
 const { trackEvent, trackEventAt } = await import('@main/core/telemetry/telemetry-service');
 
 /** The `agent_created` a failure reported, once the read of its server has settled. */
@@ -454,6 +454,54 @@ describe('addAgent', () => {
     expect(h.registerAgentIdentity).not.toHaveBeenCalled();
     expect(h.createAgent).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['../../evil-agent'],
+    ['../../../../tmp/evil'],
+    ['../../package'],
+    ['../package'],
+    ['..\\..\\win_escaped'],
+    ['/etc/passwd'],
+    ['foo/bar'],
+    ['foo\\bar'],
+    ['..'],
+    ['.'],
+    ['a..b'],
+    [''],
+    ['   '],
+    ['-starts-with-dash'],
+    ['_starts-with-underscore'],
+    ['.starts-with-dot'],
+    ['UpperCaseAgent'],
+    ['invalid char!'],
+    ['null\0byte'],
+  ])(
+    'rejects path traversal and invalid name %s before probing, minting, or writing',
+    async (name) => {
+      const fs = h.state.workdir as PluginFs;
+
+      const checked = await checkNewAgent(params({ name }));
+      expect(checked).toEqual({
+        kind: 'invalid-name',
+        message: `The name ${name} is not a valid agent name.`,
+      });
+
+      const result = await addAgent(params({ name }));
+      expect(result).toEqual({
+        kind: 'invalid-name',
+        message: `The name ${name} is not a valid agent name.`,
+      });
+      expect(h.agentNameTaken).not.toHaveBeenCalled();
+      expect(h.registerAgentIdentity).not.toHaveBeenCalled();
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(await fs.list('')).toEqual([]);
+
+      await expect(writeNewAgentConfigFile(fs, params({ name }))).rejects.toThrow(
+        `The name ${name} is not a valid agent name.`
+      );
+      expect(await fs.list('')).toEqual([]);
+    }
+  );
 
   describe('what it reports', () => {
     beforeEach(() => {

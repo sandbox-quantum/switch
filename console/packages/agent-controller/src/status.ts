@@ -409,6 +409,41 @@ export class ProviderStatuses {
     if (changed) this.deps.onChange();
   }
 
+  /**
+   * Records that the provider's own CLI has just signed in (a browser sign-in
+   * that ended with Cursor's or Antigravity's login kept where agents read
+   * it), as its own login, before any check confirms it: the CLI said so, and
+   * its check takes most of a minute on a box. It counts as fresh, so
+   * starting an agent on it doesn't wait on a check (`givenLogin` checks a
+   * stale entry first); the check the caller starts behind it replaces it
+   * with what the provider's own check says, and a later check that knows
+   * more always wins over this (`sequence`). Nothing is recorded for a
+   * provider never located here.
+   */
+  signedInByItsCli(provider: Provider): ProviderStatus | null {
+    const previous = this.entries.get(provider);
+    if (!previous || !previous.status.installed) return null;
+    const at = this.deps.now();
+    const status: ProviderStatus = {
+      ...previous.status,
+      auth: 'ok',
+      auth_source: 'local',
+      checked_at: new Date(at).toISOString(),
+    };
+    delete status.reason;
+    delete status.auth_problem;
+    this.entries.set(provider, {
+      ...previous,
+      status,
+      at,
+      login: null,
+      problem: null,
+      sequence: ++this.checks,
+    });
+    if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
+    return status;
+  }
+
   /** Every check made so far, with where each provider's CLI was found: what `seed` takes. */
   results(): ProviderSeed {
     return this.deps.providers.flatMap((provider) => {
@@ -420,7 +455,8 @@ export class ProviderStatuses {
   /**
    * Checks one provider now, its own login first, then one given to the
    * machine. With `verify`, a login the provider says it has is also tried
-   * with a test prompt; without it, only when it was not already known to work.
+   * with a test prompt; with `verify: false`, never; without either, only when
+   * it was not already known to work.
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
@@ -432,6 +468,7 @@ export class ProviderStatuses {
     if (
       located &&
       readiness?.status === 'authenticated' &&
+      options.verify !== false &&
       (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
     )
       readiness = (await this.tryLogin(provider, located.path)) ?? readiness;

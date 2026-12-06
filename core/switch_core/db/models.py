@@ -490,6 +490,12 @@ class User(Base):
     license_accepted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the person was first shown the "Free Beta for Switch Cloud" dialog
+    # (`gateway/free_beta.py`), which the dashboard and Switch Console show
+    # once per person, whichever of them shows it first.
+    free_beta_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # When the person last proved they receive mail at `email`: a sign-in
     # whose identity provider asserted the address verified, the
     # confirmation link mailed to it, or an operator's word

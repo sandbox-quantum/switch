@@ -1430,6 +1430,16 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/connector-apps/{service}/manifest",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/connector-apps/{service}/manifest/conversion",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/decision-settings/test",
       "auth": "session",
       "flags": []
@@ -1620,6 +1630,16 @@
     },
     {
       "route": "POST /gateway/organizations/current/connector-apps/{service}/check",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/connector-apps/{service}/manifest",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion",
       "auth": "session",
       "flags": []
     },
@@ -1992,6 +2012,11 @@
     },
     {
       "route": "PUT /gateway/agents/{agent_id}/service-grants/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/auth/me/free-beta-seen",
       "auth": "session",
       "flags": []
     },

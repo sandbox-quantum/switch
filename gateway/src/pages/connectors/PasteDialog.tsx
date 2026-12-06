@@ -19,18 +19,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { type ServiceConnection, type ServicePasteMethod, connectServiceWithPaste } from "../../data/api";
-import { CONSOLE_SIGN_IN_NOTE, pastedLasts, prefilledAccess } from "./connectorProfile";
-
-/** What the person picked for the service's choices: what they connected
- * with before, else each list's first. */
-function initialChoices(connection: ServiceConnection): Record<string, string> {
-  return Object.fromEntries(
-    (connection.sign_in_choices ?? []).map((field) => [
-      field.name,
-      connection.choices?.[field.name] ?? field.choices?.[0] ?? "",
-    ]),
-  );
-}
+import { CONSOLE_SIGN_IN_NOTE, initialChoices, pastedLasts, prefilledAccess } from "./connectorProfile";
 
 function blank(method: ServicePasteMethod): Record<string, string> {
   return Object.fromEntries(method.fields.map((field) => [field.name, ""]));
@@ -104,14 +93,14 @@ export default function PasteDialog({
                 1. Create a {what} in {vendor}
               </Typography>
               <DialogContentText>
-                {vendor}&apos;s form opens filled in with what agents need. Choose what it can reach, then generate
-                it and copy it.
+                {vendor}&apos;s form opens filled in. Pick what it can reach, then copy the {what}.
               </DialogContentText>
               <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }} aria-label="Filled in for you">
                 {prefilledAccess(method.create_url).map((said) => (
                   <Chip key={said} size="small" variant="outlined" label={said} />
                 ))}
               </Stack>
+              {method.tip && <Alert severity="info">{method.tip}</Alert>}
               <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                 <Button
                   variant="outlined"
@@ -145,6 +134,7 @@ export default function PasteDialog({
               )}
             </DialogContentText>
           )}
+          {!method.create_url && method.tip && <Alert severity="info">{method.tip}</Alert>}
           {(connection.sign_in_choices ?? []).map((field) => (
             <TextField
               key={field.name}

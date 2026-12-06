@@ -326,7 +326,10 @@ def test_anthropic_clients_are_cached_by_key_hash(monkeypatch):
     assert backends.key_fingerprint(ANTHROPIC_KEY) in backends._anthropic_clients
 
 
-def test_anthropic_clients_evict_least_recently_used_without_closing(monkeypatch):
+def test_anthropic_clients_evict_the_least_recently_used_without_closing_it(
+    monkeypatch,
+):
+    """An evicted client may still be serving a request, so it isn't closed."""
     monkeypatch.setattr(backends, "_anthropic_clients", {})
     monkeypatch.setattr(backends, "_MAX_ANTHROPIC_CLIENTS", 2)
     s = replace(_settings(), backend="anthropic", model="claude-haiku-5-5")
@@ -341,7 +344,6 @@ def test_anthropic_clients_evict_least_recently_used_without_closing(monkeypatch
             backends.key_fingerprint("fake-key-0001"),
             backends.key_fingerprint("fake-key-0003"),
         }
-        # A request still holding the evicted client can finish its call.
         assert not c2._client.is_closed
         assert not c1._client.is_closed
         assert not c3._client.is_closed

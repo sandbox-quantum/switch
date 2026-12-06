@@ -14,6 +14,8 @@ const addServer = vi.hoisted(() => vi.fn());
 const connectToSwitchCloud = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
 const passwordLogin = vi.hoisted(() => vi.fn());
+const deleteAccount = vi.hoisted(() => vi.fn());
+const resetTestAccount = vi.hoisted(() => vi.fn());
 /** SSH hosts the reachability manager currently considers down. */
 const blockedHosts = vi.hoisted(() => new Set<string>());
 
@@ -31,6 +33,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       connectToSwitchCloud,
       oidcLogin,
       passwordLogin,
+      deleteAccount,
+      resetTestAccount,
     },
     onboarding: { installIsEmpty },
   },
@@ -423,7 +427,7 @@ describe('signing in through the browser', () => {
     oidcLogin.mockResolvedValue({ success: true, data: true });
     listServers.mockResolvedValue([server('a', { dashboardUrl: 'https://a.example.com' })]);
 
-    expect(await store.oidcLogin('a', null)).toBe(true);
+    expect(await store.oidcLogin('a', null, false)).toBe(true);
 
     expect(store.servers[0]?.dashboardUrl).toBe('https://a.example.com');
   });
@@ -861,7 +865,7 @@ describe('a failed sign-in', () => {
       error: { kind: 'failed', message: 'Sign-in failed.' },
     });
 
-    await store.oidcLogin('srv-a', null);
+    await store.oidcLogin('srv-a', null, false);
 
     expect(store.signInError('srv-a')).toBe('Sign-in failed.');
     expect(store.signInError('srv-b')).toBeNull();
@@ -986,5 +990,123 @@ describe('a session the server has ended', () => {
     onSessionEnded!({ serverId: 'a' });
     await flush();
     expect(switchServersStore.isConnected('a')).toBe(false);
+  });
+});
+
+describe('deleting the signed-in account', () => {
+  const STOPPED = {
+    stopped: [],
+    failed: [],
+    unconfirmed: [],
+    machine: false,
+    machineLeftRunning: null,
+  };
+
+  /** A server this Console is signed in to, until the server says otherwise. */
+  function signedInStore(): InstanceType<typeof SwitchServersStore> {
+    const store = newStore([server('srv-a')]);
+    store.statuses.set('srv-a', { serverId: 'srv-a', connected: true, user: null });
+    return store;
+  }
+
+  it('reads as signed out from before the request goes until it is done', async () => {
+    // The server deletes the agents before the account: read as signed in in
+    // between, the agents list comes back without switch-buddy and the app
+    // offers to set one up for an account that is going.
+    const store = signedInStore();
+    const request = deferred<typeof STOPPED>();
+    deleteAccount.mockReturnValueOnce(request.promise);
+
+    const deleting = store.deleteAccount('srv-a', 'ada@example.com');
+    expect(store.isConnected('srv-a')).toBe(false);
+    expect(getConnectionStatus).not.toHaveBeenCalled();
+
+    request.resolve(STOPPED);
+    await expect(deleting).resolves.toEqual(STOPPED);
+    expect(getConnectionStatus).toHaveBeenCalledWith('srv-a');
+    expect(store.endingAccounts.has('srv-a')).toBe(false);
+    expect(store.isConnected('srv-a')).toBe(false);
+  });
+
+  it('does not re-check a session the server ends while the account is going', async () => {
+    const store = signedInStore();
+    const request = deferred<typeof STOPPED>();
+    deleteAccount.mockReturnValueOnce(request.promise);
+
+    const deleting = store.deleteAccount('srv-a', 'ada@example.com');
+    await store.noteSessionEnded('srv-a');
+    expect(getConnectionStatus).not.toHaveBeenCalled();
+
+    request.resolve(STOPPED);
+    await deleting;
+  });
+
+  it('reads as signed in again, and raises, when the server refuses', async () => {
+    const store = signedInStore();
+    getConnectionStatus.mockResolvedValue({ serverId: 'srv-a', connected: true, user: null });
+    deleteAccount.mockRejectedValueOnce(new Error('Leave your organizations first.'));
+
+    await expect(store.deleteAccount('srv-a', 'ada@example.com')).rejects.toThrow(
+      'Leave your organizations first.'
+    );
+    expect(store.endingAccounts.has('srv-a')).toBe(false);
+    expect(store.isConnected('srv-a')).toBe(true);
+    expect(getConnectionStatus).toHaveBeenCalledWith('srv-a');
+  });
+});
+
+describe('resetting the test account', () => {
+  function signedInStore(): InstanceType<typeof SwitchServersStore> {
+    const store = newStore([server('srv-a')]);
+    store.statuses.set('srv-a', { serverId: 'srv-a', connected: true, user: null });
+    return store;
+  }
+
+  it('reads as signed out while it runs and once it is finished', async () => {
+    const store = signedInStore();
+    const request = deferred<{ finished: boolean; waiting: string | null }>();
+    resetTestAccount.mockReturnValueOnce(request.promise);
+
+    const resetting = store.resetTestAccount('srv-a', 'ada@example.com');
+    expect(store.isConnected('srv-a')).toBe(false);
+
+    request.resolve({ finished: true, waiting: null });
+    await resetting;
+    expect(store.endingAccounts.has('srv-a')).toBe(false);
+    expect(store.isConnected('srv-a')).toBe(false);
+  });
+
+  it('keeps reading as signed out while it waits, until the wait is given up', async () => {
+    // Part of the account is already wiped while the reset waits on a cloud
+    // machine, so the agents list would come back without switch-buddy.
+    const store = signedInStore();
+    getConnectionStatus.mockResolvedValue({ serverId: 'srv-a', connected: true, user: null });
+    resetTestAccount.mockResolvedValueOnce({ finished: false, waiting: 'Removing your machine.' });
+
+    await store.resetTestAccount('srv-a', 'ada@example.com');
+    expect(store.isConnected('srv-a')).toBe(false);
+    expect(getConnectionStatus).not.toHaveBeenCalled();
+
+    await store.abandonAccountEnding('srv-a');
+    expect(store.isConnected('srv-a')).toBe(true);
+    expect(getConnectionStatus).toHaveBeenCalledWith('srv-a');
+  });
+
+  it('reads as signed in again, and raises, when it fails', async () => {
+    const store = signedInStore();
+    getConnectionStatus.mockResolvedValue({ serverId: 'srv-a', connected: true, user: null });
+    resetTestAccount.mockRejectedValueOnce(new Error('Resets are off on this server.'));
+
+    await expect(store.resetTestAccount('srv-a', 'ada@example.com')).rejects.toThrow(
+      'Resets are off on this server.'
+    );
+    expect(store.isConnected('srv-a')).toBe(true);
+  });
+
+  it('leaves a server whose account is not going alone when the dialog closes', async () => {
+    const store = signedInStore();
+    await store.abandonAccountEnding('srv-a');
+    expect(getConnectionStatus).not.toHaveBeenCalled();
+    expect(store.isConnected('srv-a')).toBe(true);
   });
 });

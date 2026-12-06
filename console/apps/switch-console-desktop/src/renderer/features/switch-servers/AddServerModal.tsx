@@ -462,6 +462,7 @@ export const ChooseStep = observer(function ChooseStep({
                 )
               }
               title="Connect to Switch Cloud"
+              badge="Beta"
               description={`Sign in to the Switch we run for you at ${new URL(cloud.url).host}.`}
               onClick={connectToCloud}
               disabled={cloudAttempt.connecting}

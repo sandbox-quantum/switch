@@ -290,4 +290,33 @@ describe.runIf(unix)('startBrowserSignIn', { timeout: 30_000 }, () => {
     signIn.cancel('done');
     await signIn.done.catch(() => {});
   });
+
+  it('does not interpret shell metacharacters in binaryPath under a terminal', async () => {
+    const trickyPath = await fake("claude' ; exit 9 ; '", FAKE_CLAUDE);
+    const { signIn, pages } = start('claude', trickyPath);
+    await until(() => pages.at(-1)?.needsCode === true);
+    signIn.enterCode('good#code');
+    await expect(signIn.done).resolves.toEqual({ kind: 'setup-token', credential: TOKEN });
+
+    await fake(
+      'script',
+      '#!/usr/bin/env python3\nimport os, pty, sys\nos._exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[3:])))\n'
+    );
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      const darwinClaude = await fake("darwin-claude' ; exit 9 ; '", FAKE_CLAUDE);
+      const darwinRun = start('claude', darwinClaude, 20_000, {
+        env: { PATH: `${dir}:${process.env.PATH ?? ''}` },
+      });
+      await until(() => darwinRun.pages.at(-1)?.needsCode === true);
+      darwinRun.signIn.enterCode('good#code');
+      await expect(darwinRun.signIn.done).resolves.toEqual({
+        kind: 'setup-token',
+        credential: TOKEN,
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+  });
 });

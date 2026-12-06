@@ -33,6 +33,8 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     name: slug,
     category,
     description: '',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,

@@ -74,6 +74,9 @@ export function GitHubTokenStep({
             agents a token that never expires.
           </p>
         )}
+        {!method.create_url && method.tip && (
+          <p className="text-xs text-foreground-muted">{method.tip}</p>
+        )}
         <ServiceKeyFields
           service="github"
           name="GitHub"

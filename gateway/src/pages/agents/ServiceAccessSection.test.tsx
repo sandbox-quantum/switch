@@ -4,12 +4,13 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentDetail,
+  type GitHubConnection,
   OWNER_ONLY_POLICY,
   type ServiceConnection,
   type ServiceGrants,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, setUpByOrganizationAdmin } from "./ServiceAccessSection";
+import ServiceAccessSection, { BY_COMMAND, BY_ORGANIZATION_ADMIN, GitHubGrantForm, setUpByOrganizationAdmin } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
 
 vi.mock("../../data/AuthContext", () => ({
@@ -169,11 +170,8 @@ describe("ServiceAccessSection", () => {
   it("grants GitHub on the repositories picked, for reading unless asked", async () => {
     const calls = mockServer({ grants: [], addressing_open: false });
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    const account = await screen.findByLabelText("GitHub account");
-    fireEvent.mouseDown(account);
-    fireEvent.click(await screen.findByText("example-org"));
-    fireEvent.mouseDown(screen.getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByText("example-org/docs"));
+    await screen.findByText("Repositories helper can use");
+    fireEvent.click(await screen.findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(screen.getByRole("button", { name: "Grant" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -182,6 +180,27 @@ describe("ServiceAccessSection", () => {
         body: { access: "read", resources: { installation_id: 7, repository_ids: [71] } },
       }),
     );
+  });
+
+  it("moves a grant whose GitHub account is gone to the one account left", () => {
+    const onSave = vi.fn();
+    renderSection(
+      <GitHubGrantForm
+        github={GITHUB as GitHubConnection}
+        githubError={null}
+        agentName="helper"
+        current={{ access: "read", resources: { installation_id: 99, repository_ids: [990] } }}
+        readOnlyReason={null}
+        busy={false}
+        onCancel={null}
+        onSave={onSave}
+      />,
+    );
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "example-org/docs" }));
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledWith("read", { installation_id: 7, repository_ids: [71] });
   });
 
   it("shows nothing to someone who does not own the agent, and reads none of their own connections", async () => {
@@ -390,7 +409,7 @@ describe("ServiceAccessSection", () => {
     ]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
     expect(await screen.findByText(SWITCHED_OFF("GitHub"))).toBeTruthy();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
   });
 
@@ -526,7 +545,7 @@ describe("ServiceAccessSection", () => {
     expect(screen.getByText(/New grants are only for an agent run from/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Change" })).toBeNull();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.getByRole("switch", { name: /for helper/ })).toHaveProperty("disabled", true);
   });
 
@@ -565,7 +584,7 @@ describe("ServiceAccessSection", () => {
       () => new Response(JSON.stringify({ detail: "The database is unavailable" }), { status: 500 }),
     );
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    expect(await screen.findByLabelText("GitHub account")).toBeTruthy();
+    expect(await screen.findByText("Repositories helper can use")).toBeTruthy();
     expect(calls.map((call) => call.path)).toContain("/gateway/provider-connections/github");
   });
 
@@ -588,7 +607,7 @@ describe("ServiceAccessSection", () => {
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
     // Said once, where the GitHub form would be, in place of the form.
     expect(await screen.findByText(problem)).toBeTruthy();
-    expect(screen.queryByLabelText("GitHub account")).toBeNull();
+    expect(screen.queryByText("Repositories helper can use")).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
@@ -604,15 +623,12 @@ describe("ServiceAccessSection", () => {
   it("offers GitHub for reading only where the server's App can't write, saying why", async () => {
     const calls = mockServer(NONE, [readOnlyGitHub]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    await screen.findByLabelText("GitHub account");
+    await screen.findByText("Repositories helper can use");
     expect(screen.getByText(READ_ONLY)).toBeTruthy();
     const push = screen.getByLabelText("Read and push") as HTMLInputElement;
     expect(push.disabled).toBe(true);
     expect((screen.getByLabelText("Read") as HTMLInputElement).disabled).toBe(false);
-    fireEvent.mouseDown(screen.getByLabelText("GitHub account"));
-    fireEvent.click(await screen.findByText("example-org"));
-    fireEvent.mouseDown(screen.getByLabelText("Repositories"));
-    fireEvent.click(await screen.findByText("example-org/docs"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "example-org/docs" }));
     fireEvent.click(screen.getByRole("button", { name: "Grant" }));
     await waitFor(() =>
       expect(calls).toContainEqual({

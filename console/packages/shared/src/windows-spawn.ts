@@ -68,12 +68,14 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * A `%VAR%` reference (including `%VAR:~start,length%` and `%VAR:old=new%`).
- * cmd.exe expands these before it looks at carets or quotes. Batch parameters
- * (`%1`, `%*`, `%~dp0`) are not expanded on a `/c` command line, and a lone `%`
- * (`100%`, `%20`, `--format=%H`) is caret-escaped like any other metacharacter.
+ * cmd.exe expands `%VAR%` (including `%VAR:~start,length%` and `%VAR:old=new%`)
+ * before it processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`,
+ * `%~…`) aren't expanded on a `cmd /c` command line, and the text a batch
+ * file's `%*` substitutes isn't expanded again, so only a variable reference
+ * within one value is refused: a lone `%` (`50%`, `%20`, `--format=%s`) is
+ * fine.
  */
-const PERCENT_EXPANSION = /%[^%\s]+%/;
+const PERCENT_EXPANSION = /%[A-Za-z_][^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -85,7 +87,7 @@ export class CmdExeLineBreakError extends Error {
   }
 }
 
-/** Thrown when a value holds a `%VAR%` reference cmd.exe would expand. */
+/** Thrown when a value could trigger cmd.exe percent variable or parameter expansion. */
 export class CmdExePercentExpansionError extends Error {
   constructor(what: string) {
     super(

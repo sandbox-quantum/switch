@@ -186,6 +186,19 @@ export function keyAccessText(entry: ConnectionCatalogEntry): string | null {
   return `Whatever the key allows at ${entry.name}. Switch can't read a key's scopes.`;
 }
 
+/** "Your organization's GitHub App (acme-switch)", "Switch's GitHub App (switch-example)". */
+function githubAppLabel(
+  entry: Pick<ConnectionCatalogEntry, 'app_source' | 'github_app_slug'>
+): string {
+  const whose =
+    entry.app_source === 'organization'
+      ? 'Your organization’s GitHub App'
+      : entry.app_source === 'server'
+        ? 'Switch’s GitHub App'
+        : 'GitHub App';
+  return entry.github_app_slug ? `${whose} (${entry.github_app_slug})` : whose;
+}
+
 /** How the service is connected, for the profile's side column. */
 export function signInLabel(entry: ConnectionCatalogEntry): string {
   const pasted = pastedConnection(entry);
@@ -196,9 +209,9 @@ export function signInLabel(entry: ConnectionCatalogEntry): string {
     const token = entry.paste.find((way) => way.method === 'token');
     return token && !isYours(entry)
       ? `Switch GitHub App, or a ${token.label.toLowerCase()}`
-      : 'GitHub App';
+      : githubAppLabel(entry);
   }
-  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.name}`;
+  return entry.auth_type === 'api_key' ? 'Key' : `Sign in at ${entry.publisher ?? entry.name}`;
 }
 
 /** How long what an agent is handed lasts, for the profile's side column. */

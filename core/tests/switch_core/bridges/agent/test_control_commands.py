@@ -616,3 +616,71 @@ async def test_a_controller_backed_agent_is_relayed_a_retry_of_the_message(
     assert agent_id == "agent-1"
     assert frame["body"] == {"type": "message.retry", "messageId": "$m1"}
     assert reply.bodies[-1] == "Trying that message again."
+
+
+@pytest.mark.parametrize(
+    ("command_name", "handler"),
+    [
+        ("reset-all-agents", commands._cmd_reset),
+        ("compact-all-agents", commands._cmd_compact),
+        ("interrupt-all-agents", commands._cmd_interrupt),
+    ],
+)
+@pytest.mark.asyncio
+async def test_all_agents_control_commands_require_room_manager(
+    monkeypatch: pytest.MonkeyPatch,
+    command_name: str,
+    handler: Any,
+) -> None:
+    reply = _Reply()
+    relayed: list[Any] = []
+    enqueue: list[Any] = []
+    checked: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(commands, "_reply", reply)
+
+    async def _surface(*_a: Any) -> str:
+        return "slack"
+
+    monkeypatch.setattr(commands, "_room_surface", _surface)
+
+    allowed = False
+
+    async def _manages_room(
+        _client: Any, _session: Any, room_id: str, sender: str, cmd: str
+    ) -> bool:
+        checked.append((room_id, sender, cmd))
+        return allowed
+
+    monkeypatch.setattr(commands, "_manages_room", _manages_room)
+
+    client = _client(
+        reply,
+        command_level="session_dependent",
+        enqueue=enqueue,
+        placed="session-1",
+        relayed=relayed,
+    )
+    await handler(
+        client,
+        SimpleNamespace(room_id="!m:server"),
+        _event(command_name),
+        False,
+    )
+
+    assert checked == [("room-1", "@u:server", command_name)]
+    assert relayed == []
+    assert enqueue == []
+    assert len(reply.bodies) == 1
+    assert "manages the room" in reply.bodies[0]
+
+    reply.bodies.clear()
+    allowed = True
+    await handler(
+        client,
+        SimpleNamespace(room_id="!m:server"),
+        _event(command_name),
+        False,
+    )
+
+    assert len(relayed) == 1
+    assert len(reply.bodies) == 1

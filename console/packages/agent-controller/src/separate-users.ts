@@ -11,7 +11,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { systemdEnvironment, systemdExecCommand } from '@switch-console/agent-providers';
+import {
+  ENVIRONMENT_CREDENTIAL,
+  systemdEnvironment,
+  systemdExecCommand,
+} from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { ConfigurationError } from './errors';
 import { defaultDataDir } from './paths';
@@ -247,8 +251,8 @@ export function agentUnitTemplate(
     'Environment=SWITCH_HOST_SHARED_GROUP=1',
     `Environment=HOME=${root}/home`,
     `Environment=PATH=${tools.path}`,
-    `EnvironmentFile=-${config.dataDir}/units/%i/environment`,
     `LoadCredential=relay:${config.dataDir}/units/%i/relay.json`,
+    `LoadCredential=${ENVIRONMENT_CREDENTIAL}:${config.dataDir}/units/%i/${ENVIRONMENT_CREDENTIAL}`,
     `WorkingDirectory=${root}`,
     // Some systemd versions run a `+` command inside the unit's mount
     // namespace, where the directory is at `root`; others outside it.

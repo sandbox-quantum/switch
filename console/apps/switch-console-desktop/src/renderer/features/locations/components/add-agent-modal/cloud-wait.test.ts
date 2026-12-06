@@ -40,6 +40,10 @@ describe('ensureRefusedForGood', () => {
     ['the cloud box limit', boxesFull],
     ['cloud machines not offered by the server', notOffered],
     ['cloud machines turned off in its settings', raised('CloudMachinesOffError', 'Off.')],
+    [
+      'an account the server, asked again, says is in no workspace',
+      raised('CloudMachineNeedsWorkspaceError', 'In none.'),
+    ],
     ['a session to sign in again', signedOut],
   ])('stops for %s', (_, error) => {
     expect(ensureRefusedForGood(error)).toBe(true);

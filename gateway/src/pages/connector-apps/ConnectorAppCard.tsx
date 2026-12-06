@@ -39,6 +39,7 @@ import {
   moveChecklist,
   notSetUpSentence,
   primaryAction,
+  ownAppsSentence,
   readOnlySentence,
   secretSummary,
   setUpLine,
@@ -264,6 +265,11 @@ export default function ConnectorAppCard({
         {app.source !== "none" && (
           <Typography variant="body2" color="text.secondary">
             {usedBy(app)}
+          </Typography>
+        )}
+        {ownAppsSentence(app) && (
+          <Typography variant="body2" color="text.secondary">
+            {ownAppsSentence(app)}
           </Typography>
         )}
         {app.install_url && state !== "not_set_up" && (

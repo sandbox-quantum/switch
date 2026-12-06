@@ -2,16 +2,19 @@ import {
   ConnectorGeneral,
   ConnectorNotice,
   ConnectorProfileHeader,
+  Fact,
 } from '@switch-console/chat-ui/components/connector-profile';
 import { FIX_LABEL } from '@switch-console/chat-ui/contracts/connectors';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
+import { ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
+import { openExternalUrl } from '@renderer/lib/open-external';
 import {
   type ConnectionCatalogEntry,
   githubThroughApp,
@@ -29,7 +32,7 @@ import {
   workspaceOffNotice,
 } from './connectors-catalog';
 import { useReloadConnectors } from './connectors-queries';
-import { GitHubAccessSection } from './github-access-section';
+import { GitHubReach } from './github-access-section';
 import { offersAddAgent } from './grant-agents';
 import { useConnectService } from './use-connect-service';
 
@@ -188,12 +191,15 @@ export function ConnectorProfile({
           { label: 'Agent access lasts', value: tokenLifetimeLabel(connection) },
         ]}
         note={connection.agent_access_note}
-        more={null}
+        more={
+          <>
+            <MoreAbout connection={connection} />
+            {githubThroughApp(connection) && state.kind === 'connected' && (
+              <GitHubReach serverId={serverId} workspaceId={workspaceId} />
+            )}
+          </>
+        }
       />
-
-      {githubThroughApp(connection) && state.kind === 'connected' && (
-        <GitHubAccessSection serverId={serverId} workspaceId={workspaceId} />
-      )}
 
       <ConnectorAgentsSection
         serverId={serverId}
@@ -204,6 +210,41 @@ export function ConnectorProfile({
         onAddingChange={setAdding}
         notice={notice}
       />
+    </div>
+  );
+}
+
+/** A vendor's own page, opened in the browser. */
+function OutLink({ href, label }: { href: string; label: string }) {
+  return (
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-foreground underline underline-offset-2"
+      onClick={() => void openExternalUrl(href, `Could not open ${label.toLowerCase()}`)}
+    >
+      {label}
+      <ExternalLink className="size-3.5" />
+    </button>
+  );
+}
+
+/** Who makes it and its own pages, under its facts. */
+function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
+  if (!connection.publisher && !connection.links) return null;
+  return (
+    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+      {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
+      {connection.links && (
+        <div className="col-span-2">
+          <Fact label="More info">
+            <span className="flex flex-wrap gap-4">
+              <OutLink href={connection.links.documentation} label="Documentation" />
+              <OutLink href={connection.links.support} label="Support" />
+              <OutLink href={connection.links.privacy} label="Privacy policy" />
+            </span>
+          </Fact>
+        </div>
+      )}
     </div>
   );
 }

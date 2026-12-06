@@ -1437,6 +1437,10 @@ class DeleteAccountRequest(BaseModel):
     an SSO account has no password to ask for."""
 
     email: str
+    # Delete with the account the organizations only the person is in
+    # (`accounts/own_organizations.py`). Older clients don't send it, and
+    # keep those organizations as before.
+    delete_organizations: bool = False
 
 
 class DeleteAccountProgress(BaseModel):
@@ -1466,6 +1470,12 @@ class StartOverResponse(BaseModel):
     end_session_url: str | None
 
 
+class OwnOrganizationOut(BaseModel):
+    id: str
+    name: str
+    workspaces: list[str]
+
+
 class AccountDeletionCheck(BaseModel):
     """Whether `DELETE /auth/me` would go ahead now. `refusal` is the sentence
     it would refuse with, saying what to do first, or None. `machine` is the
@@ -1480,6 +1490,11 @@ class AccountDeletionCheck(BaseModel):
     # How many: a person has a box in each workspace they use (a v1 machine is one).
     machines: int = 0
     moved_recently: bool = False
+    # The organizations only the person is in, which deleting with
+    # `delete_organizations` deletes too, and what that would refuse with.
+    # `refusal` is for a deletion that keeps them.
+    organizations: list[OwnOrganizationOut] = []
+    refusal_with_organizations: str | None = None
 
 
 class SignupRequest(BaseModel):
@@ -1791,6 +1806,9 @@ class SessionStateResponse(BaseModel):
     # in that account that Switch doesn't follow yet: creating one is
     # refused, and onboarding says why.
     in_unfollowed_organization: bool
+    # Whether the caller has been shown the "Free Beta for Switch Cloud"
+    # dialog, by the dashboard or Switch Console (`gateway/free_beta.py`).
+    free_beta_seen: bool
 
 
 MAX_INVITATION_USES = 100
@@ -2114,6 +2132,11 @@ class AuthConfigResponse(BaseModel):
     # provider on its sign-up screen (true for WorkOS AuthKit; false for
     # generic OIDC, which ignores `screen_hint`).
     oidc_sign_up_screen: bool
+    # Who `/auth/oidc/login` signs people in through: "workos" for WorkOS
+    # AuthKit's own hosted sign-in, which takes `authkit_provider` and which
+    # Switch Console may show in a window of its own; "oidc" for a generic
+    # OIDC provider; None when the server has no browser sign-in.
+    sign_in_provider: Literal["oidc", "workos"] | None
     # Where a first sign-in lands (`SwitchConfig.gateway_signup_mode`), so the
     # page can say whether signing in also creates an account of your own.
     signup_mode: Literal["default_tenant", "invite_only", "open"]

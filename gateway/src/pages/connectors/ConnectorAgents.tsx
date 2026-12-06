@@ -1,10 +1,9 @@
-import { Bot, Check, Eye, Pencil, Plus } from "lucide-react";
+import { Bot, Plus } from "lucide-react";
 import {
   Alert,
   Autocomplete,
   Box,
   Button,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -13,7 +12,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { type ReactElement, useState } from "react";
+import { useState } from "react";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -44,13 +43,6 @@ function repositoryNamesIfKnown(github: GitHubConnection | null, grant: ServiceG
     names.every((name) => installation.repositories.some((r) => r.name === name))
     ? names
     : null;
-}
-
-/** The access badge's icon, beside the level it names: a pencil for writing,
- * an eye for reading, a tick for one handed the owner's own token. */
-function grantIcon(grant: Pick<ServiceGrant, "access">, passThrough: boolean): ReactElement {
-  if (passThrough) return <Check size="1em" />;
-  return grant.access === "write" ? <Pencil size="1em" /> : <Eye size="1em" />;
 }
 
 interface Entry {
@@ -112,19 +104,20 @@ function AgentCard({
   const detail = [
     agentType,
     entry.ownerName,
-    repositories?.length === 1
-      ? repositories[0]
-      : count === 0
-        ? null
-        : count === 1
-          ? "1 repository"
-          : `${count} repositories`,
+    count === 0 ? null : count === 1 ? "1 repository" : `${count} repositories`,
+    grantLabel(entry.grant, connection.pass_through),
   ].filter(Boolean);
   return (
     <Stack
       direction="row"
       spacing={1.5}
-      sx={{ alignItems: "flex-start", p: 1.5, border: "1px solid var(--sw-border)", borderRadius: "10px" }}
+      sx={{
+        position: "relative",
+        alignItems: "flex-start",
+        p: 1.5,
+        border: "1px solid var(--sw-border)",
+        borderRadius: "10px",
+      }}
       data-testid={`connector-agent-${entry.agentId}`}
     >
       <Box
@@ -145,24 +138,17 @@ function AgentCard({
         <Bot size={18} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-            {entry.name}
-          </Typography>
-          <Chip
-            size="small"
-            variant="outlined"
-            icon={grantIcon(entry.grant, connection.pass_through)}
-            label={grantLabel(entry.grant, connection.pass_through)}
-          />
-        </Stack>
-        {detail.length > 0 && (
-          <Typography variant="body2" color="text.secondary" noWrap title={repositories?.join(", ")}>
-            {detail.join(" · ")}
-          </Typography>
-        )}
-        <Typography variant="body2" color="text.secondary">
-          {entry.grant.summary}
+        {/* Clear of the buttons, which the line below may run under. */}
+        <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap>
+          {entry.name}
+        </Typography>
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          noWrap
+          title={[entry.grant.summary, repositories?.join(", ")].filter(Boolean).join("\n")}
+        >
+          {detail.join(" · ")}
         </Typography>
         {entry.addressingOpen && (
           <Typography variant="caption" color="text.secondary">
@@ -170,7 +156,7 @@ function AgentCard({
           </Typography>
         )}
       </Box>
-      <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+      <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 6, right: 28 }}>
         {onManage && (
           <Button size="small" disabled={busy} onClick={onManage}>
             Manage
@@ -272,7 +258,13 @@ export default function ConnectorAgents({
             : `None of your agents uses ${connection.name} yet.`}
         </Typography>
       ) : (
-        <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" } }}>
+        <Box
+          sx={{
+            display: "grid",
+            gap: 1.5,
+            gridTemplateColumns: { xs: "minmax(0, 1fr)", lg: "repeat(2, minmax(0, 1fr))" },
+          }}
+        >
           {entries.map((entry) => (
             <AgentCard
               key={entry.agentId}
@@ -311,8 +303,10 @@ export default function ConnectorAgents({
             )}
             {isGitHub && chosen && (
               <GitHubGrantForm
+                key={chosen.agent_id}
                 github={github}
                 githubError={githubError}
+                agentName={chosen.name}
                 current={null}
                 readOnlyReason={connection.read_only_reason}
                 busy={busy}
@@ -349,6 +343,7 @@ export default function ConnectorAgents({
               <GitHubGrantForm
                 github={github}
                 githubError={githubError}
+                agentName={managing.name}
                 current={managing.grant}
                 readOnlyReason={connection.read_only_reason}
                 busy={busy}

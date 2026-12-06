@@ -20,7 +20,6 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import SupportRequest, Tenant, User
-from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
@@ -31,6 +30,7 @@ from switch_core.gateway.invite_mail import (
 )
 from switch_core.gateway.support import router as support_router
 from switch_core.keys import Keyring
+from switch_core.tenant_context import tenant_scope
 
 _SECRET = "unit-test-jwt-key-unit-test-jwt-key-unit-test"  # gitleaks:allow
 _KEYRING = Keyring.parse("test:" + _SECRET, legacy_secret=None)
@@ -88,22 +88,8 @@ def _app(
 
 
 async def _seed_user(
-    session_factory: async_sessionmaker[AsyncSession],
-    name: str = "Ada",
-    *,
-    tenant_id: str | None = None,
+    session_factory: async_sessionmaker[AsyncSession], name: str = "Ada"
 ) -> str:
-    if tenant_id is not None:
-        async with tenant_session(session_factory, tenant_id) as session:
-            if await session.get(Tenant, tenant_id) is None:
-                session.add(Tenant(id=tenant_id, slug=tenant_id, name=tenant_id))
-                await session.flush()
-            user = User(
-                name=name, email=f"{secrets.token_hex(4)}@example.invalid", role="user"
-            )
-            await _USER_STORE.create(session, user)
-            await session.commit()
-            return user.id
     async with session_factory() as session:
         user = User(
             name=name, email=f"{secrets.token_hex(4)}@example.invalid", role="user"
@@ -318,8 +304,22 @@ class TestLimits:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         ada = await _seed_user(session_factory, "Ada")
-        other = f"tenant-{secrets.token_hex(4)}"
-        grace = await _seed_user(session_factory, "Grace", tenant_id=other)
+        other_tenant = f"tenant-{secrets.token_hex(4)}"
+        with tenant_scope(other_tenant):
+            async with session_factory() as session:
+                session.add(
+                    Tenant(id=other_tenant, slug=other_tenant, name="Other Workspace")
+                )
+                await session.flush()
+                grace = User(
+                    name="Grace",
+                    email=f"{secrets.token_hex(4)}@example.invalid",
+                    role="user",
+                )
+                await _USER_STORE.create(session, grace)
+                await session.commit()
+                grace_id = grace.id
+
         mailer = FakeMailer()
         app = _app(session_factory, mailer, _config(per_hour=5, per_day=1))
         async with _client(app, ada) as client:
@@ -329,7 +329,7 @@ class TestLimits:
             assert (
                 await client.post("/support/requests", json=REQUEST)
             ).status_code == 429
-        async with _client(app, grace) as client:
+        async with _client(app, grace_id) as client:
             assert (
                 await client.post("/support/requests", json=REQUEST)
             ).status_code == 200

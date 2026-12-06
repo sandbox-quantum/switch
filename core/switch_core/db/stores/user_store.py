@@ -75,10 +75,11 @@ class OidcIdentityConflictError(Exception):
 
 
 class UnconfirmedAccountLinkError(OidcIdentityConflictError):
-    """A verified sign-in's address belongs to a password account that has
-    never confirmed it, so the sign-in is not linked to it: whoever made that
-    account need not own the address. The person confirms it by signing in
-    with the password, or an operator does (`switch-accounts verify-email`)."""
+    """A verified sign-in's address belongs to an account that already has a
+    sign-in credential (a password or linked identity) and has never confirmed
+    that address, so the sign-in is not linked to it: whoever made that account
+    need not own the address. The person confirms it by signing in to that
+    account, or an operator does (`switch-accounts verify-email`)."""
 
 
 class OidcIdentityRaceError(Exception):
@@ -396,9 +397,9 @@ class UserStore:
         incoming claim — exactly as it did before this identity had its own
         table.
 
-        Nor may a verified email link into an existing account that has a
-        password and whose own address was never confirmed
-        (`users.email_verified_at`): whoever made that password may not own
+        Nor may a verified email link into an existing account that already has
+        a password or linked identity and whose own address was never confirmed
+        (`users.email_verified_at`): whoever made that account may not own
         the address, and linking would let them into the account its owner
         then signs in to. The account confirms its address first.
 
@@ -448,8 +449,8 @@ class UserStore:
                         f"An account with email {email!r} already exists, has a "
                         "password or linked identity, and has never confirmed "
                         "that address, so this sign-in is not linked to it. "
-                        "Sign in the way it was created and confirm the "
-                        "address first, or ask your administrator."
+                        "Sign in as that account and confirm the address first, "
+                        "or ask your administrator."
                     )
                 try:
                     async with session.begin_nested():
@@ -653,6 +654,15 @@ class UserStore:
         user.license_accepted_version = version
         user.license_accepted_at = datetime.now(UTC)
         await session.flush()
+
+    async def record_free_beta_seen(self, session: AsyncSession, user: User) -> None:
+        """Record that `user` has seen the Free Beta dialog, now, unless they
+        had before: the first time is kept, however often it is asked."""
+        await session.execute(
+            update(User)
+            .where(User.id == user.id, User.free_beta_seen_at.is_(None))
+            .values(free_beta_seen_at=func.now())
+        )
 
     async def lock_operators(self, session: AsyncSession) -> set[str]:
         """The platform operators' ids, with each of their `users` rows locked

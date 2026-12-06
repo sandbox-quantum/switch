@@ -6,6 +6,7 @@ import {
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
+import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -36,16 +37,19 @@ import {
   loadAgents,
   revokeServiceConnection,
   setWorkspaceService,
+  githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
+import GitHubSetupSteps, { setupUnfinished } from "./GitHubSetupSteps";
 import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
+  cardViewer,
   connectWay,
   connectedAsLine,
   connectorCardView,
@@ -55,11 +59,13 @@ import {
   offNotice,
   personLine,
   revokeConfirmation,
+  setUpPath,
   signInLabel,
   signInOutcomeMessage,
 } from "./connectorProfile";
 import KeyDialog from "./KeyDialog";
 import PasteDialog from "./PasteDialog";
+import SignInChoicesDialog from "./SignInChoicesDialog";
 import { type Back, takeBackAfterSignIn, useLeaveToSignIn } from "./signIn";
 
 /** Where the back button goes: the page that opened this one, when it said,
@@ -228,6 +234,7 @@ export default function ConnectorPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
+  const [askingChoices, setAskingChoices] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -250,6 +257,16 @@ export default function ConnectorPage() {
   // moved on from, which then changes nothing.
   const shown = useRef(connectorId);
 
+  const readGitHub = useCallback(() => {
+    fetchGitHubConnection().then(
+      (read) => {
+        setGitHub(read);
+        setGitHubError(null);
+      },
+      (err: unknown) => setGitHubError(err instanceof Error ? err.message : String(err)),
+    );
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const found = (await fetchServiceConnections()).find((entry) => entry.slug === connectorId);
@@ -268,16 +285,19 @@ export default function ConnectorPage() {
       setInWorkspace(workspace);
       setAgentTypes(new Map(listed.map((entry) => [entry.id, entry.connector_type])));
       setListsLoaded(true);
-      if (connectorId === "github" && found.status === "active")
-        fetchGitHubConnection().then(setGitHub, (err: unknown) =>
-          setGitHubError(err instanceof Error ? err.message : String(err)),
-        );
+      if (connectorId === "github" && found.status === "active") readGitHub();
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setListsLoaded(false);
     }
-  }, [connectorId, admin]);
+  }, [connectorId, admin, readGitHub]);
+
+  const isGitHubPage = connectorId === "github";
+  useEffect(() => {
+    setGitHub(null);
+    setGitHubError(null);
+  }, [connectorId]);
 
   useEffect(() => {
     void load();
@@ -328,7 +348,11 @@ export default function ConnectorPage() {
 
   const connect = () => {
     setSignInError(null);
-    leave(connectorId, opener).catch((err: unknown) =>
+    if (connection?.sign_in_choices?.length) {
+      setAskingChoices(true);
+      return;
+    }
+    leave(connectorId, opener, {}).catch((err: unknown) =>
       setSignInError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -392,9 +416,10 @@ export default function ConnectorPage() {
   // One not built yet is not off anywhere: there is nothing to turn on.
   const off = connection.enabled ? offNotice(connection, workspaceName) : null;
   const connected = isConnected(connection);
+  const viewer = cardViewer(capabilities);
   const state = connectorCardView(
     connection,
-    { administers: admin, setsUpApps: capabilities.canManageConnectorApps },
+    viewer,
     connection.category,
     false,
   );
@@ -403,7 +428,7 @@ export default function ConnectorPage() {
   const blocked =
     !connection.enabled || connected || way !== null
       ? null
-      : (off?.text ?? connection.unavailable_reason ?? "It can't be connected here.");
+      : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
   const broken = brokenLine(connection);
   // Not connected, with a sign-in and a token in its place: both are offered
@@ -422,7 +447,7 @@ export default function ConnectorPage() {
     : connection.reconnect_code === "sign_in_unavailable"
       ? (connection.paste[0] ?? null)
       : null;
-  const setUpAt = `/settings/org/connector-apps?set_up=${connection.slug}`;
+  const setUpAt = setUpPath(connection.slug, viewer);
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
       <AlertDescription>{text}</AlertDescription>
@@ -562,6 +587,15 @@ export default function ConnectorPage() {
         />
       )}
 
+      {isGitHubPage && connection.status === "active" && listsLoaded && setupUnfinished(github, own.some((agent) => agent.granted)) && (
+        <GitHubSetupSteps
+          github={github}
+          agentGranted={own.some((agent) => agent.granted)}
+          canAddAgent={own.some((agent) => !agent.granted && agent.grantable)}
+          onRefresh={readGitHub}
+        />
+      )}
+
       <ConnectorGeneral
         category={connection.category}
         // How one not built yet signs in, and for how long, is not known.
@@ -574,7 +608,34 @@ export default function ConnectorPage() {
             : []
         }
         note={null}
-        more={<MoreAbout connection={connection} />}
+        more={
+          <>
+            {githubThroughApp(connection) && github?.status === "connected" && (
+              <ConnectorReach
+                summary={reachSummary(github.installations)}
+                note={
+                  github.sso_hidden_organizations.length > 0
+                    ? `Single sign-on hides ${github.sso_hidden_organizations.join(", ")}. Reconnect and authorize ${github.sso_hidden_organizations.length === 1 ? "it" : "them"}.`
+                    : null
+                }
+                action={
+                  github.install_url === null ? null : (
+                    <a
+                      href={github.install_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                    >
+                      {github.installations.length > 0 ? "Manage on GitHub" : "Install on GitHub"}
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  )
+                }
+              />
+            )}
+            <MoreAbout connection={connection} />
+          </>
+        }
       />
 
       {connected && connection.auth_type === "api_key" && connection.key && (
@@ -613,6 +674,13 @@ export default function ConnectorPage() {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
           }}
+        />
+      )}
+      {askingChoices && (
+        <SignInChoicesDialog
+          connection={connection}
+          onClose={() => setAskingChoices(false)}
+          onContinue={(choices) => leave(connectorId, opener, choices)}
         />
       )}
       {pasteDialog && (

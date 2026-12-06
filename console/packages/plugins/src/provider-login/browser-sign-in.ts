@@ -113,16 +113,21 @@ function quoted(value: string): string {
  * or `cat` would wait on stdin for ever. The shell's own notice of that is
  * dropped; `script`'s errors are kept.
  */
-function underTerminal(command: string): { file: string; args: string[] } {
-  const inner = `stty cols ${COLUMNS} rows 50 2>/dev/null; exec ${command}`;
-  if (process.platform === 'linux')
+function underTerminal(file: string, args: string[]): { file: string; args: string[] } {
+  if (process.platform === 'linux') {
+    const command = [file, ...args].map(quoted).join(' ');
+    const inner = `stty cols ${COLUMNS} rows 50 2>/dev/null; exec ${command}`;
     return { file: 'script', args: ['-q', '-e', '-f', '-c', inner, '/dev/null'] };
+  }
   if (process.platform === 'darwin')
     return {
       file: '/bin/sh',
       args: [
         '-c',
-        `exec 3>&2 2>/dev/null; cat | { script -q /dev/null /bin/sh -c ${quoted(inner)} 2>&3; kill 0; }`,
+        `exec 3>&2 2>/dev/null; cat | { script -q /dev/null /bin/sh -c 'stty cols ${COLUMNS} rows 50 2>/dev/null; exec "$@"' _ "$@" 2>&3; kill 0; }`,
+        '_',
+        file,
+        ...args,
       ],
     };
   throw new Error(`Signing in through a browser is not supported on ${process.platform}.`);
@@ -217,7 +222,7 @@ export function startBrowserSignIn(input: {
     if (claude) {
       env.CLAUDE_CONFIG_DIR = join(home, '.claude');
       env.SHELL = '/bin/sh';
-      ({ file, args } = underTerminal(`${quoted(input.binaryPath)} setup-token`));
+      ({ file, args } = underTerminal(input.binaryPath, ['setup-token']));
       what = 'claude setup-token';
     } else if (provider === 'codex') {
       env.CODEX_HOME = home;

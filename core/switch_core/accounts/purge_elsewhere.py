@@ -135,7 +135,7 @@ class PurgeElsewhere:
                 user_id
                 for user_id in users
                 if plan.workos_users[user_id] in deleted
-                or not await self._signs_in(user_id)
+                or not await self.signs_in(user_id)
             },
         )
 
@@ -232,7 +232,7 @@ class PurgeElsewhere:
         as it will go now, and record it. Call once Switch's side is done,
         with what `erase_at_trust` did before it."""
         users = sorted(plan.workos_users)
-        unused = {user_id for user_id in users if not await self._signs_in(user_id)}
+        unused = {user_id for user_id in users if not await self.signs_in(user_id)}
         if self.workos is None:
             workos = None
             leftover = WorkOSLeftover(
@@ -249,7 +249,7 @@ class PurgeElsewhere:
         await self._record(plan, request, outcome)
         return outcome
 
-    async def _signs_in(self, user_id: str) -> bool:
+    async def signs_in(self, user_id: str) -> bool:
         """Whether an account here still signs in as WorkOS user `user_id`:
         one the purge kept, one it failed to delete, or one made by the same
         person signing in again since."""

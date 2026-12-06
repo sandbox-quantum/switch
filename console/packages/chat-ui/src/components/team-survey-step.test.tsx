@@ -41,6 +41,11 @@ const pick = (group: string, choice: string) =>
     within(screen.getByRole('radiogroup', { name: group })).getByRole('radio', { name: choice })
   );
 const continueButton = () => screen.getByRole('button', { name: 'Continue' });
+/** On to the second half of the questions, once the first is answered. */
+async function next() {
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await screen.findByRole('button', { name: 'Continue' });
+}
 
 afterEach(cleanup);
 
@@ -52,7 +57,9 @@ describe('TeamSurveyStep', () => {
 
     pick('Company size', '1-10');
     pick('Company size', '51-200');
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     pick('Your role', 'AI / ML Engineer');
+    await next();
     expect(continueButton()).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Internal tools' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Coding agents for my team' }));
@@ -77,6 +84,7 @@ describe('TeamSurveyStep', () => {
     const { answerSurvey } = renderStep();
     pick('Company size', '11-50');
     pick('Your role', 'Other');
+    await next();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Agents in Slack or Teams' }));
     pick('How did you hear about Switch? (optional)', 'A colleague or friend');
     fireEvent.click(continueButton());
@@ -87,8 +95,11 @@ describe('TeamSurveyStep', () => {
     );
   });
 
-  it('leaves out how they heard about Switch where the server offers no choices', () => {
+  it('leaves out how they heard about Switch where the server offers no choices', async () => {
     renderStep({ survey: { ...SURVEY, choices: { ...CHOICES, heard_from: [] } } });
+    pick('Company size', '11-50');
+    pick('Your role', 'Other');
+    await next();
     expect(screen.queryByRole('radiogroup', { name: /How did you hear/ })).toBeNull();
   });
 
@@ -100,6 +111,7 @@ describe('TeamSurveyStep', () => {
     });
     pick('Company size', '1-10');
     pick('Your role', 'Other');
+    await next();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Internal tools' }));
     fireEvent.click(continueButton());
 
@@ -109,5 +121,22 @@ describe('TeamSurveyStep', () => {
     expect(onAnswered).not.toHaveBeenCalled();
     expect(reports.failed).toHaveBeenCalledWith('survey_answered', expect.any(Error));
     expect(continueButton()).toBeEnabled();
+  });
+
+  it('asks who they are first, and keeps those answers going back from the use cases', async () => {
+    renderStep();
+    expect(screen.queryByRole('checkbox', { name: 'Internal tools' })).toBeNull();
+    pick('Company size', '11-50');
+    pick('Your role', 'Other');
+    await next();
+    expect(screen.queryByRole('radiogroup', { name: 'Company size' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    const size = await screen.findByRole('radiogroup', { name: 'Company size' });
+    expect(within(size).getByRole('radio', { name: '11-50' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
   });
 });

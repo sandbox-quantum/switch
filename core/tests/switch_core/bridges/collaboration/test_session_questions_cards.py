@@ -487,9 +487,7 @@ def test_a_settled_form_stops_asking() -> None:
 def test_a_closed_form_with_an_unrecognised_outcome_escapes_and_bounds_it() -> None:
     answered = _requests("formAnswerLifecycle")["request-form"]
     assert answered.result is not None
-    forged_outcome = (
-        "<!channel> Host aborted: <https://evil.test|login> & " + "x" * 300
-    )
+    forged_outcome = "<!channel> Host aborted: <https://evil.test|login> & " + "x" * 300
     closed = answered.model_copy(
         update={
             "state": "closed",
@@ -504,7 +502,9 @@ def test_a_closed_form_with_an_unrecognised_outcome_escapes_and_bounds_it() -> N
     text = render_questions_text(closed, FORM)
 
     assert "<!channel>" not in footer
-    assert "&lt;!channel&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;" in footer
+    assert (
+        "&lt;!channel&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;" in footer
+    )
     assert len(footer) < 250
     assert text.endswith(footer)
 
@@ -619,8 +619,7 @@ def test_offline_questions_hide_controls_and_typed_answer_instructions(card):
 @pytest.mark.parametrize("card", [_one_question(), _form()])
 def test_unavailable_reason_escapes_mrkdwn_and_bounds_fallback_text(card):
     reason = (
-        "<!channel> Session failed: <https://attacker.example|login> & "
-        + "x" * 3500
+        "<!channel> Session failed: <https://attacker.example|login> & " + "x" * 3500
     )
     message = render_request(card, ONE, unavailable_reason=reason)
     notice = _footer(message.blocks)

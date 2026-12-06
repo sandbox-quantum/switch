@@ -3,6 +3,7 @@ import {
   BuddyFrameBackdrop,
   type BuddyFrameProps,
 } from '@switch-console/chat-ui/components/buddy-frame';
+import type { GetStartedFrameProps } from '@switch-console/chat-ui/components/get-started';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import type { ReactNode } from 'react';
 import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
@@ -26,18 +27,26 @@ export function FirstRunFrame({
   actions: ReactNode;
 }) {
   return (
+    <GetStartedWindowFrame
+      {...props}
+      carriedLineId={null}
+      lastLineId={null}
+      cardDelay={0}
+      actions={actions}
+      leaving={false}
+    />
+  );
+}
+
+/**
+ * The same frame with every choice the shared Get started pages make
+ * (`GetStartedFrame`): a line carried on from the page before, the card's
+ * delay, the fade as the flow leaves.
+ */
+export function GetStartedWindowFrame(props: GetStartedFrameProps) {
+  return (
     <FirstRunWindow>
-      <BuddyFrame
-        {...props}
-        carriedLineId={null}
-        lastLineId={null}
-        cardDelay={0}
-        exit={null}
-        actions={actions}
-        leaving={false}
-        header={null}
-        footer={null}
-      />
+      <BuddyFrame {...props} exit={null} header={null} footer={null} />
     </FirstRunWindow>
   );
 }

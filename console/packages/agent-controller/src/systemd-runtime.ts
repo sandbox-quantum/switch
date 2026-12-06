@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import {
   CONTROL_FILE,
   clearTakenOver,
+  ENVIRONMENT_CREDENTIAL,
   isSafeId,
   parseUntrustedJson,
   PROVIDER_ENV_VARS,
@@ -606,20 +607,22 @@ export class SystemdRuntime implements AgentRuntime {
     return env;
   }
 
-  /** The environment file the unit loads, in the syntax systemd reads. */
+  /**
+   * The provider variables the unit hands its agent host as a credential
+   * (`ENVIRONMENT_CREDENTIAL`), which the host sets in its own environment.
+   * Never an `EnvironmentFile=`: systemd would apply that to the unit's root
+   * pre-start command too, so the controller's user could set, say,
+   * `LD_PRELOAD` for a command run as root. The file an older unit loaded that
+   * way is removed.
+   */
   private async writeEnvironment(slot: number): Promise<void> {
-    const lines: string[] = [];
-    for (const [name, value] of Object.entries(this.agentEnvironment())) {
-      if (/[\n\r]/.test(value))
-        throw new ReasonedError(
-          'definition_invalid',
-          `The controller's ${name} holds a line break, which an agent's environment cannot carry.`
-        );
-      lines.push(environmentLine(name, value));
-    }
     const directory = unitFilesDir(this.deps.config, slot);
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeAtomic(join(directory, 'environment'), lines.length ? `${lines.join('\n')}\n` : '');
+    await writeAtomic(
+      join(directory, ENVIRONMENT_CREDENTIAL),
+      JSON.stringify(this.agentEnvironment())
+    );
+    await removeOptional(join(directory, 'environment'));
   }
 
   private async show(unit: string): Promise<UnitState> {
@@ -651,14 +654,4 @@ async function isDirectory(path: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-}
-
-/**
- * `NAME='value'` as systemd's `EnvironmentFile=` reads it: single quotes keep
- * everything literal but `\'`; a value holding `'` or ending in `\` is
- * double-quoted instead, with the characters systemd unescapes there escaped.
- */
-export function environmentLine(name: string, value: string): string {
-  if (!value.includes("'") && !value.endsWith('\\')) return `${name}='${value}'`;
-  return `${name}="${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }

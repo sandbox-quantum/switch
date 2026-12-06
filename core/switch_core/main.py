@@ -33,7 +33,9 @@ from starlette.types import ASGIApp
 from uvicorn.main import STARTUP_FAILURE
 
 from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
+from switch_core.accounts.workos_offboarding import WorkOSOffboarding
 from switch_core.announcer import Announcer
 from switch_core.box_cluster import box_cluster_at_boot
 from switch_core.bridges.agent.agent_change_requests import own_agent_change_lapses
@@ -1724,6 +1726,18 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         revoke_box_controller=(
             revoke_machine_controller if management is not None else None
         ),
+        sign_in_issuer=config.identity_issuer,
+    )
+    # What deleting an account with its own organizations reaches outside
+    # Switch with (`accounts/own_organizations.py`).
+    gateway_app.state.outside_switch = OutsideSwitch(
+        session_factory=session_factory,
+        trust=trust_client,
+        workos=WorkOSOffboarding(
+            service_http, config.workos_api_key, config.workos_api_url
+        )
+        if config.workos_api_key
+        else None,
         sign_in_issuer=config.identity_issuer,
     )
     gateway_app.state.organization_apps = organization_apps

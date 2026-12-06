@@ -82,6 +82,7 @@ class TestList:
                 ),
                 "create_url": None,
                 "manage_url": None,
+                "tip": None,
                 "expires": "vendor",
                 "access_note": "Reaches what your token allows.",
             }

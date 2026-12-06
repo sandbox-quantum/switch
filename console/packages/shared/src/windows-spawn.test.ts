@@ -46,9 +46,8 @@ describe('escapeCmdExeCommand', () => {
   });
 
   it('refuses a program path with percent expansion', () => {
-    expect(() => escapeCmdExeCommand('C:\\%USERNAME%\\npm.cmd')).toThrow(
-      CmdExePercentExpansionError
-    );
+    for (const command of ['C:\\%USERNAME%\\npm.cmd', 'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd'])
+      expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
 });
 
@@ -64,26 +63,30 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('caret-escapes a percent sign that is not a variable reference', () => {
-    expect(escapeCmdExeArgument('a%20b')).toBe('^^^"a^^^%20b^^^"');
-    expect(escapeCmdExeArgument('--format=%H')).toBe('^^^"--format^^^=^^^%H^^^"');
-    expect(escapeCmdExeArgument('%1')).toBe('^^^"^^^%1^^^"');
-    expect(escapeCmdExeArgument('50% off 20% more')).toBe(
-      '^^^"50^^^%^^^ off^^^ 20^^^%^^^ more^^^"'
-    );
-  });
-
   it('refuses an argument with a percent variable reference', () => {
     for (const argument of [
       '%FOO%',
       '"%FOO%"',
       '%PATH%',
       '%CMDCMDLINE%',
-      '%COMSPEC% & calc.exe & %',
       '%PATH:~0,5%',
       '%PATH:a=b%',
+      'x%_x%y',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
+  });
+
+  it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
+    for (const argument of [
+      '50%',
+      'https://host/pkg%20name.tgz',
+      '--format=%s',
+      '% up 10%',
+      '%1',
+      '%*',
+      '%~dp0',
+    ])
+      expect(() => escapeCmdExeArgument(argument)).not.toThrow();
   });
 
   it('escapes an embedded quote and the backslashes before it for the C runtime and cmd.exe', () => {
@@ -201,11 +204,7 @@ describe('resolveExecFileSpawn', () => {
   });
 
   it('refuses to build a batch command line that could trigger percent expansion', () => {
-    for (const args of [
-      ['%PATH%'],
-      ['%FOO:~0,5%'],
-      ['run', '%COMSPEC% & calc.exe & %'],
-    ]) {
+    for (const args of [['%PATH%'], ['%FOO:~0,5%']]) {
       expect(() =>
         resolveExecFileSpawn({
           command: 'npm',
@@ -216,6 +215,18 @@ describe('resolveExecFileSpawn', () => {
         })
       ).toThrow(CmdExePercentExpansionError);
     }
+  });
+
+  it('runs a batch file with a percent sign in separate arguments', () => {
+    expect(() =>
+      resolveExecFileSpawn({
+        command: 'npm',
+        args: ['50%', 'up 10%', '--format=%s'],
+        platform: 'win32',
+        env: WINDOWS_ENV,
+        fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
+      })
+    ).not.toThrow();
   });
 
   it('passes a line break through untouched where no cmd.exe is involved', () => {

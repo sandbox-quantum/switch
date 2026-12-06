@@ -95,7 +95,7 @@ export const RELEASE_REPO_NAME = 'switch';
 // run among them, which starts the server with feature flags a stable release
 // may not know yet), so it needs the server canary runs.
 export const STABLE_SWITCH_VERSION = '0.32.1';
-export const CANARY_SWITCH_VERSION = '0.33.0-rc.2';
+export const CANARY_SWITCH_VERSION = '0.33.0-rc.3';
 export const COMPATIBLE_SWITCH_VERSION =
   isCanary || isDev ? CANARY_SWITCH_VERSION : STABLE_SWITCH_VERSION;
 

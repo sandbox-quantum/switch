@@ -2,6 +2,11 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState, type ReactNode } from 'react';
+import { FreeBetaProvider } from '@renderer/features/free-beta/free-beta-dialog';
+import {
+  setUpThisComputerAfterCloudFirstRun,
+  watchCloudFirstRunEnd,
+} from '@renderer/features/machines/this-computer-after-cloud-first-run';
 import { shouldCatchUpIntro } from '@renderer/features/onboarding/intro-catch-up';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { OnboardingIntro } from '@renderer/features/onboarding/onboarding-intro';
@@ -23,6 +28,7 @@ import {
   usageNoticeOwed,
   workspaceShowsUsageNotice,
 } from '@renderer/features/telemetry/usage-notice';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { CommandShortcutBinder } from '@renderer/lib/commands/command-shortcut-binder';
 import { AppKeyboardShortcuts } from '@renderer/lib/components/app-keyboard-shortcuts';
 import { MonacoKeyboardBridge } from '@renderer/lib/components/monaco-keyboard-bridge';
@@ -57,6 +63,16 @@ export const Workspace = observer(function Workspace() {
   useEffect(() => {
     void switchServersStore.init();
   }, []);
+
+  useEffect(
+    () =>
+      watchCloudFirstRunEnd(
+        onboardingStore,
+        (serverId) => workspacesStore.idOnServerInScope(serverId),
+        (end) => void setUpThisComputerAfterCloudFirstRun(end)
+      ),
+    []
+  );
 
   return (
     <>
@@ -118,8 +134,12 @@ const Shell = observer(function Shell({ mainContent }: { mainContent: ReactNode 
     installIsEmpty: switchServersStore.installIsEmpty,
     viewWorksWithoutServer: viewWorksWithoutServer(currentViewId),
     onboardingInProgress: onboardingStore.inProgress,
-    // A rehearsal asked for from Settings shows the pages even in a build that has them off.
-    onboardingEnabled: BUILD_FEATURE_FLAGS.onboarding || onboardingStore.rehearsal,
+    // A rehearsal asked for from Settings, or Switch Cloud's onboarding opened
+    // from the app, shows the pages even in a build that has them off.
+    onboardingEnabled:
+      BUILD_FEATURE_FLAGS.onboarding ||
+      onboardingStore.rehearsal ||
+      onboardingStore.fromApp !== null,
   });
   const catchUpIntro = shouldCatchUpIntro({
     shape,
@@ -154,26 +174,31 @@ const Shell = observer(function Shell({ mainContent }: { mainContent: ReactNode 
       // banner, rather than filling with errors from every call that fails.
       const frozen = frozenServer(currentViewId);
       const incompatible = frozen ? null : incompatibleServer();
+      const notices = !frozen && !(usageNotice && usageNoticeOwed(telemetry));
       return (
         <>
-          <WorkspaceLayout
-            leftSidebar={<LeftSidebar />}
-            topBar={<WorkspaceTopBar />}
-            mainContent={mainContent}
-            persistentLayer={<RoomEmbedLayer />}
-            banner={
-              frozen ? (
-                <FrozenBanner server={frozen} />
-              ) : incompatible ? (
-                <GatewayCompatibilityBanner message={incompatible.message} />
-              ) : null
-            }
-            contentClassName={frozen ? FROZEN : undefined}
-          />
+          {/* Around the window, so switch-buddy's first messages wait for the
+              Free Beta notice to be closed rather than play under it. */}
+          <FreeBetaProvider mayOpen={notices}>
+            <WorkspaceLayout
+              leftSidebar={<LeftSidebar />}
+              topBar={<WorkspaceTopBar />}
+              mainContent={mainContent}
+              persistentLayer={<RoomEmbedLayer />}
+              banner={
+                frozen ? (
+                  <FrozenBanner server={frozen} />
+                ) : incompatible ? (
+                  <GatewayCompatibilityBanner message={incompatible.message} />
+                ) : null
+              }
+              contentClassName={frozen ? FROZEN : undefined}
+            />
+          </FreeBetaProvider>
           {/* Builds without the first-run pages show it from App. An install that
               had servers before them never saw the notice those pages carry. */}
           {usageNotice && <TelemetryConsentGate />}
-          {!frozen && !(usageNotice && usageNoticeOwed(telemetry)) && <BuddyIntroDialog />}
+          {notices && <BuddyIntroDialog />}
         </>
       );
     }

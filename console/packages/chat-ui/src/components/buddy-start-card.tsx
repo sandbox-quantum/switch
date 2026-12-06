@@ -28,7 +28,8 @@ export function BuddyStartCard({
   starting: string | null;
   onStart: (providerId: string) => void;
   onSetUp: () => void;
-  onSkip: () => void;
+  /** Skip, beside Set up AI provider; null where the page offers its own. */
+  onSkip: (() => void) | null;
   /** A provider's icon, drawn as the app draws it. */
   icon: (providerId: string, size: number) => ReactNode;
   /** What a ready provider's tile says: where it is signed in. */
@@ -97,9 +98,11 @@ export function BuddyStartCard({
         ) : (
           <>
             <Button onClick={onSetUp}>Set up AI provider</Button>
-            <Button variant="ghost" onClick={onSkip}>
-              Skip
-            </Button>
+            {onSkip && (
+              <Button variant="ghost" onClick={onSkip}>
+                Skip
+              </Button>
+            )}
           </>
         )}
       </motion.div>

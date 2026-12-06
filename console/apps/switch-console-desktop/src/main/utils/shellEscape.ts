@@ -10,8 +10,17 @@ export function quoteShellArg(arg: string): string {
   return `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * Escapes an argument for C shell (`csh` / `tcsh`).
+ *
+ * In csh/tcsh, backslash does not escape single quotes, `!` triggers history
+ * expansion even inside single quotes unless preceded by `\`, and literal
+ * newlines inside quotes must be preceded by `\`. Embedded single quotes are
+ * represented by closing single quotes, quoting `'` inside double quotes
+ * (`"'"`), and reopening single quotes.
+ */
 export function quoteCshArg(arg: string): string {
-  return quoteShellArg(arg).replace(/!/g, '\\!');
+  return `'${arg.replace(/'/g, "'\"'\"'").replace(/!/g, '\\!').replace(/\n/g, '\\\n')}'`;
 }
 
 /**

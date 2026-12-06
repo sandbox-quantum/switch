@@ -1,19 +1,19 @@
-import {
-  type ChannelAppScheme,
-  webPageChannelLinks,
-} from "@switch-console/chat-ui/model/channel-links";
+import { type ChannelAppScheme, webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
 
-const APP_SCHEMES: ReadonlySet<string> = new Set<ChannelAppScheme>([
-  "slack",
-  "discord",
-  "msteams",
-  "tg",
-  "mattermost",
+const APP_PROTOCOLS: ReadonlySet<string> = new Set<`${ChannelAppScheme}:`>([
+  "slack:",
+  "discord:",
+  "msteams:",
+  "tg:",
+  "mattermost:",
 ]);
 
 function isAppLink(href: string): boolean {
-  const scheme = /^([a-z]+):/i.exec(href)?.[1].toLowerCase();
-  return scheme !== undefined && APP_SCHEMES.has(scheme);
+  try {
+    return APP_PROTOCOLS.has(new URL(href).protocol);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -22,9 +22,7 @@ function isAppLink(href: string): boolean {
  * leaving the page (a new tab would be left behind empty).
  */
 export function linkTargetFor(href: string): { href?: string; target?: "_blank"; rel?: string } {
-  if (/^https?:\/\//i.test(href)) {
-    return { href, target: "_blank", rel: "noopener noreferrer" };
-  }
+  if (/^https?:\/\//i.test(href)) return { href, target: "_blank", rel: "noopener noreferrer" };
   if (isAppLink(href)) return { href };
   console.warn("Not linking to a channel link with an unrecognised scheme:", href.split(":", 1)[0]);
   return {};

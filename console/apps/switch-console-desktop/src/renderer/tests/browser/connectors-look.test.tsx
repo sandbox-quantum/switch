@@ -99,6 +99,8 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     name: 'Example',
     category: 'Development',
     description: 'Example access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
@@ -134,6 +136,12 @@ const CATALOG = [
     name: 'Atlassian',
     category: 'Project management',
     description: 'Jira issues and Confluence pages.',
+    publisher: 'Atlassian',
+    links: {
+      documentation: 'https://support.atlassian.com/rovo/',
+      support: 'https://support.atlassian.com/',
+      privacy: 'https://www.atlassian.com/legal/privacy-policy',
+    },
     status: 'connected',
     external_identity: 'ada@example.com',
     consent: 'write',
@@ -178,7 +186,7 @@ beforeEach(async () => {
   for (const mock of Object.values(workspaces)) mock.mockReset();
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.getConnectionAgents.mockResolvedValue([
-    { agent_id: 'reviewer', name: 'reviewer', granted: true, addressing_open: false },
+    { agent_id: 'reviewer', name: 'reviewer', granted: true, grant: null, addressing_open: false },
   ]);
 });
 
@@ -252,6 +260,9 @@ it("draws a connected service's profile: who, its facts and its agents", async (
   expect(el.textContent).toContain('General');
   expect(el.textContent).toContain('Sign in at Atlassian');
   expect(el.textContent).toContain('1 hour');
+  expect(el.textContent).toContain('Made by');
+  for (const page of ['Documentation', 'Support', 'Privacy policy'])
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent === page)).toBe(true);
   expect(el.textContent).toContain('Disconnect');
   await shot(el, 'connector');
 });

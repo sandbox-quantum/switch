@@ -137,13 +137,14 @@ describe("SetupGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Tell us about your team" })).toBeTruthy();
     expect(screen.getByText("Team").closest("li")?.getAttribute("aria-current")).toBe("step");
-    const submit = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
     const pick = (group: string, choice: string) =>
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
     pick("Company size", "1-10");
     pick("Company size", "51-200");
     pick("Your role", "AI / ML Engineer");
     expect(screen.queryByText("Number of AI agents")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const submit = (await screen.findByRole("button", { name: "Continue" })) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: "Coding agents for my team" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Agents in Slack or Teams" }));
@@ -281,7 +282,8 @@ describe("SetupGate", () => {
       ["Your role", "Other"],
     ])
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
       await screen.findByText("Couldn't save your answers: company_size: must be one of: 1-10"),
@@ -307,7 +309,8 @@ describe("SetupGate", () => {
       fireEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: choice }));
     pick("Company size", "51-200");
     pick("Your role", "AI / ML Engineer");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Internal tools" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Internal tools" }));
     pick("How did you hear about Switch? (optional)", "A colleague or friend");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>

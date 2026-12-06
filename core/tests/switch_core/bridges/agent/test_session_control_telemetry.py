@@ -18,9 +18,15 @@ from switch_core.db.models import (
     CollaborationBridge,
     ExternalUser,
     ExternalUserClaim,
+    Room,
     User,
 )
+from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.room_role_store import RoomRoleStore
+from switch_core.db.stores.room_store import RoomStore
+from switch_core.delivery.addressing import AddressingResolver
 from switch_core.events import CommandEvent
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.attribution import chat_account_key
@@ -98,6 +104,15 @@ async def _platform_person(
         if linked:
             user_id = await _user(db)
             db.add(ExternalUserClaim(external_user_id=account.id, user_id=user_id))
+            db.add(
+                Room(
+                    id="room-1",
+                    transport_room_id="!room:test",
+                    name="r",
+                    description="",
+                    owner_id=user_id,
+                )
+            )
     return (
         person.transport_user_id,
         user_id,
@@ -136,6 +151,14 @@ def _recipient(
         tenant_id=current_tenant_id(),
         telemetry=telemetry,
         _external_user_store=ExternalUserStore(),
+        _addressing=AddressingResolver(
+            room_store=RoomStore(),
+            room_role_store=RoomRoleStore(),
+            client_store=ClientStore(),
+            agent_store=AgentStore(),
+            external_user_store=ExternalUserStore(),
+            live_connection_ids=set,
+        ),
         _connections=SimpleNamespace(
             controllers=SimpleNamespace(is_bound=lambda _agent: False),
             live_session_in_room=lambda _agent, _room: "session-1",

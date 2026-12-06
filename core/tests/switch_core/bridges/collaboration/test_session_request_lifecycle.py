@@ -210,7 +210,9 @@ async def test_an_answer_with_no_result_admits_it_does_not_know() -> None:
     )
 
 
-async def test_an_unrecognised_outcome_cannot_forge_markup_or_stretch_the_footer() -> None:
+async def test_an_unrecognised_outcome_cannot_forge_markup_or_stretch_the_footer() -> (
+    None
+):
     settled = await _request(through=SETTLED)
     assert settled.result is not None
     forged_outcome = (
@@ -230,7 +232,9 @@ async def test_an_unrecognised_outcome_cannot_forge_markup_or_stretch_the_footer
     text = render_approval_text(closed, REFERENCE)
 
     assert "<!everyone>" not in footer
-    assert "&lt;!everyone&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;" in footer
+    assert (
+        "&lt;!everyone&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;"
+        in footer
+    )
     assert len(footer) < 250
     assert text.endswith(footer)
-

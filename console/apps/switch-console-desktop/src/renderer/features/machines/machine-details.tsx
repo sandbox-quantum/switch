@@ -48,9 +48,9 @@ export function MachineDetails({
 }
 
 /**
- * The Switch Cloud machine's power and disk, and starting and stopping it, as
- * Your Agents shows them: the cloud machine as Switch runs it, beside the
- * controller on it that this page is about.
+ * The Switch Cloud machine's power and disk, and starting and stopping it:
+ * the cloud machine as Switch runs it, beside the controller on it that this
+ * page is about.
  */
 function CloudMachineSection({ serverId, machine }: { serverId: string; machine: MachineDetail }) {
   const cloud = useCloudMachines(serverId);

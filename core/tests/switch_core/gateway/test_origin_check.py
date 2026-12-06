@@ -17,12 +17,14 @@ from switch_core.gateway.origin_check import (
     OriginCheckMiddleware,
     allowed_origins,
     check_extra_origin,
-    log_origin_setup,
+    check_origin_setup,
     normalise_origin,
+    refusal_rule,
 )
 
 SERVER = "https://switch.example.com"
 COOKIE = {"cookie": "switch_auth=session-token-zz7"}
+CONSOLE_CLIENT = {"x-switch-client": "console"}
 MARKER = "zz-origin-marker-91c"
 
 
@@ -190,13 +192,19 @@ def test_a_cookie_websocket_from_another_origin_is_closed() -> None:
 
 
 def test_console_s_change_socket_shape_passes() -> None:
-    """Switch Console's main process opens `/changes/ws` with Node's WebSocket:
-    the cookie, no Origin, Referer or Sec-Fetch-Site (rule 3, as for its
-    fetch calls). Refusing it would turn off Console's live list updates."""
+    """Console's change socket: the cookie with no Origin, Referer or
+    Sec-Fetch-Site passes (rule 3); a browser's handshake with no Origin is
+    closed with 4403, `X-Switch-Client` or not."""
     client, calls = _client()
     node_handshake = {**COOKIE, "sec-fetch-mode": "websocket", "user-agent": "node"}
     with client.websocket_connect("/socket", headers=node_handshake):
         pass
+    assert calls == ["socket"]
+    browser = {**COOKIE, **CONSOLE_CLIENT, "sec-fetch-site": "same-site"}
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/socket", headers=browser):
+            pass
+    assert closed.value.code == 4403
     assert calls == ["socket"]
 
 
@@ -204,9 +212,9 @@ def test_console_s_change_socket_shape_passes() -> None:
 
 
 def test_console_s_exact_request_shape_passes() -> None:
-    """Rule 3, pinned to what Console's main process sends (Node's fetch): the
-    cookie, `sec-fetch-mode: cors`, and no Origin, Referer or
-    `Sec-Fetch-Site`. Temporary, until Console sends Origin."""
+    """Console's main process sends the cookie with no Origin, Referer or
+    `Sec-Fetch-Site`, and passes (rule 3), with `X-Switch-Client` or without.
+    A browser's change with no Origin or Referer is refused."""
     client, calls = _client()
     console = {
         **COOKIE,
@@ -215,8 +223,24 @@ def test_console_s_exact_request_shape_passes() -> None:
         "user-agent": "node",
         "content-type": "application/json",
     }
-    assert client.post("/change", headers=console, content=b"{}").status_code == 200
-    assert calls == ["change"]
+    for headers in (console, {**console, **CONSOLE_CLIENT}):
+        assert client.post("/change", headers=headers, content=b"{}").status_code == 200
+    assert calls == ["change", "change"]
+    browser = {**console, **CONSOLE_CLIENT, "sec-fetch-site": "same-site"}
+    assert _refused(client.post("/change", headers=browser, content=b"{}"))
+    assert calls == ["change", "change"]
+
+
+def test_x_switch_client_never_overrides_a_foreign_origin_or_referer() -> None:
+    client, calls = _client()
+    for foreign in (
+        {"origin": "https://evil.example.com"},
+        {"origin": "null"},
+        {"referer": "https://evil.example.com/page"},
+    ):
+        headers = {**COOKIE, **CONSOLE_CLIENT, **foreign}
+        assert _refused(client.post("/change", headers=headers))
+    assert calls == []
 
 
 def test_bearer_requests_and_reads_are_not_checked() -> None:
@@ -259,13 +283,19 @@ def test_the_warn_names_the_method_and_rule_only(
 # ── With no origins configured ───────────────────────────────────────────────
 
 
-def test_unconfigured_the_requests_own_host_passes_and_a_sibling_fails() -> None:
+def test_unconfigured_every_browser_origin_is_refused() -> None:
     client, calls = _client(frozenset())
     own = {**COOKIE, "origin": "https://switch.example.com"}
-    assert client.post("/change", headers=own).status_code == 200
+    assert _refused(client.post("/change", headers=own))
+    rebound = {
+        **COOKIE,
+        "host": "attacker.example.com",
+        "origin": "http://attacker.example.com",
+    }
+    assert _refused(client.post("/change", headers=rebound))
     sibling = {**COOKIE, "origin": "https://evil.example.com"}
     assert _refused(client.post("/change", headers=sibling))
-    assert calls == ["change"]
+    assert calls == []
 
 
 # ── Building the allowed set ─────────────────────────────────────────────────
@@ -341,17 +371,20 @@ def test_the_config_refuses_a_bad_extra_origin() -> None:
         )
 
 
-def test_start_up_warns_with_no_origins_or_any_extra(
+def test_start_up_fails_with_no_origins() -> None:
+    with pytest.raises(ValueError, match="GATEWAY_PUBLIC_URL"):
+        check_origin_setup(_config(), frozenset())  # type: ignore[arg-type]
+
+
+def test_start_up_warns_about_extra_origins(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="switch_core.gateway.origin_check"):
-        log_origin_setup(_config(), frozenset())  # type: ignore[arg-type]
-        log_origin_setup(
+        check_origin_setup(
             _config(gateway_extra_origins=["http://localhost:5173"]),  # type: ignore[arg-type]
             frozenset({"http://localhost:5173"}),
         )
     messages = [r.getMessage() for r in caplog.records]
-    assert any("GATEWAY_PUBLIC_URL" in m for m in messages)
     assert any("GATEWAY_EXTRA_ORIGINS" in m for m in messages)
 
 
@@ -382,22 +415,32 @@ def test_a_malformed_cookie_beside_switch_auth_cant_hide_it(cookie: str) -> None
     assert calls == []
 
 
-def test_repeated_cookie_headers_cannot_hide_switch_auth() -> None:
-    """HTTP/2 allows splitting `Cookie` across multiple header lines, and
-    Starlette's `request.cookies` reads every one of them."""
-    from switch_core.gateway.origin_check import refusal_rule
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/change",
-        "headers": [
-            (b"cookie", b"prefix=1"),
-            (b"cookie", b"switch_auth=session-token-zz7"),
-            (b"origin", b"https://evil.example.com"),
-        ],
-    }
-    assert refusal_rule(scope, frozenset({SERVER})) == "origin"
+def test_repeated_cookie_headers_cant_hide_switch_auth() -> None:
+    """Security: when an ASGI request carries multiple `Cookie` headers (e.g.
+    HTTP/2 split cookies or repeated header lines), `switch_auth` in a later
+    `Cookie` header must still trigger the Origin check just as Starlette's
+    `request.cookies` reads all `Cookie` headers."""
+    client, calls = _client()
+    repeated = [
+        ("cookie", "dummy=1"),
+        ("cookie", "switch_auth=session-token-zz7"),
+        ("origin", "https://evil.example.com"),
+    ]
+    assert _refused(client.post("/change", headers=repeated))
+    assert calls == []
+    raw_headers = [
+        (b"cookie", b"dummy=1"),
+        (b"cookie", b"switch_auth=session-token-zz7"),
+        (b"origin", b"https://evil.example.com"),
+    ]
+    for scope_type in ("http", "websocket"):
+        scope = {
+            "type": scope_type,
+            "method": "POST",
+            "path": "/change",
+            "headers": raw_headers,
+        }
+        assert refusal_rule(scope, frozenset({SERVER})) == "origin"
 
 
 # ── Sign-in is checked with no cookie ───────────────────────────────
@@ -455,10 +498,14 @@ def test_sign_in_from_switch_or_console_passes(path: str) -> None:
     client, calls = _sign_in_app()
     from_page = client.post(f"/gateway{path}", headers={"origin": SERVER}, json={})
     assert from_page.status_code == 200
+    from_referer = client.post(
+        f"/gateway{path}", headers={"referer": f"{SERVER}/login"}, json={}
+    )
+    assert from_referer.status_code == 200
     # Console's main process: no Origin, no Referer, no Sec-Fetch-Site.
     from_console = client.post(f"/gateway{path}", json={})
     assert from_console.status_code == 200
-    assert calls == [path, path]
+    assert calls == [path, path, path]
 
 
 def test_other_cookie_less_requests_still_arent_checked() -> None:

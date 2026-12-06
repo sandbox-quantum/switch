@@ -266,7 +266,7 @@ describe("Deleting your account", () => {
 it("says up front what stands in the way, in place of the form", async () => {
     signedIn();
     const reason =
-      "You're the only organization admin of Acme Group, which has other users. Make one of them an organization admin first.";
+      "You're the only organization admin of Acme Group, which has other users. Make one of them an organization admin, or remove them from it, first.";
     const calls = answer({
       "GET /auth/me": me(),
       "GET /auth/me/deletion": { refusal: reason },
@@ -302,6 +302,85 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
   });
 
+  it("offers to delete an organization only you are in, ticked by default", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: null,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: ["Acme HQ"] }],
+        refusal_with_organizations: null,
+      },
+      "DELETE /auth/me": { ok: true },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    const box = (await dialog.findByRole("checkbox", { name: "Also delete Acme" })) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(dialog.getByText(/Its workspace \(Acme HQ\), rooms, agents and messaging apps/)).toBeTruthy();
+    expect(dialog.getByText(/Switch Trust/)).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ada@example.test",
+      delete_organizations: true,
+    });
+  });
+
+  it("says an unticked organization stays, and keeps it", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: null,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: [] }],
+        refusal_with_organizations: null,
+      },
+      "DELETE /auth/me": { ok: true },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    fireEvent.click(await dialog.findByRole("checkbox", { name: "Also delete Acme" }));
+    expect(dialog.getByText(/Acme stays, with no members/)).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete account" }));
+    expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ada@example.test",
+      delete_organizations: false,
+    });
+  });
+
+  it("refuses only the choice that is refused", async () => {
+    signedIn();
+    const keeping = "Acme HQ is connected to Slack and nobody else is in it. Disconnect it first.";
+    answer({
+      "GET /auth/me": me(),
+      "GET /auth/me/deletion": {
+        refusal: keeping,
+        organizations: [{ id: "org-1", name: "Acme", workspaces: ["Acme HQ"] }],
+        refusal_with_organizations: null,
+      },
+    });
+    render(<AccountPage />);
+    const dialog = within(await openDelete());
+    const box = await dialog.findByRole("checkbox", { name: "Also delete Acme" });
+    fireEvent.change(dialog.getByLabelText("Type ada@example.test to confirm"), {
+      target: { value: "ada@example.test" },
+    });
+    const confirm = dialog.getByRole("button", { name: "Delete account" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    expect(dialog.queryByText(keeping)).toBeNull();
+    fireEvent.click(box);
+    expect(dialog.getByText(keeping)).toBeTruthy();
+    expect(confirm.disabled).toBe(true);
+  });
+
   it("deletes once the email is typed, then signs out on closing", async () => {
     signedIn();
     const calls = answer({
@@ -324,7 +403,10 @@ it("says up front what stands in the way, in place of the form", async () => {
     expect(confirm.disabled).toBe(false);
     fireEvent.click(confirm);
     expect(await dialog.findByText("Your account has been deleted")).toBeTruthy();
-    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ email: "ADA@example.test" });
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({
+      email: "ADA@example.test",
+      delete_organizations: false,
+    });
     // It asks for progress, so a deletion still waiting is never read as done.
     expect(calls.find((c) => c.method === "DELETE")?.query).toBe("progress=1");
     expect(calls.find((c) => c.path === "/auth/me/deletion")?.query).toBe("");

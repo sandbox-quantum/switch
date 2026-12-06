@@ -9,12 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@switch-console/chat-ui/primitives/dialog';
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from '@switch-console/chat-ui/primitives/field';
+import { Field, FieldGroup, FieldLabel } from '@switch-console/chat-ui/primitives/field';
 import { Input } from '@switch-console/chat-ui/primitives/input';
 import {
   Select,
@@ -25,10 +20,17 @@ import {
 } from '@switch-console/chat-ui/primitives/select';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Check, ChevronLeft, Copy, Link2, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronLeft, Copy, Link2, TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { DirectoryInvite } from '@renderer/features/workspaces/directory-invite';
+import {
+  addEmails,
+  EmailsField,
+  LOOKS_LIKE_EMAIL,
+  splitEmails,
+} from '@renderer/features/workspaces/emails-field';
 import { JoinDomainsSection } from '@renderer/features/workspaces/join-domains-section';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -66,9 +68,6 @@ const DEFAULT_LINK_USES = '10';
 /** An e-mail invite is for one person, once, for a week: nothing to choose. */
 const EMAIL_INVITE = { expiresInHours: 168, usesRemaining: 1 } as const;
 
-// Loose on purpose: the server has the last word on what an address is.
-const LOOKS_LIKE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 const ROLE_LABEL: Record<WorkspaceRole, string> = {
   member: 'Member',
   admin: 'Admin',
@@ -87,26 +86,6 @@ function statusLabel(invitation: Invitation, status: InvitationStatus): string {
     case 'used':
       return invitation.email === null ? 'Used up' : 'Accepted';
   }
-}
-
-/** The addresses in what was typed or pasted: separated by commas,
- * semicolons or white space. */
-export function splitEmails(text: string): string[] {
-  return text
-    .split(/[\s,;]+/)
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
-}
-
-function addEmails(current: string[], added: string[]): string[] {
-  const seen = new Set(current.map((email) => email.toLowerCase()));
-  const next = [...current];
-  for (const email of added) {
-    if (seen.has(email.toLowerCase())) continue;
-    seen.add(email.toLowerCase());
-    next.push(email);
-  }
-  return next;
 }
 
 /** What became of one address: invited, or refused by the server. */
@@ -132,7 +111,9 @@ type View =
  * pass on is shown here and nowhere else.
  *
  * On a server running on this computer it says why there is nothing to offer
- * instead: nobody elsewhere can reach that server.
+ * instead: nobody elsewhere can reach that server. Where the workspace's
+ * organization keeps its members in the account every Switch product shares,
+ * there are no links either, as on the dashboard: {@link DirectoryInvite}.
  */
 export const InvitePeopleModal = observer(function InvitePeopleModal({
   workspaceId,
@@ -145,10 +126,15 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
   const onThisComputer = server !== null && runsOnThisComputer(server);
   const queryKey = ['workspace-invitations', workspaceId];
 
+  const way = useQuery({
+    queryKey: ['workspace-invite-way', workspaceId],
+    queryFn: () => rpc.workspaces.inviteWay(workspaceId),
+    enabled: workspace !== null && !onThisComputer,
+  });
   const query = useQuery({
     queryKey,
     queryFn: () => rpc.workspaces.listInvitations(workspaceId),
-    enabled: !onThisComputer,
+    enabled: way.data?.kind === 'links',
   });
   const emailEnabled = query.data?.emailEnabled;
 
@@ -162,7 +148,6 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
-  const emailInput = useRef<HTMLInputElement>(null);
 
   // Re-read on a timer so an invitation that lapses while the modal is open
   // stops showing as active and stops offering Revoke.
@@ -212,6 +197,46 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
     );
   }
 
+  if (way.isPending || way.isError) {
+    return (
+      <>
+        <DialogHeader showCloseButton={false}>
+          <DialogTitle>Invite people to {workspace.name}</DialogTitle>
+        </DialogHeader>
+        <DialogContentArea className="pt-0">
+          {way.isPending ? (
+            <div className="flex items-center gap-2 text-sm text-foreground-muted">
+              <Spinner className="size-3.5" />
+              Checking how people join {workspace.name}…
+            </div>
+          ) : (
+            <p role="alert" className="text-sm text-destructive">
+              {failureText(way.error, `Could not ask how people join ${workspace.name}.`)}{' '}
+              <button type="button" className="underline" onClick={() => void way.refetch()}>
+                Try again
+              </button>
+            </p>
+          )}
+        </DialogContentArea>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        </DialogFooter>
+      </>
+    );
+  }
+
+  if (way.data.kind === 'directory') {
+    return (
+      <DirectoryInvite
+        workspace={workspace}
+        organization={way.data.organization}
+        onClose={onClose}
+      />
+    );
+  }
+
   const roles: WorkspaceRole[] = ['member', 'admin'];
   // Whatever is still in the box counts, so nobody has to press Enter first.
   const allEmails = addEmails(emails, splitEmails(typing));
@@ -220,23 +245,6 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
   const usesValid =
     Number.isInteger(usesNumber) && usesNumber > 0 && usesNumber <= MAX_INVITATION_USES;
   const sends = emailEnabled === true;
-
-  const takeTyped = (value: string) => {
-    // A separator typed, or a list pasted, turns into chips.
-    if (/[\s,;]/.test(value)) {
-      const parts = value.split(/[\s,;]+/);
-      const rest = /[\s,;]$/.test(value) ? '' : (parts.pop() ?? '');
-      setEmails((current) =>
-        addEmails(
-          current,
-          parts.filter((p) => p !== '')
-        )
-      );
-      setTyping(rest);
-    } else {
-      setTyping(value);
-    }
-  };
 
   const sendInvites = async () => {
     if (submitting || allEmails.length === 0 || invalid.length > 0) return;
@@ -394,64 +402,16 @@ export const InvitePeopleModal = observer(function InvitePeopleModal({
                 </AlertDescription>
               </Alert>
             )}
-            <Field>
-              <FieldLabel htmlFor="invite-people-email">Emails</FieldLabel>
-              <div
-                className="border-input focus-within:ring-ring/50 flex min-h-9 flex-wrap items-center gap-1.5 rounded-md border px-2 py-1.5 focus-within:ring-2"
-                onClick={() => emailInput.current?.focus()}
-              >
-                {emails.map((email) => (
-                  <Badge
-                    key={email}
-                    variant={LOOKS_LIKE_EMAIL.test(email) ? 'outline' : 'destructive'}
-                    data-testid="invite-email-chip"
-                    className="gap-1"
-                  >
-                    {email}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${email}`}
-                      onClick={() => setEmails((current) => current.filter((e) => e !== email))}
-                      disabled={submitting}
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </Badge>
-                ))}
-                <input
-                  ref={emailInput}
-                  id="invite-people-email"
-                  type="text"
-                  inputMode="email"
-                  className="min-w-40 flex-1 bg-transparent py-0.5 text-sm outline-none placeholder:text-foreground-muted"
-                  value={typing}
-                  onChange={(e) => takeTyped(e.target.value)}
-                  onBlur={() => {
-                    setEmails((current) => addEmails(current, splitEmails(typing)));
-                    setTyping('');
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      if (typing.trim() !== '') takeTyped(`${typing} `);
-                      else void sendInvites();
-                    } else if (e.key === 'Backspace' && typing === '' && emails.length > 0) {
-                      setEmails((current) => current.slice(0, -1));
-                    }
-                  }}
-                  placeholder={emails.length === 0 ? 'name@example.com' : 'Add another email…'}
-                  autoFocus
-                  disabled={submitting}
-                />
-              </div>
-              {invalid.length > 0 && (
-                <FieldDescription>
-                  <span className="text-destructive">
-                    Not an email address: {invalid.join(', ')}
-                  </span>
-                </FieldDescription>
-              )}
-            </Field>
+            <EmailsField
+              id="invite-people-email"
+              emails={emails}
+              setEmails={setEmails}
+              typing={typing}
+              setTyping={setTyping}
+              invalid={invalid}
+              disabled={submitting}
+              onSubmit={() => void sendInvites()}
+            />
             {roleField}
             {error && (
               <p role="alert" className="text-xs text-destructive">

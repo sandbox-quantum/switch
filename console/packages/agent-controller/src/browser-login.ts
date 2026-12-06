@@ -19,8 +19,28 @@ export type BrowserLoginDeps = {
   keys: SealingKeyPair | null;
   controllerId: string;
   binaryPath: (provider: BrowserSignInProvider) => Promise<string | null>;
-  /** Takes up the login given to the machine for the provider now, as a `sealed` one is. */
+  /**
+   * Takes up the login given to the machine for the provider now, as a
+   * `sealed` one is. `verify` also tries it with a test prompt; without it, the
+   * provider's own sign-in check is the whole answer.
+   */
   takeUpLogin: (
+    provider: BrowserSignInProvider,
+    options: { verify: boolean }
+  ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
+  /**
+   * Records the provider as signed in on its own login, as its CLI just said,
+   * and reports it at once; null when it can't (the provider was never
+   * located here), and the sign-in then waits for `takeUpLogin` instead.
+   */
+  signedInByItsCli: (provider: BrowserSignInProvider) => Promise<ProviderStatus | null>;
+  /**
+   * The check that runs behind a sign-in `signedInByItsCli` let succeed: as
+   * `takeUpLogin` without a test prompt, but never in the controller's queue,
+   * where its most-of-a-minute on a box would hold up starting the agent
+   * made on that login.
+   */
+  checkBehind: (
     provider: BrowserSignInProvider
   ) => Promise<{ status: ProviderStatus; problem: { code: string; message: string } | null }>;
   signal: AbortSignal;
@@ -52,13 +72,17 @@ export type BrowserLoginDeps = {
 
 /** The progress a box's sign-in reports while its proxy still refuses the login. */
 export const PROXY_WAIT_MESSAGE = 'Switch Cloud is still getting its network ready';
+/** The progress before the CLI names its page: Cursor's takes about 20 s to. */
+export const STARTING_MESSAGE = 'Starting the sign-in; its page can take up to half a minute';
+/** The progress once the CLI has its login, while it is checked. */
+export const CHECKING_MESSAGE = 'Signed in, checking it';
 
 function failed(code: string, message: string): OperationResult {
   return { outcome: 'failed', error: { code, message } };
 }
 
 function progressOf(page: SignInPage | null, codeTaken: boolean): OperationProgress {
-  if (!page) return { message: 'Starting the sign-in' };
+  if (!page) return { message: STARTING_MESSAGE };
   const needsCode = page.needsCode && !codeTaken;
   return {
     message: needsCode
@@ -267,7 +291,44 @@ export async function signInWithBrowser(
     );
     deps.log.info('Kept the login a browser sign-in ended with', { operationId, provider });
   }
-  const { status, problem } = await deps.takeUpLogin(provider);
+  // A login the CLI keeps itself (Cursor, Antigravity) is in place the moment
+  // the CLI says it signed in. Its check (`agent about` in the agents'
+  // sandbox) takes most of a minute on a box, so the sign-in succeeds now and
+  // the check runs behind it; if it disagrees, the provider's status says so.
+  const kept = login.kind === 'login-files' || login.kind === 'kept-on-machine';
+  if (kept) {
+    const status = await deps.signedInByItsCli(provider);
+    if (status) {
+      void deps.checkBehind(provider).then(
+        ({ status: checked, problem }) => {
+          if (checked.auth !== 'ok')
+            deps.log.warn('A browser sign-in’s login did not pass its check afterwards', {
+              operationId,
+              provider,
+              code: problem?.code ?? checked.reason ?? null,
+            });
+        },
+        (error: unknown) =>
+          deps.log.warn('Could not check a browser sign-in’s login afterwards', {
+            operationId,
+            provider,
+            error: errorMessage(error),
+          })
+      );
+      return { outcome: 'succeeded', output: { provider: status } };
+    }
+  }
+  try {
+    await deps.client.operationProgress(operationId, { message: CHECKING_MESSAGE });
+  } catch (error) {
+    deps.log.warn('Could not report a browser sign-in’s progress', {
+      operationId,
+      error: errorMessage(error),
+    });
+  }
+  // A login the CLI keeps itself is proven by its own sign-in check, which
+  // names the account: a test prompt on top only adds round trips.
+  const { status, problem } = await deps.takeUpLogin(provider, { verify: !kept });
   if (status.auth === 'ok') return { outcome: 'succeeded', output: { provider: status } };
   return failed(
     problem?.code ?? status.reason ?? 'provider_login_missing',

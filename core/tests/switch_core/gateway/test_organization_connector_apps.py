@@ -45,6 +45,7 @@ from tests.switch_core.gateway.test_connector_apps import (
     APPS,
     GOOGLE,
     PUBLIC,
+    FakeGitHub,
     World,
     _github_body,
     _google_body,
@@ -590,3 +591,118 @@ class TestDisconnecting:
             connection = await session.scalar(select(ServiceConnection))
         assert connection is not None
         assert connection.account_id == "account-ada-other"
+
+
+class TestGitHubManifest:
+    async def test_an_org_admin_creates_the_organizations_app_from_a_manifest(
+        self, world: World, session_factory
+    ) -> None:
+        organization_apps = await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                },
+                cookies=cookies,
+            )
+            assert started.status_code == 200, started.text
+            assert started.json()["action"] == "https://github.com/settings/apps/new"
+            assert started.json()["manifest"]["public"] is False
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 200, converted.text
+        assert converted.json()["created"]["owner"] == "example-org"
+        [row] = await _rows(session_factory)
+        assert row.organization_id == TENANT_ZERO_ID
+        assert organization_apps.changes == [(TENANT_ZERO_ID, "github")]
+
+    async def test_a_workspace_member_cant_start_one(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            started = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest",
+                json={
+                    "redirect_url": f"{PUBLIC}/settings/connectors",
+                    "only_owner": True,
+                },
+                cookies=cookies_for(member),
+            )
+        assert started.status_code == 403
+
+    async def test_a_workspace_member_cant_trade_a_code(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        member = await _user(session_factory, "member")
+        async with world.harness.client() as client:
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies_for(member),
+            )
+        assert converted.status_code == 403
+        assert world.github.conversions == 0
+
+    async def test_the_organizations_saved_app_is_refused_before_the_code_is_spent(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        cookies = cookies_for(admin)
+        async with world.harness.client() as client:
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github", json=_github_body(world), cookies=cookies
+            )
+            assert saved.status_code == 200, saved.text
+            converted = await client.post(
+                f"{ORGANIZATION_APPS}/github/manifest/conversion",
+                json={"code": FakeGitHub.MANIFEST_CODE, "replace": False},
+                cookies=cookies,
+            )
+        assert converted.status_code == 409
+        assert world.github.conversions == 0
+
+
+class TestWhichAppApplies:
+    async def test_the_operator_and_the_workspace_see_whose_github_app_applies(
+        self, world: World, session_factory
+    ) -> None:
+        await _install(world)
+        admin = await _org_admin(session_factory, "org-admin")
+        operator = await _user(session_factory, "operator", role="admin")
+        async with world.harness.client() as client:
+            before = await client.get(APPS, cookies=cookies_for(operator))
+            saved = await client.put(
+                f"{ORGANIZATION_APPS}/github",
+                json=_github_body(world),
+                cookies=cookies_for(admin),
+            )
+            assert saved.status_code == 200, saved.text
+            after = await client.get(APPS, cookies=cookies_for(operator))
+            listed = await client.get(CONNECTIONS, cookies=cookies_for(admin))
+
+        def github(response) -> dict[str, object]:
+            assert response.status_code == 200, response.text
+            return next(
+                app for app in response.json()["apps"] if app["slug"] == "github"
+            )
+
+        assert github(before)["organizations_with_own_app"] == 0
+        assert github(after)["organizations_with_own_app"] == 1
+        [connection] = [
+            c for c in listed.json()["connections"] if c["slug"] == "github"
+        ]
+        assert (connection["app_source"], connection["github_app_slug"]) == (
+            "organization",
+            "example-app",
+        )

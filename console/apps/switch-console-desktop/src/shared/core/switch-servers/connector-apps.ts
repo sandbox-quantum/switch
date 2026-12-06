@@ -71,6 +71,9 @@ export const connectorAppSchema = z.object({
   workspaces: z.number().int(),
   /** Connections made through an app this server no longer uses. */
   stale_connections: z.number().int(),
+  /** The server's page only: organizations that use an app of their own, so
+   * this one doesn't apply there. Absent from a server that predates it. */
+  organizations_with_own_app: z.number().int().optional(),
 });
 export type ConnectorApp = z.infer<typeof connectorAppSchema>;
 
@@ -106,6 +109,27 @@ export type ConnectorAppCheckResult = z.infer<typeof connectorAppCheckResultSche
 /** `PUT /connector-apps/{service}`: the saved app, and what its check said. */
 export const savedConnectorAppSchema = connectorAppSchema.extend({
   checks: z.array(connectorAppCheckSchema).default([]),
+});
+
+/** GitHub's new-App form and the manifest Switch posts to it. */
+export const gitHubAppManifestFormSchema = z.object({
+  action: z
+    .string()
+    .regex(/^https:\/\/github\.com\/(organizations\/[A-Za-z0-9-]+\/)?settings\/apps\/new$/),
+  manifest: z.record(z.string(), z.unknown()),
+});
+export type GitHubAppManifestForm = z.infer<typeof gitHubAppManifestFormSchema>;
+
+/** The App GitHub made from Switch's manifest, as GitHub names it. */
+export const createdGitHubAppSchema = z.object({
+  name: z.string(),
+  owner: z.string(),
+  html_url: z.string(),
+});
+export type CreatedGitHubApp = z.infer<typeof createdGitHubAppSchema>;
+
+export const convertedGitHubAppSchema = savedConnectorAppSchema.extend({
+  created: createdGitHubAppSchema,
 });
 
 /** Who is connected through an app, or would have to reconnect if another replaced it. */

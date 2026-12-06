@@ -276,7 +276,10 @@ class RoomStore:
         record of what happened."""
         result = await session.execute(
             select(Room)
-            .where(or_(Room.id == root_id, Room.run_id == root_id))
+            .where(
+                Room.tenant_id == require_tenant_id(),
+                or_(Room.id == root_id, Room.run_id == root_id),
+            )
             .order_by(Room.run_id.is_not(None), Room.created_at)
         )
         return list(result.scalars().all())
@@ -287,11 +290,12 @@ class RoomStore:
         Parents are set when a room is created and never change, so the walk
         cannot loop; the bound is only there so a corrupted row cannot hang a
         request."""
+        tenant_id = require_tenant_id()
         path: list[Room] = []
         current: str | None = room_id
         while current is not None and len(path) < 1000:
             room = await session.get(Room, current)
-            if room is None:
+            if room is None or room.tenant_id != tenant_id:
                 break
             path.append(room)
             current = room.parent_room_id
@@ -301,7 +305,9 @@ class RoomStore:
         self, session: AsyncSession, root_id: str, control: dict[str, object] | None
     ) -> None:
         await session.execute(
-            update(Room).where(Room.id == root_id).values(run_control=control)
+            update(Room)
+            .where(Room.tenant_id == require_tenant_id(), Room.id == root_id)
+            .values(run_control=control)
         )
 
     async def recent_run_roots(
@@ -320,7 +326,7 @@ class RoomStore:
             Room.template_name.is_not(None),
             Room.created_by_agent_id.is_not(None),
         )
-        stmt = select(root).where(in_run)
+        stmt = select(root).where(Room.tenant_id == require_tenant_id(), in_run)
         if user_id is not None:
             stmt = stmt.where(
                 Room.created_by == user_id,
