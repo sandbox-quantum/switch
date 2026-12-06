@@ -472,6 +472,7 @@ class AgentCore:
     # Same reason: a minimal test instance keeps nothing and reads every
     # check from the database. The server supplies the process's one cache.
     room_access: RoomAccessCache = RoomAccessCache(ttl_seconds=0, max_entries=1)
+    message_store: MessageStore = MessageStore()
     # Told (tenant_id, agent_id) just before an agent is deleted, while its row
     # still exists. Set by the process wiring when something outside Core keeps
     # state about agents that a cascade alone would drop without telling anyone.
@@ -3313,8 +3314,9 @@ class AgentCore:
     ) -> tuple[bytes, str, str | None]:
         """Read an attachment's bytes from Switch's media store.
 
-        Membership in `room_id` is required as authorization. Returns
-        (bytes, content_type, filename).
+        Membership in `room_id` is required as authorization, and a message in
+        `room_id` must carry `media_uri`. Returns (bytes, content_type,
+        filename).
         """
         await self.require_room_member(agent_id, room_id)
         client = self.client_lifecycle.get_tenant_agent(agent_id, require_tenant_id())
@@ -3322,6 +3324,10 @@ class AgentCore:
             raise ValueError("Agent client not running")
         if client.transport is None:
             raise ValueError("Agent client not connected")
+
+        async with self._bound_session() as session:
+            if not await self.message_store.has_attachment(session, room_id, media_uri):
+                raise ValueError(f"Attachment {media_uri} not found in room {room_id}")
 
         try:
             resp = await client.transport.download_media(media_uri)
