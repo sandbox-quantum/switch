@@ -69,7 +69,13 @@ look first.
   turning another agent's bypass or auto mode on, moving its folder, machine or provider,
   or widening who may address it. The tool answers `awaiting_confirmation` with the
   command; tell them in one line to press Approve on Switch's notice in this room, or send
-  the command, within ten minutes, and don't call it done until they have. If it expires
+  the command, within ten minutes, and keep going with the rest of the setup meanwhile.
+  You are not told when they press, so check before your closing message: call
+  `read_context` with the `room_id` of the chat where you asked (it works from any room)
+  and find what Switch said after its notice: that the change was made, was dropped, or
+  expired. Nothing after the notice means they have not answered. Say which, in the chat
+  where they approved: made as done, unanswered as still needing their press, with what it holds
+  up. Never close on a request you have not checked. If it expires
   they can reopen it with the notice's Ask again button or `!agent-change <name> again`.
   Only they can confirm. Turning bypass or auto mode off applies at once.
 
