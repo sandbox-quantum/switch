@@ -134,6 +134,17 @@ describe('a directory outside the workspaces folder', () => {
     ).toBeNull();
     expect(unallowedDirectory(agent({ directory: home }), dir)).toBe(home);
   });
+
+  it('refuses a relative directory path instead of treating it as allowed', () => {
+    const { dir } = layout();
+    for (const rel of ['../../../../../etc', '../../../../etc', './', '.', '..', 'relative/dir']) {
+      const entry = agent({ directory: rel });
+      expect(unallowedDirectory(entry, dir)).toBe(rel);
+      expect(consentNeeds([entry], dir)).toEqual([
+        { agentId: 'agent-1', name: 'scout', displayName: null, bypass: false, directory: rel },
+      ]);
+    }
+  });
 });
 
 describe('the device policy as the controller reads it', () => {

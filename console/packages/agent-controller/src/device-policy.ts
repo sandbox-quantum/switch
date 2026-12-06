@@ -102,11 +102,11 @@ export type DefinitionContext = {
   offered?: readonly string[];
 };
 
-/** The definition's directory as this machine reads it: absolute and resolved, or null. */
+/** The definition's directory as this machine reads it: absolute and resolved, or as named when not. */
 function namedDirectory(definition: Pick<AgentDefinition, 'directory'>): string | null {
   if (definition.directory === null) return null;
   const expanded = expandHome(definition.directory);
-  return isAbsolute(expanded) ? resolve(expanded) : null;
+  return isAbsolute(expanded) ? resolve(expanded) : expanded;
 }
 
 /**
@@ -149,6 +149,7 @@ export function unallowedDirectory(
   if (context.policy === null) return null;
   const directory = namedDirectory(entry.definition);
   if (directory === null) return null;
+  if (!isAbsolute(directory)) return directory;
   const roots = [
     context.workspaces,
     join(context.dataDir, 'workspaces'),
