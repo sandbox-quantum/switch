@@ -438,6 +438,15 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).toContain('gateway unreachable');
   });
 
+  it('draws a spinner and nothing of the first run while it asks where the account stands', async () => {
+    resolveWorkspaces.mockReturnValue(new Promise(() => {}));
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.querySelector('[data-testid="first-run-waiting"]')).not.toBeNull();
+    expect(el.textContent).toBe('');
+  });
+
   it('opens the app, with no buddy page in between, for someone who has a switch-buddy there', async () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Globex')]);
     let answer: (agents: unknown[]) => void = () => {};

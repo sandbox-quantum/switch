@@ -34,7 +34,7 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { enterFirstRunWorkspace } from './enter-workspace';
-import { FirstRunBackdrop } from './first-run-frame';
+import { FirstRunWaiting } from './first-run-frame';
 import { onboardingStore } from './onboarding-store';
 import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
@@ -286,11 +286,11 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     }
   };
 
-  // Going on by itself: the neutral frame, until the next page is drawn. A
+  // Going on by itself: a spinner and nothing else, until the next page is drawn. A
   // workspace that could not be opened is shown on the picker, with why.
   const going = settledAs ?? decision;
   if (going === 'wait' || going === 'create' || (going === 'open' && openError === null))
-    return <FirstRunBackdrop />;
+    return <FirstRunWaiting />;
 
   // Rows go by their organization where the server names one: sign-up names
   // an organization and calls its first workspace "Default", which says nothing.
