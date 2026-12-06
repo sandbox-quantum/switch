@@ -397,8 +397,15 @@ describe('picking a workspace after signing in', () => {
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
   });
 
-  it('offers workspaces open to your e-mail domain to someone in none, and joins one', async () => {
+  it('offers workspaces open to your e-mail domain to someone in none who cannot set one up, and joins one', async () => {
     resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
       workspaces: [
@@ -428,8 +435,36 @@ describe('picking a workspace after signing in', () => {
     expect(onboardingStore.page).toBe('meetBuddy');
   });
 
+  it('goes on to setting up an organization past a workspace open to your e-mail domain', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Default',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).not.toContain('Open to anyone at acme.example');
+    expect(el.textContent).not.toContain('Choose your');
+  });
+
   it('does not choose for you when the domain check failed', async () => {
     resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
     listJoinableWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
 
     const el = await renderAtPickWorkspace();
@@ -494,6 +529,13 @@ describe('picking a workspace after signing in', () => {
 
   it('names the organization of a workspace open to your e-mail domain', async () => {
     resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
       workspaces: [
