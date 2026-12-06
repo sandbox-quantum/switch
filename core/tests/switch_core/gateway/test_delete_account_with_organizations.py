@@ -8,11 +8,13 @@ what reaches outside it, and WorkOS faked at the HTTP level.
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    CloudMachine,
+    MachineWorkspace,
     MessagingInstall,
     OidcIdentity,
     Organization,
@@ -290,3 +292,42 @@ async def test_a_box_in_its_own_organization_goes_with_it_beside_another_organiz
         assert await session.get(User, user_id) is None
         assert await session.get(Organization, own) is None
         assert await session.get(Organization, shared) is not None
+
+
+async def test_a_box_whose_workspace_is_already_gone_goes_with_the_account(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A box can outlive its workspace: one purged while its owner's account
+    was kept, by a release that only took the box off it. It is the owner's
+    alone, so it neither refuses the deletion nor outlives the account."""
+    user_id, email, solo, own = await _solo_workspace(session_factory)
+    gone = f"gone-{solo}"
+    async with session_factory() as session:
+        session.add(Tenant(id=gone, slug=gone, name=gone, organization_id=own))
+        await session.commit()
+    machine_id = await _box(session_factory, gone, user_id)
+    async with tenant_session(session_factory, gone) as session:
+        await session.execute(
+            delete(MachineWorkspace).where(MachineWorkspace.machine_id == machine_id)
+        )
+        await session.execute(delete(Tenant).where(Tenant.id == gone))
+        await session.commit()
+    app, _, _ = _app(session_factory, enabled=False)
+    body = {"email": email, "delete_organizations": True}
+    async with _client(app, user_id, email, solo) as client:
+        checked = await client.get("/auth/me/deletion")
+        assert checked.json()["refusal_with_organizations"] is None
+        assert checked.json()["refusal"] is None
+        waiting = await client.request("DELETE", "/auth/me?progress=1", json=body)
+        assert waiting.status_code == 200, waiting.text
+        assert waiting.json()["finished"] is False
+        await _scaler_stops(session_factory, machine_id)
+        await _removal_runs(session_factory, machine_id)
+        done = await client.request("DELETE", "/auth/me?progress=1", json=body)
+
+    assert done.status_code == 200, done.text
+    assert done.json()["finished"] is True
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert await session.get(Organization, own) is None
+        assert await session.get(CloudMachine, machine_id) is None
