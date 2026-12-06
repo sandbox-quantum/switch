@@ -13,8 +13,11 @@ resource "aws_security_group" "worker" {
   name_prefix = "${local.prefix}-"
   description = "Isolated hosted workers: no inbound access; HTTP(S) egress"
   vpc_id      = aws_vpc.worker.id
-  ingress     = []
-  egress      = []
+  # No inline `egress` here: egress is managed by the standalone
+  # aws_vpc_security_group_egress_rule resources, and setting it inline (even
+  # to []) makes this resource strip those rules on every other apply.
+  # The provider already removes AWS's default allow-all egress on create.
+  # egress      = []
   tags        = local.tags
 }
 resource "aws_vpc_security_group_egress_rule" "worker" {
@@ -98,6 +101,6 @@ resource "aws_iam_role_policy" "controller" {
     },
     { Sid = "PassOnlyMachineRole", Effect = "Allow", Action = ["iam:PassRole"], Resource = aws_iam_role.machine.arn, Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } } },
     { Sid = "DenyUnapprovedType", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEquals = { "ec2:InstanceType" = var.allowed_instance_types } } },
-    { Sid = "RequireMetadataTokens", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEqualsIfExists = { "ec2:MetadataHttpTokens" = "required" } } }
+    { Sid = "RequireMetadataTokens", Effect = "Deny", Action = ["ec2:RunInstances"], Resource = "${local.ec2_arn_base}:instance/*", Condition = { StringNotEquals = { "ec2:MetadataHttpTokens" = "required" } } }
   ] })
 }

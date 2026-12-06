@@ -16,8 +16,11 @@ describe("linkTargetFor", () => {
   });
 
   it("rejects links with unsafe or unknown schemes", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(linkTargetFor("javascript:alert(document.domain)")).toEqual({});
     expect(linkTargetFor("data:text/html,<script>alert(1)</script>")).toEqual({});
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
   });
 });
 
@@ -44,11 +47,12 @@ describe("openChannelLink", () => {
   });
 
   it("refuses to navigate to unsafe schemes such as javascript:", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const assign = vi.fn();
     vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign });
     const open = vi.spyOn(window, "open").mockReturnValue(null);
 
-    openChannelLink("javascript:alert(document.domain)");
+    expect(() => openChannelLink("javascript:alert(document.domain)")).toThrow(/does not recognise/);
 
     expect(assign).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();

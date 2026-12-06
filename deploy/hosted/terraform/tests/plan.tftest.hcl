@@ -90,7 +90,7 @@ run "rendered_permissions" {
     error_message = "Data creation must be constrained to the approved capacity."
   }
   assert {
-    condition     = one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "RequireMetadataTokens"]).Condition.StringNotEqualsIfExists["ec2:MetadataHttpTokens"] == "required"
+    condition     = one([for statement in jsondecode(aws_iam_role_policy.controller.policy).Statement : statement if statement.Sid == "RequireMetadataTokens"]).Condition.StringNotEquals["ec2:MetadataHttpTokens"] == "required"
     error_message = "Controller launch must require IMDSv2."
   }
   assert {
@@ -102,8 +102,8 @@ run "rendered_permissions" {
     error_message = "Workers must not expose inbound ports."
   }
   assert {
-    condition     = length(aws_security_group.worker.egress) == 0 && toset([for rule in aws_vpc_security_group_egress_rule.worker : "${rule.ip_protocol}:${rule.from_port}-${rule.to_port}"]) == toset(["tcp:80-80", "tcp:443-443"])
-    error_message = "Workers must remove default egress and allow only HTTP(S) egress."
+    condition     = toset([for rule in aws_vpc_security_group_egress_rule.worker : "${rule.ip_protocol}:${rule.from_port}-${rule.to_port}"]) == toset(["tcp:80-80", "tcp:443-443"])
+    error_message = "Workers must allow only HTTP(S) egress."
   }
   assert {
     condition     = length(aws_security_group.isolation.ingress) == 0 && length(aws_security_group.isolation.egress) == 0

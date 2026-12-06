@@ -230,10 +230,7 @@ async def lock_workspace_allowance(
         user = await session.scalar(
             select(User)
             .where(User.id == user_id)
-            # In SQLAlchemy's PostgreSQL dialect, `read=False, key_share=True`
-            # renders `FOR NO KEY UPDATE` (whereas `read=True, key_share=True`
-            # renders `FOR KEY SHARE`).
-            .with_for_update(read=False, key_share=True, nowait=True)
+            .with_for_update(key_share=True, nowait=True)
             # The row may already be loaded on this session, read before the
             # lock was taken.
             .execution_options(populate_existing=True)
@@ -936,10 +933,7 @@ async def ensure_default_workspace(
         organization = await session.scalar(
             select(Organization)
             .where(Organization.id == organization_id)
-            # In SQLAlchemy's PostgreSQL dialect, `read=False, key_share=True`
-            # renders `FOR NO KEY UPDATE` (whereas `read=True, key_share=True`
-            # renders `FOR KEY SHARE`).
-            .with_for_update(read=False, key_share=True, skip_locked=not wait_for_lock)
+            .with_for_update(key_share=True, skip_locked=not wait_for_lock)
             .execution_options(populate_existing=True)
         )
         if organization is None or organization.workos_organization_id is None:

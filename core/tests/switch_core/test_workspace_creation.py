@@ -340,7 +340,7 @@ class TestTheDefaultWorkspace:
             await making.execute(
                 select(Organization)
                 .where(Organization.id == organization.id)
-                .with_for_update(read=False, key_share=True)
+                .with_for_update(key_share=True)
             )
             made = await ensure_default_workspace(
                 restricted,
@@ -369,7 +369,7 @@ class TestTheDefaultWorkspace:
             await signing_in.execute(
                 select(Organization)
                 .where(Organization.id == organization.id)
-                .with_for_update(read=False, key_share=True)
+                .with_for_update(key_share=True)
             )
             creating = asyncio.create_task(
                 ensure_default_workspace(

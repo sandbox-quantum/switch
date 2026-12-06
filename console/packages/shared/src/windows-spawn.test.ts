@@ -46,8 +46,9 @@ describe('escapeCmdExeCommand', () => {
   });
 
   it('refuses a program path with percent expansion', () => {
-    for (const command of ['C:\\%USERNAME%\\npm.cmd', 'C:\\%1\\npm.cmd'])
-      expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
+    expect(() => escapeCmdExeCommand('C:\\%USERNAME%\\npm.cmd')).toThrow(
+      CmdExePercentExpansionError
+    );
   });
 });
 
@@ -63,7 +64,16 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('refuses an argument with percent variable or parameter expansion', () => {
+  it('caret-escapes a percent sign that is not a variable reference', () => {
+    expect(escapeCmdExeArgument('a%20b')).toBe('^^^"a^^^%20b^^^"');
+    expect(escapeCmdExeArgument('--format=%H')).toBe('^^^"--format^^^=^^^%H^^^"');
+    expect(escapeCmdExeArgument('%1')).toBe('^^^"^^^%1^^^"');
+    expect(escapeCmdExeArgument('50% off 20% more')).toBe(
+      '^^^"50^^^%^^^ off^^^ 20^^^%^^^ more^^^"'
+    );
+  });
+
+  it('refuses an argument with a percent variable reference', () => {
     for (const argument of [
       '%FOO%',
       '"%FOO%"',
@@ -72,9 +82,6 @@ describe('escapeCmdExeArgument', () => {
       '%COMSPEC% & calc.exe & %',
       '%PATH:~0,5%',
       '%PATH:a=b%',
-      '%1',
-      '%*',
-      '%~dp0',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
@@ -198,7 +205,6 @@ describe('resolveExecFileSpawn', () => {
       ['%PATH%'],
       ['%FOO:~0,5%'],
       ['run', '%COMSPEC% & calc.exe & %'],
-      ['100%', '200%'],
     ]) {
       expect(() =>
         resolveExecFileSpawn({

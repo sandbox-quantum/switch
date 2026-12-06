@@ -122,14 +122,16 @@ describe('LauncherLink', () => {
     expect(link.current).toBe('waiting');
     clock += LOST_AFTER_MS - QUIET_AFTER_MS;
     link.tick();
-    expect(link.current).toBe('lost');
     await squatter1.closed;
+    // No launcher ever said hello, so none is reported lost.
+    expect(link.current).toBe('waiting');
+    expect(logged).not.toContainEqual(['launcher_lost', expect.anything()]);
 
-    // A second squatter connects while in lost state and never sends hello.
     const squatter2 = await launcher();
     clock += LOST_AFTER_MS;
     link.tick();
     await squatter2.closed;
+    expect(link.current).toBe('waiting');
 
     // The legitimate launcher can now connect and become live.
     const real = await launcher();

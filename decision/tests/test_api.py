@@ -326,7 +326,7 @@ def test_anthropic_clients_are_cached_by_key_hash(monkeypatch):
     assert backends.key_fingerprint(ANTHROPIC_KEY) in backends._anthropic_clients
 
 
-def test_anthropic_clients_evict_and_close_least_recently_used(monkeypatch):
+def test_anthropic_clients_evict_least_recently_used_without_closing(monkeypatch):
     monkeypatch.setattr(backends, "_anthropic_clients", {})
     monkeypatch.setattr(backends, "_MAX_ANTHROPIC_CLIENTS", 2)
     s = replace(_settings(), backend="anthropic", model="claude-haiku-5-5")
@@ -336,12 +336,13 @@ def test_anthropic_clients_evict_and_close_least_recently_used(monkeypatch):
         c2 = backends.anthropic_client(s, "fake-key-0002")
         assert backends.anthropic_client(s, "fake-key-0001") is c1
         c3 = backends.anthropic_client(s, "fake-key-0003")
-        await asyncio.gather(*backends._closing_clients)
+        await asyncio.sleep(0)
         assert set(backends._anthropic_clients) == {
             backends.key_fingerprint("fake-key-0001"),
             backends.key_fingerprint("fake-key-0003"),
         }
-        assert c2._client.is_closed
+        # A request still holding the evicted client can finish its call.
+        assert not c2._client.is_closed
         assert not c1._client.is_closed
         assert not c3._client.is_closed
 
