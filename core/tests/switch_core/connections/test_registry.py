@@ -86,6 +86,7 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         "cloudflare",
         "datadog",
         "linear",
+        "monday",
         "notion",
         "pendo",
         "sentry",
@@ -537,8 +538,8 @@ async def test_a_service_with_no_app_to_set_up_is_just_not_set_up(
         "Atlassian is not set up here.",
     )
     assert (await standing(broker, "atlassian")).server_setup_needed is False
-    monday = (await standing(broker, "monday")).unavailable
-    assert monday is not None and monday.code == "coming_soon"
+    clickup = (await standing(broker, "clickup")).unavailable
+    assert clickup is not None and clickup.code == "coming_soon"
 
 
 async def test_a_key_that_never_expires_is_neither_connected_nor_granted(

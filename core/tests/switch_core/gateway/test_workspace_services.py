@@ -213,7 +213,7 @@ class TestWhoMayCall:
 
 
 class TestRequests:
-    @pytest.mark.parametrize("service", ["nowhere", "monday"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -258,6 +258,7 @@ class TestResults:
             "gitlab",
             "google-workspace",
             "linear",
+            "monday",
             "notion",
             "pendo",
             "sentry",
