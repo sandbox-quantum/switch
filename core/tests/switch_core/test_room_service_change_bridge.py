@@ -87,9 +87,18 @@ class _FakeRoomStore:
         self.created_channel_names.append((room_id, channel_name))
 
     async def update_fields(
-        self, session: Any, room_id: str, *, read_visibility: str
+        self,
+        session: Any,
+        room_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        instructions: str | None = None,
+        admin_mode: bool | None = None,
+        read_visibility: str | None = None,
     ) -> None:
-        self.visibility_changes.append((room_id, read_visibility))
+        if read_visibility is not None:
+            self.visibility_changes.append((room_id, read_visibility))
 
 
 class _FakeAgentStore:
@@ -1347,3 +1356,130 @@ class TestLinkBridgeToRoom:
             ("ensure_capture", [("chan-existing", "channel_public")])
         )
         assert map_idx < capture_idx
+
+    async def test_a_public_room_given_a_new_private_channel_becomes_private(
+        self,
+    ) -> None:
+        events: list[Any] = []
+        room = self._room()
+        room.owner_id = None
+        room.read_visibility = "public"
+        bridge = _FakeCollaborationCore(
+            events, transport_user_id="@bot:switch.local", new_channel_id="chan-new"
+        )
+        svc, room_store = _build_service(
+            room=room,
+            agent_ids=[],
+            agent_names={},
+            bridges={"bridge-1": bridge},
+            events=events,
+        )
+        _owner_linked(svc)
+
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-1",
+            "channel_private",
+            acting_user_id=None,
+            acting_is_admin=True,
+        )
+
+        assert room_store.visibility_changes == [("room-1", "private")]
+        assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
+
+    async def test_raises_when_target_bridge_not_running(self) -> None:
+        events: list[Any] = []
+        svc, room_store = _build_service(
+            room=self._room(),
+            agent_ids=[],
+            agent_names={},
+            bridges={},
+            events=events,
+        )
+
+        with pytest.raises(ValueError, match="Bridge not running"):
+            await svc.link_bridge_to_room(
+                "room-1",
+                "bridge-1",
+                "channel_private",
+                external_channel_id="chan-existing",
+                acting_user_id=None,
+                acting_is_admin=True,
+            )
+
+        assert room_store.update_bridge_calls == []
+
+
+class TestUpdateRoomVisibilityOnChannel:
+    @pytest.mark.parametrize(
+        "channel_type",
+        ["channel_private", "group", "direct", "lobby", None],
+    )
+    async def test_a_room_on_a_non_public_channel_cannot_be_made_public(
+        self, channel_type: str | None
+    ) -> None:
+        from switch_core.tenant_context import tenant_scope
+
+        events: list[Any] = []
+        room = SimpleNamespace(
+            id="room-1",
+            tenant_id="room-tenant",
+            name="Work",
+            description="d",
+            transport_room_id="!mx:switch.local",
+            bridge_id="bridge-1",
+            channel_type=channel_type,
+            read_visibility="private",
+            external_channel_id="chan-1",
+            metadata_={},
+        )
+        svc, room_store = _build_service(
+            room=room,
+            agent_ids=[],
+            agent_names={},
+            bridges={},
+            events=events,
+        )
+
+        with (
+            tenant_scope("room-tenant"),
+            pytest.raises(ValueError, match="cannot be public"),
+        ):
+            await svc.update_room("room-1", read_visibility="public")
+
+        assert room_store.visibility_changes == []
+
+    async def test_a_room_on_a_public_channel_can_be_made_private_and_public(
+        self,
+    ) -> None:
+        from switch_core.tenant_context import tenant_scope
+
+        events: list[Any] = []
+        room = SimpleNamespace(
+            id="room-1",
+            tenant_id="room-tenant",
+            name="Work",
+            description="d",
+            transport_room_id="!mx:switch.local",
+            bridge_id="bridge-1",
+            channel_type="channel_public",
+            read_visibility="public",
+            external_channel_id="chan-1",
+            metadata_={},
+        )
+        svc, room_store = _build_service(
+            room=room,
+            agent_ids=[],
+            agent_names={},
+            bridges={},
+            events=events,
+        )
+
+        with tenant_scope("room-tenant"):
+            await svc.update_room("room-1", read_visibility="private")
+            await svc.update_room("room-1", read_visibility="public")
+
+        assert room_store.visibility_changes == [
+            ("room-1", "private"),
+            ("room-1", "public"),
+        ]

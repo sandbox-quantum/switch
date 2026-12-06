@@ -868,19 +868,18 @@ class RoomService:
         room: Room,
         channel_type: ChannelType,
         *,
-        bound_by_id: bool,
+        bound_by_id: bool = True,
     ) -> None:
-        """Make a room private when it is bound to an existing channel that
-        is not public, in the same transaction as the binding.
+        """Make a room private when it is bound to a channel that is not
+        public, in the same transaction as the binding.
 
         A public room is open to the whole workspace, so one left public on a
         private channel would show that channel's messages to everyone, the
-        admin's move as much as anyone's. A channel made for the room follows
-        the room's own visibility instead, so is left alone.
+        admin's move as much as anyone's.
         """
-        if not bound_by_id or channel_is_public(channel_type):
+        if channel_is_public(channel_type):
             return
-        if room.read_visibility == "private":
+        if getattr(room, "read_visibility", "private") == "private":
             return
         await self._room_store.update_fields(
             session, room.id, read_visibility="private"
@@ -2111,7 +2110,24 @@ class RoomService:
                 raise ValueError(
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
-        tenant_id = await self._room_tenant(room_id)
+        room = await self._load_room(room_id)
+        if (
+            read_visibility == "public"
+            and (
+                getattr(room, "bridge_id", None) is not None
+                or getattr(room, "external_channel_id", None) is not None
+                or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
+                or "retired_bridge" in (getattr(room, "metadata_", None) or {})
+            )
+            and not channel_is_public(getattr(room, "channel_type", None) or "")
+        ):
+            channel_type = getattr(room, "channel_type", None) or "channel_private"
+            raise ValueError(
+                f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
+                "cannot be public: only the channel's members can read the "
+                "channel, so the room must be private too."
+            )
+        tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._room_store.update_fields(
                 session,
@@ -2670,6 +2686,8 @@ class RoomService:
 
         await self._require_tenant_bridge(bridge_id)
         collaboration_core = self._collab_lifecycle.get(bridge_id)
+        if collaboration_core is None:
+            raise ValueError(f"Bridge not running: {bridge_id}")
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
