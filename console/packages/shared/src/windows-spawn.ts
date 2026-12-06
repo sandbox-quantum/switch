@@ -122,13 +122,14 @@ function hasWindowsPathSeparator(command: string): boolean {
 }
 
 /**
- * Resolves a bare command name to a concrete file by walking PATHEXT, the way
- * cmd.exe would. Returns null when the command already carries an extension or
- * no candidate exists.
+ * Resolves a command without an extension to a concrete file by walking
+ * PATHEXT. Returns null when the command already carries an extension or no
+ * candidate exists.
  *
- * `cwd` is only searched when supplied — cmd.exe searches the current directory
- * first, but an exec call resolving a bare name must not pick up a binary
- * sitting in the user's repository.
+ * Bare command names are only searched on `PATH` — `cmd.exe` searches the
+ * current directory first, but an exec call resolving a bare name must not pick
+ * up a binary sitting in the user's repository. `cwd` is only used to resolve
+ * relative command paths that contain a path separator.
  */
 export function resolveWindowsCommandPath({
   command,
@@ -153,10 +154,7 @@ export function resolveWindowsCommandPath({
   } else if (hasWindowsPathSeparator(command)) {
     baseCandidates = cwd === undefined ? [] : [path.win32.join(cwd, command)];
   } else {
-    baseCandidates = [
-      ...(cwd === undefined ? [] : [path.win32.join(cwd, command)]),
-      ...getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command)),
-    ];
+    baseCandidates = getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command));
   }
 
   for (const base of baseCandidates) {

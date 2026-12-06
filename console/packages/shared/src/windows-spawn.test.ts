@@ -115,12 +115,50 @@ describe('resolveWindowsCommandPath', () => {
     expect(resolved).toBe('C:\\Program Files\\nodejs\\npm.CMD');
   });
 
-  it('does not search the working directory unless one is given', () => {
-    const fileExists = existsIn(['C:\\repo\\npm.cmd']);
-    expect(resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists })).toBeNull();
+  it('does not search the working directory for bare command names', () => {
+    const repoOnly = existsIn(['C:\\repo\\npm.cmd']);
+    expect(resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists: repoOnly })).toBeNull();
     expect(
-      resolveWindowsCommandPath({ command: 'npm', cwd: 'C:\\repo', env: WINDOWS_ENV, fileExists })
+      resolveWindowsCommandPath({
+        command: 'npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: repoOnly,
+      })
+    ).toBeNull();
+
+    const repoAndPath = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: repoAndPath,
+      })
+    ).toBe('C:\\Program Files\\nodejs\\npm.CMD');
+  });
+
+  it('resolves relative command paths with a separator against cwd when given', () => {
+    const fileExists = existsIn(['C:\\repo\\npm.cmd', 'C:\\repo\\scripts\\build.cmd']);
+    expect(
+      resolveWindowsCommandPath({ command: '.\\npm', env: WINDOWS_ENV, fileExists })
+    ).toBeNull();
+    expect(
+      resolveWindowsCommandPath({
+        command: '.\\npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists,
+      })
     ).toBe('C:\\repo\\npm.CMD');
+    expect(
+      resolveWindowsCommandPath({
+        command: 'scripts\\build',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists,
+      })
+    ).toBe('C:\\repo\\scripts\\build.CMD');
   });
 
   it('returns null when the command already has an extension', () => {
