@@ -71,6 +71,7 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "routing": "Choose how untagged messages reach agents",
     "follow-ups": "Set routing to Follow-ups or Mentions only",
     "auto-route": "Set routing to Auto-route or Follow-ups",
+    "tool-details": "Show or hide what tool calls did",
     "agent-change": "Confirm or drop a change an agent asked for",
     "assign-agent": "Set routing to One agent",
     "unassign-agent": "Return routing to the workspace default",
