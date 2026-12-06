@@ -683,3 +683,12 @@ class TestRenameTenantQueryScope:
         )
         assert "templates.tenant_id =" in str(compiled)
         assert "tenant-a" in compiled.params.values()
+
+    async def test_templates_mentioning_requires_bound_tenant(self) -> None:
+        svc = object.__new__(AgentCore)
+        session = _RecordingSession([])
+        with no_tenant(), pytest.raises(TenantNotBoundError):
+            await svc._templates_mentioning(
+                session,  # type: ignore[arg-type]
+                "old-bot",
+            )
