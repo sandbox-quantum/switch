@@ -163,7 +163,7 @@ async def test_user_linked_on_two_slack_bridges_creates_on_specified_bridge(
     assert response.status_code == 200, response.text
     chat = response.json()["chat"]
     assert chat["bridgeType"] == "slack"
-    assert chat["channelType"] == "direct"
+    assert chat["channelType"] == "channel_private"
     assert core_a.dm_calls == []
     assert core_b.dm_calls == [
         {"agent_name": "helper", "user_name": "alice.s", "user_external_id": "U-ALICE"}

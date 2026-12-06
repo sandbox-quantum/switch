@@ -789,6 +789,12 @@ class PlatformAdapter(ABC):
     #: would add them to the team.
     adds_creator_to_public_channel: ClassVar[bool] = True
 
+    #: Whether `create_dm_channel` makes a private channel rather than a
+    #: direct message. Its room is then an ordinary private room: its one
+    #: agent hears the one person in it without being named, as in any room
+    #: of two, and it can take more agents and people like any other channel.
+    dm_channel_is_private_channel: ClassVar[bool] = False
+
     #: Whether `is_channel_member` can tell if a person is in a channel. Where
     #: it cannot, only a workspace admin may bind a room to an existing
     #: private channel by id, since nobody else can be shown to be in it.

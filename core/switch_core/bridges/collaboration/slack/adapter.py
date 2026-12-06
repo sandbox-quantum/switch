@@ -3384,6 +3384,8 @@ class SlackAdapter(PlatformAdapter):
             )
         return RetireOutcome(outcome="archived")
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,

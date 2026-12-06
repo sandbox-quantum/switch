@@ -1411,6 +1411,16 @@ class RoomService:
             self._validate_dm_room(config, agent_ids)
         elif config.user_external_id is not None:
             raise ValueError("user_external_id is only for a direct room on a bridge.")
+        # What the room is filed as. A direct room whose platform gives it a
+        # private channel is a private room from the start: it routes and
+        # takes members like one, where a direct room is fixed at its pair.
+        room_type: ChannelType = (
+            "channel_private"
+            if is_dm
+            and collaboration_core is not None
+            and collaboration_core.adapter.dm_channel_is_private_channel
+            else channel_type
+        )
 
         user_external_id = config.user_external_id
         # The name of a channel made here for the room, which the room then
@@ -1475,7 +1485,7 @@ class RoomService:
                 transport_room_id=transport_room_id,
                 name=config.name,
                 description=config.description,
-                channel_type=channel_type,
+                channel_type=room_type,
                 bridge_id=bridge_id,
                 external_channel_id=external_channel_id,
                 admin_mode=config.admin_mode,
@@ -1614,7 +1624,7 @@ class RoomService:
                 "template": template_of_room(
                     config.from_template, config.template_name
                 ),
-                "channel_type": normalise_channel_type(channel_type),
+                "channel_type": normalise_channel_type(room_type),
                 "bridge_platform": platform,
                 "agent_count": len(agent_ids),
                 "human_count": len(config.user_names or []),

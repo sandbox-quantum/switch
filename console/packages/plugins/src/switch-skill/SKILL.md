@@ -963,8 +963,13 @@ For a private 1:1 between one agent and one human, create a room with
 `user_names`, on a bridge. In a `direct` room the agent is addressed by
 *every* message (no `@`-mention needed), so it feels like a real DM.
 
-- **Slack**: there is no app-creatable native DM, so the room is provisioned
-  as a *private channel* named `dm-<user>-<agent>` with that user invited.
+- **Slack** and **Discord**: there is no native DM an app can create with a
+  name and icon per agent, so the room is a *private channel* named for the
+  pair with that user invited, and Switch files it as an ordinary private room
+  (`channel_private`), not a `direct` one. While it holds one agent and one
+  person, every message of theirs still reaches the agent untagged (in a room
+  on Auto-route or Follow-ups; not on Mentions only). It can take more agents
+  and people like any channel, and then routes like any room.
 - **Mattermost**: DMs are user-initiated from the client, so creating a
   `direct` room here fails — the user starts the DM with the agent's bot and
   Switch picks it up automatically.
