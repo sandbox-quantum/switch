@@ -52,6 +52,36 @@ describe('AuthKitNavigationPolicy', () => {
     expect(reached.decide(`${HANDOFF}?code=c&state=s`, 'redirect')).toEqual({ kind: 'allow' });
   });
 
+  it('follows WorkOS through an environment’s own authentication domain to AuthKit on its own', () => {
+    const reached = policy();
+    const custom = 'https://auth.switch.example/user_management/authorize?client_id=c';
+    expect(reached.decide(AUTHORIZE, 'redirect')).toEqual({ kind: 'allow' });
+    expect(reached.decide(custom, 'redirect')).toEqual({ kind: 'allow' });
+    expect(reached.decide('https://accounts.switch.example/bootstrap?x=1', 'redirect')).toEqual({
+      kind: 'allow',
+    });
+    expect(reached.decide('https://accounts.switch.example/?x=1', 'redirect')).toEqual({
+      kind: 'allow',
+    });
+    expect(reached.decide('https://accounts.switch.example/sign-up', 'navigate')).toEqual({
+      kind: 'allow',
+    });
+    // A provider picked on the page starts from the environment's own domain.
+    expect(
+      reached.decide(
+        'https://auth.switch.example/user_management/authorize?provider=GoogleOAuth',
+        'navigate'
+      )
+    ).toEqual({ kind: 'allow' });
+    expect(
+      reached.decide('https://accounts.google.com/o/oauth2/v2/auth?client_id=x', 'redirect')
+    ).toMatchObject({ kind: 'browser', handOff: { provider: 'GoogleOAuth' } });
+    // Once AuthKit's page is known, no redirect adds another WorkOS host.
+    expect(
+      onAuthKitPage().decide('https://evil.example/user_management/authorize', 'redirect')
+    ).toMatchObject({ kind: 'browser' });
+  });
+
   it.each([
     ['https://accounts.google.com/o/oauth2/v2/auth?client_id=x', 'GoogleOAuth'],
     ['https://github.com/login/oauth/authorize?client_id=x', 'GitHubOAuth'],
