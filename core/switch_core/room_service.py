@@ -56,6 +56,7 @@ from switch_core.db.models import (
     RoomGroup,
     RoomRole,
     TenantMember,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
@@ -96,7 +97,7 @@ from switch_core.telemetry.snapshot import (
     room_had_human_activity,
 )
 from switch_core.telemetry.templates import template_of_room
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
@@ -107,6 +108,15 @@ if TYPE_CHECKING:
     from switch_core.transport.room_cache import RoomDeliveryCache
 
 logger = logging.getLogger(__name__)
+
+
+def _in_bound_tenant(room: Room | None) -> Room | None:
+    if room is None:
+        return None
+    bound = current_tenant_id()
+    if bound is not None and getattr(room, "tenant_id", bound) != bound:
+        return None
+    return room
 
 
 async def _announce_connection(
@@ -606,7 +616,9 @@ class RoomService:
                         f"User {config.acting_user_id} cannot attach package {pkg_id}"
                     )
             for link in config.linked_rooms or []:
-                target = await self._room_store.get(session, link.target_room_id)
+                target = _in_bound_tenant(
+                    await self._room_store.get(session, link.target_room_id)
+                )
                 if target is None:
                     raise ValueError(f"Linked room not found: {link.target_room_id}")
                 # A link shows its target's name and description in the new
@@ -1785,7 +1797,7 @@ class RoomService:
         does not stop the room being deleted: it comes back as `failed`.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -1942,7 +1954,7 @@ class RoomService:
                 else set(join_event_listeners)
             )
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2027,7 +2039,7 @@ class RoomService:
         in particular did.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2069,9 +2081,10 @@ class RoomService:
 
         Nothing is cached: no caller here holds a room for longer than a call.
         """
-        async with self._session_factory() as session:
+        tenant_id = require_tenant_id()
+        async with tenant_session(self._session_factory, tenant_id) as session:
             room = await self._room_store.get(session, room_id)
-        if room is None:
+        if room is None or room.tenant_id != tenant_id:
             raise ValueError(f"Room not found: {room_id}")
         return room
 
@@ -2413,7 +2426,7 @@ class RoomService:
         counted (`room_users_add_refused`), with whether a person or an agent
         asked (`via`)."""
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
@@ -2494,7 +2507,7 @@ class RoomService:
         has to ask the platform who someone is.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             members = await ExternalUserStore().get_by_room(session, room_id)
@@ -2554,7 +2567,7 @@ class RoomService:
         remove, and is not an error.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id or not room.external_channel_id:
@@ -2651,7 +2664,7 @@ class RoomService:
         acting_is_admin: bool,
     ) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2737,7 +2750,7 @@ class RoomService:
 
     async def unlink_bridge_from_room(self, room_id: str) -> None:
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
 
@@ -2977,7 +2990,7 @@ class RoomService:
         was None): the teardown step is simply skipped.
         """
         async with self._session_factory() as session:
-            room = await self._room_store.get(session, room_id)
+            room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
             agent_ids = await self._room_store.get_agent_ids(session, room_id)
@@ -3292,18 +3305,19 @@ class RoomService:
         `external_user_ids` (account ids on that bridge), ahead of the agents
         as in `create_room`.
         """
-        if room.bridge_id is not None and room.external_channel_id is not None:
-            collaboration_core = self._collab_lifecycle.get(room.bridge_id)
-            if collaboration_core is None:
-                raise ValueError(f"Bridge not running: {room.bridge_id}")
-            await self._provisioning.invite_to_room(
-                room.transport_room_id,
-                collaboration_core._workspace_consumer_transport_user_id,
-            )
-            await collaboration_core.ensure_external_users_in_room(
-                room.id, room.transport_room_id, external_user_ids
-            )
-        await self._reconcile_one_room(room)
+        with tenant_scope(room.tenant_id):
+            if room.bridge_id is not None and room.external_channel_id is not None:
+                collaboration_core = self._collab_lifecycle.get(room.bridge_id)
+                if collaboration_core is None:
+                    raise ValueError(f"Bridge not running: {room.bridge_id}")
+                await self._provisioning.invite_to_room(
+                    room.transport_room_id,
+                    collaboration_core._workspace_consumer_transport_user_id,
+                )
+                await collaboration_core.ensure_external_users_in_room(
+                    room.id, room.transport_room_id, external_user_ids
+                )
+            await self._reconcile_one_room(room)
 
     async def _reconcile_one_room(self, room: Room) -> None:
         with tenant_scope(room.tenant_id):
