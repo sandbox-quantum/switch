@@ -66,6 +66,9 @@ from switch_core.bridges.collaboration.adapter import (
     ThreadUnavailable,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.session.renderers import (
+    cancel_command,
+)
 from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
@@ -1242,6 +1245,9 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            cancel_command=cancel_command(target.agent_name, view.turn.turn_id)
+            if view.turn.status == "queued"
+            else None,
         )
         state = status_state(
             view,

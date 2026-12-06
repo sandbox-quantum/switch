@@ -61,6 +61,7 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "compact": "Compact an agent's context",
     "compact-all-agents": "Compact every agent's context here",
     "interrupt": "Stop an agent's current turn",
+    "cancel": "Withdraw a queued message",
     "interrupt-all-agents": "Stop every agent's current turn here",
     "list-agents": "List the agents here",
     "agents-status": "Show each agent's status",
