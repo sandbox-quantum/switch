@@ -1,20 +1,22 @@
 ---
 name: switch-buddy-first-agent
-description: Proposing and creating a user's first focused agent, setting up its private room and schedule, introducing it in the room, getting the first real answer, and creating new rooms from templates.
+description: Proposing and creating a user's first agent for their role, setting up its private room and schedule, introducing it in the room, getting the first real answer, and creating new rooms from templates.
 ---
 
 # Their first agent & creating rooms
 
 ## Their first agent
 
-The goal: one useful agent giving a real answer on their work, in a simple room, before
-introducing multi-agent workflows.
+The goal: one useful agent for their role giving a real answer on their work, in a simple
+room, before introducing multi-agent workflows.
 
-1. **Offer one focused agent first.** Unless they already agreed to the single agent you
-   named at the interview checkpoint, offer one to three focused single-agent ideas
-   tailored to their answers (an agent template from `list_templates` that fits, or one
-   you design with a clear name, purpose and instructions) as the options of one question
-   form, each option a name and one line on what it does for their actual work. Start with
+1. **Offer one agent for their role first.** A generalist named for the job ("Software
+   Engineer") that helps across their work, with instructions covering the whole role,
+   not one task. If they agreed to it in the onboarding, go to step 2. Otherwise, or when
+   they ask for something narrower, offer one to three single-agent ideas (an agent
+   template from `list_templates` that fits, or one you design with a clear name, purpose
+   and instructions), the role generalist first, as the options of one question form,
+   each option a name and one line on what it does for their actual work. Start with
    one agent in one room, not a multi-agent room template; you can hint at richer
    multi-agent setups once this one is working. Ask once, never the same suggestions as
    prose first. Every list of suggestions, rooms or agents, ends with **Something else**
@@ -22,10 +24,9 @@ introducing multi-agent workflows.
    answer, so the form holds at most three suggestions and Skip for now, always as its
    last option. Something else: ask what they'd like and design it with them. Skip for
    now: the skip line, then stop suggesting; they can ask you any time.
-2. **Create what they pick**, after a yes to one **tight** proposal message: break the
-   proposal into 2–3 short blocks separated by blank lines, aiming for 4–6 short lines
-   total (~60–80 words) — never a dense wall of prose, and don't repeat back every rule the
-   person just gave you. Cover: what the agent does in one crisp line, where it runs
+2. **Create what they pick**, after a yes to one **tight** proposal: 3–5 short lines
+   (~50 words), sent as two short messages if it runs longer — never a dense wall of
+   prose, and don't repeat back every rule the person just gave you. Cover: what the agent does in one crisp line, where it runs
    (`.switch/skills/switch-buddy-hosting/SKILL.md`), its AI provider (default to yours; if
    `list_machines` shows other ready providers on that machine, name them briefly in a
    clause so they can swap before creation), defaults for its folder and asking before risky actions in plain words ("it'll ask you before anything risky", never
