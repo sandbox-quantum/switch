@@ -18,12 +18,15 @@ import AccountSearch from "./AccountSearch";
 import BuddyInAppButton, { useBuddyInApp } from "./BuddyInAppButton";
 import { accountHandle, type LinkTarget } from "./chatAccounts";
 import LinkConfirmation from "./LinkConfirmation";
+import { rememberLinkStart } from "./linkReturn";
 
 /** What the dialog is for: finding your account, or confirming a link that
  * waits on a code. */
 export type LinkDialogOpen =
   | { app: BridgeDetail; confirm: null }
-  | { app: BridgeDetail; confirm: LinkTarget };
+  | { app: BridgeDetail; confirm: LinkTarget }
+  /** Opened on a link already made, coming back from the app it was made in. */
+  | { app: BridgeDetail; confirm: null; linked: LinkOutcome };
 
 /** A link that counts, made in the dialog: what it says once the account has
  * confirmed, and what the page says once the dialog has gone. */
@@ -125,7 +128,7 @@ function LinkAccountFlow({
   onClose: (outcome: LinkOutcome | null) => void;
 }) {
   const [confirming, setConfirming] = useState(open.confirm !== null);
-  const [linked, setLinked] = useState<LinkOutcome | null>(null);
+  const [linked, setLinked] = useState<LinkOutcome | null>("linked" in open ? open.linked : null);
   const platform = platformLabel(open.app.bridge_type);
   const title =
     linked !== null
@@ -205,7 +208,14 @@ export function LinkAccountPanel({
   onDone: (outcome: LinkOutcome | null) => void;
 }) {
   const { app } = open;
-  const [linked, setLinkedState] = useState<LinkOutcome | null>(null);
+  const [linked, setLinkedState] = useState<LinkOutcome | null>("linked" in open ? open.linked : null);
+  // Where linking started, for the app's link back once it is confirmed there.
+  const reopened = "linked" in open;
+  useEffect(() => {
+    if (reopened) return;
+    const { pathname, search, hash } = window.location;
+    rememberLinkStart(app.bridge_id, `${pathname}${search}${hash}`);
+  }, [app.bridge_id, reopened]);
   const setLinked = (outcome: LinkOutcome) => {
     setLinkedState(outcome);
     onLinked(outcome);

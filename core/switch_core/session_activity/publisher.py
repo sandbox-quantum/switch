@@ -129,8 +129,9 @@ _THREAD_WAIT_ATTEMPTS = 5
 _RESYNC_WINDOW = timedelta(minutes=15)
 # How often running turns are looked at again: for their agent going offline
 # or coming back, and, where the platform redraws for it, for a clock that has
-# moved on a minute.
-_TICK_SECONDS = 5.0
+# moved on. Short against the shortest clock step (Discord's three seconds),
+# so a redraw goes out close to when it is due rather than up to a tick late.
+_TICK_SECONDS = 1.0
 # How long after a platform closes a turn's message on its own the redraw that
 # repairs it is due, so that the redraw finds it closed.
 _AFTER_PLATFORM_CLOSE = timedelta(seconds=2)

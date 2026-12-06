@@ -660,7 +660,8 @@ class TestTheMessagesPointBackToSwitch:
 
         [(_ref, text)] = adapter.settled
         assert text.startswith("✅ Linked this Acme Slack account")
-        assert text.endswith(f"anywhere in Acme Slack.{BACK}")
+        # Back to the page saying it is linked, for the app it was linked in.
+        assert text.endswith(f"anywhere in Acme Slack.{BACK}?linked={world.bridge_id}")
 
     async def test_a_wrong_number_points_back_to_start_again(
         self, world: _World

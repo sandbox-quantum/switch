@@ -6,8 +6,7 @@ import {
   buddyResumeBridges,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
-import { Button as ChatButton } from "@switch-console/chat-ui/primitives/button";
-import { Alert, Stack } from "@mui/material";
+import { Alert, Button, Stack } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchRoom } from "../../data/api";
@@ -129,19 +128,17 @@ export default function BuddyInAppButton({
 
   return (
     <Stack spacing={1} alignItems="center">
-      <ChatButton
-        type="button"
-        variant="outline"
-        size="sm"
-        className="text-xs [font-family:inherit]"
+      <Button
+        variant="contained"
         disabled={opening}
         onClick={() => void open()}
+        startIcon={<BuddyMark size={18} />}
+        sx={{ gap: 0.5 }}
       >
-        <BuddyMark size={16} />
         Chat with buddy on
-        {logo ? <img src={logo} alt="" width={14} height={14} className="shrink-0" /> : " "}
+        {logo ? <img src={logo} alt="" width={16} height={16} style={{ flexShrink: 0 }} /> : " "}
         {platformLabel(app.bridge_type)}
-      </ChatButton>
+      </Button>
       {error !== null && (
         <Alert severity="error" sx={{ overflowWrap: "anywhere", textAlign: "left" }}>
           {error}
