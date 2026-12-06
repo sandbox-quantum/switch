@@ -1,5 +1,5 @@
 import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 
 /**
  * Where a path a tool names lies, for an adapter that decides file access
@@ -30,7 +30,8 @@ export function pathScope(
 ): { scope: PathScope; real: string } {
   const { cwd, env } = scope;
   const home = homeOf(env);
-  const real = realTarget(resolve(cwd, expandHome(path, home)), 0);
+  const expanded = expandHome(path, home);
+  const real = realTarget(isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`);
   if (real === null) return { scope: 'outside', real: resolve(cwd, path) };
   if (!isWithin(cwd, real) || hardLinked(real)) return { scope: 'outside', real };
   if (relative(cwd, real).split(sep).includes('.git')) return { scope: 'protected', real };
@@ -48,13 +49,13 @@ export function isWithin(root: string, target: string): boolean {
 function homeOf(env: Record<string, string>): string | null {
   const home = env.HOME || env.USERPROFILE;
   if (!home) return null;
-  return realTarget(home, 0) ?? home;
+  return realTarget(home) ?? home;
 }
 
 function expandHome(path: string, home: string | null): string {
   if (home === null) return path;
   if (path === '~') return home;
-  if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return join(home, path.slice(2));
+  if (path.startsWith('~/') || path.startsWith(`~${sep}`)) return `${home}${sep}${path.slice(2)}`;
   return path;
 }
 
@@ -107,27 +108,61 @@ const MAX_LINKS = 40;
  * one included, since writing through it creates its target; null if that
  * fails.
  */
-function realTarget(path: string, links: number): string | null {
+function realTarget(path: string): string | null {
+  if (!isAbsolute(path)) return null;
+  const { root } = parse(path);
+  let current: string;
+  try {
+    current = realpathSync.native(root);
+  } catch {
+    return null;
+  }
   const missing: string[] = [];
-  let current = path;
-  for (;;) {
+  const segments = splitSegments(path.slice(root.length));
+  let links = 0;
+  while (segments.length > 0) {
+    const segment = segments.shift()!;
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (missing.length > 0) missing.pop();
+      else current = dirname(current);
+      continue;
+    }
+    if (missing.length > 0) {
+      missing.push(segment);
+      continue;
+    }
+    const next = join(current, segment);
     try {
-      return join(realpathSync.native(current), ...missing);
+      current = realpathSync.native(next);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') return null;
-      const link = danglingLink(current);
+      const link = danglingLink(next);
       if (link !== null) {
         if (links >= MAX_LINKS) return null;
-        const target = realTarget(resolve(dirname(current), link), links + 1);
-        return target === null ? null : join(target, ...missing);
+        links += 1;
+        if (isAbsolute(link)) {
+          const parsed = parse(link);
+          try {
+            current = realpathSync.native(parsed.root);
+          } catch {
+            return null;
+          }
+          segments.unshift(...splitSegments(link.slice(parsed.root.length)));
+        } else {
+          segments.unshift(...splitSegments(link));
+        }
+        continue;
       }
-      const parent = dirname(current);
-      if (parent === current) return null;
-      missing.unshift(basename(current));
-      current = parent;
+      missing.push(segment);
     }
   }
+  return join(current, ...missing);
+}
+
+function splitSegments(path: string): string[] {
+  return path.split(sep === '/' ? '/' : /[\\/]/);
 }
 
 function danglingLink(path: string): string | null {

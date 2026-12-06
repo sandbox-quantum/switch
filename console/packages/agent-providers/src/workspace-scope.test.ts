@@ -45,9 +45,19 @@ describe('pathScope', () => {
     symlinkSync(home, join(work, 'up'));
     symlinkSync(join(home, 'not-yet.txt'), join(work, 'dangling.txt'));
     symlinkSync(join(work, 'src'), join(work, 'source'));
+    symlinkSync(join(home, 'projects'), join(work, 'src', 'link'));
+    symlinkSync(join(home, 'missing-dir'), join(work, 'src', 'dangling-dir'));
     expect(scopeIn(work, 'up/.zshrc')).toBe('outside');
     expect(scopeIn(work, 'dangling.txt')).toBe('outside');
     expect(scopeIn(work, 'source/a.ts')).toBe('workspace');
+    expect(pathScope('src/link/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
+    expect(pathScope('src/dangling-dir/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
   });
 
   it('places a file with another hard link outside, wherever the other is', () => {
