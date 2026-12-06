@@ -37,6 +37,7 @@ import ipaddress
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import sqlite3
@@ -601,9 +602,11 @@ def _plan(
 # only) are two containers joined by a FIFO on a shared memory-backed `emptyDir`. Each frame is a 4-byte big-endian
 # length and a small JSON header; a `file` frame's header is followed by exactly its `size` bytes and their sha256.
 # The writer trusts none of it: it checks every name, depth, size and total against its own copy of the manifest and
-# its own caps, and builds every path itself.
+# its own caps, and builds every path itself. The reader's first frame is `HELLO`, sent as soon as it opens the FIFO and
+# before it plans anything, so the writer knows within `STREAM_CONNECT_S` whether a reader is there at all.
 
 MAX_HEADER = 64 * 1024
+HELLO = {"t": "hello"}
 DIGEST = 32
 #: Effective capability bits (`/proc/self/status`, CapEff): `DAC_OVERRIDE` is bit 1.
 CAP_DAC_OVERRIDE = 1 << 1
@@ -1159,12 +1162,61 @@ def check_network_closed(
         sleep(1.0)
 
 
-def _wait_for(path: Path, timeout: float = 300.0) -> None:
+#: How long either side waits for the other at the FIFO: the reader for the writer to make it, the writer for the
+#: reader to open it. A side that died before then ends the copy in this long, not at the Job's deadline.
+STREAM_CONNECT_S = 300.0
+
+
+def _wait_for(path: Path, timeout: float = STREAM_CONNECT_S) -> None:
     deadline = time.monotonic() + timeout
     while not path.exists():
         if time.monotonic() > deadline:
             raise CopyRefused("copy_failed", "the stream never appeared")
         time.sleep(0.2)
+
+
+def _open_stream(path: Path) -> Any:
+    """The reader's end of the FIFO the writer made: opened as it is, never created, never through a link. Not
+    `open(path, "wb")`: its `O_CREAT` on a FIFO another user owns, in the shared `emptyDir` (sticky and
+    world-writable), is refused even to root wherever the node sets `fs.protected_fifos` (systemd's default)."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise CopyRefused("copy_failed", "the stream isn't a FIFO")
+        hello = json.dumps(HELLO, separators=(",", ":")).encode()
+        # One small write, whole (under PIPE_BUF), before any buffer exists to flush again on the way out.
+        os.write(fd, len(hello).to_bytes(4, "big") + hello)
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "wb")
+
+
+def _open_stream_for_reading(path: Path, timeout: float) -> Any:
+    """The writer's end of the FIFO, once the reader has opened the other: refused (`copy_failed`) if it hasn't within
+    `timeout`, by its `HELLO`. A plain blocking open would wait for a reader that died before connecting until the Job's
+    deadline. Opened without blocking, then polled: on Linux a FIFO no writer has opened yet reports nothing, and the
+    reader's `HELLO` (or its close) wakes it."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise CopyRefused("copy_failed", "the stream isn't a FIFO")
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP)
+        if not poller.poll(int(timeout * 1000)):
+            raise CopyRefused("copy_failed", "the reader never connected")
+        os.set_blocking(fd, True)
+        stream = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        if _receive(stream) != HELLO:
+            raise StreamError("the stream doesn't start with the reader's hello")
+    except BaseException:
+        stream.close()
+        raise
+    return stream
 
 
 def main(
@@ -1218,11 +1270,11 @@ def main(
             except CopyRefused as refused:
                 # Tell the writer, so its report says why; nothing has been read.
                 _wait_for(args.stream)
-                with open(args.stream, "wb") as out:
+                with _open_stream(args.stream) as out:
                     _send(out, {"t": "refused", "code": refused.code})
                 raise
             _wait_for(args.stream)
-            with open(args.stream, "wb") as out:
+            with _open_stream(args.stream) as out:
                 skipped = read(manifest, args.source, out, owners=owners)
             _report(termination_log, _read_done(skipped))
             return 0
@@ -1231,7 +1283,7 @@ def main(
         check_network(_read_optional(args.network_probes))
         if not args.stream.exists():
             os.mkfifo(args.stream, 0o600)
-        with open(args.stream, "rb") as stream:
+        with _open_stream_for_reading(args.stream, STREAM_CONNECT_S) as stream:
             report = write(
                 manifest,
                 args.target,

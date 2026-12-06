@@ -781,6 +781,15 @@ version of their own to them without also giving them a release of their own.
   write. On RBAC granted from the contract, the read was refused and the box
   never got its registration code, so it never started. Check RBAC built from
   an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
+- **The v1 to v2 move's copy works on nodes that protect FIFOs, and fails fast
+  when one side never starts.** The copy job's reader opened the stream to the
+  writer in a way that creates it if missing. On a node with
+  `fs.protected_fifos` set (systemd's default), that open of the writer's FIFO
+  in the shared volume was refused even to the reader's root, so every copy
+  failed. The reader now opens the FIFO as it is. And a reader that died before
+  connecting left the writer waiting until the job's 4-hour deadline: the
+  reader now says hello as it connects, and the writer gives up after 5 minutes
+  without one.
 - **A critical box update no longer stops a box in the middle of a turn that
   began after the last controller report.** Past a critical update's deadline
   Core stopped a box as soon as its controller's last report said nothing ran,
