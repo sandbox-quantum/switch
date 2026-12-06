@@ -1,0 +1,21 @@
+name: Set up kind
+description: >
+  kind, pinned and checked against its published SHA-256, for the local
+  clusters the hosted system lane (deploy/hosted/system-lane) and the
+  migration end-to-end run (deploy/hosted/migration-e2e) make. v0.24 or later:
+  its kindnet enforces NetworkPolicy, which both rely on. kubectl and Docker
+  come with the runner.
+
+runs:
+  using: composite
+  steps:
+    - name: Install kind
+      shell: bash
+      env:
+        KIND_VERSION: v0.29.0
+        KIND_SHA256: c72eda46430f065fb45c5f70e7c957cc9209402ef309294821978677c8fb3284
+      run: |
+        curl -fsSLo "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+        echo "$KIND_SHA256  $RUNNER_TEMP/kind" | sha256sum --check --strict
+        sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+        kind version

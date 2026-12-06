@@ -13,7 +13,12 @@ it, and this script holds the two to account:
 * a gap is never listed for a level that has a checker, so a stale excuse
   cannot outlive the checker that replaced it;
 * a formal property's `spec` names a definition that exists once its model
-  does, and a `checked` one has its model tag on exactly that definition.
+  does, and a `checked` one has its model tag on exactly that definition;
+* every state machine whose search is split into shards
+  (`core/tests/switch_core/properties/test_*.py` taking a `shard`) has its entry
+  in the nightly run's matrix (`.github/workflows/properties-scheduled.yml`),
+  and every entry there names a test file that exists, so a machine is never
+  left out of its long search.
 
 Tags, by level (`<id>` is the property's id):
 
@@ -430,6 +435,38 @@ def _spec_problems(root: Path, prop: Property, tags: list[Tag]) -> list[str]:
     return []
 
 
+MACHINES = Path("core/tests/switch_core/properties")
+NIGHTLY = Path(".github/workflows/properties-scheduled.yml")
+_TAKES_A_SHARD = re.compile(r"\bshard: Shard\b")
+
+
+def _nightly_problems(root: Path) -> list[str]:
+    """The nightly matrix against the sharded machines on disk, both ways. A tree without the nightly workflow (a
+    test's) has nothing to hold to it."""
+    if not (root / NIGHTLY).exists():
+        return []
+    try:
+        workflow = yaml.safe_load((root / NIGHTLY).read_text())
+        listed = workflow["jobs"]["state-machines"]["strategy"]["matrix"]["machine"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
+        return [
+            f"{NIGHTLY}: no state-machines matrix to check ({type(error).__name__})"
+        ]
+    names = set(listed)
+    problems = [
+        f"{NIGHTLY}: lists {name}, but {MACHINES}/test_{name}.py does not exist"
+        for name in sorted(names)
+        if not (root / MACHINES / f"test_{name}.py").is_file()
+    ]
+    for path in sorted((root / MACHINES).glob("test_*.py")):
+        name = path.stem.removeprefix("test_")
+        if name not in names and _TAKES_A_SHARD.search(path.read_text()):
+            problems.append(
+                f"{MACHINES}/{path.name}: a sharded machine missing from {NIGHTLY}'s matrix"
+            )
+    return problems
+
+
 def check(root: Path) -> list[str]:
     """Every way the catalog and the checkers disagree; empty when they agree."""
     properties, problems = load_catalog(root)
@@ -463,6 +500,7 @@ def check(root: Path) -> list[str]:
                 problems.append(f"{prop.id}: checked, but nothing checks it at {level}")
         if prop.spec is not None:
             problems.extend(_spec_problems(root, prop, found))
+    problems.extend(_nightly_problems(root))
     return problems
 
 

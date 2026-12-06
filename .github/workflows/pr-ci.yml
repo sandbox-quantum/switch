@@ -192,6 +192,8 @@ jobs:
               - *shared
               - 'properties/**'
               - '.github/actions/setup-quint/**'
+              # Its state-machines matrix, which the gate holds to the machines.
+              - '.github/workflows/properties-scheduled.yml'
               - 'core/tests/switch_core/properties/**'
               - 'deploy/hosted/controller/tests/properties/**'
               - 'console/tooling-e2e/src/explore/spec/**'

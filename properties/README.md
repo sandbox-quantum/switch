@@ -98,6 +98,14 @@ left in the migration end-to-end run's database
 that passed): the move's record and audited steps, the machine, each
 workspace's controller and hold, and the agents the run seeded.
 
+Neither runs on a pull request: they need a kind cluster and take tens of
+minutes. The nightly run (`.github/workflows/properties-scheduled.yml`) brings
+the lane up and drives `people`, `faults` and `rollout` before `lane.sh
+check`, and runs the move once per way it can end; a failure keeps the logs as
+an artifact. The same run holds the state machines at their nightly profile,
+one runner each: a new sharded machine needs its entry in that matrix, which
+the gate checks.
+
 ## Assertions in the server
 
 The server states some properties as Antithesis assertions (`always`,

@@ -8,6 +8,7 @@
 #   ./lane.sh state     # print the state directory (tokens, CA, images.json)
 #   ./lane.sh rollout CANARY   # roll the boxes to the second stub image, as a critical update past its deadline
 #   ./lane.sh check     # the history check (properties/history/hosted.py) on what the lane holds now
+#   ./lane.sh logs DIR  # every lane service's log, the pods and the events, into DIR (no Secret's contents)
 #
 # A run: `./lane.sh up`, `python3 drive.py "$(./lane.sh state)" people`, `./lane.sh check`. The `rollout` scenario
 # calls `./lane.sh rollout` itself.
@@ -210,6 +211,25 @@ check() {
       --audit "$state/audit.log" ${turns[@]+"${turns[@]}"}
 }
 
+logs() { # dir
+  need kubectl
+  local_only
+  [ -n "${1:-}" ] || fail "logs needs a directory"
+  mkdir -p "$1"
+  kctl get pods -A -o wide > "$1/pods.txt" 2>&1 || true
+  kctl get events -A --sort-by=.lastTimestamp > "$1/events.txt" 2>&1 || true
+  local ns name
+  while read -r ns name; do
+    kctl -n "$ns" logs "deployment/$name" --all-containers --prefix --tail=2000 > "$1/$ns.$name.log" 2>&1 || true
+  done < <(kctl get deployments -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name \
+    | grep -E '^(switch-core|switch-hosted|egress-proxy|egress-lists) ')
+  # The boxes' stub controllers: one log each, by namespace.
+  for ns in $(kctl get namespaces -o name | sed -n 's|^namespace/\(agents-[a-z]*-k1-[0-9a-f]*\)$|\1|p'); do
+    kctl -n "$ns" logs box-0 --all-containers --prefix --tail=500 > "$1/box.$ns.log" 2>&1 || true
+  done
+  say "logs in $1"
+}
+
 down() {
   need kind
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
@@ -224,5 +244,6 @@ case "${1:-}" in
   state) echo "$state" ;;
   rollout) rollout "${2:-}" ;;
   check) check ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  logs) logs "${2:-}" ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
