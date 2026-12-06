@@ -1744,6 +1744,48 @@ async def test_endpoint_json_body(env):
     assert exc_info.value.status_code == 400
 
 
+@pytest.mark.asyncio
+async def test_endpoint_checks_bridges_and_invites_before_provisioning():
+    """create_room_from_yaml runs check_bridges and check_invites before
+    provisioning, refusing unauthorized invites with 403 and invalid bridges
+    with 400."""
+    from unittest.mock import AsyncMock
+
+    from switch_core.gateway.rooms import create_room_from_yaml
+    from switch_core.rooms_yaml import ParsedTemplate, RoomSpec
+
+    user = User(name="alice", email="alice@example.com", role="member")
+    object.__setattr__(user, "id", "user-alice")
+
+    request = AsyncMock()
+    request.headers = {"content-type": "application/x-yaml"}
+    request.body.return_value = (
+        b'room:\n  name: "Test"\n  description: "d"\n  agents: ["restricted"]\n'
+    )
+
+    parsed = ParsedTemplate(
+        spec=RoomSpec(name="Test", description="d", agents=["restricted"]),
+        kickoff=None,
+        params={},
+        values={},
+    )
+    rooms_yaml = AsyncMock()
+    rooms_yaml.resolve_defaults.return_value = None
+    rooms_yaml.builtins_for.return_value = {"$creator": "alice"}
+    rooms_yaml.read_template.return_value = parsed
+    rooms_yaml.check_invites.side_effect = InviteRefused("Cannot invite restricted")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await create_room_from_yaml(request, AsyncMock(), rooms_yaml, user, False)
+    assert exc_info.value.status_code == 403
+    rooms_yaml.check_bridges.assert_awaited_once_with(parsed, creator="alice")
+    rooms_yaml.check_invites.assert_awaited_once_with(
+        parsed, user_id="user-alice", agent_id=None
+    )
+    rooms_yaml.provision.assert_not_awaited()
+    rooms_yaml.provision_group.assert_not_awaited()
+
+
 # ── kickoff ─────────────────────────────────────────────────────────────────
 
 
