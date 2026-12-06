@@ -282,10 +282,21 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   if (going === 'wait' || going === 'create' || (going === 'open' && openError === null))
     return <FirstRunBackdrop />;
 
+  // Rows go by their organization where the server names one: sign-up names
+  // an organization and calls its first workspace "Default", which says nothing.
+  const byOrganization =
+    (workspaces ?? []).some((workspace) => workspace.organizationName !== null) ||
+    joinable.some((offer) => offer.organizationName !== null);
+  const pageTitle = byOrganization ? 'Choose your organization' : 'Choose your workspace';
+
   return (
     <WizardFrame
-      title="Choose your workspace"
-      subtitle={`${pickSubtitle(workspaces?.length ?? 0, offers)} A workspace holds your agents, rooms and templates; nothing in it is visible to other workspaces.`}
+      title={pageTitle}
+      subtitle={`${pickSubtitle(workspaces?.length ?? 0, offers)} ${
+        byOrganization
+          ? 'An organization holds your agents, rooms and templates; nothing in it is visible to other organizations.'
+          : 'A workspace holds your agents, rooms and templates; nothing in it is visible to other workspaces.'
+      }`}
       /* The chevron below repeats this. It is unlabelled, so it cannot be the
          only way back from a page whose rows all lead forward. Both are held
          shut while a workspace is being opened, since leaving now would land
@@ -296,7 +307,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
         </Button>
       }
       pager={{
-        pageName: 'Choose your workspace',
+        pageName: pageTitle,
         onBack: opening === null ? onBack : null,
         onNext: null,
       }}
@@ -324,6 +335,13 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
               <WorkspaceRow
                 key={workspace.id}
                 workspace={workspace}
+                named={rowNames(
+                  workspace.name,
+                  workspace.organizationName,
+                  (workspaces ?? []).filter(
+                    (other) => other.organizationId === workspace.organizationId
+                  ).length
+                )}
                 opening={opening === workspace.id}
                 disabled={opening !== null}
                 onOpen={() => void open(workspace, false)}
@@ -342,6 +360,12 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
               <JoinableRow
                 key={offer.tenantId}
                 offer={offer}
+                named={rowNames(
+                  offer.workspaceName,
+                  offer.organizationName,
+                  joinable.filter((other) => other.organizationName === offer.organizationName)
+                    .length
+                )}
                 joining={opening === offer.tenantId}
                 disabled={opening !== null}
                 onJoin={() => void join(offer)}
@@ -484,13 +508,34 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   );
 });
 
+/**
+ * What a row is called: its organization, with the workspace under it only
+ * where the list holds several of that organization's, and the workspace
+ * alone where no organization is named.
+ */
+function rowNames(
+  workspaceName: string,
+  organizationName: string | null,
+  listedOfOrganization: number
+): { name: string; workspace: string | null } {
+  if (organizationName === null) return { name: workspaceName, workspace: null };
+  return {
+    name: organizationName,
+    workspace: listedOfOrganization > 1 ? workspaceName : null,
+  };
+}
+
+type RowNames = ReturnType<typeof rowNames>;
+
 function JoinableRow({
   offer,
+  named,
   joining,
   disabled,
   onJoin,
 }: {
   offer: JoinableWorkspace;
+  named: RowNames;
   joining: boolean;
   disabled: boolean;
   onJoin: () => void;
@@ -505,14 +550,14 @@ function JoinableRow({
         className="flex w-full items-center gap-3 rounded-[10px] border border-border bg-[var(--surface-2)] px-3.5 py-3 text-left hover:bg-[var(--sel-soft)] disabled:opacity-60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background-tertiary text-sm font-semibold text-foreground">
-          {initialOf(offer.workspaceName)}
+          {initialOf(named.name)}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-foreground">
-            {offer.workspaceName}
-          </span>
+          <span className="block truncate text-sm font-medium text-foreground">{named.name}</span>
           <span className="block truncate text-xs text-foreground-muted">
-            {joinableSummary(offer.domain)}
+            {named.workspace === null
+              ? joinableSummary(offer.domain)
+              : `${named.workspace} · ${joinableSummary(offer.domain)}`}
           </span>
         </span>
         {joining ? (
@@ -569,11 +614,13 @@ function InvitationRow({
 
 function WorkspaceRow({
   workspace,
+  named,
   opening,
   disabled,
   onOpen,
 }: {
   workspace: Workspace;
+  named: RowNames;
   opening: boolean;
   disabled: boolean;
   onOpen: () => void;
@@ -587,10 +634,13 @@ function WorkspaceRow({
         className="flex w-full items-center gap-3 rounded-[10px] border border-border bg-[var(--surface-2)] px-3.5 py-3 text-left hover:bg-[var(--sel-soft)] disabled:opacity-60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background-tertiary text-sm font-semibold text-foreground">
-          {initialOf(workspace.name)}
+          {initialOf(named.name)}
         </span>
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-          {workspace.name}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">{named.name}</span>
+          {named.workspace !== null && (
+            <span className="block truncate text-xs text-foreground-muted">{named.workspace}</span>
+          )}
         </span>
         {workspace.role && (
           <span className="shrink-0 rounded bg-background-tertiary px-1 py-px text-[10px] font-medium tracking-wide text-foreground-muted uppercase">

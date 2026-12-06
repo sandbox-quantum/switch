@@ -3930,8 +3930,11 @@ describe('joining a workspace by e-mail domain', () => {
           tenant_id: 't9',
           tenant_slug: 'skunk',
           tenant_name: 'Skunkworks',
+          organization_name: 'Acme',
           domain: 'acme.example',
         },
+        // A server from before it named the organization.
+        { tenant_id: 't10', tenant_slug: 'old', tenant_name: 'Old', domain: 'acme.example' },
       ]) as never
     );
 
@@ -3942,7 +3945,15 @@ describe('joining a workspace by e-mail domain', () => {
     );
     expect(listed).toEqual({
       kind: 'listed',
-      workspaces: [{ tenantId: 't9', workspaceName: 'Skunkworks', domain: 'acme.example' }],
+      workspaces: [
+        {
+          tenantId: 't9',
+          workspaceName: 'Skunkworks',
+          organizationName: 'Acme',
+          domain: 'acme.example',
+        },
+        { tenantId: 't10', workspaceName: 'Old', organizationName: null, domain: 'acme.example' },
+      ],
     });
   });
 

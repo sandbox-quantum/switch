@@ -137,7 +137,7 @@ import { runInAction } from 'mobx';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 
-function workspace(id: string, name: string) {
+function workspace(id: string, name: string, organization: string | null = null) {
   return {
     id,
     serverId: 'srv-1',
@@ -145,6 +145,8 @@ function workspace(id: string, name: string) {
     tenantId: `tenant-${id}`,
     slug: name.toLowerCase(),
     role: 'member' as const,
+    organizationId: organization === null ? null : `org-${organization}`,
+    organizationName: organization,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
   };
@@ -369,7 +371,14 @@ describe('picking a workspace after signing in', () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
-      workspaces: [{ tenantId: 't-9', workspaceName: 'Skunkworks', domain: 'acme.example' }],
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Skunkworks',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
     });
     joinByDomain.mockResolvedValue(workspace('ws-9', 'Skunkworks'));
 
@@ -423,6 +432,35 @@ describe('picking a workspace after signing in', () => {
     await renderAtPickWorkspace();
 
     expect(onboardingStore.page).toBe('meetBuddy');
+  });
+
+  it('names organizations, with the workspace only where one has several', async () => {
+    resolveWorkspaces.mockResolvedValue([
+      workspace('ws-1', 'Default', 'Acme'),
+      workspace('ws-2', 'Default', 'Globex'),
+      workspace('ws-3', 'Research', 'Globex'),
+    ]);
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Default',
+          organizationName: 'Initech',
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('Choose your organization');
+    expect(el.textContent).not.toContain('Choose your workspace');
+    const rows = [...el.querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows[0]).toBe('AAcmememberOpen');
+    expect(rows[1]).toBe('GGlobexDefaultmemberOpen');
+    expect(rows[2]).toBe('GGlobexResearchmemberOpen');
+    expect(rows[3]).toBe('IInitechOpen to anyone at acme.exampleJoin');
   });
 
   it('does not ask a question with one answer', async () => {

@@ -1409,12 +1409,18 @@ export async function fetchJoinableWorkspaces(server: SwitchServer): Promise<Joi
     if (unconfirmed !== null) return unconfirmed;
     throw cause;
   }
-  const json = (await res.json()) as { tenant_id: string; tenant_name: string; domain: string }[];
+  const json = (await res.json()) as {
+    tenant_id: string;
+    tenant_name: string;
+    organization_name?: string | null;
+    domain: string;
+  }[];
   return {
     kind: 'listed',
     workspaces: json.map((w) => ({
       tenantId: w.tenant_id,
       workspaceName: w.tenant_name,
+      organizationName: w.organization_name ?? null,
       domain: w.domain,
     })),
   };

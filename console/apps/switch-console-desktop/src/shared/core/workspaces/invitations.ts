@@ -177,6 +177,8 @@ export type JoinableWorkspace = {
   /** The gateway's id for the workspace. */
   tenantId: string;
   workspaceName: string;
+  /** The name of the workspace's organization. Null on a server that does not say it. */
+  organizationName: string | null;
   /** The domain it is open to — the account's own. */
   domain: string;
 };

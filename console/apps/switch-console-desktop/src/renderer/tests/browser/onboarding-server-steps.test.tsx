@@ -153,6 +153,8 @@ function workspace(id: string, name: string) {
     tenantId: `tenant-${id}`,
     slug: name.toLowerCase(),
     role: 'owner' as const,
+    organizationId: null,
+    organizationName: null,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
   };
@@ -680,7 +682,11 @@ function watchPainted(): { painted: () => string; stop: () => void } {
   };
 }
 
-const PICKER_TEXT = ['Choose your workspace', 'Checking which workspaces you’re in'];
+const PICKER_TEXT = [
+  'Choose your workspace',
+  'Choose your organization',
+  'Checking which workspaces you’re in',
+];
 
 describe('between the license and the organization', () => {
   beforeEach(() => serverKind({ onboarding: true }));
