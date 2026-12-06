@@ -205,7 +205,7 @@ async def prepare_prompt(
             choices=choices,
             token=token,
             escape=adapter.escape_label_for_body,
-            way_back=way_back_to_switch(adapter.dashboard_base_url),
+            way_back=way_back_to_switch(adapter.dashboard_base_url, None),
         ),
         withheld=None,
     )
@@ -315,7 +315,10 @@ async def answer_prompt(
                     account=account,
                     live=live,
                     unlink_instructions=adapter.unlink_account_instructions,
-                    way_back=way_back_to_switch(adapter.dashboard_base_url),
+                    way_back=way_back_to_switch(adapter.dashboard_base_url, None),
+                    way_back_linked=way_back_to_switch(
+                        adapter.dashboard_base_url, account.bridge_id
+                    ),
                     account_name=adapter.known_user_label(
                         account.external_user_id, account.external_username
                     ).display_name,
@@ -342,6 +345,7 @@ async def _decide(
     live: bool,
     unlink_instructions: UnlinkInstructions,
     way_back: str | None,
+    way_back_linked: str | None,
     account_name: str,
     pressed: int | None,
     external_user_store: ExternalUserStore,
@@ -352,8 +356,9 @@ async def _decide(
     `pressed` is the number tapped, or None for `Not me`.
 
     What a person who started the link is told ends with `way_back`, to the
-    Switch app they were in; what someone who did not start it is told
-    (`Not me`, or a requester who has left) does not."""
+    Switch app they were in, or `way_back_linked` once it is linked; what
+    someone who did not start it is told (`Not me`, or a requester who has
+    left) does not."""
     if not live:
         return with_way_back(EXPIRED, way_back)
     user_id = request.user_id
@@ -388,7 +393,7 @@ async def _decide(
         unlink_instructions=unlink_instructions,
         telemetry=telemetry,
     )
-    return with_way_back(linked, way_back)
+    return with_way_back(linked, way_back_linked)
 
 
 async def _cancel(

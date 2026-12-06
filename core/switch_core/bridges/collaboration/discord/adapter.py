@@ -986,11 +986,13 @@ class DiscordAdapter(PlatformAdapter):
     sender_field_limit: ClassVar[int | None] = _NAME_LIMIT
 
     # The status is one short line in the channel, watched for its clock, so
-    # the seconds moving is the line doing its job. Every ten seconds for the
-    # first hour; Discord limits edits to messages older than that, so past it
+    # the seconds moving is the line doing its job: still for longer than a
+    # few seconds, it reads as stuck. Every three seconds for the first hour,
+    # one edit a turn well inside Discord's five per five seconds in a
+    # channel; Discord limits edits to messages older than that, so past it
     # the line shows a timestamp the client keeps current instead.
     redraws_for_elapsed_time: ClassVar[bool] = True
-    clock_redraw_seconds: ClassVar[float] = 10.0
+    clock_redraw_seconds: ClassVar[float] = 3.0
     clock_redraws_for_seconds: ClassVar[float | None] = _WRITTEN_CLOCK_SECONDS
 
     # A cleared attention post would otherwise stay as a second status line.

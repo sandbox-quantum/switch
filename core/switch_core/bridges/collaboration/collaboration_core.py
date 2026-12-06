@@ -3203,6 +3203,8 @@ class CollaborationCore:
             "lobby",
         )
         reply: str | None
+        # The link the command confirmed is in this app: the way back says so.
+        linked_here = False
         async with tenant_session(
             self._session_factory, self._bridge_tenant_id
         ) as session:
@@ -3250,6 +3252,7 @@ class CollaborationCore:
                         only_here=only_here,
                         telemetry=getattr(self, "_telemetry", None),
                     )
+                    linked_here = reply not in (None, CODE_REFUSED)
             elif account is None:
                 reply = NOT_LINKED if only_here else None
             else:
@@ -3279,7 +3282,13 @@ class CollaborationCore:
         # request it was checked against.
         await self._adapter.answer_command(
             cmd,
-            with_way_back(reply, way_back_to_switch(self._adapter.dashboard_base_url)),
+            with_way_back(
+                reply,
+                way_back_to_switch(
+                    self._adapter.dashboard_base_url,
+                    self._bridge_id if linked_here else None,
+                ),
+            ),
         )
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
