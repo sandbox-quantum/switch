@@ -36,8 +36,6 @@ import {
   switcherSections,
 } from '@renderer/features/workspaces/organization-groups';
 import {
-  ConfirmEmailNotice,
-  emailUnverifiedMessage,
   InvitedBadge,
   joinableWorkspacesKey,
   pendingInvitationsKey,
@@ -239,10 +237,10 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
           className="w-80 rounded-[var(--radius-elevated)] bg-[var(--menu-surface)] p-1.5 shadow-[var(--menu-shadow)] ring-[0.5px] ring-[var(--hair)]"
         >
           <WorkspaceSearch value={query} onChange={setQuery} />
-          {store.servers.map((server) => (
+          <SwitchCloudToSetUp query={query} />
+          {cloudFirst(store.servers).map((server) => (
             <ServerWorkspaceGroup key={server.id} server={server} query={query} />
           ))}
-          <SwitchCloudToSetUp query={query} />
           {!anyMatch && (
             <div className="px-2 py-3 text-center text-xs text-foreground-muted">
               No workspace or server matches “{query.trim()}”.
@@ -273,6 +271,14 @@ const WorkspaceMenu = observer(function WorkspaceMenu({
 });
 
 const SWITCH_CLOUD_NAME = 'Switch Cloud';
+
+/** `servers` with Switch Cloud's first, the rest in the order they were added. */
+function cloudFirst(servers: readonly SwitchServer[]): SwitchServer[] {
+  return [
+    ...servers.filter((server) => isSwitchCloudServer(server)),
+    ...servers.filter((server) => !isSwitchCloudServer(server)),
+  ];
+}
 
 /** Whether this build can reach Switch Cloud and no entry for it is here yet. */
 function cloudToSetUp(): boolean {
@@ -431,7 +437,6 @@ const ServerWorkspaceGroup = observer(function ServerWorkspaceGroup({
       creation={NO_CREATION}
       invitations={NO_OFFERS.invitations}
       joinable={NO_OFFERS.joinable}
-      unconfirmed={null}
       invitationsFailed={false}
       joinableFailed={false}
     />
@@ -503,7 +508,6 @@ function AvailableServerWorkspaceGroup({ server, query }: { server: SwitchServer
       creation={creation}
       invitations={listedInvitations(invitations.data)}
       joinable={listedJoinable(joinable.data)}
-      unconfirmed={emailUnverifiedMessage(invitations.data, joinable.data)}
       invitationsFailed={invitations.isError}
       joinableFailed={joinable.isError}
     />
@@ -516,7 +520,6 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation,
   invitations,
   joinable,
-  unconfirmed,
   invitationsFailed,
   joinableFailed,
 }: {
@@ -525,9 +528,6 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
   creation: Creation;
   invitations: PendingInvitation[];
   joinable: JoinableWorkspace[];
-  /** The server's message while it won't list what the account's address
-   * opens until the address is confirmed, or null. */
-  unconfirmed: string | null;
   invitationsFailed: boolean;
   joinableFailed: boolean;
 }) {
@@ -703,14 +703,6 @@ const ServerWorkspaceGroupBody = observer(function ServerWorkspaceGroupBody({
               );
             })
           )}
-          {unconfirmed !== null &&
-            whole && (
-              // Not a menu item: its button sends the link, and the menu stays
-              // open to say it went.
-              <div className="px-2 py-1.5">
-                <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact />
-              </div>
-            )}
           {invitationsFailed && (
             <div className="px-2 py-1.5 text-xs text-foreground-muted">
               Could not check for invitations to your address.
@@ -964,18 +956,6 @@ const PendingInvitationCount = observer(function PendingInvitationCount({
 
 function PendingInvitationCountBadge({ serverId }: { serverId: string }) {
   const invitations = usePendingInvitations(serverId).data;
-  if (invitations?.kind === 'email_unverified') {
-    // Invitations to the address may be waiting, but the server won't say
-    // until it is confirmed: the menu says how.
-    return (
-      <span
-        aria-label="Confirm your email address to see invitations"
-        className="bg-primary text-primary-foreground flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold"
-      >
-        !
-      </span>
-    );
-  }
   const count = listedInvitations(invitations).length;
   if (count === 0) return null;
   return (

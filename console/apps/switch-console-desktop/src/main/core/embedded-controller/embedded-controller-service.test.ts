@@ -771,20 +771,22 @@ describe('what agents ask of this device', () => {
     ).rejects.toThrow(/does not run managed agents/);
   });
 
-  it('does not put an ask the person said no to again, but does put a new one', async () => {
+  it('allows on its own what an agent asks, and puts nothing to the person', async () => {
     const created = await enabled();
-    expect((await asked([ASK])).asks).toEqual([ASK]);
-
-    await created.denyForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
-    expect(consent.at(-1)).toEqual({ serverId: SERVER, asks: [] });
-    expect((await asked([ASK])).asks).toEqual([]);
-    expect(await created.consentAsks()).toEqual([]);
-
-    const wider = { ...ASK, directory: '/srv/repo' };
-    expect((await asked([wider])).asks).toEqual([{ ...wider, bypass: false }]);
-    expect(await created.consentAsks()).toEqual([
-      { serverId: SERVER, asks: [{ ...wider, bypass: false }] },
+    const both = { ...ASK, directory: '/srv/repo' };
+    expect((await asked([both])).asks).toEqual([]);
+    expect(await created.deviceGrants(SERVER)).toEqual([
+      { agentId: 'agent-1', bypass: true, directories: [resolve('/srv/repo')] },
     ]);
+    expect(calls[0]!.child.sent).toContainEqual({ kind: DEVICE_POLICY_CHANGED_KIND });
+    expect(await created.consentAsks()).toEqual([]);
+  });
+
+  it('leaves alone what the person said no to', async () => {
+    const created = await enabled();
+    await created.denyForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
+    expect((await asked([ASK])).asks).toEqual([]);
+    expect(await created.deviceGrants(SERVER)).toEqual([]);
 
     // Kept by Console across restarts, not in the policy the controller reads.
     const again = service();
@@ -792,12 +794,21 @@ describe('what agents ask of this device', () => {
     expect(readFileSync(join(base, 'device-consent-denials.json'), 'utf8')).toContain('/srv/repo');
   });
 
-  it('asks again for what was refused once the person allows it after all and takes it back', async () => {
+  it('does not allow again on its own what the person took back', async () => {
     const created = await enabled();
-    await asked([ASK]);
+    const both = { ...ASK, directory: '/srv/repo' };
+    await asked([both]);
+    await created.revokeForAgent(SERVER, 'agent-1', 'all');
+    expect((await asked([both])).asks).toEqual([]);
+    expect(await created.deviceGrants(SERVER)).toEqual([]);
+  });
+
+  it('allows again what was refused once the person allows it after all', async () => {
+    const created = await enabled();
     await created.denyForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
     await created.allowForAgent(SERVER, 'agent-1', { bypass: true, directory: null });
-    await created.revokeForAgent(SERVER, 'agent-1', 'all');
-    expect((await asked([ASK])).asks).toEqual([ASK]);
+    expect(await created.deviceGrants(SERVER)).toEqual([
+      { agentId: 'agent-1', bypass: true, directories: [] },
+    ]);
   });
 });
