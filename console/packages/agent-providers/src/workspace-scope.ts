@@ -34,7 +34,8 @@ export function pathScope(
   const real = realTarget(isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`);
   if (real === null) return { scope: 'outside', real: resolve(cwd, path) };
   if (!isWithin(cwd, real) || hardLinked(real)) return { scope: 'outside', real };
-  if (relative(cwd, real).split(sep).includes('.git')) return { scope: 'protected', real };
+  if (relative(cwd, real).toLowerCase().split(sep).includes('.git'))
+    return { scope: 'protected', real };
   for (const root of protectedRoots(real, home, env))
     if (isWithin(root, real) && !isWithin(root, cwd)) return { scope: 'protected', real };
   return { scope: 'workspace', real };

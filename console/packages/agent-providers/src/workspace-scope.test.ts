@@ -72,8 +72,11 @@ describe('pathScope', () => {
 
   it("protects git's own directory inside the workspace", () => {
     expect(scopeIn(work, '.git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.Git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.GIT/config')).toBe('protected');
     expect(scopeIn(work, '.git/config')).toBe('protected');
     expect(scopeIn(work, 'vendor/lib/.git/hooks/post-checkout')).toBe('protected');
+    expect(scopeIn(work, 'vendor/lib/.Git/hooks/post-checkout')).toBe('protected');
   });
 
   it("protects the home directory's dot entries and Switch's state when the workspace is home", () => {
