@@ -1,10 +1,18 @@
-"""The system lane's scenario driver: a person signs in and asks for their box, then waits until it serves them.
+"""The system lane's scenario driver: people sign in and ask for their boxes, then wait until the boxes serve them.
 
-    python3 drive.py STATE_DIR claim [--timeout 300]
+    python3 drive.py STATE_DIR claim [--timeout 300]     # the administrator asks for one box
+    python3 drive.py STATE_DIR people [--people 2]       # each person makes two workspaces and asks for a box in
+                                                         # each, twice at once
+
+`people` makes its accounts with `switch-accounts create` in Core's pod (named for the run, so a second run on the
+same lane makes new ones), signs each in, makes two workspaces through `POST /gateway/organizations`, and in each
+workspace sends two `ensure` requests at once on one session: both must answer with the same machine. It waits until
+every machine is ready.
 
 Talks to Core over HTTPS through a `kubectl port-forward` of its own (127.0.0.1:18443, the lane's context only),
-trusting the lane's CA. Prints one JSON line per state change and exits 0 once the machine is ready with a
-controller that has reported, 1 if it fails or the timeout passes. Prints no token or password.
+trusting the lane's CA. Prints one JSON line per state change and exits 0 once every machine is ready with a
+controller that has reported, 1 if one fails, an answer is refused, or the timeout passes. Prints no token or
+password.
 """
 
 from __future__ import annotations
@@ -12,12 +20,14 @@ from __future__ import annotations
 import argparse
 import http.cookiejar
 import json
+import secrets
 import ssl
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -47,48 +57,113 @@ class Core:
             raw = answer.read()
         return json.loads(raw) if raw else None
 
-    def sign_in(self, password: str) -> None:
-        self.call("POST", "/gateway/auth/login", {"email": ADMIN, "password": password})
+    def sign_in(self, email: str, password: str) -> None:
+        self.call("POST", "/gateway/auth/login", {"email": email, "password": password})
 
 
-def claim(core: Core, timeout_s: float) -> int:
-    machine = core.call("POST", "/gateway/hosted-machines/ensure", {})
-    machine_id = machine["machine_id"]
+def _say(**fields: Any) -> None:
+    print(json.dumps(fields), flush=True)
+
+
+def wait_ready(watched: list[tuple[Core, str]], timeout_s: float) -> int:
+    """Until every (session, machine) is ready with a controller that reported; 1 at the first error."""
     deadline = time.monotonic() + timeout_s
-    last: tuple[Any, ...] | None = None
-    while time.monotonic() < deadline:
-        m = core.call("GET", f"/gateway/hosted-machines/{machine_id}")
-        now = (
-            m["state"],
-            m["controller_id"] is not None,
-            m["heartbeat_at"] is not None,
-            m["error_code"],
-        )
-        if now != last:
-            print(json.dumps({"machine": machine_id, "state": now[0], "controller": now[1],
-                              "reported": now[2], "error": now[3]}), flush=True)  # fmt: skip
-            last = now
-        if (
-            m["state"] in ("ready", "running")
-            and m["controller_id"]
-            and m["heartbeat_at"]
-        ):
-            return 0
-        if m["state"] == "error":
-            return 1
+    last: dict[str, tuple[Any, ...]] = {}
+    waiting = dict((machine_id, core) for core, machine_id in watched)
+    while waiting and time.monotonic() < deadline:
+        for machine_id, core in list(waiting.items()):
+            m = core.call("GET", f"/gateway/hosted-machines/{machine_id}")
+            now = (
+                m["state"],
+                m["controller_id"] is not None,
+                m["heartbeat_at"] is not None,
+                m["error_code"],
+            )
+            if now != last.get(machine_id):
+                _say(
+                    machine=machine_id,
+                    state=now[0],
+                    controller=now[1],
+                    reported=now[2],
+                    error=now[3],
+                )
+                last[machine_id] = now
+            if (
+                m["state"] in ("ready", "running")
+                and m["controller_id"]
+                and m["heartbeat_at"]
+            ):
+                del waiting[machine_id]
+            elif m["state"] == "error":
+                return 1
         time.sleep(3)
-    print(json.dumps({"machine": machine_id, "timeout": timeout_s}), flush=True)
-    return 1
+    if waiting:
+        _say(timeout=timeout_s, waiting=sorted(waiting))
+        return 1
+    return 0
+
+
+def claim(state: Path, password: str, timeout_s: float) -> int:
+    core = Core(state)
+    core.sign_in(ADMIN, password)
+    machine = core.call("POST", "/gateway/hosted-machines/ensure", {})
+    return wait_ready([(core, machine["machine_id"])], timeout_s)
+
+
+def _make_account(email: str, password: str) -> None:
+    subprocess.run(
+        ["kubectl", "--context", CONTEXT, "-n", "switch-core", "exec", "-i", "deploy/switch-core", "-c", "core",
+         "--", "switch-accounts", "create", email, "--name", email.split("@")[0]],
+        input=password + "\n", text=True, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+
+
+def people(state: Path, count: int, timeout_s: float) -> int:
+    run = secrets.token_hex(3)
+    watched: list[tuple[Core, str]] = []
+    for i in range(count):
+        email, password = f"p{i}-{run}@lane.invalid", secrets.token_urlsafe(18)
+        _make_account(email, password)
+        maker = Core(state)
+        maker.sign_in(email, password)
+        workspaces = [
+            maker.call("POST", "/gateway/organizations",
+                       {"name": f"lane-{run}-p{i}-{w}", "workspace_name": f"lane-{run}-p{i}-{w}"})["workspace"]["id"]
+            for w in ("a", "b")
+        ]  # fmt: skip
+        for workspace in workspaces:
+            core = Core(state)
+            core.sign_in(email, password)
+            core.call("POST", f"/gateway/tenants/{workspace}/switch")
+            with ThreadPoolExecutor(2) as pool:
+                answers = list(
+                    pool.map(
+                        lambda _: core.call(
+                            "POST", "/gateway/hosted-machines/ensure", {}
+                        ),
+                        range(2),
+                    )
+                )
+            ids = {a["machine_id"] for a in answers}
+            _say(person=i, workspace=workspace, machines=sorted(ids))
+            if len(ids) != 1:
+                _say(
+                    refused="two ensures at once gave two machines",
+                    machines=sorted(ids),
+                )
+                return 1
+            watched.append((core, ids.pop()))
+    return wait_ready(watched, timeout_s)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("state", type=Path)
-    parser.add_argument("scenario", choices=["claim"])
-    parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument("scenario", choices=["claim", "people"])
+    parser.add_argument("--people", type=int, default=2)
+    parser.add_argument("--timeout", type=float, default=420.0)
     args = parser.parse_args()
-    secrets = json.loads((args.state / "secrets.json").read_text())
-    core = Core(args.state)
+    kept = json.loads((args.state / "secrets.json").read_text())
     forward = subprocess.Popen(
         [
             "kubectl",
@@ -104,9 +179,10 @@ def main() -> int:
         stderr=subprocess.DEVNULL,
     )
     try:
-        _wait_for_forward(core)
-        core.sign_in(secrets["admin_password"])
-        return claim(core, args.timeout)
+        _wait_for_forward(Core(args.state))
+        if args.scenario == "claim":
+            return claim(args.state, kept["admin_password"], args.timeout)
+        return people(args.state, args.people, args.timeout)
     except urllib.error.HTTPError as error:
         print(json.dumps({"refused": error.code, "url": error.url}), flush=True)
         return 1

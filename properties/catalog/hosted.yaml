@@ -12,8 +12,6 @@ properties:
     levels: [model, code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       Security-relevant: a box another person can enroll on or reach runs
       their agents with someone else's logins. Core takes the tenant from the
@@ -36,6 +34,13 @@ properties:
       lapsed leases, a stale operator and Core's timeout: the owner entry
       names the bind's person, egress only follows it, and a code only
       follows `owner_writing`.
+      The system level, in the hosted lane (see `hosted.one-live-box`):
+      `history/hosted.py` checks that a live box's namespace carries its
+      machine's id and names its owner in `box-owners`, that a box nobody
+      claimed holds no code, proxy login, way out or owner, that no box
+      holds a code or login without its owner recorded, that each
+      workspace's controller on a machine is the owner's in that workspace,
+      and that every box Core asked for a person names its owner.
   - id: hosted.deleted-account-leaves-no-box
     title: A deleted account keeps no box and no credential
     statement: >
@@ -79,8 +84,6 @@ properties:
     levels: [model, code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       Held by the partial unique indexes on `cloud_machines`
       (`uq_cloud_machine_owner_box`, `uq_cloud_machine_owner_vm`), by the pool
@@ -106,6 +109,15 @@ properties:
       operator skipping its re-check before the box-map entry was not seen
       to break anything, as designed: such a box is mapped for a machine
       already wanted deleted and is removed.
+      The system level: the hosted lane (`deploy/hosted/system-lane`) runs
+      Core, the box operator, scaler, reaper, remover, egress-lists and squid
+      from their real images on kind, each on the RBAC the cluster contract
+      records. Its `people` scenario has two people each make two workspaces
+      and ask for a box in each twice at once; both answers must name one
+      machine. `history/hosted.py` then reads Core's machines and pool boxes
+      and the cluster's lists: one live box per person and workspace, no
+      namespace mapped to two machines (a retired one included), and no pool
+      box namespace shared. `test_history_hosted.py` plants each violation.
   - id: hosted.reaper-spares-owned
     title: Clean-up never deletes a box someone owns
     statement: >

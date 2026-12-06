@@ -6,8 +6,9 @@
 #   ./lane.sh up        # make (or refresh) the cluster, build and push the images, apply, wait
 #   ./lane.sh down      # delete the cluster and the registry
 #   ./lane.sh state     # print the state directory (tokens, CA, images.json)
+#   ./lane.sh check     # the history check (properties/history/hosted.py) on what the lane holds now
 #
-# Then `python3 drive.py "$(./lane.sh state)" claim`: a person asks for a box and waits until it serves them.
+# A run: `./lane.sh up`, `python3 drive.py "$(./lane.sh state)" people`, `./lane.sh check`.
 #
 # The cluster is `kind-switch-system-lane`. Every kubectl call names that context, and the script refuses one
 # that points anywhere but this machine.
@@ -124,6 +125,27 @@ JSON
   say "up: $context, state in $state"
 }
 
+check() {
+  need kubectl; need uv
+  local_only
+  kctl get namespaces,secrets,networkpolicies -A -o json > "$state/cluster.json"
+  chmod 600 "$state/cluster.json"
+  python3 -I -c 'import json,sys; open(sys.argv[2],"wb").write(bytes.fromhex(json.load(open(sys.argv[1]))["keyed_id_key"]))' \
+    "$state/secrets.json" "$state/keyed-id.key"
+  chmod 600 "$state/keyed-id.key"
+  kctl -n switch-core port-forward svc/postgres 15432:5432 >/dev/null 2>&1 &
+  local forward=$!
+  trap 'kill $forward 2>/dev/null || true' RETURN
+  local tries=0
+  until python3 -I -c 'import socket; socket.create_connection(("127.0.0.1", 15432), 1)' 2>/dev/null; do
+    tries=$((tries + 1)); [ "$tries" -lt 30 ] || fail "the port-forward to Postgres never answered"; sleep 1
+  done
+  DB_HOST=127.0.0.1 DB_PORT=15432 DB_NAME=switch DB_OWNER_USER=switch_owner \
+    DB_OWNER_PASSWORD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["db_owner_password"])' "$state/secrets.json")" \
+    uv run --quiet --project "$repo/core" python "$repo/properties/history/hosted.py" \
+      --cluster "$state/cluster.json" --keyed-id-key "$state/keyed-id.key"
+}
+
 down() {
   need kind
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
@@ -136,5 +158,6 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   state) echo "$state" ;;
-  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  check) check ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

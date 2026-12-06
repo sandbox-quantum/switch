@@ -83,6 +83,14 @@ empty history passes anything.
 Run by hand against a stack (`just e2e-fast --keep`, then the `DB_*` variables
 from its env file): `properties/history/check.sh`.
 
+`history/hosted.py` does the same for hosted boxes, on what the hosted
+system lane (`deploy/hosted/system-lane`) leaves: Core's machines, pool boxes,
+controllers and box requests, and the cluster's lists and box namespaces as
+`kubectl get namespaces,secrets,networkpolicies -A -o json` prints them. It
+prints no secret value, and a run with no live box and no controller fails,
+as an empty history would pass anything. Run it with `lane.sh check` after a
+scenario (`drive.py`).
+
 ## Assertions in the server
 
 The server states some properties as Antithesis assertions (`always`,
