@@ -600,6 +600,7 @@ class HostedMigrations:
                         raise MigrationRefused(
                             "not_frozen", "The machine isn't frozen for the move."
                         )
+                    await self._store.lift_move_hold(self._factory, machine.id)
                     machine.stop_reason = None
                     self._store.start(machine, now)
                 else:

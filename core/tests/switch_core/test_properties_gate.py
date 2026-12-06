@@ -553,3 +553,63 @@ def test_a_jsdoc_property_tag_and_other_export_forms(
     tags, problems = gate.find_tags(tmp_path)
     assert problems == []
     assert [(t.level, t.target) for t in tags["area.thing"]] == [("system", "Probe")]
+
+
+NIGHTLY_WORKFLOW = """\
+jobs:
+  state-machines:
+    strategy:
+      matrix:
+        machine:
+          - listed_machine
+"""
+SHARDED = "def test_it(shard: Shard) -> None:\n    pass\n"
+
+
+def test_a_sharded_machine_missing_from_the_nightly_matrix_fails(
+    gate: ModuleType, tmp_path: Path
+) -> None:
+    catalog(tmp_path, entry())
+    write(tmp_path, ".github/workflows/properties-scheduled.yml", NIGHTLY_WORKFLOW)
+    write(tmp_path, "core/tests/switch_core/properties/test_listed_machine.py", SHARDED)
+    assert gate.check(tmp_path) == []
+    write(tmp_path, "core/tests/switch_core/properties/test_new_machine.py", SHARDED)
+    assert gate.check(tmp_path) == [
+        "core/tests/switch_core/properties/test_new_machine.py: a sharded machine missing "
+        "from .github/workflows/properties-scheduled.yml's matrix"
+    ]
+
+
+def test_a_test_file_without_shards_needs_no_nightly_entry(
+    gate: ModuleType, tmp_path: Path
+) -> None:
+    catalog(tmp_path, entry())
+    write(tmp_path, ".github/workflows/properties-scheduled.yml", NIGHTLY_WORKFLOW)
+    write(tmp_path, "core/tests/switch_core/properties/test_listed_machine.py", SHARDED)
+    write(
+        tmp_path,
+        "core/tests/switch_core/properties/test_formats.py",
+        "def test_it() -> None:\n    pass\n",
+    )
+    assert gate.check(tmp_path) == []
+
+
+def test_a_nightly_entry_with_no_test_file_fails(
+    gate: ModuleType, tmp_path: Path
+) -> None:
+    catalog(tmp_path, entry())
+    write(tmp_path, ".github/workflows/properties-scheduled.yml", NIGHTLY_WORKFLOW)
+    assert gate.check(tmp_path) == [
+        ".github/workflows/properties-scheduled.yml: lists listed_machine, but "
+        "core/tests/switch_core/properties/test_listed_machine.py does not exist"
+    ]
+
+
+def test_a_nightly_workflow_without_its_matrix_fails(
+    gate: ModuleType, tmp_path: Path
+) -> None:
+    catalog(tmp_path, entry())
+    write(tmp_path, ".github/workflows/properties-scheduled.yml", "jobs: {}\n")
+    assert gate.check(tmp_path) == [
+        ".github/workflows/properties-scheduled.yml: no state-machines matrix to check (KeyError)"
+    ]

@@ -4,7 +4,9 @@ Quint models of the concurrent parts of Switch. `delivery.qnt` follows how a
 room's rows reach an agent; `ownership.qnt` follows how owned work passes
 between processes, and `ownership_eventual.qnt` whether it always comes back
 to one; `signals.qnt` follows how a change reaches what other
-processes hold when the `NOTIFY` announcing it is lost; `configs.qnt` says what bounds each check runs at and which
+processes hold when the `NOTIFY` announcing it is lost; `hosted_bind.qnt`
+follows how a warm-pool box becomes a person's and how a failed bind is
+cleaned up; `configs.qnt` says what bounds each check runs at and which
 behaviours that are not in the code each invariant must fail on.
 
 ```bash
@@ -176,6 +178,45 @@ on the database fails through the pool and TCP timeouts and is tried again,
 and those bound it. The model keeps each stamp as its rank among those in use,
 which bounds the states without changing which reads apply.
 
+## Binding a warm-pool box
+
+`hosted_bind.qnt` has one pool box, two people, two box operators and one
+operator crash, and no time: a lease lapsing and Core's bind timeout are
+events that may come at any point. `hosted_bind_check` takes about 15
+seconds, `hosted_bind_eventual` under a minute.
+
+| Field | Is | In the code |
+| --- | --- | --- |
+| `pool`, `reapable` | The pool row and whether its retire reason lets the reaper take it | `hosted_pool_boxes` |
+| `machines` | Machine rows: the pool box's (its id) and each person's made from scratch | `cloud_machines` |
+| `bind` | The bind request: its person, the operator whose claim is current, the lease, `owner_writing`, the result | the `bind` entries in `server_audit_events` |
+| `ops[o].pc` | Where an operator is in the bind it holds (B1, `owner_writing`, B2, B3, the re-check, B4, the result) | `BoxOperator.bind` |
+| `ns`, `owner`, `egress`, `mapped`, `removal` | The namespace, its `box-owners` entry, its `agent-egress`, the `box-map` entries naming it, `box-removals` | the cluster |
+| `removal_named` | Core named the box for removal | `box_deleted`'s entry |
+| `reaper`, `reaper_safe` | The reaper between its read of the lists and its delete | `reap_once` |
+
+A claim's token is the operator holding it: an operator holds one claim at a
+time and forgets it when it crashes, so a token is current exactly when its
+operator is the bind's latest claimer. A stale operator's calls to Core are
+refused while its writes to the cluster still land, which is the window the
+re-check before B4 is for.
+
+| Invariant | Property | It says |
+| --- | --- | --- |
+| `OneLiveBox` | `hosted.one-live-box` | A person has at most one live box, the pool box is claimed once, and its namespace is mapped to no other machine |
+| `OwnerIsTheClaimant` | `hosted.box-serves-its-owner` | The box's owner entry names its bind's person, its machine's owner |
+| `EgressOnlyWithOwner` | `hosted.box-serves-its-owner` | The box reaches nothing until its owner is written |
+| `CodeOnlyForCommittedBox` | `hosted.box-serves-its-owner` | Its machine gets an enrolment code only once its bind recorded `owner_writing` or is done |
+| `OwnedNeverReaped` | `hosted.reaper-spares-owned` | The reaper never deletes a namespace with an owner |
+| `ClaimSettles` | `hosted.claim-settles` | Under fairness for what the system does on its own, every bind ends, every machine wanted running becomes ready, and every box a failed bind leaves is reaped or removed |
+
+Skipping the reaper's check of `box-owners` is not a mutant: Core retires a
+pool box as reapable only before `owner_writing`, and the owner is written
+only after it, so `OwnedNeverReaped` holds without that check, which is there
+in case Core is wrong. Skipping the re-check before B4 is not one either: the
+box is then mapped for a machine already wanted deleted, which goes down the
+removal path as designed.
+
 ## Mutants
 
 Each module `mutant_*` in `configs.qnt` switches on one behaviour that is not
@@ -216,6 +257,14 @@ invariant that held on such a system could not have caught that bug.
 | `ttl_from_store` | The TTL counted from when the read is stored, so a slow read is kept longer | `NoWrongAnswerPastBound` |
 | `no_wake_on_reconnect` | The message listener does not wake every room on reconnect | `NoStrandedRow` |
 | `reads_announced_row` | A woken subscriber reads the row the announcement named, not everything after its cursor | `ReadsEveryRow` |
+| `claim_without_lock` | A claim that doesn't check the person's live box, as two crossing without the claims lock | `OneLiveBox` |
+| `pool_claim_ignores_state` | A pool box claimed in any state but gone, not only waiting | `OneLiveBox` |
+| `owner_without_asking` | The operator writes the owner without Core recording `owner_writing` | `OwnedNeverReaped` |
+| `fail_bind_ignores_owner` | A failed bind retires its pool box as reapable whatever it reached | `OwnedNeverReaped` |
+| `egress_before_owner` | The box gets its egress before its owner | `EgressOnlyWithOwner` |
+| `prepare_skips_owner_written` | `prepare` gives a pool box's machine a code before its owner is written | `CodeOnlyForCommittedBox` |
+| `fail_bind_keeps_pool` | A bind failed before its owner leaves its pool box claimed | `ClaimSettles` |
+| `deleted_box_never_named` | A box whose bind failed after its owner is never named for removal | `ClaimSettles` |
 
 `created_at_transaction_start` is the code as it was. `created_at` defaulted to `now()`, the start of
 the transaction, so a transaction that began earlier and numbered its event later

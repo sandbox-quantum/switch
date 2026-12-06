@@ -113,6 +113,10 @@ known-first-party = ["switch_core"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# The hosted box services (stdlib only) and the fake cluster they run on, for
+# the property machines that drive them against Core
+# (`tests/switch_core/properties/hosted_cluster_machine.py`).
+pythonpath = ["../deploy/hosted/controller/src", "../deploy/hosted/controller/tests"]
 addopts = "-m 'not integration and not benchmark and not schemathesis'"
 markers = [
     "schemathesis: fuzzes the gateway from its OpenAPI schema (minutes; excluded from the default run, run it with -m schemathesis)",

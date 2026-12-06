@@ -82,6 +82,29 @@ empty history passes anything.
 Run by hand against a stack (`just e2e-fast --keep`, then the `DB_*` variables
 from its env file): `properties/history/check.sh`.
 
+`history/hosted.py` does the same for hosted boxes, on what the hosted
+system lane (`deploy/hosted/system-lane`) leaves: Core's machines, pool boxes,
+controllers and box requests, and the cluster's lists and box namespaces as
+`kubectl get namespaces,secrets,networkpolicies -A -o json` prints them, and
+the API server's audit log of writes to box StatefulSets. It prints no secret
+value, and a run with no live box and no controller fails,
+as an empty history would pass anything. Run it with `lane.sh check` after a
+scenario (`drive.py`).
+
+`history/hosted_migration.py` reads what a move from a v1 machine to a box
+left in the migration end-to-end run's database
+(`deploy/hosted/migration-e2e/run_e2e.sh` runs it on the way out of a run
+that passed): the move's record and audited steps, the machine, each
+workspace's controller and hold, and the agents the run seeded.
+
+Neither runs on a pull request: they need a kind cluster and take tens of
+minutes. The nightly run (`.github/workflows/properties-scheduled.yml`) brings
+the lane up and drives `people`, `faults` and `rollout` before `lane.sh
+check`, and runs the move once per way it can end; a failure keeps the logs as
+an artifact. The same run holds the state machines at their nightly profile,
+one runner each: a new sharded machine needs its entry in that matrix, which
+the gate checks.
+
 ## Assertions in the server
 
 The server states some properties as Antithesis assertions (`always`,

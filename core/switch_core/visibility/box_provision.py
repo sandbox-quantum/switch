@@ -56,6 +56,7 @@ from switch_core.db.stores.hosted_machine_store import (
     PoolPick,
     _advisory_lock,
     bump_revision,
+    capacity_used,
     ever_hosted,
     lock_claims,
     lock_machine,
@@ -1141,8 +1142,9 @@ async def refill_pool(
     """Ask for pool boxes up to `hosted_pool_size`: `size − (waiting +
     requested + binds still open)` new `pool` requests, only with box provisioning on, a key to
     name them, and a box operator that said it can make pool boxes within
-    `OPERATOR_FRESH`. Under the claims lock, counted against the per-minute
-    limit and the ceiling like any request, and never taking the last free
+    `OPERATOR_FRESH`. Under the claims lock, never past the launch capacity
+    (`capacity_used`), counted against the per-minute limit and the ceiling
+    like any request, and never taking the last free
     slot of the per-minute window (a person's fallback comes first). Returns
     the new pool box ids."""
     from switch_core.db.stores import hosted_pool_store
@@ -1171,6 +1173,10 @@ async def refill_pool(
             binding = await _binds_open(session, now)
             wanted = size - counted["waiting"] - counted["requested"] - binding
             for _ in range(max(0, wanted)):
+                # A pool box counts towards the launch capacity as a person's
+                # box does, so the pool never takes it past what's left.
+                if await capacity_used(session) >= config.hosted_launch_capacity:
+                    break
                 waiting = await _cap_reached(
                     session,
                     now=now,

@@ -758,6 +758,45 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **The warm pool no longer grows past the launch capacity.** Pool boxes count
+  towards `HOSTED_LAUNCH_CAPACITY` when a person claims one, but the pool's
+  refill was bounded only by the box ceiling, so with live boxes near the
+  capacity it could ask for more and leave live and pooled boxes over it. The
+  refill now stops at the capacity too.
+- **A deleted account's cloud box no longer keeps a live controller
+  credential when its first revoke is lost.** Deleting or resetting an account
+  revoked each box's controllers once, after wanting the box deleted; if that
+  revoke failed or the server stopped in between, no later attempt made it, and
+  the deletion could finish with the credential still valid on the box's disk.
+  The controllers are now revoked again when the box reaches zero, before it
+  counts as deleted and its disk is removed.
+- **Rolling back a move to a box gives the agents back after an interrupted
+  flip.** If the move's flip stopped partway (the v1 controller already
+  revoked and the agents held on it, the move still recorded at its snapshot),
+  a rollback restarted the v1 machine but left the agents held, so its new
+  controller never took them. The rollback now lets go of them.
+- **The cluster contract lists the box scaler's read of a box's enrolment
+  Secret.** The scaler reads `switch-enrol` in a box's namespace before it
+  writes a new code, but `deploy/hosted/contract/rbac.json` recorded only the
+  write. On RBAC granted from the contract, the read was refused and the box
+  never got its registration code, so it never started. Check RBAC built from
+  an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
+- **The v1 to v2 move's copy works on nodes that protect FIFOs, and fails fast
+  when one side never starts.** The copy job's reader opened the stream to the
+  writer in a way that creates it if missing. On a node with
+  `fs.protected_fifos` set (systemd's default), that open of the writer's FIFO
+  in the shared volume was refused even to the reader's root, so every copy
+  failed. The reader now opens the FIFO as it is. And a reader that died before
+  connecting left the writer waiting until the job's 4-hour deadline: the
+  reader now says hello as it connects, and the writer gives up after 5 minutes
+  without one.
+- **A critical box update no longer stops a box in the middle of a turn that
+  began after the last controller report.** Past a critical update's deadline
+  Core stopped a box as soon as its controller's last report said nothing ran,
+  even if a message had reached the box since and started a turn the report
+  could not show. A box now counts as quiet only when every report is at least
+  as new as its last message. The same check keeps a box from going idle
+  early when its idle stop is set under five minutes.
 - **A cached controller token or room membership no longer outlives its TTL
   after a slow read.** The TTL counted from when the read was stored, so a
   change missed while the read was in flight could be served for the TTL plus
