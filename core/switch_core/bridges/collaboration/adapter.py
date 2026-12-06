@@ -23,6 +23,7 @@ from switch_core.agent_icon import (
     generated_icon_url,
     initials_icon_url,
     is_third_party_avatar,
+    platform_icon_url,
 )
 from switch_core.bridges.collaboration.ingress import CallbackEndpoint
 from switch_core.bridges.collaboration.install import InboundWebhook, WebhookRequest
@@ -3141,7 +3142,7 @@ class PlatformAdapter(ABC):
 
         Pure and synchronous so it composes with a single lookup: an override
         adjusts the URL, it does not go looking for one."""
-        return icon_url
+        return platform_icon_url(icon_url)
 
     def escape_label_for_body(self, label: str) -> str:
         """Neutralise a label's markup before it goes into message text.

@@ -356,3 +356,24 @@ def normalise_icon_url(url: str | None) -> str | None:
         return None
 
     return prepare_icon_url(url)
+
+
+# switch-buddy's picture, as its official template stores it.
+BUDDY_ICON_URL = "https://raw.githubusercontent.com/sandbox-quantum/switch/main/assets/switch-buddy.png"
+# The first characters of the SHA-256 of `assets/switch-buddy.png`. The picture
+# is redrawn at the same address, and chat platforms cache an icon by its URL,
+# so each drawing is handed to them under its own address. A test holds this to
+# the file, so redrawing it means changing this too.
+BUDDY_ICON_VERSION = "7c12a94a9d71"
+
+
+def platform_icon_url(url: str) -> str:
+    """`url` as a chat platform should be handed it.
+
+    switch-buddy's picture gains its version, so a platform that fetched an
+    earlier drawing fetches this one rather than showing the one it cached.
+    Any other URL is returned as it is.
+    """
+    if url != BUDDY_ICON_URL:
+        return url
+    return f"{url}?v={BUDDY_ICON_VERSION}"

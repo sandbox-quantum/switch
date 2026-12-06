@@ -403,20 +403,14 @@ def _channel_creation_refused(
 def _private_chat_member_refused(
     error: discord.HTTPException, channel_name: str, user_name: str
 ) -> BridgeOperationError:
-    """What to raise when Discord made a private chat's channel but refused to
-    let its person see it. Like `_channel_creation_refused`, a
-    `BridgeOperationError` so the chat fails with the reason, not a bare 500."""
+    """What to raise when Discord won't say who a private chat's person is on
+    the server, before its channel is made. Like `_channel_creation_refused`,
+    a `BridgeOperationError` so the chat fails with the reason, not a bare
+    500."""
     prefix = (
         f"Discord would not add {user_name} to private channel #{channel_name} "
         f"({error.status}, code {error.code}: {error.text or 'no message'})"
     )
-    if error.code == _MISSING_PERMISSIONS_CODE:
-        return BridgeOperationError(
-            f"{prefix}. The Switch bot's role on this Discord server is missing "
-            "the Manage Roles permission, which Discord asks for to change who "
-            "can see a channel. In Discord, open Server Settings, then Roles, "
-            "select the bot's role and turn on Manage Roles."
-        )
     if error.code == _UNKNOWN_MEMBER_CODE:
         return BridgeOperationError(
             f"{prefix}. {user_name} isn't a member of the Discord server this "
@@ -4024,48 +4018,54 @@ class DiscordAdapter(PlatformAdapter):
         channel_name = self._sanitize_channel_name(f"{agent_name}-{user_name}")
         try:
             guild = await self._get_guild()
-            channel = await guild.create_text_channel(
-                name=channel_name,
-                topic=f"Direct conversation between {user_name} and {agent_name}",
-                overwrites=self._private_channel_overwrites(guild),
-            )
         except discord.HTTPException as error:
             raise _channel_creation_refused(error, channel_name) from error
         try:
             member = await self._get_member(guild, user_external_id)
-            await channel.set_permissions(member, view_channel=True)
         except discord.HTTPException as error:
-            # The channel exists but its person can't see it, so nobody could
-            # use it: take it down again rather than leave it behind.
-            try:
-                await channel.delete(reason="Switch could not add the person to it")
-            except discord.HTTPException:
-                logger.warning(
-                    "Could not delete Discord channel %s after failing to add "
-                    "user %s to it",
-                    channel.id,
-                    user_external_id,
-                    exc_info=True,
-                )
             raise _private_chat_member_refused(
                 error, channel_name, user_name
             ) from error
+        # Its person is let in as the channel is made, so there is no second
+        # call to fail and leave a channel only the server's admins can see.
+        overwrites = self._private_channel_overwrites(guild)
+        overwrites[member] = discord.PermissionOverwrite(view_channel=True)
+        try:
+            channel = await guild.create_text_channel(
+                name=channel_name,
+                topic=f"Direct conversation between {user_name} and {agent_name}",
+                overwrites=overwrites,
+            )
+        except discord.HTTPException as error:
+            raise _channel_creation_refused(error, channel_name) from error
         return str(channel.id)
 
     @staticmethod
     def _sanitize_channel_name(name: str) -> str:
         return re.sub(r"[^a-z0-9_-]", "-", name.lower()).strip("-")[:100]
 
-    @staticmethod
     def _private_channel_overwrites(
-        guild: Any,
+        self, guild: Any
     ) -> dict[Any, discord.PermissionOverwrite]:
+        """Hidden from everyone but the bot. The bot is named by its id when
+        the server isn't cached (fetched over REST, `guild.me` is None):
+        leaving it out would lock it out of the channel it makes."""
         overwrites: dict[Any, discord.PermissionOverwrite] = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False)
         }
-        me = getattr(guild, "me", None)
-        if me is not None:
-            overwrites[me] = discord.PermissionOverwrite(view_channel=True)
+        me: Any = getattr(guild, "me", None)
+        if me is None:
+            client = self._require_client()
+            bot_id = client.user.id if client.user is not None else None
+            if bot_id is None:
+                bot_id = client.application_id
+            if bot_id is None:
+                raise BridgeOperationError(
+                    "Discord didn't say which user the Switch bot is, so a "
+                    "private channel would lock the bot out. Try again shortly."
+                )
+            me = discord.Object(id=bot_id, type=discord.Member)
+        overwrites[me] = discord.PermissionOverwrite(view_channel=True)
         return overwrites
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
