@@ -556,11 +556,14 @@ def test_switch_buddy_joins_introduces_and_links_the_rooms_it_creates():
     assert "don't join it" not in text
     assert "add yourself with `invite_agent_to_room`" in text
     assert "even when the template has a `kickoff`" in text
-    assert "post a short welcome" in text
+    assert "post a welcome of one or two short sentences" in text
     assert "targeting the owner's username on bridged channels" in text
     assert 'a concrete "try this now" prompt wrapped in inline backticks' in text
     assert "if teammates are in the room, note you answer the owner by default" in text
-    assert "produce a useful starter artifact from what you know" in text
+    assert "ask it to introduce itself to them" in text
+    assert "Don't ask it for a tour, an analysis or a list of suggestions" in text
+    assert "Then invite the team, as its own short message in the room" in text
+    assert "**Be very concise in rooms.** Answer first" in text
     assert "<#<external_channel_id>>" in text
     assert "**[Open <room name> →](<channel_url>)**" in text
     assert "switchdash://open/room/<room-id>" in text
