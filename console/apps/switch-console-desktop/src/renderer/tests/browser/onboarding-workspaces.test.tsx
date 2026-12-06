@@ -367,8 +367,38 @@ describe('picking a workspace after signing in', () => {
     expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain('Retry');
   });
 
-  it('offers workspaces open to your e-mail domain, and joins one', async () => {
+  it('does not offer workspaces open to your e-mail domain to someone already in one', async () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Skunkworks',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    // Nothing to choose between: the one they are in opens.
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+    expect(el.querySelectorAll('[data-testid="joinable-workspace-row"]')).toHaveLength(0);
+  });
+
+  it('goes on for someone already in a workspace though the domain check failed', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    listJoinableWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
+
+    await renderAtPickWorkspace();
+
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+  });
+
+  it('offers workspaces open to your e-mail domain to someone in none, and joins one', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
       workspaces: [
@@ -399,7 +429,7 @@ describe('picking a workspace after signing in', () => {
   });
 
   it('does not choose for you when the domain check failed', async () => {
-    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    resolveWorkspaces.mockResolvedValue([]);
     listJoinableWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
 
     const el = await renderAtPickWorkspace();
@@ -440,6 +470,21 @@ describe('picking a workspace after signing in', () => {
       workspace('ws-2', 'Default', 'Globex'),
       workspace('ws-3', 'Research', 'Globex'),
     ]);
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('Choose your organization');
+    expect(el.textContent).not.toContain('Choose your workspace');
+    const rows = [...el.querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows).toEqual([
+      'AAcmememberOpen',
+      'GGlobexDefaultmemberOpen',
+      'GGlobexResearchmemberOpen',
+    ]);
+  });
+
+  it('names the organization of a workspace open to your e-mail domain', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
       workspaces: [
@@ -455,12 +500,8 @@ describe('picking a workspace after signing in', () => {
     const el = await renderAtPickWorkspace();
 
     expect(el.textContent).toContain('Choose your organization');
-    expect(el.textContent).not.toContain('Choose your workspace');
     const rows = [...el.querySelectorAll('li')].map((row) => row.textContent);
-    expect(rows[0]).toBe('AAcmememberOpen');
-    expect(rows[1]).toBe('GGlobexDefaultmemberOpen');
-    expect(rows[2]).toBe('GGlobexResearchmemberOpen');
-    expect(rows[3]).toBe('IInitechOpen to anyone at acme.exampleJoin');
+    expect(rows).toEqual(['IInitechOpen to anyone at acme.exampleJoin']);
   });
 
   it('does not ask a question with one answer', async () => {

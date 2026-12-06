@@ -173,6 +173,7 @@ import {
   cancelGitHubBrowserFlow,
 } from './github-browser-flow';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
+import { recentAuthConfig, rememberAuthConfig } from './recent-auth-config';
 import { hostUnreachable, requireReachableServer, requireServer } from './require-server';
 import {
   assertEncryptedOrConfirmed,
@@ -564,7 +565,17 @@ async function reportingCloudMachine<T>(
 async function readAuthConfig(server: SwitchServer): Promise<SwitchAuthConfig> {
   const config = await fetchAuthConfig(server);
   recordServerDeploymentKind(server.url, config.deploymentKind);
+  rememberAuthConfig(server.url, config);
   return config;
+}
+
+/**
+ * The server's sign-in settings as read a moment ago, else read now. A
+ * sign-in starts right after the page that offers it read them, and reading
+ * them twice makes the person wait for the same answer.
+ */
+async function authConfigForSignIn(server: SwitchServer): Promise<SwitchAuthConfig> {
+  return recentAuthConfig(server.url) ?? readAuthConfig(server);
 }
 
 /** The servers asked this run, so one predating the answer is not asked on every status check. */
@@ -1170,7 +1181,7 @@ export const switchServersController = createRPCController({
     }
     let result: Result<true, LoginError>;
     try {
-      const config = await readAuthConfig(server);
+      const config = await authConfigForSignIn(server);
       result = await oidcLogin(server, provider, oidcSignInPlace(server, config, view));
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.

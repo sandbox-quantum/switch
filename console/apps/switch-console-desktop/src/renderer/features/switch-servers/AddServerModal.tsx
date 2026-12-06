@@ -45,6 +45,7 @@ import {
   machineUnavailableReason,
   type SignedIn,
   ServerSignInFields,
+  SignInOpening,
   signsInWithAuthKit,
   useServerSignIn,
 } from './server-sign-in';
@@ -1491,6 +1492,11 @@ export const SignInStep = observer(function SignInStep({
           signIn.cancelOidc();
           onBack();
         };
+
+  // Switch Cloud's sign-in is AuthKit's page over the whole window: while its
+  // sign-in settings are read, the window is as it will be just before that
+  // page, rather than a page of Console's own for a moment.
+  if (cloud && !signIn.config && !signIn.configCheckFailed) return <SignInOpening />;
 
   return (
     <WizardFrame

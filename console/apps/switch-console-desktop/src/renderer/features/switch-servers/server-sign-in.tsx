@@ -279,6 +279,22 @@ function boundsOf(element: HTMLElement): SignInViewBounds {
   return { x: box.left, y: box.top, width: box.width, height: box.height };
 }
 
+/**
+ * The window with nothing on it but a spinner, as it is just before AuthKit's
+ * page is drawn over it: for the moment a page takes to learn that its server
+ * signs in that way, so no page of Console's own is drawn in between.
+ */
+export function SignInOpening() {
+  return createPortal(
+    <div className={SIGN_IN_LAYER}>
+      <Spinner className="size-4" />
+    </div>,
+    document.body
+  );
+}
+
+const SIGN_IN_LAYER = 'fixed inset-0 z-[1000] flex items-center justify-center bg-background';
+
 /** When AuthKit's page takes the window: as this one is drawn, or once the person asks. */
 export type AuthKitStart = 'now' | 'whenAsked';
 
@@ -357,11 +373,7 @@ function AuthKitOnPage({
     <div className="flex flex-col gap-3">
       {shown &&
         createPortal(
-          <div
-            ref={place}
-            data-testid="authkit-sign-in"
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-background"
-          >
+          <div ref={place} data-testid="authkit-sign-in" className={SIGN_IN_LAYER}>
             <Spinner className="size-4" />
           </div>,
           document.body

@@ -83,6 +83,8 @@ export async function prefetchWorkspaceChoices(client: QueryClient, serverId: st
  */
 type PickDecision = 'wait' | 'create' | 'open' | 'show';
 
+const NO_OFFERS: JoinableWorkspace[] = [];
+
 /**
  * Which of the server's workspaces the window should be scoped to.
  *
@@ -126,8 +128,16 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitationsQuery = usePendingInvitations(server.id);
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
-  const joinable = listedJoinable(joinableQuery.data);
-  const unconfirmed = emailUnverifiedMessage(invitationsQuery.data, joinableQuery.data);
+  // Workspaces open to the account's domain are for someone with nowhere to
+  // go yet. Someone already in one is not asked about the others here: the
+  // workspace switcher offers them once the app is open.
+  const member = (workspaces?.length ?? 0) > 0;
+  const joinable = member ? NO_OFFERS : listedJoinable(joinableQuery.data);
+  const joinableFailed = !member && joinableQuery.isError;
+  const unconfirmed = emailUnverifiedMessage(
+    invitationsQuery.data,
+    member ? undefined : joinableQuery.data
+  );
   const creation = useQuery(workspaceCreationQuery(server.id));
   const canCreate = creation.data?.canCreate ?? true;
 
@@ -209,10 +219,10 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   // where it is shown, rather than skipping past it on a guess.
   const settled = useRef(false);
   const offers = invitations.length + joinable.length;
-  const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
+  const offersPending = invitationsQuery.isPending || (!member && joinableQuery.isPending);
   // An address not confirmed yet hides offers that may be there, so the page
   // stops to say so, as it does for a check that failed.
-  const offersFailed = invitationsQuery.isError || joinableQuery.isError || unconfirmed !== null;
+  const offersFailed = invitationsQuery.isError || joinableFailed || unconfirmed !== null;
   // Decided as the page draws, so a page about to go on by itself is never
   // painted as a picker first.
   const decision: PickDecision =
@@ -397,7 +407,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
             <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact={false} />
           )}
 
-          {joinableQuery.isError && (
+          {joinableFailed && (
             <div className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-destructive">
                 {failureText(

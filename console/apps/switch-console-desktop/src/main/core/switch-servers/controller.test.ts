@@ -116,6 +116,8 @@ vi.mock('@main/lib/logger', () => ({
 }));
 vi.mock('./auth', () => ({ oidcLogin, passwordLogin, signup }));
 vi.mock('./authkit-view', () => ({ moveAuthKitView: vi.fn() }));
+const recentAuthConfig = vi.hoisted(() => vi.fn());
+vi.mock('./recent-auth-config', () => ({ rememberAuthConfig: vi.fn(), recentAuthConfig }));
 const emitEvent = vi.hoisted(() => vi.fn());
 vi.mock('@main/lib/events', () => ({ events: { emit: emitEvent } }));
 // Reads this install's own agent rows, and through them the database client.
@@ -322,6 +324,7 @@ describe('where a browser sign-in is done', () => {
     getServer.mockResolvedValue(server({}));
     managedServerHostBlocked.mockReturnValue(null);
     oidcLogin.mockResolvedValue(CANCELLED);
+    recentAuthConfig.mockReturnValue(null);
   });
 
   const VIEW = { x: 10, y: 20, width: 400, height: 580 };
@@ -356,6 +359,16 @@ describe('where a browser sign-in is done', () => {
       null,
       place
     );
+  });
+
+  it('goes by the sign-in settings read a moment ago rather than reading them again', async () => {
+    recentAuthConfig.mockReturnValueOnce(config({ oidcBrowserHandoff: false }));
+
+    await switchServersController.oidcLogin('srv', null, VIEW);
+
+    expect(recentAuthConfig).toHaveBeenCalledWith(server({}).url);
+    expect(fetchAuthConfig).not.toHaveBeenCalled();
+    expect(oidcLogin).toHaveBeenCalledExactlyOnceWith(expect.anything(), null, 'window');
   });
 
   it('shows AuthKit’s page where the app’s page asked, and says when it goes on in the browser', async () => {
