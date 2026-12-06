@@ -198,8 +198,10 @@ check() {
     "$state/secrets.json" "$state/keyed-id.key"
   chmod 600 "$state/keyed-id.key"
   kctl -n switch-core port-forward svc/postgres 15432:5432 >/dev/null 2>&1 &
-  local forward=$!
-  trap 'kill $forward 2>/dev/null || true' RETURN
+  # Global, not local: `fail` exits, which skips a RETURN trap, and the EXIT trap runs after locals are gone.
+  forward=$!
+  trap 'kill "$forward" 2>/dev/null || true' EXIT
+  trap 'kill "$forward" 2>/dev/null || true; trap - RETURN EXIT' RETURN
   local tries=0
   until python3 -I -c 'import socket; socket.create_connection(("127.0.0.1", 15432), 1)' 2>/dev/null; do
     tries=$((tries + 1)); [ "$tries" -lt 30 ] || fail "the port-forward to Postgres never answered"; sleep 1

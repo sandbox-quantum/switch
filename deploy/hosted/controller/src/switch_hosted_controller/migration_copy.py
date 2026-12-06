@@ -1175,14 +1175,29 @@ def _wait_for(path: Path, timeout: float = STREAM_CONNECT_S) -> None:
         time.sleep(0.2)
 
 
-def _open_stream(path: Path) -> Any:
+def _open_stream(path: Path, timeout: float) -> Any:
     """The reader's end of the FIFO the writer made: opened as it is, never created, never through a link. Not
     `open(path, "wb")`: its `O_CREAT` on a FIFO another user owns, in the shared `emptyDir` (sticky and
-    world-writable), is refused even to root wherever the node sets `fs.protected_fifos` (systemd's default)."""
-    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    world-writable), is refused even to root wherever the node sets `fs.protected_fifos` (systemd's default).
+
+    Refused (`copy_failed`) if the writer hasn't the other end open within `timeout`. A plain blocking open would wait
+    until the Job's deadline on a FIFO left behind by a writer that already gave up or died. Opened without blocking,
+    which fails with `ENXIO` while nothing reads the FIFO, and retried."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+            break
+        except OSError as exc:
+            if exc.errno != errno.ENXIO:
+                raise
+            if time.monotonic() > deadline:
+                raise CopyRefused("copy_failed", "the writer never opened the stream") from exc
+            time.sleep(0.2)
     try:
         if not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise CopyRefused("copy_failed", "the stream isn't a FIFO")
+        os.set_blocking(fd, True)
         hello = json.dumps(HELLO, separators=(",", ":")).encode()
         # One small write, whole (under PIPE_BUF), before any buffer exists to flush again on the way out.
         os.write(fd, len(hello).to_bytes(4, "big") + hello)
@@ -1270,11 +1285,11 @@ def main(
             except CopyRefused as refused:
                 # Tell the writer, so its report says why; nothing has been read.
                 _wait_for(args.stream)
-                with _open_stream(args.stream) as out:
+                with _open_stream(args.stream, STREAM_CONNECT_S) as out:
                     _send(out, {"t": "refused", "code": refused.code})
                 raise
             _wait_for(args.stream)
-            with _open_stream(args.stream) as out:
+            with _open_stream(args.stream, STREAM_CONNECT_S) as out:
                 skipped = read(manifest, args.source, out, owners=owners)
             _report(termination_log, _read_done(skipped))
             return 0

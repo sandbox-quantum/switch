@@ -195,7 +195,6 @@ jobs:
               # Its state-machines matrix, which the gate holds to the machines.
               - '.github/workflows/properties-scheduled.yml'
               - 'core/tests/switch_core/properties/**'
-              - 'deploy/hosted/controller/tests/properties/**'
               - 'console/tooling-e2e/src/explore/spec/**'
               # What the models in properties/specs follow, so a change to it
               # runs them (and `properties/specs/README.md` maps each to its

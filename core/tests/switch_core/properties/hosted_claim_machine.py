@@ -22,8 +22,7 @@ After every step the machine reads the tables and checks:
   no enrolment code for a pool box before the operator has said it is writing
   the owner.
 
-What is not here: the cluster (the operator here only reports; the machine in
-`deploy/hosted/controller/tests/properties/` drives the real one), account
+What is not here: the cluster (the operator here only reports), account
 deletion and migration (machines of their own), and the box's own start.
 """
 

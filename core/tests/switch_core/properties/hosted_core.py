@@ -47,6 +47,7 @@ from switch_core.db.models import (
     Tenant,
     TenantMember,
     User,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.gateway.auth import get_current_user
@@ -108,8 +109,6 @@ class RecordingEnrollment:
     async def machine_enrollment_code(
         self, session: AsyncSession, workspace: MachineWorkspace, now: datetime
     ) -> str:
-        from switch_core.db.models import require_tenant_id
-
         self.minted.append((require_tenant_id(), workspace.id))
         return f"swce_synthetic-{len(self.minted)}"
 

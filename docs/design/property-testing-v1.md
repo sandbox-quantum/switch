@@ -68,7 +68,6 @@ back here by id.
 | `properties/history/` | The history checker: reads a finished run's database and assertion log, checks properties over them |
 | `properties/gate/gate.py` | The gate, and the schema every entry is validated against (a Pydantic model): reads the catalog and every checker's tags, without running anything |
 | `core/tests/switch_core/properties/` | Hypothesis state machines and Schemathesis runs, on core's Postgres fixtures |
-| `deploy/hosted/controller/tests/properties/` | Hypothesis state machines over the hosted box services, on a fake cluster (`tests/fake_cluster.py`) that answers their real Kubernetes clients |
 | `console/tooling-e2e/src/explore/` | Bombadil, as today |
 
 ## The catalog

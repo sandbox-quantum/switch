@@ -71,10 +71,7 @@ SPEC_PATTERN = re.compile(r"^(?P<path>[^:]+\.qnt)::(?P<name>\w+)$")
 
 SPECS_DIR = "properties/specs"
 MODEL_GLOB = f"{SPECS_DIR}/**/*.qnt"
-CODE_GLOBS = (
-    "core/tests/switch_core/properties/**/*.py",
-    "deploy/hosted/controller/tests/properties/**/*.py",
-)
+CODE_GLOBS = ("core/tests/switch_core/properties/**/*.py",)
 SYSTEM_GLOB = "properties/history/**/*.py"
 UI_GLOB = "console/tooling-e2e/src/explore/spec/*.ts"
 FAST_GLOB = "console/tooling-e2e/src/fast/*.ts"
