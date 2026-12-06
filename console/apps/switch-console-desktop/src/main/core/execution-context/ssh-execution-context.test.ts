@@ -88,13 +88,9 @@ describe('buildSshCommand', () => {
 
     // Marker printf runs only after `cd` succeeds (so a missing dir still
     // rejects) and before the command, so its output precedes real stdout.
-    expect(command).toContain(EXEC_STDOUT_MARKER);
-    const cdAt = command.indexOf('cd ');
-    const printfAt = command.indexOf('printf');
-    const whichAt = command.indexOf('which');
-    expect(cdAt).toBeGreaterThanOrEqual(0);
-    expect(printfAt).toBeGreaterThan(cdAt);
-    expect(whichAt).toBeGreaterThan(printfAt);
+    expect(command).toBe(
+      `'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && printf '\\''%s\\n'\\'' '\\''${EXEC_STDOUT_MARKER}'\\'' && '\\''which'\\'' '\\''claude'\\'''`
+    );
   });
 });
 
