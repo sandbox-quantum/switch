@@ -47,7 +47,9 @@ introducing multi-agent workflows.
    template) — include a line in its instructions to say upfront when a request takes real
    work (e.g. "On it — checking GitHub and Jira now, this might take a few minutes.") —
    grant approved services with `set_agent_service`, and check `list_managed_agents`
-   before saying it is ready.
+   before saying it is ready. A grant waits for their Approve: ask for it in one line,
+   go on to the room, and check that they answered before you close (step 5; how is in
+   the `switch-buddy-hosting` skill).
 3. **Link the agent only in Switch Console:** in an unbridged Console chat, link
    `switchdash://open/agent/<agent-id>`. On messaging apps, skip it.
 4. **Create a simple private room**, unless a room template already made one (then go to
@@ -84,6 +86,8 @@ introducing multi-agent workflows.
    `kickoff` already posted above, refer to it cleanly. If they approved a schedule, set
    it up now with `create_room_schedule` (if refused, say so plainly and link the room in
    Switch Console so they can add it there).
+   If anything waited for their Approve, check it now and say in the chat where they
+   pressed whether it went through, so they are never left wondering if it did anything.
    Then, unless a template's `kickoff` already ran with the agent `listening` true, ask
    the agent the first question with `send_targeted_message`: when it has connected tools
    or a local folder, ask on their real data; when it has no data yet, don't ask it to
