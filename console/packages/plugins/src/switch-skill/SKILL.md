@@ -459,8 +459,10 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack and Discord; any other form is answered by typing the
-card's handle and an answer to every question in one reply, as the card shows.
+gets buttons on Slack and Discord, and a form of one multi-select question
+gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
+any other form is answered by typing the card's handle and an answer to every
+question in one reply, as the card shows.
 Wait for the tool to return before acting on the answers.
 
 Approvals reach the room on every host. Native question forms do not: Claude

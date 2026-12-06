@@ -331,6 +331,9 @@ class InboundInteraction(BaseModel):
     sender_display_name: str
     action_id: str
     value: str
+    # What was ticked when the control sends several options at once, as
+    # positions on the card. Empty for every other control.
+    picked: list[str] = []
     # The platform's id for the message the control sits on, in the same form
     # `InboundMessage.message_ref` uses.
     message_ref: str | None = None

@@ -1164,6 +1164,7 @@ class WebexAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=None,
+            tick_menu=False,
         )
         return replace(drawn, text=f"{drawn.text}{tail}")
 

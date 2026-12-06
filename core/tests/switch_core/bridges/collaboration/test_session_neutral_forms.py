@@ -322,6 +322,7 @@ def test_a_long_explanation_on_discord_keeps_the_buttons():
         responder=None,
         unavailable_reason=None,
         control_label_limit=80,
+        tick_menu=False,
     )
 
     assert drawn.answerable
@@ -381,6 +382,7 @@ def _pressable(request: SnapshotRequest, *, limit: int = 4000) -> list[str]:
         responder=None,
         unavailable_reason=None,
         control_label_limit=BUTTON,
+        tick_menu=False,
     ).text.splitlines()
 
 
@@ -605,6 +607,7 @@ def test_the_pressed_instruction_keeps_a_platforms_own_way_of_replying():
         responder=None,
         unavailable_reason=None,
         control_label_limit=BUTTON,
+        tick_menu=False,
     )
 
     assert drawn.text.endswith(

@@ -108,9 +108,11 @@ from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
+    PICKS_ACTION,
     Control,
     Drawn,
     offered_controls,
+    offered_picks,
     position_action,
 )
 from switch_core.bridges.collaboration.session.renderers.neutral import (
@@ -256,6 +258,11 @@ _MAX_BUTTON_LABEL = 76
 # Five buttons to a row and five rows to a message. A card with more options
 # than that gets none of them rather than some.
 _MAX_BUTTONS = 25
+
+# A select menu holds twenty-five entries of a hundred characters each.
+_MAX_MENU_OPTIONS = 25
+_MAX_MENU_LABEL = 100
+_MENU_PLACEHOLDER = "Pick all that apply"
 
 # The notice a press is owed, collected while the press is being handled.
 #
@@ -423,6 +430,25 @@ def _custom_id(token: str, position: int) -> str:
     return f"{_CUSTOM_ID_PREFIX}:{token}:{position}"
 
 
+# A menu's id ends in a word where a button's ends in its position, so neither
+# reads as the other.
+_PICKS_SUFFIX = "picks"
+
+
+def _picks_id(token: str) -> str:
+    return f"{_CUSTOM_ID_PREFIX}:{token}:{_PICKS_SUFFIX}"
+
+
+def _parse_picks_id(custom_id: str) -> str | None:
+    """The card a menu's answer names, or None if it is not one of ours."""
+    parts = custom_id.split(":")
+    if len(parts) != 3 or parts[0] != _CUSTOM_ID_PREFIX:
+        return None
+    if parts[2] != _PICKS_SUFFIX or not parts[1]:
+        return None
+    return parts[1]
+
+
 def _prompt_id(guild_id: int, token: str, position: int) -> str:
     return f"{_PROMPT_PREFIX}:{guild_id}:{token}:{position}"
 
@@ -572,11 +598,23 @@ def _press_action(custom_id: str) -> tuple[str, str] | None:
     if prompt is not None:
         _guild, token, position = prompt
         return position_action(position), token
+    menu = _parse_picks_id(custom_id)
+    if menu is not None:
+        return PICKS_ACTION, menu
     press = _parse_custom_id(custom_id)
     if press is None:
         return None
     token, position = press
     return position_action(position), token
+
+
+def _menu_label(control: Control) -> str:
+    """What a menu entry says: the option's number, as the body numbers it."""
+    label = control.label.strip() or f"Option {control.position}"
+    text = f"{control.position}. {label}"
+    if len(text) > _MAX_MENU_LABEL:
+        text = text[: _MAX_MENU_LABEL - 1].rstrip() + "…"
+    return text
 
 
 def _button_label(control: Control) -> str:
@@ -2678,6 +2716,7 @@ class DiscordAdapter(PlatformAdapter):
             responder=None,
             prefix="",
             controls=False,
+            menu=False,
             stopping=False,
         ).text
 
@@ -2689,6 +2728,7 @@ class DiscordAdapter(PlatformAdapter):
         responder: str | None,
         prefix: str,
         controls: bool,
+        menu: bool,
         stopping: bool,
     ) -> Drawn:
         escape = self._rich_escape
@@ -2764,6 +2804,7 @@ class DiscordAdapter(PlatformAdapter):
             responder=responder,
             unavailable_reason=content.unavailable_reason,
             control_label_limit=_MAX_BUTTON_LABEL if controls else None,
+            tick_menu=menu,
         )
         return replace(drawn, text=f"{prefix}{lead}{drawn.text}{tail}")
 
@@ -2789,6 +2830,7 @@ class DiscordAdapter(PlatformAdapter):
             else None
         )
         offered = self._offered(content) if controls else []
+        picks = self._picks(content) if controls else []
         stopping = self._interrupt_turn(content) if controls else None
         drawn = self._draw(
             content,
@@ -2796,11 +2838,34 @@ class DiscordAdapter(PlatformAdapter):
             responder=responder,
             prefix=prefix,
             controls=bool(offered),
+            menu=bool(picks),
             stopping=stopping is not None,
         )
         return drawn.text, self._controls(
-            content, drawn, offered, stopping, controls=controls
+            content, drawn, offered, picks, stopping, controls=controls
         )
+
+    def _picks(self, content: RichContent) -> list[Control]:
+        """The options this card would put in a menu to tick several of.
+
+        For the one question buttons cannot answer: the kind that takes as
+        many options as apply. Discord's select menu holds twenty-five, and a
+        longer list gets no menu rather than the first twenty-five, for the
+        reason a card with too many buttons gets none.
+        """
+        if not isinstance(content, RequestCard) or self._on_interaction is None:
+            return []
+        picks = offered_picks(content.request)
+        if len(picks) > _MAX_MENU_OPTIONS:
+            logger.warning(
+                "Request %s offers %d options, more than the %d a Discord menu "
+                "holds, so its card is answerable by typing only.",
+                content.request.request_id,
+                len(picks),
+                _MAX_MENU_OPTIONS,
+            )
+            return []
+        return picks
 
     def _offered(self, content: RichContent) -> list[Control]:
         """The options this card would put on buttons, before it is drawn.
@@ -2866,6 +2931,7 @@ class DiscordAdapter(PlatformAdapter):
         content: RichContent,
         drawn: Drawn,
         offered: list[Control],
+        picks: list[Control],
         stopping: str | None,
         *,
         controls: bool,
@@ -2899,9 +2965,34 @@ class DiscordAdapter(PlatformAdapter):
         """
         if isinstance(content, TurnActivity):
             return self._activity_control(content, stopping) if controls else None
-        if not isinstance(content, RequestCard) or not offered or not drawn.answerable:
+        if not isinstance(content, RequestCard) or not drawn.answerable:
+            return None
+        if not offered and not picks:
             return None
         view = discord.ui.View(timeout=None)
+        if picks:
+            menu_id = _picks_id(content.reference.token)
+            if len(menu_id) > _MAX_CUSTOM_ID:
+                raise RichContentFailed(
+                    f"Cannot put a menu on request {content.request.request_id} "
+                    f"in Discord: its answer would carry {len(menu_id)} "
+                    f"characters and Discord allows {_MAX_CUSTOM_ID}.",
+                    text=self.rich_fallback_text(content),
+                )
+            view.add_item(
+                discord.ui.Select(
+                    custom_id=menu_id,
+                    placeholder=_MENU_PLACEHOLDER,
+                    min_values=1,
+                    max_values=len(picks),
+                    options=[
+                        discord.SelectOption(
+                            label=_menu_label(control), value=str(control.position)
+                        )
+                        for control in picks
+                    ],
+                )
+            )
         for control in offered:
             custom_id = _custom_id(content.reference.token, control.position)
             if len(custom_id) > _MAX_CUSTOM_ID:
@@ -4773,6 +4864,9 @@ class DiscordAdapter(PlatformAdapter):
                     sender_display_name=str(user.display_name),
                     action_id=action_id,
                     value=value,
+                    picked=[str(value) for value in data.get("values") or []]
+                    if action_id == PICKS_ACTION
+                    else [],
                     message_ref=message_ref,
                     interaction_id=str(interaction.id),
                 )

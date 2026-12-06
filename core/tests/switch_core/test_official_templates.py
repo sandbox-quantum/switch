@@ -170,7 +170,10 @@ def test_switch_buddy_offers_skip_on_every_onboarding_step():
     assert '"No problem, you can come back to this any time."' in instructions
     assert "Skip for now: the skip line, then stop suggesting" in instructions
     assert "Open questions (their job" not in instructions
-    assert '"Want to connect your tools?"' in instructions
+    assert '"Which tools should your agent work with? Pick all that apply"' in (
+        instructions
+    )
+    assert "multi-select question with up to three connectors" in instructions
     assert "ends with **Something else** and **Skip for now**" in instructions
 
 
