@@ -1596,7 +1596,10 @@ class AgentCore:
     ) -> None:
         """Paused runs record which agent to wake by name; move them over."""
         result = await session.execute(
-            select(Room).where(Room.run_control["paused_agent_name"].astext == old_name)
+            select(Room).where(
+                Room.tenant_id == require_tenant_id(),
+                Room.run_control["paused_agent_name"].astext == old_name,
+            )
         )
         for room in result.scalars().all():
             room.run_control = {
@@ -1609,7 +1612,8 @@ class AgentCore:
     ) -> list[str]:
         result = await session.execute(
             select(Template.name, Template.content).where(
-                Template.content.contains(name)
+                Template.tenant_id == require_tenant_id(),
+                Template.content.contains(name),
             )
         )
         word = re.compile(rf"(?<![A-Za-z0-9._-]){re.escape(name)}(?![A-Za-z0-9._-])")
