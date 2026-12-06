@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +26,7 @@ from switch_core.bridges.collaboration.models import InboundInteraction, Inbound
 from switch_core.bridges.collaboration.session.form import (
     Unanswerable,
     posted_form,
+    resolve_picked_positions,
     resolve_plain_reply,
     resolve_pressed_option,
     resolve_pressed_position,
@@ -33,6 +35,7 @@ from switch_core.bridges.collaboration.session.form import (
 )
 from switch_core.bridges.collaboration.session.refusal import InboundActor, Refused
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     parse_answer_action,
     parse_answer_position,
 )
@@ -77,6 +80,17 @@ class Answered:
     handle: str
 
 
+def _picked(form: dict[str, Any], picked: list[str]) -> RequestResult | Unanswerable:
+    """The answer a list of ticked positions comes to.
+
+    Read as strictly as a single position is: ASCII digits and nothing else,
+    because what arrives is whatever the platform handed back.
+    """
+    if not all(value.isascii() and value.isdecimal() for value in picked):
+        return Unanswerable("that list named something the card did not offer")
+    return resolve_picked_positions(form, [int(value) for value in picked])
+
+
 class ApprovalAnswers:
     def __init__(
         self,
@@ -99,10 +113,11 @@ class ApprovalAnswers:
     async def for_press(
         self, interaction: InboundInteraction
     ) -> Answered | Refused | None:
+        picks = interaction.action_id == PICKS_ACTION
         pressed: str | int | None = parse_answer_action(interaction.action_id)
         if pressed is None:
             pressed = parse_answer_position(interaction.action_id)
-        if pressed is None:
+        if pressed is None and not picks:
             return None
         async with tenant_session(self._sessions, require_tenant_id()) as db:
             post = await self._posts.get_by_token(
@@ -129,11 +144,13 @@ class ApprovalAnswers:
         if row is None:
             return _gone(post)
         form = posted_form(approval_request(row, None))
-        answer = (
-            resolve_pressed_option(form, pressed)
-            if isinstance(pressed, str)
-            else resolve_pressed_position(form, pressed)
-        )
+        answer: RequestResult | Unanswerable
+        if isinstance(pressed, str):
+            answer = resolve_pressed_option(form, pressed)
+        elif pressed is not None:
+            answer = resolve_pressed_position(form, pressed)
+        else:
+            answer = _picked(form, interaction.picked)
         return await self._answer(interaction, post, answer)
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:

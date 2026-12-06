@@ -73,7 +73,10 @@ from switch_core.bridges.collaboration.models import (
     RetireOutcome,
     error_kind_for_status,
 )
-from switch_core.bridges.collaboration.session.renderers import position_action
+from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
+    position_action,
+)
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
@@ -83,6 +86,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_attention,
     render_request,
     render_turn_with_request,
+    ticked_positions,
     with_mention,
 )
 from switch_core.bridges.collaboration.slack.agent_groups import (
@@ -3380,6 +3384,8 @@ class SlackAdapter(PlatformAdapter):
             )
         return RetireOutcome(outcome="archived")
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,
@@ -4744,6 +4750,11 @@ class SlackAdapter(PlatformAdapter):
                         sender_display_name=user.display_name,
                         action_id=action_id,
                         value=value,
+                        picked=ticked_positions(
+                            payload, str(action.get("block_id", ""))
+                        )
+                        if action_id == PICKS_ACTION
+                        else [],
                         message_ref=message_ref,
                         thread_ref=thread_ref,
                         interaction_id=str(

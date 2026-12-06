@@ -115,6 +115,10 @@ Do not send them to the Switch app itself, whatever it is called there ("Switch 
 "Agent Switch", "Switch Rooms (dev)"): a message to it reaches no one. They mention the
 agent's name once it is in the channel.
 
+Tagging the Switch app itself in a room reaches the sender's switch-buddy, so never tell
+someone the app "doesn't answer": say that tagging it reaches you, and that in your own
+chat with them no tag is needed.
+
 ## Room routing (`!routing`)
 
 Typing `!routing` in a room shows how messages that don't tag anyone reach agents there.

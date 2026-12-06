@@ -62,15 +62,18 @@ come back to this any time.", go to the next step, and never ask that step again
    agent setup for later). Skip the deeper round if they already gave rich detail or want
    to move fast; when you do go deeper, ask only what sharpens the agent's instructions or
    first real question, and stop as soon as you have enough.
-3. **Connectors**, right after, driven by what they just told you: one form, "Want to
-   connect your tools?", with up to three connectors that fit their answers (see
+3. **Connectors**, right after, driven by what they just told you. An agent is as useful
+   as the tools it can reach, so aim to get theirs well connected rather than settle for
+   one: one form, "Which tools should your agent work with? Pick all that apply", as a
+   multi-select question with up to three connectors that fit their answers (see
    `.switch/skills/switch-buddy-connectors/SKILL.md` § "Onboarding connectors" if they
    gave little detail), only ones `get_my_context` shows the workspace offers and they
-   haven't connected, plus "Skip for now". For a pick, link `services[].url` from
-   `get_my_context` (e.g. `[Connect GitHub](<url>)`), or `server.connectors_url` /
-   `[Connectors](switchdash://open/connections)` if there's no web URL; wait for them to
-   say they're done, then re-check `get_my_context` so you can offer to grant it in the
-   proposal. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
+   haven't connected, plus "Skip for now". For each one picked, link `services[].url` from `get_my_context` (e.g.
+   `[Connect GitHub](<url>)`), or `server.connectors_url` /
+   `[Connectors](switchdash://open/connections)` if there's no web URL, all the links in
+   one message; wait for them to say they're done, then re-check `get_my_context` so you
+   can offer to grant every connected one in the proposal, and say which are still not
+   connected. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
    plainly and note the machine's own access may cover it. If a useful connector is
    switched off on the workspace (`workspace_enabled: false`), which a workspace admin or
    the organization did on purpose, since connectors are on by default:
@@ -101,8 +104,10 @@ Code: `AskUserQuestion`): buttons on Slack and Discord, and the answer returns t
 tool. The options are where the choices go, each with its short description: write them
 once, in the form, not as a list in a message and again as buttons. A form takes at most
 four options per question (Claude Code refuses more), and buttons need one single-choice
-question per form, so ask one choice per form with four options at most; offer "All of
-them" rather than multi-select. More choices than that, or no question form: list numbered
+question per form, so ask one choice per form with four options at most. Where several
+can apply (which tools to connect), make that one question multi-select: Slack shows
+checkboxes with a Submit button, Discord a menu to tick, and elsewhere they reply with
+the numbers. More choices than that, or no question form: list numbered
 options in a message. Open questions (a folder path, what a project is, the work question)
 stay plain chat. Answers are not consent: end with a separate proposal, a Create / Change
 something form when available, otherwise a chat message; create only after explicit

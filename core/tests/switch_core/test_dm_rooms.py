@@ -103,7 +103,9 @@ class _FakeBridge:
             )
             return "C-DM"
 
-        self.adapter = SimpleNamespace(create_dm_channel=create_dm_channel)
+        self.adapter = SimpleNamespace(
+            create_dm_channel=create_dm_channel, dm_channel_is_private_channel=False
+        )
 
     async def resolve_external_user_id_map(
         self, user_names: list[str]

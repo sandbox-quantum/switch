@@ -459,8 +459,10 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack and Discord; any other form is answered by typing the
-card's handle and an answer to every question in one reply, as the card shows.
+gets buttons on Slack and Discord, and a form of one multi-select question
+gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
+any other form is answered by typing the card's handle and an answer to every
+question in one reply, as the card shows.
 Wait for the tool to return before acting on the answers.
 
 Approvals reach the room on every host. Native question forms do not: Claude
@@ -961,8 +963,13 @@ For a private 1:1 between one agent and one human, create a room with
 `user_names`, on a bridge. In a `direct` room the agent is addressed by
 *every* message (no `@`-mention needed), so it feels like a real DM.
 
-- **Slack**: there is no app-creatable native DM, so the room is provisioned
-  as a *private channel* named `dm-<user>-<agent>` with that user invited.
+- **Slack** and **Discord**: there is no native DM an app can create with a
+  name and icon per agent, so the room is a *private channel* named for the
+  pair with that user invited, and Switch files it as an ordinary private room
+  (`channel_private`), not a `direct` one. While it holds one agent and one
+  person, every message of theirs still reaches the agent untagged (in a room
+  on Auto-route or Follow-ups; not on Mentions only). It can take more agents
+  and people like any channel, and then routes like any room.
 - **Mattermost**: DMs are user-initiated from the client, so creating a
   `direct` room here fails — the user starts the DM with the agent's bot and
   Switch picks it up automatically.
