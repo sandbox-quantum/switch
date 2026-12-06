@@ -92,6 +92,12 @@ value, and a run with no live box and no controller fails,
 as an empty history would pass anything. Run it with `lane.sh check` after a
 scenario (`drive.py`).
 
+`history/hosted_migration.py` reads what a move from a v1 machine to a box
+left in the migration end-to-end run's database
+(`deploy/hosted/migration-e2e/run_e2e.sh` runs it on the way out of a run
+that passed): the move's record and audited steps, the machine, each
+workspace's controller and hold, and the agents the run seeded.
+
 ## Assertions in the server
 
 The server states some properties as Antithesis assertions (`always`,

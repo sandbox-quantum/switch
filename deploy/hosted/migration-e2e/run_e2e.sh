@@ -6,11 +6,14 @@
 #
 #   ./run_e2e.sh                        # kind, a 200 GB fake disk, about 6 GB used
 #   ./run_e2e.sh --cluster k3d          # k3d instead (it enforces NetworkPolicy)
-#   ./run_e2e.sh --trap swapped-indexes # one wrong-seat case: the copy must refuse
+#   ./run_e2e.sh --trap wrong-controller-id # one wrong-seat case: the copy must refuse
+#                                       # (swapped-indexes and duplicate-index need two seats, so two
+#                                       # workspaces, and Core no longer moves a machine serving two)
 #   ./run_e2e.sh --cap-trap depth       # past a cap: the copy must fail cleanly
 #   ./run_e2e.sh --net-trap open        # default-deny removed: the copy must refuse (network_open)
 #   ./run_e2e.sh --net-trap egress      # an agent-egress-shaped policy (DNS, server, proxy): refuse too
 #   ./run_e2e.sh --rollback-from copied # then roll back from that step
+#   ./run_e2e.sh --workspaces 2         # a v1 machine serving two workspaces: Core must refuse the move
 #   ./run_e2e.sh --core-only            # no cluster: Core's side, the copy run locally
 #   ./run_e2e.sh --keep                 # leave the cluster and volumes for a look
 #
@@ -24,6 +27,11 @@
 # 2000:2000; none of the v1 secrets, HOME files, watcher files or released
 # agents. With --trap: the job refuses, the box's disk is left empty, and the
 # move stays at the copy step.
+#
+# Mid-move (frozen, then held) the person asks for their box, as `/ensure`
+# does: Core must refuse, or hand back the moved machine still held. On the way out of a run that passed, the history
+# check (properties/history/hosted_migration.py) reads what the move left in
+# Core's database: hosted.migration-all-or-back. Its failure fails the run.
 #
 # The box disk's root is 0:2000, 2775, as fsGroup leaves a fresh volume
 # (BOX_ROOT_OWNER and BOX_ROOT_MODE change it).
@@ -43,7 +51,7 @@ disk_gb=200
 used_bytes=$((6 * 1024 * 1024 * 1024))
 box_disk_gb=20
 tiny_files=20000
-workspaces=2
+workspaces=1
 trap_name=""
 rollback_from=""
 core_only=0
@@ -109,8 +117,19 @@ record_time() { # name start end
   python3 -I -c 'import json,sys; p,k,a,b=sys.argv[1:]; d=json.load(open(p)); d[k]=round(float(b)-float(a),2); json.dump(d,open(p,"w"))' "$timings" "$1" "$2" "$3"
 }
 
+history_check() {
+  [ "${moved:-0}" = 1 ] || return 0
+  say "history check (hosted.migration-all-or-back)"
+  (cd "$core" && core_env .venv/bin/python "$repo/properties/history/hosted_migration.py" \
+    --agents "$work/agents.json" --keyed-id-key "$work/keyed-id.key") 2>&1 | tee -a "$log" >&2
+}
+
 cleanup() {
   local code=$?
+  if [ "$code" = 0 ]; then
+    if history_check; then pass "the move's history keeps hosted.migration-all-or-back"
+    else say "FAIL: the move's history breaks hosted.migration-all-or-back"; code=1; fi
+  fi
   [ -n "$pf_pid" ] && kill "$pf_pid" 2>/dev/null || true
   if [ "$keep" = 1 ]; then
     say "kept: work dir $work${core_only:+, cluster $cluster_name}"
@@ -146,10 +165,17 @@ if [ "$core_only" = 0 ]; then
     context="kind-$cluster_name"
     if ! kind get clusters 2>/dev/null | grep -qx "$cluster_name"; then
       say "creating kind cluster $cluster_name"
-      kind create cluster --name "$cluster_name" --wait 120s >>"$log" 2>&1
+      # A worker for the pods: kindnet filters only traffic it forwards, so a pod on the control-plane node
+      # reaches the API server there whatever its NetworkPolicy says, and the copy rightly refuses (network_open).
+      # With a worker, kind keeps the control plane tainted and every pod here runs on the worker.
+      kind create cluster --name "$cluster_name" --wait 120s --config - >>"$log" 2>&1 <<'YAML'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes: [{role: control-plane}, {role: worker}]
+YAML
       created_cluster=1
     fi
-    node="$cluster_name-control-plane"
+    node="$cluster_name-worker"
   else
     context="k3d-$cluster_name"
     if ! k3d cluster list "$cluster_name" >/dev/null 2>&1; then
@@ -166,7 +192,8 @@ if [ "$core_only" = 0 ]; then
     https://127.0.0.1:*|https://0.0.0.0:*|https://localhost:*|https://host.docker.internal:*) ;;
     *) fail "context $context points at $server, not a local cluster: refused" ;;
   esac
-  docker inspect "$node" >/dev/null 2>&1 || fail "no node container $node"
+  docker inspect "$node" >/dev/null 2>&1 \
+    || fail "no node container $node (a kind cluster from before the worker was added: delete it and run again)"
   say "cluster: $context ($server), node $node"
   # The copy program refuses (network_open) where NetworkPolicy isn't
   # enforced; kind enforces it only from v0.24 (kindnet), k3s always does.
@@ -221,11 +248,12 @@ core_env() {
     HOSTED_CONTROLLER_CONFIG_PATH="$work/controller.json" PYTHONPATH="$core" "$@"
 }
 registration=$(rand); secret_key=$(rand); controller_secret=$(rand)
-python3 -I - "$work/controller.json" "$(rand)" <<'PY'
+# A provisioner token too: Core runs hosted agents only where its config names a box operator (`box_cluster.py`).
+python3 -I - "$work/controller.json" "$(rand)" "$(rand)" <<'PY'
 import json, sys
-path, token = sys.argv[1:]
+path, token, provisioner = sys.argv[1:]
 json.dump({"allowed_tenant_ids": ["*"], "allowed_user_ids": ["*"], "token": token,
-           "agent_api_endpoint": "https://switch.example.net"}, open(path, "w"))
+           "provisioner_token": provisioner, "agent_api_endpoint": "https://switch.example.net"}, open(path, "w"))
 PY
 umask 022
 
@@ -238,6 +266,7 @@ printf '{"operators": ["%s"]}\n' "$operator" > "$work/operators.json"; chmod 600
 seeded=$(helper seed e2e-person --agents 2 --workspaces "$workspaces")
 person=$(echo "$seeded" | jget person_id)
 machine=$(echo "$seeded" | jget machine_id)
+echo "$seeded" | python3 -I -c 'import json,sys; json.dump(json.load(sys.stdin)["agents"], sys.stdout)' > "$work/agents.json"
 say "test Core ready: a person on a running v1 machine, $workspaces workspace(s) with 2 agents each"
 
 cli() { (cd "$core" && core_env .venv/bin/switch-hosted-migration "$@") 2>>"$log"; }
@@ -248,6 +277,18 @@ step() { # the next step, executed; prints Core's answer
 expect_step() { # step args... ; asserts "-> $want"
   local want=$1; shift
   step "$@" | grep -q -- "-> $want\." || fail "expected the move to be at $want"
+}
+claim_changes_nothing() { # at step $1: refused, or the moved machine handed back still held for the move
+  local out; out=$(helper claim "$person") || fail "the claim at $1 crashed (see $log)"
+  echo "$out" >>"$log"
+  python3 -I - "$out" "$machine" <<'PY' || fail "a claim at $1, mid-move, changed something: $out"
+import json, sys
+answer, machine = json.loads(sys.argv[1]), sys.argv[2]
+assert not answer["granted"] or (
+    answer["machine_id"] == machine and (answer["desired_state"], answer["stop_reason"]) == ("stopped", "migration")
+), answer
+PY
+  pass "a claim at $1 changes nothing ($(echo "$out" | jget granted | sed 's/True/the held machine back/;s/False/refused/'))"
 }
 maybe_rollback() { # after reaching step $1
   [ "$rollback_from" = "$1" ] || return 0
@@ -277,14 +318,27 @@ maybe_rollback() { # after reaching step $1
   exit 0
 }
 
+if [ "$workspaces" = 2 ]; then
+  # A box serves one workspace: no move starts for a v1 machine serving two.
+  cli plan "$person" | grep -q "several_workspaces" || fail "plan doesn't say several_workspaces for two workspaces"
+  if cli run "$person" --operator "$operator" --execute >/dev/null; then
+    fail "a move started for a v1 machine serving two workspaces; it must be refused (several_workspaces)"
+  fi
+  grep -q "refused (several_workspaces)" "$log" || fail "the move was refused, but not as several_workspaces"
+  pass "two workspaces: the move is refused (several_workspaces)"
+  exit 0
+fi
+
 # ── 1. freeze ─────────────────────────────────────────────────────────────
 cli plan "$person" >>"$log"
+moved=1
 t0=$(now)
 expect_step freezing
 helper machine-state "$machine" stopped >/dev/null   # the v1 machine stops
 expect_step frozen
 record_time freeze "$t0" "$(now)"
 pass "frozen"
+claim_changes_nothing frozen
 maybe_rollback frozen
 
 # The fake v1 disk's seats, from Core's rows, before the flip revokes the v1 controller.
@@ -303,6 +357,7 @@ expect_step holding
 helper machine-state "$machine" stopped >/dev/null
 expect_step held
 pass "the box is held stopped for the copy"
+claim_changes_nothing held
 maybe_rollback held
 cli manifest "$person" > "$work/manifest.core.json" || fail "no manifest"
 # Core before switch#2331 gives no seat key, v1 controller id or agent names:
@@ -371,8 +426,15 @@ spec:
     - {name: e2e, configMap: {name: seed}}
     - {name: v1, hostPath: {path: /var/e2e/v1, type: Directory}}
 YAML
-  kctl -n e2e-seed wait --for=jsonpath='{.status.phase}'=Succeeded pod/seed --timeout=1800s >>"$log" \
-    || { kctl -n e2e-seed logs seed >>"$log" 2>&1; fail "seeding failed (see $log)"; }
+  # Until it succeeds or fails: a seeder that refuses its arguments fails at once.
+  seed_phase=""
+  for _ in $(seq 1 900); do
+    seed_phase=$(kctl -n e2e-seed get pod seed -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    case "$seed_phase" in Succeeded|Failed) break ;; esac
+    sleep 2
+  done
+  [ "$seed_phase" = Succeeded ] \
+    || { kctl -n e2e-seed logs seed >>"$log" 2>&1; fail "seeding failed ($seed_phase): $(kctl -n e2e-seed logs seed --tail=1 2>&1)"; }
   kctl -n e2e-seed logs seed > "$work/expect.json"
 else
   mkdir -p "$work/v1" "$work/box"
@@ -624,6 +686,10 @@ YAML
   while :; do
     phase=$(kctl -n "$namespace" get job migration-copy -o jsonpath='{.status.succeeded}{"/"}{.status.failed}')
     case "$phase" in 1/*) copy_ok=1; break ;; */1) break ;; esac
+    # One side failing leaves the other blocked on the FIFO until the Job's deadline: stop at the first failure.
+    failed=$(kctl -n "$namespace" get pods -l job-name=migration-copy \
+      -o jsonpath='{range .items[*].status.containerStatuses[*]}{.state.terminated.exitCode}{" "}{end}' 2>/dev/null || true)
+    case " $failed " in *" "[1-9]*) say "a side of the copy job failed: exit codes $failed"; break ;; esac
     sleep 2
   done
   pss restricted

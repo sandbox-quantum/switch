@@ -278,10 +278,6 @@ properties:
     levels: [code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: >
-        deploy/hosted/migration-e2e drives the move on kind with traps, but
-        names no property and checks no history
     notes: >
       `visibility/hosted_migration.py`: freeze, snapshot, flip, hold, copy,
       release, with a row lock and an advisory lock per person and two
@@ -302,4 +298,11 @@ properties:
       planted bugs: that lift removed (the fixed scenario only), claims not
       refusing a person mid-move, a rollback past the flip naming no box for
       removal, the release keeping the hold, and the freeze not stopping
-      the machine.
+      the machine. At system level, `deploy/hosted/migration-e2e` moves a
+      person with Core's real CLI and the copy on kind, done, trapped or
+      rolled back from a chosen step, asks for the person's box mid-move
+      (frozen, held; it must be refused), and on the way out runs
+      `history/hosted_migration.py` on Core's database: the audited steps
+      follow the move's edges and end at the record's step, each step
+      leaves what it should, the seeded agents keep their ids and sit on
+      their workspace's controller, and the person has one machine.

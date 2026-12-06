@@ -39,7 +39,7 @@ from typing import Any
 import asyncpg
 
 from switch_core.visibility.box_updates import CRITICAL_CUT_IN
-from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
+from switch_core.visibility.keyed_id import KeyedIdKind, load_key
 
 HOME = "switch-hosted"
 KEYED_ID = r"k1-[0-9a-f]{16}"
@@ -700,7 +700,7 @@ async def main(argv: list[str]) -> int:
     if missing:
         print(f"history: {', '.join(missing)} not set", file=sys.stderr)
         return 2
-    key = KeyedIdKey(args.keyed_id_key.read_bytes(), args.keyed_id_version)
+    key = load_key(args.keyed_id_key, args.keyed_id_version)
     history = History(
         owner_of=lambda user_id: key.keyed_id(KeyedIdKind.USER, user_id),
         settle_limit=timedelta(seconds=args.settle_limit_s),
