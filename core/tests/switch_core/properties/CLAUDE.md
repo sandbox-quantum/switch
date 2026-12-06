@@ -31,6 +31,8 @@ is local to this directory.
   - `hosted_cluster_machine.py` runs the real box services
     (`deploy/hosted/controller/src`, on core's pytest `pythonpath`) against
     it, on the fake cluster in `deploy/hosted/controller/tests/fake_cluster.py`.
+    `hosted_rollout_machine.py` runs the box scaler and two operators on the
+    same fake cluster with no database: Core is only what the scaler reads.
 - **Running** from the repository root:
   `properties/run-machine.sh [ci|nightly] [test files]`. It also checks the
   server's `always`/`sometimes` assertions in the log.

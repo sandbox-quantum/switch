@@ -18,6 +18,10 @@ error mapping are what runs; `FakeCluster.handle` answers the request as the API
   Deleting a namespace marks it terminating (`deletionTimestamp`, phase `Terminating`): nothing new can be made in
   it, and it goes, with everything in it, at `finish_terminating`. Each claim made leaves a persistent volume that
   names it, and those go at `release_volumes`, as `reclaimPolicy: Delete` has them go after their namespace.
+- **A box's StatefulSet** answers its `scale` subresource as the API server does (a scale is a write to the
+  StatefulSet, so it moves its `resourceVersion`). Its pod comes and goes only at `kubelet`, which sets
+  `readyReplicas` to what the spec asks for, so a scaled box is up only once the kubelet has run. Every change to a
+  StatefulSet's container images is kept in `template_changes`, with the replicas asked for and ready at the time.
 - **Interleaving**: `interject(when, do)` runs `do` once, just before the first request `when` matches, so a test
   can put another service's step between two calls of the one it is driving.
 
@@ -38,8 +42,10 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
 
+from switch_hosted_controller.box_image_update import BoxImageKubeApi
 from switch_hosted_controller.box_names import BOX_KEYED_NAMESPACE_RE, BOX_NAMESPACE_RE
 from switch_hosted_controller.box_operator_main import OperatorKubeApi
+from switch_hosted_controller.box_scaler import KubeApi as ScalerKubeApi
 from switch_hosted_controller.reaper_main import ReaperKubeApi
 from switch_hosted_controller.remover_main import RemoverKubeApi
 
@@ -52,6 +58,7 @@ LIST_LABELS = {"app.kubernetes.io/managed-by": "switch-hosted"}
 OPERATOR = "system:serviceaccount:switch-hosted:switch-hosted-provisioner"
 REAPER = "system:serviceaccount:switch-hosted:switch-hosted-reaper"
 REMOVER = "system:serviceaccount:switch-hosted:switch-hosted-remover"
+SCALER = "system:serviceaccount:switch-hosted:switch-hosted-controller"
 ADMIN = "admin"
 
 MODELED_POLICIES = frozenset(
@@ -72,7 +79,7 @@ _LIST_NOUN = {"box-map": "box map", "box-owners": "box-owners", "pool-map": "poo
 
 _PATH_RE = re.compile(
     r"^/(?:api/v1|apis/(?P<group>[a-z0-9.-]+)/v1)"
-    r"(?:/namespaces/(?P<ns>[^/]+))?/(?P<resource>[a-z]+)(?:/(?P<name>[^/?]+))?$"
+    r"(?:/namespaces/(?P<ns>[^/]+))?/(?P<resource>[a-z]+)(?:/(?P<name>[^/?]+)(?:/(?P<sub>[a-z]+))?)?$"
 )
 _VERBS = {"POST": "create", "PUT": "update", "DELETE": "delete", "PATCH": "patch"}
 
@@ -89,6 +96,7 @@ class Call:
     namespace: str
     name: str
     dry_run: bool
+    subresource: str = ""
 
     @property
     def collection(self) -> str:
@@ -104,10 +112,36 @@ class Refusal:
     messages: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class TemplateChange:
+    """A StatefulSet's container images changed by one write: the replicas its spec asked for and its ready pods
+    just before, and the replicas asked for after."""
+
+    namespace: str
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+    replicas_before: int
+    ready_before: int
+    replicas_after: int
+
+
+def _images(sts: dict) -> tuple[str, ...]:
+    spec = ((sts.get("spec") or {}).get("template") or {}).get("spec") or {}
+    return tuple(
+        c.get("image", "")
+        for group in ("initContainers", "containers")
+        for c in spec.get(group) or []
+    )
+
+
 @dataclass
 class _Interjection:
     when: Callable[[Call], bool]
     do: Callable[[], None]
+
+
+def _sts_path(namespace: str) -> str:
+    return f"/apis/apps/v1/namespaces/{namespace}/statefulsets/box"
 
 
 def _error(path: str, code: int, reason: str) -> HTTPError:
@@ -153,6 +187,7 @@ class FakeCluster:
         self.policy_refusals: list[Refusal] = []
         self.contract_refusals: list[Call] = []
         self.calls: list[Call] = []
+        self.template_changes: list[TemplateChange] = []
         self._version = 0
         self._interjections: list[_Interjection] = []
         self._rbac, self._box_namespace, self._names = _load_rbac()
@@ -233,12 +268,34 @@ class FakeCluster:
     def interject(self, when: Callable[[Call], bool], do: Callable[[], None]) -> None:
         self._interjections.append(_Interjection(when, do))
 
+    def statefulset(self, namespace: str) -> dict | None:
+        found = self.objects.get(_sts_path(namespace))
+        return copy.deepcopy(found) if found is not None else None
+
+    def kubelet(self, namespace: str) -> bool:
+        """The box's pod comes up, or goes, to what its StatefulSet asks for: `readyReplicas` (and `replicas`)
+        follow the spec. A status write moves the `resourceVersion`, as the API server's does. True when it
+        changed anything."""
+        path = _sts_path(namespace)
+        current = self.objects.get(path)
+        if current is None:
+            return False
+        wanted = min(int((current.get("spec") or {}).get("replicas") or 0), 1)
+        status = current.get("status") or {}
+        if status.get("readyReplicas", 0) == wanted and status.get("replicas", 0) == wanted:
+            return False
+        updated = copy.deepcopy(current)
+        updated["status"] = {**status, "replicas": wanted, "readyReplicas": wanted}
+        self._store(path, updated)
+        return True
+
     # ── The API server ──────────────────────────────────────────────────────────────────────────────────────────
 
     def handle(self, account: str, method: str, path: str, body: Any = None) -> Any:
         call = self._parse(account, method, path)
         for interjection in list(self._interjections):
-            if interjection.when(call):
+            # One run by an earlier interjection's own calls is gone already.
+            if interjection in self._interjections and interjection.when(call):
                 self._interjections.remove(interjection)
                 interjection.do()
         self.calls.append(call)
@@ -256,6 +313,8 @@ class FakeCluster:
                     for pv, ns in sorted(self.volumes.items())
                 ]
             }
+        if call.subresource:
+            return self._subresource(call, path, body)
         if call.verb == "get":
             found = self.objects.get(f"{call.collection}/{call.name}")
             if found is None:
@@ -277,6 +336,7 @@ class FakeCluster:
         if match is None:
             raise NotImplementedError(f"the fake cluster does not know the path {path}")
         resource, ns, name = match["resource"], match["ns"] or "", match["name"] or ""
+        subresource = match["sub"] or ""
         if resource == "namespaces" and ns and not name:
             raise NotImplementedError(f"the fake cluster does not know the path {path}")
         if method == "GET":
@@ -292,6 +352,7 @@ class FakeCluster:
             namespace=ns,
             name=name,
             dry_run="dryRun=All" in query,
+            subresource=subresource,
         )
 
     def _allowed(self, call: Call) -> bool:
@@ -304,6 +365,7 @@ class FakeCluster:
                 and grant["resource"] == call.resource
                 and self._covers(grant["namespace"], call.namespace)
                 and self._covers(grant["name"], call.name, any_when_empty=call.verb == "create")
+                and grant.get("subresource", "") == call.subresource
             ):
                 return True
         return False
@@ -325,6 +387,18 @@ class FakeCluster:
             raise _error(path, 403, "; ".join(messages))
 
     def _store(self, path: str, obj: dict) -> dict:
+        previous = self.objects.get(path)
+        if previous is not None and "/statefulsets/" in path and _images(previous) != _images(obj):
+            self.template_changes.append(
+                TemplateChange(
+                    namespace=path.split("/namespaces/", 1)[1].split("/", 1)[0],
+                    before=_images(previous),
+                    after=_images(obj),
+                    replicas_before=int((previous.get("spec") or {}).get("replicas") or 0),
+                    ready_before=int((previous.get("status") or {}).get("readyReplicas") or 0),
+                    replicas_after=int((obj.get("spec") or {}).get("replicas") or 0),
+                )
+            )
         self._version += 1
         meta = obj.setdefault("metadata", {})
         meta["resourceVersion"] = str(self._version)
@@ -382,6 +456,33 @@ class FakeCluster:
         if asked is not None and asked != current["metadata"]["resourceVersion"]:
             raise _error(path, 409, "the object has been modified")
         return self._store(target, _merge_patch(current, body))
+
+    def _subresource(self, call: Call, path: str, body: Any) -> dict:
+        if call.resource != "statefulsets" or call.subresource != "scale":
+            raise NotImplementedError(f"the fake cluster does not answer {call.method} {path}")
+        target = f"{call.collection}/{call.name}"
+        current = self.objects.get(target)
+        if current is None:
+            raise _error(path, 404, "not found")
+        if call.verb == "patch":
+            replicas = ((body or {}).get("spec") or {}).get("replicas")
+            if not isinstance(replicas, int) or replicas < 0:
+                raise _error(path, 422, "spec.replicas must be a whole number")
+            updated = copy.deepcopy(current)
+            updated.setdefault("spec", {})["replicas"] = replicas
+            current = self._store(target, updated)
+        elif call.verb != "get":
+            raise NotImplementedError(f"the fake cluster does not answer {call.method} {path}")
+        return {
+            "kind": "Scale",
+            "metadata": {
+                "name": call.name,
+                "namespace": call.namespace,
+                "resourceVersion": current["metadata"]["resourceVersion"],
+            },
+            "spec": {"replicas": int((current.get("spec") or {}).get("replicas") or 0)},
+            "status": {"replicas": int((current.get("status") or {}).get("replicas") or 0)},
+        }
 
     def _delete(self, call: Call, path: str) -> dict:
         if call.resource != "namespaces":
@@ -513,3 +614,22 @@ def reaper_kube(cluster: FakeCluster) -> ReaperKubeApi:
 
 def remover_kube(cluster: FakeCluster) -> RemoverKubeApi:
     return RemoverKube(cluster, REMOVER)
+
+
+class ScalerKube(ScalerKubeApi):
+    def __init__(self, cluster: FakeCluster) -> None:
+        self._cluster = cluster
+        self._template_images = {}
+
+    def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 0.0) -> dict:
+        answer: dict = self._cluster.handle(SCALER, method, path, copy.deepcopy(body))
+        return answer
+
+
+def scaler_kube(cluster: FakeCluster) -> ScalerKubeApi:
+    return ScalerKube(cluster)
+
+
+def image_kube(cluster: FakeCluster) -> BoxImageKubeApi:
+    """The operator's image write, as `box_operator_main` wires it: on the operator's own calls."""
+    return BoxImageKubeApi(_Wired(cluster, OPERATOR)._call)

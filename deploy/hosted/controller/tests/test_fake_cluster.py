@@ -15,13 +15,17 @@ from fake_cluster import (
     OPERATOR,
     REAPER,
     REMOVER,
+    SCALER,
     FakeCluster,
+    image_kube,
     operator_kube,
     reaper_kube,
     remover_kube,
+    scaler_kube,
 )
 from test_box_operator import POOL_ID, POOL_NS, USER, PoolCore, bind_action, cfg, pool_action
 
+from switch_hosted_controller.box_image_update import BoxChanged
 from switch_hosted_controller.box_operator import BoxMapConflict, BoxOperator
 from switch_hosted_controller.reaper import reap_once
 from switch_hosted_controller.remover import remove_once
@@ -152,6 +156,21 @@ def test_an_interjection_runs_once_before_the_first_call_it_matches() -> None:
     assert seen == ["ran"]
 
 
+def test_an_interjection_s_own_calls_may_run_the_next_one() -> None:
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    seen: list[str] = []
+
+    def first() -> None:
+        seen.append("first")
+        cluster.handle(ADMIN, "GET", "/api/v1/namespaces/switch-hosted")
+
+    cluster.interject(lambda call: call.verb == "get", first)
+    cluster.interject(lambda call: call.verb == "get", lambda: seen.append("second"))
+    cluster.handle(ADMIN, "GET", "/api/v1/namespaces/switch-hosted")
+    cluster.handle(ADMIN, "GET", "/api/v1/namespaces/switch-hosted")
+    assert seen == ["first", "second"]
+
+
 def test_the_services_run_on_it_pool_bind_then_neither_cleaner_touches_the_owned_box() -> None:
     cluster = FakeCluster.deployed(enforce_policies=False)
     BoxOperator(PoolCore(), operator_kube(cluster), cfg()).pool(pool_action())
@@ -182,4 +201,87 @@ def test_the_services_run_on_it_pool_bind_then_neither_cleaner_touches_the_owned
         "failed": 0,
     }
     assert not cluster.terminating(POOL_NS)
+    assert cluster.policy_refusals == [] and cluster.contract_refusals == []
+
+
+BOX_NS = "agents-box-k1-0000000000000021"
+OLD_IMAGE = "registry.example/hosted-agents-box@sha256:" + "1" * 64
+NEW_IMAGE = "registry.example/hosted-agents-box@sha256:" + "2" * 64
+
+
+def _box(replicas: int) -> FakeCluster:
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    cluster.admin_put(
+        f"/api/v1/namespaces/{BOX_NS}",
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": BOX_NS}},
+    )
+    cluster.admin_put(
+        f"/apis/apps/v1/namespaces/{BOX_NS}/statefulsets/box",
+        {
+            "apiVersion": "apps/v1",
+            "kind": "StatefulSet",
+            "metadata": {"name": "box", "namespace": BOX_NS},
+            "spec": {
+                "replicas": replicas,
+                "template": {"spec": {"containers": [{"name": "box", "image": OLD_IMAGE}]}},
+            },
+            "status": {},
+        },
+    )
+    cluster.kubelet(BOX_NS)
+    return cluster
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "scaler-a-box-started-patch-statefulset-scale-box",
+        "scaler-a-box-stopped-patch-statefulset-scale-box",
+    ],
+)
+def test_the_scaler_s_scale_samples_are_admitted(name: str) -> None:
+    cluster = _replay(json.loads((CONTRACT / "admission" / "good" / f"{name}.json").read_text()))
+    assert cluster.policy_refusals == [] and cluster.contract_refusals == []
+
+
+def test_a_scale_is_a_write_to_the_statefulset_and_its_pod_follows_at_the_kubelet() -> None:
+    cluster = _box(replicas=0)
+    kube = scaler_kube(cluster)
+    assert kube.scale(BOX_NS) == (0, 0)
+    before = cluster.statefulset(BOX_NS)["metadata"]["resourceVersion"]
+    kube.set_replicas(BOX_NS, 1)
+    assert cluster.statefulset(BOX_NS)["metadata"]["resourceVersion"] != before
+    assert kube.scale(BOX_NS) == (1, 0)
+    assert cluster.kubelet(BOX_NS) and not cluster.kubelet(BOX_NS)
+    assert kube.scale(BOX_NS) == (1, 1)
+    assert kube.last_template_image(BOX_NS) == "sha256:" + "1" * 64
+
+
+def test_the_scaler_may_scale_a_box_but_not_write_its_statefulset() -> None:
+    cluster = _box(replicas=0)
+    with pytest.raises(HTTPError) as refused:
+        cluster.handle(
+            SCALER,
+            "PATCH",
+            f"/apis/apps/v1/namespaces/{BOX_NS}/statefulsets/box",
+            {"spec": {"replicas": 1}},
+        )
+    assert refused.value.code == 403
+    assert [call.subresource for call in cluster.contract_refusals] == [""]
+
+
+def test_an_image_patch_read_before_a_wake_conflicts_and_changes_nothing() -> None:
+    cluster = _box(replicas=0)
+    images = image_kube(cluster)
+    read = images.statefulset(BOX_NS)
+    scaler_kube(cluster).set_replicas(BOX_NS, 1)
+    with pytest.raises(BoxChanged):
+        images.update_image(BOX_NS, NEW_IMAGE, read)
+    assert cluster.template_changes == []
+    cluster.kubelet(BOX_NS)
+    scaler_kube(cluster).set_replicas(BOX_NS, 0)  # its pod still up until the kubelet runs
+    images.update_image(BOX_NS, NEW_IMAGE, images.statefulset(BOX_NS))
+    [change] = cluster.template_changes
+    assert (change.namespace, change.before, change.after) == (BOX_NS, (OLD_IMAGE,), (NEW_IMAGE,))
+    assert (change.replicas_before, change.ready_before, change.replicas_after) == (0, 1, 0)
     assert cluster.policy_refusals == [] and cluster.contract_refusals == []

@@ -199,13 +199,12 @@ properties:
       the controller reports only later, the update sweep's stops, and the
       deadlines and critical grace. It found a critical stop cutting a turn
       begun after the last report (`controller_machine_idle` now wants every
-      report newer than the last message). The operator's half (the rollout
-      against the real scaler, two operators at once) is not driven yet. The
-      image patch carries a `resourceVersion` precondition and moves only
-      at zero replicas (`box_image_update.py`, `box_image_rollout.py`); Core
-      schedules the stops (`visibility/box_updates.py`). One operator replica
-      is a convention, not an election, so two operators during a rolling
-      update are part of what to drive.
+      report newer than the last message). `hosted_rollout_machine.py` drives
+      the cluster's half: the real box scaler and two box operators (one
+      replica is a convention, not an election) on the fake cluster, with a
+      wake or the other operator's pass cut in between an operator's read and
+      its image patch. The patch's `resourceVersion` precondition is what
+      holds: the pass's re-read before it only spares the 409.
   - id: hosted.claim-settles
     title: A wanted box becomes ready or fails
     statement: >
