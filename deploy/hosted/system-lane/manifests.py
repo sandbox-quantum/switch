@@ -41,7 +41,8 @@ CORE_IP = "10.96.200.10"
 SQUID_IP = "10.96.200.20"
 SQUID_PORT = 3128
 ZONE = "xx-lane-1a"
-CEILING = 6
+# Room for the `people` and `faults` scenarios in one run (six boxes) and the pool's one.
+CEILING = 9
 POOL = 1
 DB_NAME = "switch"
 CORE_UID = 10001

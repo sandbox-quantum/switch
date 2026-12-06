@@ -28,6 +28,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,8 @@ ENROL_SECRET, LOGIN_SECRET, AGENT_EGRESS = (
     "agent-egress",
 )
 BOX_PROVISION = "hosted.box_provision"
+TEARDOWN = "user.machines_teardown"
+SETTLED = ("ready", "error")
 
 CHECKS: list[tuple[str, Callable[[History], list[str]]]] = []
 
@@ -71,6 +74,8 @@ class Machine:
     tenant_id: str | None
     state: str
     desired_state: str
+    created_at: datetime
+    updated_at: datetime
 
     @property
     def live(self) -> bool:
@@ -90,6 +95,42 @@ class Controller:
 
 
 @dataclass(frozen=True)
+class PoolBox:
+    id: str
+    state: str
+    namespace: str | None
+    changed_at: datetime  # its latest step: retired, claimed, ready or requested
+
+
+@dataclass(frozen=True)
+class Ask:
+    """A box Core asked the operator for: a new box for a person, a bind of a pool box to one, or a pool box."""
+
+    id: str
+    machine_id: str
+    user: str | None
+    kind: str | None
+    at: datetime
+    decided: bool  # a result is recorded for it
+
+
+@dataclass(frozen=True)
+class Deletion:
+    """An account whose deletion began: from when, and whether it finished (its `users` row is gone)."""
+
+    user_id: str
+    since: datetime
+    finished: bool
+
+
+@dataclass(frozen=True)
+class OwnedController:
+    id: str
+    owner_id: str
+    revoked: bool
+
+
+@dataclass(frozen=True)
 class Namespace:
     """A box namespace, with only what the checks need: never a secret's value."""
 
@@ -103,13 +144,16 @@ class Namespace:
 
 @dataclass
 class History:
+    now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # How long a run's last step may still be under way when the history is read: anything older that hasn't
+    # settled is waiting forever.
+    settle_limit: timedelta = timedelta(minutes=10)
     machines: dict[str, Machine] = field(default_factory=dict)
-    pool_namespaces: dict[str, str] = field(
-        default_factory=dict
-    )  # pool box id -> its namespace
+    pool: dict[str, PoolBox] = field(default_factory=dict)
     controllers: list[Controller] = field(default_factory=list)
-    # (machine id, the user keyed id it names), for each box Core asked for for a person: a new box or a bind
-    asks: list[tuple[str, str]] = field(default_factory=list)
+    asks: list[Ask] = field(default_factory=list)
+    deletions: list[Deletion] = field(default_factory=list)
+    owned_controllers: list[OwnedController] = field(default_factory=list)
     box_map: dict[str, str] = field(default_factory=dict)
     box_owners: dict[str, str] = field(default_factory=dict)
     removals: dict[str, str] = field(default_factory=dict)
@@ -161,17 +205,20 @@ def read_cluster(listed: dict[str, Any], history: History) -> None:
 
 async def read_core(connection: asyncpg.Connection, history: History) -> None:
     async with connection.transaction(isolation="repeatable_read", readonly=True):
+        history.now = await connection.fetchval("SELECT now()")
         history.machines = {
             row["id"]: Machine(**dict(row))
             for row in await connection.fetch(
-                "SELECT id, owner_id, tenant_id, state, desired_state FROM cloud_machines "
-                "WHERE backend = 'box'"
+                "SELECT id, owner_id, tenant_id, state, desired_state, created_at, updated_at "
+                "FROM cloud_machines WHERE backend = 'box'"
             )
         }
-        history.pool_namespaces = {
-            row["id"]: row["namespace"]
+        history.pool = {
+            row["id"]: PoolBox(**dict(row))
             for row in await connection.fetch(
-                "SELECT id, namespace FROM hosted_pool_boxes WHERE namespace IS NOT NULL"
+                "SELECT id, state, namespace, "
+                "coalesce(retired_at, claimed_at, ready_at, requested_at) AS changed_at "
+                "FROM hosted_pool_boxes"
             )
         }
         history.controllers = [
@@ -186,12 +233,34 @@ async def read_core(connection: asyncpg.Connection, history: History) -> None:
             )
         ]
         history.asks = [
-            (row["machine_id"], row["user"])
+            Ask(**dict(row))
             for row in await connection.fetch(
-                "SELECT details->>'machine_id' AS machine_id, details->>'user' AS user "
-                "FROM server_audit_events WHERE action = $1 "
-                "AND details->>'phase' = 'requested' AND details ? 'user'",
+                "SELECT r.id, r.details->>'machine_id' AS machine_id, r.details->>'user' AS user, "
+                "r.details->>'kind' AS kind, r.occurred_at AS at, EXISTS (SELECT 1 FROM server_audit_events d "
+                "WHERE d.action = r.action AND d.details->>'phase' = 'result' "
+                "AND d.details->>'linked_to' = r.id) AS decided "
+                "FROM server_audit_events r WHERE r.action = $1 AND r.details->>'phase' = 'requested'",
                 BOX_PROVISION,
+            )
+        ]
+        # An account whose deletion began: marked on its row while under way, and audited when it had a machine,
+        # which is all that is left once the deletion has removed the row.
+        history.deletions = [
+            Deletion(**dict(row))
+            for row in await connection.fetch(
+                "SELECT t.user_id, min(t.since) AS since, bool_and(u.id IS NULL) AS finished FROM ("
+                "SELECT id AS user_id, hosted_deleting_at AS since FROM users WHERE hosted_deleting_at IS NOT NULL "
+                "UNION ALL SELECT target_id, occurred_at FROM server_audit_events WHERE action = $1"
+                ") t LEFT JOIN users u ON u.id = t.user_id GROUP BY t.user_id",
+                TEARDOWN,
+            )
+        ]
+        history.owned_controllers = [
+            OwnedController(**dict(row))
+            for row in await connection.fetch(
+                "SELECT id, owner_id, revoked_at IS NOT NULL AS revoked FROM agent_controllers "
+                "WHERE owner_id = ANY($1::text[])",
+                [d.user_id for d in history.deletions],
             )
         ]
 
@@ -228,8 +297,9 @@ def one_live_box(history: History) -> list[str]:
                 f"{namespace} was retired for machine {retired_for} but is mapped to {', '.join(others)}"
             )
     pool_holders: dict[str, list[str]] = defaultdict(list)
-    for box_id, namespace in sorted(history.pool_namespaces.items()):
-        pool_holders[namespace].append(box_id)
+    for box in sorted(history.pool.values(), key=lambda b: b.id):
+        if box.namespace is not None:
+            pool_holders[box.namespace].append(box.id)
     found += [
         f"pool boxes {', '.join(boxes)} share namespace {namespace}"
         for namespace, boxes in sorted(pool_holders.items())
@@ -322,15 +392,134 @@ def box_serves_its_owner(history: History) -> list[str]:
                 f"machine {c.machine_id}, in workspace {machine.tenant_id}, runs a controller "
                 f"for workspace {c.workspace_tenant_id}"
             )
-    for machine_id, user in history.asks:
-        machine = history.machines.get(machine_id)
+    for ask in history.asks:
+        if ask.user is None:
+            continue
+        machine = history.machines.get(ask.machine_id)
         if machine is None:
+            if not _deleted_owner(history, ask.user):
+                found.append(
+                    f"a box asked for machine {ask.machine_id}, which Core has no row for"
+                )
+        elif ask.user != history.owner_of(machine.owner_id):
             found.append(
-                f"a box asked for machine {machine_id}, which Core has no row for"
+                f"the box asked for machine {ask.machine_id} names {ask.user}, not its owner"
             )
-        elif user != history.owner_of(machine.owner_id):
+    return found
+
+
+def _deleted_owner(history: History, user: str) -> bool:
+    """A finished deletion removed the person's rows, its machines' included."""
+    return any(
+        d.finished and history.owner_of(d.user_id) == user for d in history.deletions
+    )
+
+
+@checks("hosted.reaper-spares-owned")
+def reaper_spares_owned(history: History) -> list[str]:
+    """No namespace with an owner went without being listed for removal (`box-owners` is add-only, so it names every
+    box that ever had an owner), a live machine's box is not being deleted, a pool box Core retired has no owner, and
+    a pool box Core counts gone is gone."""
+    found = []
+    for namespace in sorted(history.box_owners):
+        ns = history.namespaces.get(namespace)
+        if (ns is None or ns.terminating) and namespace not in history.removals:
             found.append(
-                f"the box asked for machine {machine_id} names {user}, not its owner"
+                f"{namespace} has an owner and was deleted without being listed for removal"
+            )
+    for machine_id, namespace in sorted(_live_box_map(history).items()):
+        machine = history.machines.get(machine_id)
+        ns = history.namespaces.get(namespace)
+        if machine is not None and machine.live and ns is not None and ns.terminating:
+            found.append(
+                f"machine {machine_id}'s box {namespace} is being deleted while the machine is live"
+            )
+    for box in sorted(history.pool.values(), key=lambda b: b.id):
+        if box.namespace is None:
+            continue
+        if box.state in ("retiring", "gone") and box.namespace in history.box_owners:
+            found.append(
+                f"Core retired pool box {box.id}, but {box.namespace} has an owner"
+            )
+        if box.state == "gone" and box.namespace in history.namespaces:
+            found.append(
+                f"Core counts pool box {box.id} gone, but {box.namespace} is there"
+            )
+    return found
+
+
+@checks("hosted.deleted-account-leaves-no-box")
+def deleted_account_leaves_no_box(history: History) -> list[str]:
+    """Once an account's deletion began, Core asked for no box for it and made it no machine; once it finished, none
+    of its machines is live, mapped or left in the cluster; and every controller it still owns is revoked."""
+    found = []
+    live_map = _live_box_map(history)
+    for deletion in history.deletions:
+        owner = history.owner_of(deletion.user_id)
+        for ask in history.asks:
+            if ask.user == owner and ask.at > deletion.since:
+                found.append(
+                    f"a box was asked for machine {ask.machine_id} of {owner} after the account's deletion began"
+                )
+        mine = {
+            m.id for m in history.machines.values() if m.owner_id == deletion.user_id
+        }
+        mine |= {a.machine_id for a in history.asks if a.user == owner}
+        for machine_id in sorted(mine):
+            machine = history.machines.get(machine_id)
+            if machine is not None and machine.created_at > deletion.since:
+                found.append(
+                    f"machine {machine_id} of {owner} was made after the account's deletion began"
+                )
+            if not deletion.finished:
+                continue
+            if machine is not None and machine.live:
+                found.append(
+                    f"machine {machine_id} of {owner} is live after the account was deleted"
+                )
+            if machine_id in live_map:
+                found.append(
+                    f"{live_map[machine_id]}, machine {machine_id}'s box, is still mapped after {owner} was deleted"
+                )
+        if deletion.finished:
+            for namespace, keyed in sorted(history.box_owners.items()):
+                ns = history.namespaces.get(namespace)
+                if keyed == owner and ns is not None and not ns.terminating:
+                    found.append(
+                        f"{namespace}, a box of {owner}, is still there after the account was deleted"
+                    )
+        for controller in history.owned_controllers:
+            if controller.owner_id == deletion.user_id and not controller.revoked:
+                found.append(
+                    f"controller {controller.id} of {owner} is not revoked though the account is deleting"
+                )
+    return found
+
+
+@checks("hosted.claim-settles")
+def claim_settles(history: History) -> list[str]:
+    """Nothing is left waiting: a machine wanted running is at ready or error, every bind is decided, and a pool box
+    asked for or retired has moved on, unless its last step is younger than the run's settle limit."""
+    found = []
+    old = history.now - history.settle_limit
+    for machine in sorted(history.machines.values(), key=lambda m: m.id):
+        if (
+            machine.desired_state == "running"
+            and machine.state not in SETTLED
+            and machine.updated_at < old
+        ):
+            found.append(
+                f"machine {machine.id} is still {machine.state} since {machine.updated_at.isoformat()}"
+            )
+    for ask in history.asks:
+        if ask.kind == "bind" and not ask.decided and ask.at < old:
+            found.append(
+                f"the bind of {ask.machine_id}, asked at {ask.at.isoformat()}, is still open"
+            )
+    for box in sorted(history.pool.values(), key=lambda b: b.id):
+        if box.state in ("requested", "retiring") and box.changed_at < old:
+            found.append(
+                f"pool box {box.id} is still {box.state} since {box.changed_at.isoformat()}"
             )
     return found
 
@@ -348,6 +537,12 @@ async def main(argv: list[str]) -> int:
     parser.add_argument("--cluster", type=Path, required=True)
     parser.add_argument("--keyed-id-key", type=Path, required=True)
     parser.add_argument("--keyed-id-version", default="k1")
+    parser.add_argument(
+        "--settle-limit-s",
+        type=float,
+        required=True,
+        help="how long the run's last step may still be under way: anything unsettled and older is a violation",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     names = ("DB_HOST", "DB_PORT", "DB_OWNER_USER", "DB_OWNER_PASSWORD", "DB_NAME")
@@ -356,7 +551,10 @@ async def main(argv: list[str]) -> int:
         print(f"history: {', '.join(missing)} not set", file=sys.stderr)
         return 2
     key = KeyedIdKey(args.keyed_id_key.read_bytes(), args.keyed_id_version)
-    history = History(owner_of=lambda user_id: key.keyed_id(KeyedIdKind.USER, user_id))
+    history = History(
+        owner_of=lambda user_id: key.keyed_id(KeyedIdKind.USER, user_id),
+        settle_limit=timedelta(seconds=args.settle_limit_s),
+    )
     read_cluster(json.loads(args.cluster.read_text()), history)
     connection = await asyncpg.connect(
         host=os.environ["DB_HOST"],
@@ -378,7 +576,8 @@ async def main(argv: list[str]) -> int:
     counts = {
         "machines": len(history.machines),
         "live": sum(m.live for m in history.machines.values()),
-        "pool_boxes": len(history.pool_namespaces),
+        "pool_boxes": len(history.pool),
+        "deletions": len(history.deletions),
         "namespaces": len(history.namespaces),
         "controllers": len(history.controllers),
         "asks": len(history.asks),
@@ -389,7 +588,7 @@ async def main(argv: list[str]) -> int:
     for line in found:
         print(line)
     print(
-        f"history: {counts['live']} live of {counts['machines']} boxes, {counts['pool_boxes']} pool boxes, "
+        f"history: {counts['live']} live of {counts['machines']} boxes, {counts['pool_boxes']} pool boxes, {counts['deletions']} deletions, "
         f"{counts['namespaces']} box namespaces, {counts['controllers']} controllers, {counts['asks']} boxes asked for; "
         f"checked {len(CHECKS)} properties: {len(found)} violations"
     )

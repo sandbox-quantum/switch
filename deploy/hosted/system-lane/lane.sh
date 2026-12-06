@@ -143,7 +143,7 @@ check() {
   DB_HOST=127.0.0.1 DB_PORT=15432 DB_NAME=switch DB_OWNER_USER=switch_owner \
     DB_OWNER_PASSWORD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["db_owner_password"])' "$state/secrets.json")" \
     uv run --quiet --project "$repo/core" python "$repo/properties/history/hosted.py" \
-      --cluster "$state/cluster.json" --keyed-id-key "$state/keyed-id.key"
+      --cluster "$state/cluster.json" --keyed-id-key "$state/keyed-id.key" --settle-limit-s 600
 }
 
 down() {

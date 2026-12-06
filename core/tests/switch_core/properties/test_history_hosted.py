@@ -1,5 +1,5 @@
 """The history checks in `properties/history/hosted.py`: a consistent end state passes them, and each fails on the
-same state with one bug planted. The cluster half is read through `read_cluster`, from what `kubectl get
+same state with one bug planted (a bug may break another property too: a deleted box is also missing). The cluster half is read through `read_cluster`, from what `kubectl get
 namespaces,secrets,networkpolicies -A -o json` prints, so the parsing is checked too."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import copy
 import importlib.util
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +25,15 @@ sys.modules["history_hosted"] = history_hosted
 _SPEC.loader.exec_module(history_hosted)
 
 KEY = KeyedIdKey(b"k" * 32, "k1")
-ADA, BOB = "user-ada", "user-bob"
+ADA, BOB, CAROL = "user-ada", "user-bob", "user-carol"
 WS_A, WS_B = "ws-a", "ws-b"
 BOX_ADA = "agents-box-k1-00000000000000a1"
 BOX_BOB = "agents-box-k1-00000000000000b1"
 POOL = "agents-box-k1-00000000000000c1"
 RETIRED = "agents-box-k1-00000000000000d1"
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+EARLIER = NOW - timedelta(minutes=30)
+JUST_NOW = NOW - timedelta(seconds=30)
 
 
 def _owner(user_id: str) -> str:
@@ -95,21 +99,57 @@ def _cluster() -> dict[str, Any]:
     }
 
 
+def _ask(
+    ask_id: str,
+    machine: str,
+    user: str | None,
+    kind: str | None,
+    *,
+    at: datetime = EARLIER,
+    decided: bool = True,
+) -> Any:
+    return history_hosted.Ask(
+        ask_id, machine, None if user is None else _owner(user), kind, at, decided
+    )
+
+
+def _machine(
+    machine_id: str,
+    owner: str,
+    tenant: str,
+    state: str,
+    desired: str,
+    at: datetime = EARLIER,
+) -> Any:
+    return history_hosted.Machine(machine_id, owner, tenant, state, desired, at, at)
+
+
 def _history(cluster: dict[str, Any]) -> Any:
-    history = history_hosted.History(owner_of=_owner)
+    history = history_hosted.History(
+        owner_of=_owner, now=NOW, settle_limit=timedelta(minutes=10)
+    )
     history_hosted.read_cluster(cluster, history)
-    Machine, Controller = history_hosted.Machine, history_hosted.Controller
+    PoolBox, Controller = history_hosted.PoolBox, history_hosted.Controller
     history.machines = {
-        "m-ada": Machine("m-ada", ADA, WS_A, "ready", "running"),
-        "m-bob": Machine("m-bob", BOB, WS_B, "ready", "running"),
-        "m-old": Machine("m-old", ADA, WS_B, "deleted", "deleted"),
+        "m-ada": _machine("m-ada", ADA, WS_A, "ready", "running"),
+        "m-bob": _machine("m-bob", BOB, WS_B, "ready", "running"),
+        "m-old": _machine("m-old", ADA, WS_B, "deleted", "deleted"),
     }
-    history.pool_namespaces = {"pool-1": POOL, "pool-0": BOX_ADA}
+    history.pool = {
+        "pool-1": PoolBox("pool-1", "waiting", POOL, EARLIER),
+        "pool-0": PoolBox("pool-0", "claimed", BOX_ADA, EARLIER),
+    }
     history.controllers = [
         Controller("m-ada", WS_A, ADA, "c-ada", ADA, WS_A),
         Controller("m-bob", WS_B, BOB, "c-bob", BOB, WS_B),
     ]
-    history.asks = [("m-ada", _owner(ADA)), ("m-bob", _owner(BOB))]
+    history.asks = [_ask("a1", "m-ada", ADA, None), _ask("a2", "m-bob", BOB, "bind")]
+    # Carol deleted her account before the run's end: her rows are gone, her controller revoked.
+    history.deletions = [
+        history_hosted.Deletion(CAROL, EARLIER + timedelta(minutes=5), True)
+    ]
+    history.asks.append(_ask("a3", "m-carol", CAROL, None))
+    history.owned_controllers = [history_hosted.OwnedController("c-carol", CAROL, True)]
     return history
 
 
@@ -149,9 +189,7 @@ def _plant_core(change: Callable[[Any], None]) -> Callable[[], Any]:
 
 
 def _second_live_box(h: Any) -> None:
-    h.machines["m-ada2"] = history_hosted.Machine(
-        "m-ada2", ADA, WS_A, "provisioning", "running"
-    )
+    h.machines["m-ada2"] = _machine("m-ada2", ADA, WS_A, "ready", "running")
 
 
 def _other_owner(h: Any) -> None:
@@ -163,11 +201,57 @@ def _other_workspace(h: Any) -> None:
 
 
 def _pool_box_shared(h: Any) -> None:
-    h.pool_namespaces["pool-2"] = POOL
+    h.pool["pool-2"] = history_hosted.PoolBox("pool-2", "waiting", POOL, EARLIER)
 
 
 def _ask_names_bob(h: Any) -> None:
-    h.asks.append(("m-ada", _owner(BOB)))
+    h.asks.append(_ask("a9", "m-ada", BOB, None))
+
+
+def _retired_pool_box_owned(h: Any) -> None:
+    h.pool["pool-0"] = history_hosted.PoolBox("pool-0", "retiring", BOX_ADA, JUST_NOW)
+
+
+def _gone_pool_box_there(h: Any) -> None:
+    h.pool["pool-1"] = history_hosted.PoolBox("pool-1", "gone", POOL, EARLIER)
+
+
+def _ask_after_deletion(h: Any) -> None:
+    h.asks.append(_ask("a4", "m-carol2", CAROL, None, at=NOW - timedelta(minutes=1)))
+
+
+def _machine_after_deletion(h: Any) -> None:
+    h.machines["m-carol2"] = _machine(
+        "m-carol2", CAROL, WS_A, "deleted", "deleted", at=NOW
+    )
+
+
+def _deleted_owner_live(h: Any) -> None:
+    h.machines["m-carol"] = _machine("m-carol", CAROL, WS_A, "ready", "running")
+
+
+def _controller_not_revoked(h: Any) -> None:
+    h.owned_controllers = [history_hosted.OwnedController("c-carol", CAROL, False)]
+
+
+def _machine_stuck(h: Any) -> None:
+    h.machines["m-ada"] = _machine("m-ada", ADA, WS_A, "provisioning", "running")
+
+
+def _bind_open(h: Any) -> None:
+    h.asks.append(_ask("a5", "m-bob", BOB, "bind", decided=False))
+
+
+def _pool_box_stuck(h: Any) -> None:
+    h.pool["pool-3"] = history_hosted.PoolBox("pool-3", "requested", None, EARLIER)
+
+
+def _namespace(cluster: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(
+        i
+        for i in cluster["items"]
+        if i["kind"] == "Namespace" and i["metadata"]["name"] == name
+    )
 
 
 PLANTED = {
@@ -225,6 +309,48 @@ PLANTED = {
         "hosted.box-serves-its-owner",
         _plant_core(_ask_names_bob),
     ),
+    "an owned box deleted without being listed for removal": (
+        "hosted.reaper-spares-owned",
+        _plant_cluster(lambda c: c["items"].remove(_namespace(c, BOX_BOB))),
+    ),
+    "a live machine's box being deleted": (
+        "hosted.reaper-spares-owned",
+        _plant_cluster(
+            lambda c: _namespace(c, BOX_BOB)["metadata"].__setitem__(
+                "deletionTimestamp", "2026-12-06T11:59:00Z"
+            )
+        ),
+    ),
+    "a retired pool box with an owner": (
+        "hosted.reaper-spares-owned",
+        _plant_core(_retired_pool_box_owned),
+    ),
+    "a pool box counted gone that is there": (
+        "hosted.reaper-spares-owned",
+        _plant_core(_gone_pool_box_there),
+    ),
+    "a box asked for after the deletion began": (
+        "hosted.deleted-account-leaves-no-box",
+        _plant_core(_ask_after_deletion),
+    ),
+    "a machine made after the deletion began": (
+        "hosted.deleted-account-leaves-no-box",
+        _plant_core(_machine_after_deletion),
+    ),
+    "a deleted account's machine still live": (
+        "hosted.deleted-account-leaves-no-box",
+        _plant_core(_deleted_owner_live),
+    ),
+    "a deleted account's controller not revoked": (
+        "hosted.deleted-account-leaves-no-box",
+        _plant_core(_controller_not_revoked),
+    ),
+    "a machine left provisioning": (
+        "hosted.claim-settles",
+        _plant_core(_machine_stuck),
+    ),
+    "a bind left open": ("hosted.claim-settles", _plant_core(_bind_open)),
+    "a pool box left asked for": ("hosted.claim-settles", _plant_core(_pool_box_stuck)),
 }
 
 
@@ -237,7 +363,16 @@ def test_each_check_fails_on_its_bug(planted: str) -> None:
     property_id, build = PLANTED[planted]
     found = history_hosted.violations(build())
     assert found, f"{planted}: nothing found"
-    assert all(line.startswith(f"{property_id}: ") for line in found), found
+    assert any(line.startswith(f"{property_id}: ") for line in found), found
+
+
+def test_what_is_still_under_way_is_not_waiting_forever() -> None:
+    history = _history(_cluster())
+    history.machines["m-ada"] = _machine(
+        "m-ada", ADA, WS_A, "provisioning", "running", at=JUST_NOW
+    )
+    history.asks.append(_ask("a6", "m-bob", BOB, "bind", at=JUST_NOW, decided=False))
+    assert history_hosted.violations(history) == []
 
 
 def test_no_secret_value_reaches_a_violation() -> None:

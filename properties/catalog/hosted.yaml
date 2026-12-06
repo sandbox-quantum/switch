@@ -52,8 +52,6 @@ properties:
     levels: [code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       `users.hosted_deleting_at` is set under the claims lock
       (`accounts/deletion.py`), and every claim refuses an owner being deleted
@@ -73,6 +71,13 @@ properties:
       planted bugs: that revoke removed (also pinned by a fixed scenario for
       each way the first revoke is lost), claims not refusing an owner being
       deleted, and the deletion's mark set outside the claims lock.
+      The system level, in the hosted lane: the `faults` scenario deletes an
+      account through `DELETE /gateway/auth/me` while a second session of
+      it keeps asking for a box. The driver fails if an ask is granted;
+      `history/hosted.py` checks that no box was asked for and no machine
+      made for the account after its deletion began, that once it finished
+      none of its machines is live, mapped or left in the cluster, and that
+      each controller it still owns is revoked.
   - id: hosted.one-live-box
     title: One live box per person and workspace
     statement: >
@@ -129,8 +134,6 @@ properties:
     levels: [model, code, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       `reaper.reapable` reads the pool, box and owner lists and the
       namespace's annotation; the remover checks the annotation and Core's
@@ -151,6 +154,14 @@ properties:
       `OwnedNeverReaped`) shows Core's rule alone is enough: a pool box is
       retired as reapable only before `owner_writing`, so the reaper's own
       check of `box-owners` is a second guard.
+      The system level, in the hosted lane (see `hosted.one-live-box`): the
+      `faults` scenario kills the box operator twice while two people race
+      for the warm pool's box, and deletes an account, so the remover and
+      the reaper both work. `history/hosted.py` checks that every namespace
+      `box-owners` names (it is add-only, so it names every box that ever had
+      an owner) is still there or listed in `box-removals`, that a live
+      machine's box is not being deleted, that a pool box Core retired has no
+      owner, and that one Core counts gone is gone.
   - id: hosted.capacity-bounded
     title: Boxes stay within capacity under concurrent claims
     statement: >
@@ -234,8 +245,6 @@ properties:
     levels: [model, system]
     owner: platform
     status: proposed
-    gaps:
-      system: no hosted lane yet
     notes: >
       The lifecycle sweep (`gateway/hosted_sweep.py`) is owned work on one
       Core process at a time, so it rests on `replica.ownership-eventual`.
@@ -245,6 +254,13 @@ properties:
       model (`specs/hosted_bind.qnt`, `ClaimSettles`) checks the bind's part
       under fairness, through crashes and lapsed leases; the sweep's own
       pickup is `replica.ownership-eventual`'s.
+      The system level, in the hosted lane: the `faults` scenario kills the
+      box operator mid-claim, and the driver fails unless every machine
+      settles at ready or error and nothing is left provisioning, no bind
+      open and no pool box retiring, within its timeout. `history/hosted.py`
+      checks the end state against a settle limit: a machine wanted running
+      not at ready or error, an undecided bind, or a pool box still asked for
+      or retiring, older than the limit, is waiting forever.
   - id: hosted.migration-all-or-back
     title: A move to a box finishes or puts everything back
     statement: >
