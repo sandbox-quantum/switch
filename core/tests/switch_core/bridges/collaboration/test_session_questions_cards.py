@@ -589,3 +589,16 @@ def test_offline_questions_hide_controls_and_typed_answer_instructions(card):
     assert "reply" not in _footer(message.blocks).lower()
     assert "Host offline" in _footer(message.blocks)
     assert message.blocks[0]["block_id"] == f"switch-request:{ONE.token}"
+
+
+@pytest.mark.parametrize("card", [_one_question(), _form()])
+def test_unavailable_reason_cannot_forge_markup_in_text_fallback(card):
+    message = render_request(
+        card,
+        ONE,
+        unavailable_reason="<!channel> & <https://phishing.example.com|Click here>",
+    )
+    expected = "&lt;!channel&gt; &amp; &lt;https://phishing.example.com|Click here&gt;"
+    assert _footer(message.blocks) == expected
+    assert message.text == expected
+    assert "<!channel>" not in message.text
