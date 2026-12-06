@@ -72,23 +72,27 @@ export function firstRunShown(): boolean {
   return frameShown;
 }
 
-/** The frame alone, buddy on the left and nothing said yet: what shows while
- * a first-run page loads, so the step before runs straight on into it.
- * `header` is the app's own top of the page (its wordmark), or null. */
+/** What shows while a first-run page loads. Straight on from a frame, that
+ * frame with nothing said yet: buddy on the left under `header`, the app's
+ * own top of the page (its wordmark), or null. Before any frame, the
+ * background alone, so the page that loads makes its own entrance, buddy's
+ * introduction included, rather than replacing a frame shown for a moment. */
 export function BuddyFrameBackdrop({ header }: { header: ReactNode }) {
-  useEffect(() => {
-    frameShown = true;
-  }, []);
+  const [seen] = useState(() => frameShown);
   return (
     <div
       className={`${SHARED_UI_CLASS} relative flex min-h-screen flex-col items-center px-4 pt-10 pb-6 ${FIRST_RUN_BACKGROUND}`}
     >
-      {header}
-      <div className="relative mt-12 w-full max-w-[560px]">
-        <div className="mb-3 sm:absolute sm:top-0 sm:-left-[72px] sm:mb-0">
-          <BuddyAvatar />
-        </div>
-      </div>
+      {seen && (
+        <>
+          {header}
+          <div className="relative mt-12 w-full max-w-[560px]">
+            <div className="mb-3 sm:absolute sm:top-0 sm:-left-[72px] sm:mb-0">
+              <BuddyAvatar />
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

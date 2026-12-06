@@ -35,11 +35,11 @@ const INTRO = {
 };
 
 describe('BuddyFrame', () => {
-  it('draws the backdrop with the app’s header and counts as a frame shown', () => {
+  it('draws only the background while the first page loads, so that page makes its own entrance', () => {
     expect(firstRunShown()).toBe(false);
     render(<BuddyFrameBackdrop header={<p>The app's header</p>} />);
-    expect(screen.getByText("The app's header")).toBeInTheDocument();
-    expect(firstRunShown()).toBe(true);
+    expect(screen.queryByText("The app's header")).toBeNull();
+    expect(firstRunShown()).toBe(false);
   });
 
   it('has buddy say its lines in turn, then shows the card, between the app’s header and footer', async () => {
@@ -56,6 +56,14 @@ describe('BuddyFrame', () => {
     expect(
       await screen.findByText('The first card', undefined, { timeout: 3000 })
     ).toBeInTheDocument();
+  });
+
+  it('draws the backdrop with the app’s header once a frame has been on screen', () => {
+    render(frame({}));
+    cleanup();
+    expect(firstRunShown()).toBe(true);
+    render(<BuddyFrameBackdrop header={<p>The app's header</p>} />);
+    expect(screen.getByText("The app's header")).toBeInTheDocument();
   });
 
   it('swaps the lines and the card when the step changes', async () => {
