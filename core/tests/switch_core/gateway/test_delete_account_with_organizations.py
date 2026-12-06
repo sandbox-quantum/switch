@@ -27,7 +27,10 @@ from tests.switch_core.accounts.test_organization_purge import ISSUER
 from tests.switch_core.accounts.test_workos_offboarding import FakeWorkOS
 from tests.switch_core.gateway.test_reset_test_account import (
     _app,
+    _box,
     _client,
+    _removal_runs,
+    _scaler_stops,
     _shared_organization,
     _solo_workspace,
 )
@@ -260,3 +263,30 @@ async def test_at_workos_a_kept_organization_keeps_its_membership_and_user(
     assert "user_me" in workos.users
     async with session_factory() as session:
         assert await session.get(Organization, own) is not None
+
+
+async def test_a_box_in_its_own_organization_goes_with_it_beside_another_organization(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The box serves a workspace the purge takes, not one the account is
+    left in: still the account's own, and torn down like any other."""
+    workos = FakeWorkOS()
+    user_id, email, solo, own, shared = await _own_and_shared(session_factory, workos)
+    machine_id = await _box(session_factory, solo, user_id)
+    app, _, _ = _app(session_factory, enabled=False)
+    body = {"email": email, "delete_organizations": True}
+    async with _client(app, user_id, email, solo) as client:
+        checked = await client.get("/auth/me/deletion")
+        assert checked.json()["refusal_with_organizations"] is None
+        waiting = await client.request("DELETE", "/auth/me?progress=1", json=body)
+        assert waiting.json()["finished"] is False
+        await _scaler_stops(session_factory, machine_id)
+        await _removal_runs(session_factory, machine_id)
+        done = await client.request("DELETE", "/auth/me?progress=1", json=body)
+
+    assert done.status_code == 200, done.text
+    assert done.json()["finished"] is True
+    async with session_factory() as session:
+        assert await session.get(User, user_id) is None
+        assert await session.get(Organization, own) is None
+        assert await session.get(Organization, shared) is not None

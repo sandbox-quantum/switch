@@ -149,8 +149,10 @@ class OwnOrganizationsDeletion:
             return str(refused)
         if planned.deleted_by_purge:
             return None
+        # Every workspace of the account's, the purged ones included: a box
+        # serving one of those is the account's own, torn down before the purge.
         refusals = await self.deletion.machines.machine_refusals(
-            user.id, {w.id for w in planned.remaining}
+            user.id, {w.id for w in workspaces}
         )
         return " ".join(refusals) if refusals else None
 
