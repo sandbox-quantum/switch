@@ -128,18 +128,19 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitationsQuery = usePendingInvitations(server.id);
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
-  // Workspaces open to the account's domain are for someone with nowhere to
-  // go yet. Someone already in one is not asked about the others here: the
-  // workspace switcher offers them once the app is open.
-  const member = (workspaces?.length ?? 0) > 0;
-  const joinable = member ? NO_OFFERS : listedJoinable(joinableQuery.data);
-  const joinableFailed = !member && joinableQuery.isError;
-  const unconfirmed = emailUnverifiedMessage(
-    invitationsQuery.data,
-    member ? undefined : joinableQuery.data
-  );
   const creation = useQuery(workspaceCreationQuery(server.id));
   const canCreate = creation.data?.canCreate ?? true;
+  // Workspaces open to the account's domain are offered here only to someone
+  // with no other way in: in no workspace, and not allowed to set up an
+  // organization. Anyone else goes on to their own, or to setting one up, and
+  // finds these in the workspace switcher once the app is open.
+  const offersDomain = (workspaces?.length ?? 0) === 0 && creation.data?.canCreate === false;
+  const joinable = offersDomain ? listedJoinable(joinableQuery.data) : NO_OFFERS;
+  const joinableFailed = offersDomain && joinableQuery.isError;
+  const unconfirmed = emailUnverifiedMessage(
+    invitationsQuery.data,
+    offersDomain ? joinableQuery.data : undefined
+  );
 
   const open = useCallback(
     async (workspace: Workspace, automatic: boolean) => {
@@ -219,7 +220,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   // where it is shown, rather than skipping past it on a guess.
   const settled = useRef(false);
   const offers = invitations.length + joinable.length;
-  const offersPending = invitationsQuery.isPending || (!member && joinableQuery.isPending);
+  const offersPending = invitationsQuery.isPending || (offersDomain && joinableQuery.isPending);
   // An address not confirmed yet hides offers that may be there, so the page
   // stops to say so, as it does for a check that failed.
   const offersFailed = invitationsQuery.isError || joinableFailed || unconfirmed !== null;
