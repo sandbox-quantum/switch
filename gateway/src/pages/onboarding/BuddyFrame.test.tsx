@@ -16,7 +16,7 @@ afterEach(cleanup);
 describe("BuddyFrame", () => {
   it("has buddy say its lines in turn, then shows the step's card", async () => {
     render(
-      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="one" title="Step one" lines={["Hello there!", "Here is the first step."]}>
+      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="one" title="Step one" lines={["Hello there!", "Here is the first step."]}>
         <p>The first card</p>
       </BuddyFrame>,
     );
@@ -29,13 +29,13 @@ describe("BuddyFrame", () => {
 
   it("keeps buddy on screen when the step changes, with new lines and a new card", async () => {
     const { rerender } = render(
-      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="one" title="Step one" lines={["Hello there!"]}>
+      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="one" title="Step one" lines={["Hello there!"]}>
         <p>The first card</p>
       </BuddyFrame>,
     );
     expect(await screen.findByText("The first card", undefined, { timeout: 3000 })).toBeTruthy();
     rerender(
-      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="two" title="Step two" lines={["On to the next one."]}>
+      <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="two" title="Step two" lines={["On to the next one."]}>
         <p>The second card</p>
       </BuddyFrame>,
     );

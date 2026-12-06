@@ -2,7 +2,12 @@ import { firstRunShown } from '@switch-console/chat-ui/components/buddy-frame';
 import { LicenseStep } from '@switch-console/chat-ui/components/license-step';
 import { TeamSurveyStep } from '@switch-console/chat-ui/components/team-survey-step';
 import type { TeamSurvey } from '@switch-console/chat-ui/contracts/onboarding';
-import { greeting, licenseLines, TEAM_SURVEY_LINES } from '@switch-console/chat-ui/model/first-run';
+import {
+  buddyIntro,
+  greeting,
+  licenseLines,
+  TEAM_SURVEY_LINES,
+} from '@switch-console/chat-ui/model/first-run';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -137,6 +142,7 @@ function LicenseGateStep({
       step={`license:${license.version}`}
       title="Review the license"
       lines={changed ? licenseLines('changed') : [greeting(user?.name), ...licenseLines('first')]}
+      intro={license.reason === 'first' && !changed ? buddyIntro(user?.name) : null}
       actions={null}
     >
       <LicenseStep
@@ -146,7 +152,10 @@ function LicenseGateStep({
         readLicense={() => Promise.resolve({ version: license.version, text: license.text })}
         acceptLicense={async (version) => {
           try {
-            await rpc.switchServers.acceptLicense({ serverId: server.id, version });
+            await rpc.switchServers.acceptLicense({
+              serverId: server.id,
+              version,
+            });
           } catch (cause) {
             if (isConflict(cause)) onSuperseded();
             throw new DescribedFailure(cause, `${server.name} refused it.`);
@@ -184,6 +193,7 @@ function SurveyGateStep({
       step="team"
       title="Tell us about your team"
       lines={TEAM_SURVEY_LINES}
+      intro={null}
       actions={null}
     >
       <TeamSurveyStep

@@ -119,6 +119,7 @@ export const CreateWorkspacePage = observer(function CreateWorkspacePage({
 
   return (
     <FirstRunFrame
+      intro={null}
       step="organization"
       title="Set up your organization"
       lines={[
@@ -247,7 +248,12 @@ function CreateOrJoin({
         initial="enter"
         animate="center"
         exit="exit"
-        transition={{ type: 'spring', stiffness: 260, damping: 30, opacity: { duration: 0.18 } }}
+        transition={{
+          type: 'spring',
+          stiffness: 260,
+          damping: 30,
+          opacity: { duration: 0.18 },
+        }}
       >
         {joining ? (
           <>

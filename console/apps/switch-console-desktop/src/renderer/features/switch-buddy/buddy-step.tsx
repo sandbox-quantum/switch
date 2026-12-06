@@ -58,7 +58,9 @@ export function BuddyStep({
       } catch (cause) {
         if (!live) return;
         reportBuddyStep('flags_failed', null, serverId);
-        setOffered({ error: failureText(cause, 'Could not ask the server what it offers.') });
+        setOffered({
+          error: failureText(cause, 'Could not ask the server what it offers.'),
+        });
       }
     })();
     return () => {
@@ -81,6 +83,7 @@ export function BuddyStep({
   if (offered !== true)
     return (
       <FirstRunFrame
+        intro={null}
         step="buddy-flags"
         title="Meet switch-buddy"
         lines={[]}

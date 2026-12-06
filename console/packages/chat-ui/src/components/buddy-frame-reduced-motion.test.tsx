@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BuddyIntro } from '../model/first-run';
 import { BuddyFrame } from './buddy-frame';
 
 // Motion reads the setting once per page load, so this file asks for reduced
@@ -22,7 +23,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function frame(step: string, lines: string[], card: string | null) {
+function frame(
+  step: string,
+  lines: string[],
+  card: string | null,
+  intro: BuddyIntro | null = null
+) {
   return (
     <BuddyFrame
       step={step}
@@ -36,6 +42,7 @@ function frame(step: string, lines: string[], card: string | null) {
       leaving={false}
       header={null}
       footer={null}
+      intro={intro}
     >
       {card === null ? null : <p>{card}</p>}
     </BuddyFrame>
@@ -57,6 +64,19 @@ describe('BuddyFrame with reduced motion', () => {
     expect(screen.getByText('The second card')).toBeInTheDocument();
     expect(screen.queryByText('Hello there!')).toBeNull();
     expect(screen.queryByText('The first card')).toBeNull();
+  });
+
+  it("skips buddy's introduction and draws the lines and card at once", () => {
+    render(
+      frame('one', ['Hello there!'], 'The first card', {
+        eyebrow: 'Welcome to Switch, Ada',
+        heading: 'Meet Switch Buddy',
+        text: 'Your personal assistant.',
+      })
+    );
+    expect(screen.queryByText('Meet Switch Buddy')).toBeNull();
+    expect(screen.getByText('Hello there!')).toBeInTheDocument();
+    expect(screen.getByText('The first card')).toBeInTheDocument();
   });
 
   it('draws no card for a step without one', () => {

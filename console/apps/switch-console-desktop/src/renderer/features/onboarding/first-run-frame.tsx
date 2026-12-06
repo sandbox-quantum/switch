@@ -22,19 +22,24 @@ import { useWizardExit, type WizardExit } from '@renderer/lib/ui/wizard-frame';
 export function FirstRunFrame({
   actions,
   ...props
-}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'children'> & {
+}: Pick<BuddyFrameProps, 'step' | 'title' | 'lines' | 'intro' | 'children'> & {
   /** Buttons for the step, such as Back, above the foot of the page; null for none. */
   actions: ReactNode;
 }) {
   return (
-    <GetStartedWindowFrame
-      {...props}
-      carriedLineId={null}
-      lastLineId={null}
-      cardDelay={0}
-      actions={actions}
-      leaving={false}
-    />
+    <FirstRunWindow>
+      <BuddyFrame
+        {...props}
+        carriedLineId={null}
+        lastLineId={null}
+        cardDelay={0}
+        actions={actions}
+        leaving={false}
+        exit={null}
+        header={null}
+        footer={null}
+      />
+    </FirstRunWindow>
   );
 }
 
@@ -46,7 +51,7 @@ export function FirstRunFrame({
 export function GetStartedWindowFrame(props: GetStartedFrameProps) {
   return (
     <FirstRunWindow>
-      <BuddyFrame {...props} exit={null} header={null} footer={null} />
+      <BuddyFrame {...props} exit={null} header={null} footer={null} intro={null} />
     </FirstRunWindow>
   );
 }
