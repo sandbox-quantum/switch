@@ -775,6 +775,12 @@ version of their own to them without also giving them a release of their own.
   revoked and the agents held on it, the move still recorded at its snapshot),
   a rollback restarted the v1 machine but left the agents held, so its new
   controller never took them. The rollback now lets go of them.
+- **The cluster contract lists the box scaler's read of a box's enrolment
+  Secret.** The scaler reads `switch-enrol` in a box's namespace before it
+  writes a new code, but `deploy/hosted/contract/rbac.json` recorded only the
+  write. On RBAC granted from the contract, the read was refused and the box
+  never got its registration code, so it never started. Check RBAC built from
+  an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
 - **A critical box update no longer stops a box in the middle of a turn that
   began after the last controller report.** Past a critical update's deadline
   Core stopped a box as soon as its controller's last report said nothing ran,
