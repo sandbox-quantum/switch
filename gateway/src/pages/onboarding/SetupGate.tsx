@@ -88,7 +88,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
   // older version is told the license changed.
   const signingUp = steps.license.accepted_version === null;
   const step = !accepted ? (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null}
       step="license"
       title="Review the license"
       lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
@@ -100,7 +100,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
       />
     </BuddyFrame>
   ) : steps.survey !== null && steps.survey.answers === null && steps.survey.asked !== false ? (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
       <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
     </BuddyFrame>
   ) : null;
