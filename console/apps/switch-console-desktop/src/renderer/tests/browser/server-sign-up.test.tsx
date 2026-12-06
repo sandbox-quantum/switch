@@ -100,6 +100,7 @@ const Harness = observer(function Harness({
   return (
     <ServerSignInFields
       signIn={signIn}
+      authKit="now"
       cloud={false}
       idPrefix="test"
       onSignedIn={onSignedIn}

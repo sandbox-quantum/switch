@@ -45,6 +45,7 @@ import {
   machineUnavailableReason,
   type SignedIn,
   ServerSignInFields,
+  signsInWithAuthKit,
   useServerSignIn,
 } from './server-sign-in';
 import { affectedSentence } from './shared-consoles';
@@ -1496,7 +1497,7 @@ export const SignInStep = observer(function SignInStep({
       title={
         signingUp
           ? `Create an account on ${server.name}`
-          : cloud
+          : cloud && !(signIn.config && signsInWithAuthKit(signIn.config))
             ? 'Sign in or sign up for Switch Cloud'
             : `Sign in to ${server.name}`
       }
@@ -1537,6 +1538,7 @@ export const SignInStep = observer(function SignInStep({
       <ServerSignInFields
         signIn={signIn}
         cloud={cloud}
+        authKit="now"
         idPrefix="connect-server-sign-in"
         serverUrl={server.url}
         onSignedIn={onSignedIn}

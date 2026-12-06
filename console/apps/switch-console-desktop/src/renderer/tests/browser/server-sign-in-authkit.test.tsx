@@ -1,14 +1,15 @@
 /**
- * A server signing in through WorkOS AuthKit has its page shown on Console's
- * own sign-in page as soon as that is drawn, with the system browser one link
- * away. Any other server, and one predating the field that says so, keeps the
- * browser.
+ * A server signing in through WorkOS AuthKit has its page take the whole
+ * window: as Console's sign-in page is drawn on first run, and once asked for
+ * on a server's own page. Any other server, and one predating the field that
+ * says so, keeps the browser.
  */
 import { runInAction } from 'mobx';
 import { observer } from 'mobx-react-lite';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AuthKitStart } from '@renderer/features/switch-servers/server-sign-in';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 
 const switchServers = vi.hoisted(() => ({
@@ -93,18 +94,36 @@ afterEach(async () => {
   root = null;
 });
 
-const Harness = observer(function Harness({ cloud }: { cloud: boolean }) {
+const Harness = observer(function Harness({
+  cloud,
+  authKit,
+}: {
+  cloud: boolean;
+  authKit: AuthKitStart;
+}) {
   const signIn = useServerSignIn('server');
-  return <ServerSignInFields signIn={signIn} cloud={cloud} idPrefix="test" onSignedIn={() => {}} />;
+  return (
+    <ServerSignInFields
+      signIn={signIn}
+      cloud={cloud}
+      authKit={authKit}
+      idPrefix="test"
+      onSignedIn={() => {}}
+    />
+  );
 });
 
-async function render(config: Record<string, unknown>, cloud: boolean): Promise<HTMLElement> {
+async function render(
+  config: Record<string, unknown>,
+  cloud: boolean,
+  authKit: AuthKitStart = 'now'
+): Promise<HTMLElement> {
   switchServers.getAuthConfig.mockResolvedValue({ ...BASE_CONFIG, ...config });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => root!.render(<Harness cloud={cloud} />));
-  await vi.waitFor(() => expect(container!.querySelector('button')).not.toBeNull());
+  await act(async () => root!.render(<Harness cloud={cloud} authKit={authKit} />));
+  await vi.waitFor(() => expect(container!.textContent).not.toContain('Checking sign-in options'));
   return container;
 }
 
@@ -114,16 +133,19 @@ function buttonNamed(el: HTMLElement, name: string): HTMLButtonElement {
   return button;
 }
 
-/** Where the page keeps room for AuthKit's own. */
-function formPlace(el: HTMLElement): HTMLElement | null {
-  return el.querySelector('[data-testid="authkit-sign-in"]');
+/** Where the window keeps room for AuthKit's page: over everything, outside the page that asked. */
+function formPlace(_el: HTMLElement): HTMLElement | null {
+  return document.body.querySelector('[data-testid="authkit-sign-in"]');
 }
 
-it('shows AuthKit’s sign-in on the page as it is drawn, where the page keeps room for it', async () => {
+it('gives AuthKit’s sign-in the whole window as the page is drawn', async () => {
   const el = await render({ signInProvider: 'workos' }, true);
 
   const place = formPlace(el);
   expect(place).not.toBeNull();
+  // Over the whole window, outside the page that asked for it.
+  expect(place!.parentElement).toBe(document.body);
+  expect(place!.className).toContain('fixed inset-0');
   const box = place!.getBoundingClientRect();
   expect(switchServers.oidcLogin).toHaveBeenCalledExactlyOnceWith('server', null, {
     x: box.left,
@@ -131,19 +153,15 @@ it('shows AuthKit’s sign-in on the page as it is drawn, where the page keeps r
     width: box.width,
     height: box.height,
   });
-  expect(box.height).toBeGreaterThan(400);
-  // No button to press first, and nothing sends the person to a browser.
-  expect(el.textContent).not.toContain('Continue');
-  expect(el.textContent).toContain('Sign in with your browser instead');
+  // Nothing of Console's own is left to press beside it.
+  expect(el.querySelectorAll('button')).toHaveLength(0);
+  expect(el.textContent).not.toContain('browser');
 
-  // The place is followed as the page lays out.
-  await act(async () => {
-    container!.style.paddingTop = '37px';
-  });
+  // The place is said again though it has not moved, for a page that was not up yet.
   await vi.waitFor(() =>
     expect(switchServers.moveSignInView).toHaveBeenLastCalledWith(
       'server',
-      expect.objectContaining({ y: box.top + 37 })
+      expect.objectContaining({ width: box.width, height: box.height })
     )
   );
 });
@@ -161,31 +179,38 @@ it('waits on the browser once a provider picked on AuthKit’s page goes on ther
   );
   expect(formPlace(el)).toBeNull();
   expect(el.textContent).toContain('Finish signing in in your browser.');
-  expect(el.textContent).not.toContain('Sign in with your browser instead');
 
-  // Given up there, the form is one press away again, and so is the browser.
+  // Given up there, the form is one press away again.
   await act(async () => buttonNamed(el, 'Cancel').click());
   expect(switchServers.cancelOidcLogin).toHaveBeenCalledExactlyOnceWith('server');
-  await vi.waitFor(() => expect(el.textContent).toContain('Show the sign-in form'));
+  await vi.waitFor(() => expect(buttonNamed(el, 'Sign in')).toBeDefined());
   expect(formPlace(el)).toBeNull();
 
-  await act(async () => buttonNamed(el, 'Show the sign-in form').click());
+  await act(async () => buttonNamed(el, 'Sign in').click());
   await vi.waitFor(() => expect(formPlace(el)).not.toBeNull());
   expect(switchServers.oidcLogin).toHaveBeenCalledTimes(2);
   expect(switchServers.oidcLogin.mock.calls[1]![2]).not.toBeNull();
 });
 
-it('keeps the browser one link away on an AuthKit server', async () => {
+it('shows this page again when the sign-in on AuthKit’s is given up', async () => {
   const el = await render({ signInProvider: 'workos' }, true);
 
-  await act(async () => buttonNamed(el, 'Sign in with your browser instead').click());
+  await act(async () => waits.forEach((end) => end()));
 
-  expect(switchServers.oidcLogin).toHaveBeenLastCalledWith('server', null, null);
-  await vi.waitFor(() => expect(el.textContent).toContain('Finish signing in in your browser.'));
+  await vi.waitFor(() => expect(formPlace(el)).toBeNull());
+  expect(buttonNamed(el, 'Sign in')).toBeDefined();
+});
+
+it('leaves the window alone on a server’s own page until the person asks to sign in', async () => {
+  const el = await render({ signInProvider: 'workos' }, false, 'whenAsked');
+
   expect(formPlace(el)).toBeNull();
-  // The form's own sign-in ending, replaced, does not take the browser's wait down.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(el.textContent).toContain('Finish signing in in your browser.');
+  expect(switchServers.oidcLogin).not.toHaveBeenCalled();
+
+  await act(async () => buttonNamed(el, 'Sign in').click());
+
+  await vi.waitFor(() => expect(formPlace(el)).not.toBeNull());
+  expect(switchServers.oidcLogin.mock.calls[0]![2]).not.toBeNull();
 });
 
 it('moves on when the sign-in on the page finishes', async () => {
@@ -194,7 +219,15 @@ it('moves on when the sign-in on the page finishes', async () => {
   switchServers.getAuthConfig.mockResolvedValue({ ...BASE_CONFIG, signInProvider: 'workos' });
   const Page = observer(function Page() {
     const signIn = useServerSignIn('server');
-    return <ServerSignInFields signIn={signIn} cloud idPrefix="test" onSignedIn={signedIn} />;
+    return (
+      <ServerSignInFields
+        signIn={signIn}
+        cloud
+        authKit="now"
+        idPrefix="test"
+        onSignedIn={signedIn}
+      />
+    );
   });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -205,13 +238,6 @@ it('moves on when the sign-in on the page finishes', async () => {
   login.mockRestore();
 });
 
-it('shows AuthKit’s sign-in on the page of a server someone runs too', async () => {
-  const el = await render({ signInProvider: 'workos' }, false);
-
-  expect(formPlace(el)).not.toBeNull();
-  expect(switchServers.oidcLogin.mock.calls[0]![2]).not.toBeNull();
-});
-
 it.each([
   ['signs in through another provider', { signInProvider: 'oidc' }],
   ['predates the field', {}],
@@ -219,7 +245,6 @@ it.each([
 ])('keeps the browser on a server that %s', async (_case, config) => {
   const el = await render(config, true);
 
-  expect(el.textContent).not.toContain('Sign in with your browser instead');
   const button = [...el.querySelectorAll('button')].find((b) =>
     b.textContent?.startsWith('Continue')
   );

@@ -36,9 +36,6 @@ function wasAborted(cause: unknown): boolean {
 /** The sign-in page on screen for each server, and the window it is in. */
 const shown = new Map<string, { view: WebContentsView; host: BrowserWindow }>();
 
-/** Corner radius of the sign-in page, as the cards around it have. */
-const VIEW_RADIUS = 12;
-
 /**
  * `bounds`, which the app's page measures in its own pixels, as the window
  * counts them: its page may be zoomed.
@@ -61,7 +58,7 @@ export function moveAuthKitView(serverId: string, bounds: SignInViewBounds): voi
 
 /**
  * WorkOS AuthKit's hosted sign-in inside Console's window, over the place the
- * app's own page keeps for it (`bounds`, moved with `moveAuthKitView`), kept
+ * app's own page keeps for it, which is the whole of it (`bounds`, moved with `moveAuthKitView`), kept
  * to the pages `AuthKitNavigationPolicy` allows. A provider the person picks
  * there is not loaded: the page is taken away and `toBrowser` is told where to
  * start the sign-in again in the system browser.
@@ -113,7 +110,6 @@ export function authKitViewPage(
         host.contentView.removeChildView(view);
         if (!contents.isDestroyed()) contents.close();
       };
-      view.setBorderRadius(VIEW_RADIUS);
       view.setBounds(inWindow(host, bounds));
       host.contentView.addChildView(view);
       shown.set(server.id, on);
@@ -167,6 +163,13 @@ export function authKitViewPage(
         if (decision.kind === 'link') requestExternalLinkOpen(url);
         else apply(decision, url, () => {});
         return { action: 'deny' };
+      });
+
+      // The page fills the window and has no way out of its own: Escape is it.
+      contents.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown' || input.key !== 'Escape') return;
+        event.preventDefault();
+        cancel();
       });
 
       try {

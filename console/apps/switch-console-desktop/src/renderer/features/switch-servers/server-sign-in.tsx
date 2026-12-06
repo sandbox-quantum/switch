@@ -6,6 +6,7 @@ import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { TriangleAlert } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { reportOnboardingAction } from '@renderer/features/onboarding/onboarding-telemetry';
 import { events } from '@renderer/lib/ipc';
 import type {
@@ -226,8 +227,8 @@ export function useServerSignIn(serverId: string): ServerSignIn {
       try {
         const ok = await switchServersStore.oidcLogin(serverId, provider, view);
         if (ok) void warmCloudMachine(serverId);
-        else if (waitedOn())
-          setError(switchServersStore.signInError(serverId) ?? 'Could not sign in.');
+        // A sign-in the person gave up leaves no error behind, and says none.
+        else if (waitedOn()) setError(switchServersStore.signInError(serverId) ?? null);
         return ok;
       } finally {
         if (waitedOn()) {
@@ -270,8 +271,6 @@ export function signsInWithAuthKit(config: SwitchAuthConfig): boolean {
   return config.signInProvider === 'workos' && config.oidcBrowserHandoff;
 }
 
-/** Room kept for AuthKit's page: its sign-in, sign-up and emailed-code forms fit without scrolling. */
-const AUTHKIT_VIEW_HEIGHT = 580;
 /** How many frames pass before the page's place is said again though it has not moved. */
 const PLACE_REPEAT_FRAMES = 30;
 
@@ -280,19 +279,25 @@ function boundsOf(element: HTMLElement): SignInViewBounds {
   return { x: box.left, y: box.top, width: box.width, height: box.height };
 }
 
+/** When AuthKit's page takes the window: as this one is drawn, or once the person asks. */
+export type AuthKitStart = 'now' | 'whenAsked';
+
 /**
- * WorkOS AuthKit's sign-in page, shown on this one as soon as it is drawn: an
- * email and password, a new account and its emailed code are done here. The
- * page itself is drawn by the main process over the place kept for it, which
- * is followed as this page lays out. A provider picked there (Google, GitHub,
- * Microsoft, a company's own) goes on in the browser, and the browser stays
- * on offer for the whole sign-in.
+ * WorkOS AuthKit's sign-in page, which takes the whole window: an email and
+ * password, a new account and its emailed code are done there, and nothing of
+ * Console's own design shows beside it. The page itself is drawn by the main
+ * process over the place kept for it, which is followed as the window is
+ * resized. A provider picked there (Google, GitHub, Microsoft, a company's
+ * own) goes on in the browser, and Escape gives the page up; either way this
+ * page shows again, with a button that brings the form back.
  */
 function AuthKitOnPage({
   signIn,
+  start,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  start: AuthKitStart;
   onSignedIn: (signedIn: SignedIn) => void;
 }) {
   const place = useRef<HTMLDivElement>(null);
@@ -301,16 +306,16 @@ function AuthKitOnPage({
   useEffect(() => {
     latest.current = { signIn, onSignedIn };
   });
-  // Counts the times the form was asked for: once as the page is drawn, and
-  // again each time the person asks for it back.
-  const [asked, setAsked] = useState(0);
-  // The sign-in on the form ended without signing in: failed, given up, or
-  // taken to the browser and not finished there.
-  const [ended, setEnded] = useState(false);
+  // Counts the times the form was asked for: as the page is drawn where it
+  // starts there, and each time the person asks for it.
+  const [asked, setAsked] = useState(start === 'now' ? 1 : 0);
+  // No sign-in is on the form: none was asked for yet, or the last one failed,
+  // was given up, or was taken to the browser and not finished there.
+  const [ended, setEnded] = useState(start === 'whenAsked');
 
   useEffect(() => {
     const element = place.current;
-    if (element === null) return;
+    if (asked === 0 || element === null) return;
     let left = false;
     void latest.current.signIn.signInWithOidc(null, boundsOf(element)).then((ok) => {
       if (left) return;
@@ -348,22 +353,19 @@ function AuthKitOnPage({
     return () => cancelAnimationFrame(frame);
   }, [shown]);
 
-  const inTheBrowser = async () => {
-    if (await signIn.signInWithOidc(null, null)) onSignedIn({ machine: null });
-  };
-
   return (
     <div className="flex flex-col gap-3">
-      {shown && (
-        <div
-          ref={place}
-          data-testid="authkit-sign-in"
-          className="flex w-full items-center justify-center rounded-xl"
-          style={{ height: AUTHKIT_VIEW_HEIGHT }}
-        >
-          <Spinner className="size-4" />
-        </div>
-      )}
+      {shown &&
+        createPortal(
+          <div
+            ref={place}
+            data-testid="authkit-sign-in"
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-background"
+          >
+            <Spinner className="size-4" />
+          </div>,
+          document.body
+        )}
       {inBrowser && (
         <p className="flex items-center justify-between gap-3 text-xs text-foreground-muted">
           <span>Finish signing in in your browser. This page moves on once you’re done.</span>
@@ -385,17 +387,8 @@ function AuthKitOnPage({
             setAsked((count) => count + 1);
           }}
         >
-          Show the sign-in form
+          Sign in
         </Button>
-      )}
-      {!inBrowser && (
-        <button
-          type="button"
-          className="self-start bg-transparent p-0 text-xs font-medium text-foreground underline-offset-2 hover:bg-transparent hover:underline"
-          onClick={() => void inTheBrowser()}
-        >
-          Sign in with your browser instead
-        </button>
       )}
     </div>
   );
@@ -422,12 +415,15 @@ function FieldError({ id, message }: { id: string; message: string | undefined }
 export const ServerSignInFields = observer(function ServerSignInFields({
   signIn,
   cloud,
+  authKit,
   idPrefix,
   serverUrl,
   passwordSubmit,
   onSignedIn,
 }: {
   signIn: ServerSignIn;
+  /** When a server that signs in through AuthKit shows its page over the window. */
+  authKit: AuthKitStart;
   /**
    * Whether this is Switch Cloud, where a person new to Switch signs up as
    * well as signs in, in the browser. Its one button then says where it goes
@@ -491,7 +487,7 @@ export const ServerSignInFields = observer(function ServerSignInFields({
       {showOidc && (
         <div className="flex flex-col gap-3">
           {onPage ? (
-            <AuthKitOnPage signIn={signIn} onSignedIn={onSignedIn} />
+            <AuthKitOnPage signIn={signIn} start={authKit} onSignedIn={onSignedIn} />
           ) : (
             <>
               {oidcButtons.map((option) => (

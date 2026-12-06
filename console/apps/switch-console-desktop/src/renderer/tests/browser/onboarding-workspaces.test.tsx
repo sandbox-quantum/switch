@@ -509,7 +509,7 @@ describe('picking a workspace after signing in', () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
     expect(onboardingStore.page).toBe('meetBuddy');
   });
@@ -794,7 +794,7 @@ describe('in no organization where organizations live in the shared account', ()
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
   });
 });
