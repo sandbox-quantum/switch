@@ -427,7 +427,7 @@ describe('signing in through the browser', () => {
     oidcLogin.mockResolvedValue({ success: true, data: true });
     listServers.mockResolvedValue([server('a', { dashboardUrl: 'https://a.example.com' })]);
 
-    expect(await store.oidcLogin('a', null, false)).toBe(true);
+    expect(await store.oidcLogin('a', null, null)).toBe(true);
 
     expect(store.servers[0]?.dashboardUrl).toBe('https://a.example.com');
   });
@@ -865,7 +865,7 @@ describe('a failed sign-in', () => {
       error: { kind: 'failed', message: 'Sign-in failed.' },
     });
 
-    await store.oidcLogin('srv-a', null, false);
+    await store.oidcLogin('srv-a', null, null);
 
     expect(store.signInError('srv-a')).toBe('Sign-in failed.');
     expect(store.signInError('srv-b')).toBeNull();

@@ -7,7 +7,7 @@ import { switchServersStore } from '@renderer/features/switch-servers/switch-ser
  * raises with what went wrong.
  */
 export async function signInAgain(serverId: string): Promise<boolean> {
-  if (await switchServersStore.oidcLogin(serverId, null, false)) return true;
+  if (await switchServersStore.oidcLogin(serverId, null, null)) return true;
   const failure = switchServersStore.signInError(serverId);
   if (failure !== null) throw new Error(failure);
   return false;

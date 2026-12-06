@@ -215,6 +215,12 @@ export type UpdateServerResult = {
   propagation: ServerApiUrlPropagation;
 };
 
+/**
+ * Where on the app's page the sign-in page of a server signing in through
+ * WorkOS AuthKit goes, in the page's own pixels from its top left corner.
+ */
+export type SignInViewBounds = { x: number; y: number; width: number; height: number };
+
 /** Authentication and account capabilities — read unauthenticated from
  * `GET /gateway/auth/config` so the UI shows the right options. */
 export type SwitchAuthConfig = {
@@ -229,8 +235,8 @@ export type SwitchAuthConfig = {
   oidcBrowserHandoff: boolean;
   /**
    * Who the server's browser sign-in goes through (`sign_in_provider`):
-   * `workos` for WorkOS AuthKit's hosted page, which Console can show in a
-   * window of its own; `oidc` for a generic OIDC provider. Null with no browser
+   * `workos` for WorkOS AuthKit's hosted page, which Console can show on its
+   * own sign-in page; `oidc` for a generic OIDC provider. Null with no browser
    * sign-in, and for a server predating the field, which keeps the browser.
    */
   signInProvider: 'workos' | 'oidc' | null;

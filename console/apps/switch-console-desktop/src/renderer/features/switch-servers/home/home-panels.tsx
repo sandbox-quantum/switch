@@ -72,6 +72,7 @@ export const SignedOutPanel = observer(function SignedOutPanel({ serverId }: { s
         <ServerSignInFields
           signIn={signIn}
           cloud={serverId === managedCloudServerId()}
+          authKit="whenAsked"
           idPrefix="switch-login"
           onSignedIn={onSignedIn}
           passwordSubmit={
