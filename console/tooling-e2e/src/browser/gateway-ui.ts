@@ -276,6 +276,7 @@ export class GatewayUi {
         for (const question of ['Company size', 'Your role']) {
           await this.page.getByRole('radiogroup', { name: question }).getByRole('radio').first().click();
         }
+        await this.page.getByRole('button', { name: 'Next', exact: true }).click();
         await this.page
           .getByRole('group', { name: 'Primary use cases' })
           .getByRole('checkbox')

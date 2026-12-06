@@ -14,7 +14,7 @@ vi.mock("../data/AuthContext", () => ({ useAuth: () => auth.current }));
 const api = vi.hoisted(() => ({ markFreeBetaSeen: vi.fn() }));
 vi.mock("../data/api", () => api);
 
-const TITLE = "Your server and your agents, always on.";
+const TITLE = "Switch and your agents, always on.";
 
 /** Records whether the Free Beta said it was opening by itself, render by render. */
 function Probe({ seen }: { seen: boolean[] }) {

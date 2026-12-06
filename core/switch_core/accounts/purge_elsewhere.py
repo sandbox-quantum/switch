@@ -249,6 +249,24 @@ class PurgeElsewhere:
         await self._record(plan, request, outcome)
         return outcome
 
+    async def sign_ins_of(self, account_id: str) -> list[str]:
+        """The WorkOS user ids account `account_id` signs in as; none on a
+        server whose sign-in is not WorkOS."""
+        if self.sign_in_issuer is None:
+            return []
+        async with self.session_factory() as session:
+            return sorted(
+                await session.scalars(
+                    select(OidcIdentity.sub).where(
+                        OidcIdentity.user_id == account_id,
+                        or_(
+                            OidcIdentity.iss == self.sign_in_issuer,
+                            OidcIdentity.iss.is_(None),
+                        ),
+                    )
+                )
+            )
+
     async def signs_in(self, user_id: str) -> bool:
         """Whether an account here still signs in as WorkOS user `user_id`:
         one the purge kept, one it failed to delete, or one made by the same

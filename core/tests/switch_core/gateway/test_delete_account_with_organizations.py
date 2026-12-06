@@ -12,11 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import (
+    TENANT_ZERO_ID,
     MessagingInstall,
     OidcIdentity,
     Organization,
     OrganizationMember,
     Tenant,
+    TenantMember,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -163,6 +165,35 @@ async def test_an_organization_others_are_in_is_never_offered(
                 OrganizationMember.user_id == user_id
             )
         )
+
+
+async def test_the_organization_holding_the_default_workspace_is_never_offered(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, email, solo, organization_id = await _solo_workspace(session_factory)
+    # Alone in the default workspace's organization too: it still can't go.
+    async with session_factory() as session:
+        default = await session.get(Tenant, TENANT_ZERO_ID)
+        assert default is not None and default.organization_id is not None
+        session.add(
+            TenantMember(tenant_id=TENANT_ZERO_ID, user_id=user_id, role="admin")
+        )
+        session.add(
+            OrganizationMember(
+                organization_id=default.organization_id,
+                user_id=user_id,
+                role="org_admin",
+            )
+        )
+        await session.commit()
+    app, _, _ = _app(session_factory, enabled=False)
+    async with _client(app, user_id, email, solo) as client:
+        response = await client.get("/auth/me/deletion")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["organizations"] == [
+        {"id": organization_id, "name": "Solo Org", "workspaces": ["Solo"]}
+    ]
 
 
 async def _own_and_shared(
