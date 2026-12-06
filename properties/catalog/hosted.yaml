@@ -13,7 +13,6 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      model: no model of the bind protocol yet
       system: no hosted lane yet
     notes: >
       Security-relevant: a box another person can enroll on or reach runs
@@ -33,7 +32,10 @@ properties:
       with a bind naming another person. The operator's half is in
       `hosted_cluster_machine.py`: a live machine's box carries that
       machine's id, and a box-keyed one names the machine's owner in
-      `box-owners`.
+      `box-owners`. The model (`specs/hosted_bind.qnt`) checks the bind with
+      lapsed leases, a stale operator and Core's timeout: the owner entry
+      names the bind's person, egress only follows it, and a code only
+      follows `owner_writing`.
   - id: hosted.deleted-account-leaves-no-box
     title: A deleted account keeps no box and no credential
     statement: >
@@ -78,7 +80,6 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      model: no model of the bind protocol yet
       system: no hosted lane yet
     notes: >
       Held by the partial unique indexes on `cloud_machines`
@@ -113,7 +114,7 @@ properties:
       cancelled; neither deletes the namespace of a box a person owns.
     kind: safety
     formality: semi-formal
-    levels: [code, system]
+    levels: [model, code, system]
     owner: platform
     status: proposed
     gaps:
@@ -134,7 +135,10 @@ properties:
       the reaper telling Core gone as soon as it deletes, the operator
       confirming a removal before the namespace and its volumes are gone, and
       a bind writing the owner after Core refused `owner_writing` (also pinned
-      by a fixed scenario).
+      by a fixed scenario). The model (`specs/hosted_bind.qnt`,
+      `OwnedNeverReaped`) shows Core's rule alone is enough: a pool box is
+      retired as reapable only before `owner_writing`, so the reaper's own
+      check of `box-owners` is a second guard.
   - id: hosted.capacity-bounded
     title: Boxes stay within capacity under concurrent claims
     statement: >
@@ -204,7 +208,9 @@ properties:
       replica is a convention, not an election) on the fake cluster, with a
       wake or the other operator's pass cut in between an operator's read and
       its image patch. The patch's `resourceVersion` precondition is what
-      holds: the pass's re-read before it only spares the 409.
+      holds: the pass's re-read before it only spares the 409. The model
+      (`specs/hosted_bind.qnt`) checks the bind's window exhaustively in its
+      bounds: one live box per person, the pool box claimed once.
   - id: hosted.claim-settles
     title: A wanted box becomes ready or fails
     statement: >
@@ -217,14 +223,16 @@ properties:
     owner: platform
     status: proposed
     gaps:
-      model: no model of the bind protocol yet
       system: no hosted lane yet
     notes: >
       The lifecycle sweep (`gateway/hosted_sweep.py`) is owned work on one
       Core process at a time, so it rests on `replica.ownership-eventual`.
       Bind timeouts and leases are in `visibility/box_provision.py`; the
       operator's steps are create-or-match, and a restart loses its claim
-      token, so Core offers the action again once the lease lapses.
+      token, so Core offers the action again once the lease lapses. The
+      model (`specs/hosted_bind.qnt`, `ClaimSettles`) checks the bind's part
+      under fairness, through crashes and lapsed leases; the sweep's own
+      pickup is `replica.ownership-eventual`'s.
   - id: hosted.migration-all-or-back
     title: A move to a box finishes or puts everything back
     statement: >
