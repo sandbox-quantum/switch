@@ -31,8 +31,6 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from sqlalchemy import or_, select
-
 from switch_core.accounts.account_reset import (
     PURGE_WAITING,
     refuse_installs_it_cannot_end,
@@ -45,9 +43,8 @@ from switch_core.accounts.deletion import (
 )
 from switch_core.accounts.organization_purge import PurgeRefused
 from switch_core.accounts.purge_elsewhere import PurgeElsewhere
-from switch_core.db.models import TENANT_ZERO_ID, OidcIdentity, Organization
-from switch_core.db.session_scope import organization_session
-from switch_core.db.tenant_lookup import tenants_of_organization
+from switch_core.db.models import TENANT_ZERO_ID, Organization, Tenant
+from switch_core.db.session_scope import organization_session, tenant_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -277,10 +274,9 @@ class OwnOrganizationsDeletion:
 
     async def _sole_plans(self, user_id: str) -> list[PurgePlan]:
         plans = []
+        default_organization = await self._default_workspace_organization()
         for organization_id in await self.purge.organizations_of(user_id):
-            if TENANT_ZERO_ID in await tenants_of_organization(
-                self.session_factory, organization_id
-            ):
+            if organization_id == default_organization:
                 continue
             plan = await sole_organization_plan(
                 self.session_factory, self.purge, user_id, organization_id
@@ -288,6 +284,13 @@ class OwnOrganizationsDeletion:
             if plan is not None:
                 plans.append(plan)
         return plans
+
+    async def _default_workspace_organization(self) -> str | None:
+        """The organization holding the server's default workspace, which
+        can't be purged; None when no organization holds it."""
+        async with tenant_session(self.session_factory, TENANT_ZERO_ID) as session:
+            tenant = await session.get(Tenant, TENANT_ZERO_ID)
+        return None if tenant is None else tenant.organization_id
 
     async def _workos_organizations(self, organization_ids: list[str]) -> list[str]:
         found = []
@@ -302,18 +305,15 @@ class OwnOrganizationsDeletion:
 
     async def _workos_users(self, user_id: str) -> list[str]:
         """The WorkOS user ids the account signs in as, read before it goes."""
-        issuer = self.outside.sign_in_issuer
-        if issuer is None:
-            return []
-        async with self.session_factory() as session:
-            return sorted(
-                await session.scalars(
-                    select(OidcIdentity.sub).where(
-                        OidcIdentity.user_id == user_id,
-                        or_(OidcIdentity.iss == issuer, OidcIdentity.iss.is_(None)),
-                    )
-                )
-            )
+        return await self._elsewhere().sign_ins_of(user_id)
+
+    def _elsewhere(self) -> PurgeElsewhere:
+        return PurgeElsewhere(
+            session_factory=self.session_factory,
+            workos=self.outside.workos,
+            trust=None,
+            sign_in_issuer=self.outside.sign_in_issuer,
+        )
 
     async def _leave_at_workos(
         self, user_id: str, workos_organizations: list[str], workos_users: list[str]
@@ -331,12 +331,7 @@ class OwnOrganizationsDeletion:
                 ", ".join(workos_organizations),
             )
             return
-        elsewhere = PurgeElsewhere(
-            session_factory=self.session_factory,
-            workos=workos,
-            trust=None,
-            sign_in_issuer=self.outside.sign_in_issuer,
-        )
+        elsewhere = self._elsewhere()
         for workos_user in workos_users:
             steps = await workos.leave(
                 workos_organizations,

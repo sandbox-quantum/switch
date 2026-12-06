@@ -1022,6 +1022,56 @@ class TestCreatingAWorkspace:
         assert first.status_code == 201, first.text
         assert second.status_code == 403
 
+    async def test_concurrent_workspace_requests_cannot_exceed_allowance(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = _name("ada")
+        tenant_id = await _workspace(session_factory, {ada: ("admin", "org_admin")})
+
+        app = _app(
+            session_factory,
+            max_workspaces_per_user=1,
+            one_organization_one_workspace=False,
+        )
+        async with _client(app, ada, tenant_id) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post(
+                        "/organizations/current/workspaces",
+                        json={"name": f"Burst {i}"},
+                    )
+                    for i in range(5)
+                )
+            )
+
+        codes = sorted(r.status_code for r in responses)
+        assert codes.count(201) == 1
+        assert set(codes) - {201} <= {403, 409}
+        assert await _workspaces_created(session_factory, ada) == 1
+
+    async def test_concurrent_organization_requests_cannot_exceed_allowance(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        ada = await _user(session_factory, "user")
+
+        app = _app(session_factory, max_workspaces_per_user=1)
+        async with _client(app, ada, None) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post(
+                        "/organizations",
+                        json={"name": f"Org {i}", "workspace_name": f"Workspace {i}"},
+                    )
+                    for i in range(5)
+                )
+            )
+
+        codes = sorted(r.status_code for r in responses)
+        assert codes.count(201) == 1
+        assert set(codes) - {201} <= {403, 409}
+        assert await _organizations_created(session_factory, ada) == 1
+        assert await _workspaces_created(session_factory, ada) == 1
+
 
 async def _organizations_created(
     session_factory: async_sessionmaker[AsyncSession], user_id: str

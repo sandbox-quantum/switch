@@ -790,7 +790,10 @@ def request_record(
         said = (
             "Closed without being answered"
             if outcome is None
-            else f"Closed, though the host called it {outcome}"
+            else (
+                "Closed, though the host called it "
+                f"{_fit(outcome, _share(limit, 150, 8), escape=escape)}"
+            )
         )
     else:
         said = _decision(request, escape=escape, limit=limit, responder=responder)
@@ -1343,7 +1346,11 @@ def _closed(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        (
+            "Closed, though the host called it "
+            f"{_fit(settled.outcome, _share(limit, 150, 8), escape=escape)}."
+        ),
     )
     if request.decided_by is not None:
         actor = _actor(

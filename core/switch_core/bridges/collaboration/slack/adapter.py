@@ -427,6 +427,9 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -5405,15 +5408,22 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError as exc:
+            raise ValueError(f"{url!r} is not a Slack file URL") from exc
         host = (parts.hostname or "").lower().rstrip(".")
         if (
-            parts.scheme != "https"
-            or parts.port not in (None, 443)
+            "\\" in url
+            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+            or parts.scheme != "https"
+            or port not in (None, 443)
             or parts.username
             or parts.password
+            or not _SLACK_FILE_HOST_RE.fullmatch(host)
             or not any(
-                host == domain.lstrip(".") or host.endswith(f".{domain.lstrip('.')}")
+                host == domain or host.endswith(f".{domain}")
                 for domain in _SLACK_FILE_DOMAINS
             )
         ):

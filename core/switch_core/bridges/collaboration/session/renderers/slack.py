@@ -459,11 +459,11 @@ def render_request(
             for block in message.blocks
             if block["type"] not in {"actions", "input", "context"}
         ]
-        notice = escape_mrkdwn(unavailable_reason)
+        notice = _fit(unavailable_reason, _MAX_SECTION)
         message.blocks.append(
             {"type": "context", "elements": [{"type": "mrkdwn", "text": notice}]}
         )
-        message = SlackMessage(text=unavailable_reason, blocks=message.blocks)
+        message = SlackMessage(text=notice, blocks=message.blocks)
     message.blocks[0]["block_id"] = f"switch-request:{reference.token}"
     return message
 
@@ -595,7 +595,8 @@ def _footer(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
@@ -886,7 +887,8 @@ def _questions_footer(
     if settled is None:
         return "Closed without being answered."
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
