@@ -732,7 +732,7 @@ describe('servers-store: one address per server', () => {
       await insertServer({ id: 'old', name: 'Switch Cloud', url: 'https://old-cloud.example.com' });
       vi.stubEnv('SWITCH_CLOUD_URL', 'https://cloud.example.com');
 
-      expect((await getServer('old'))?.name).toBe('Switch Cloud (old-cloud.example.com)');
+      expect((await getServer('old'))?.name).toBe('old-cloud.example.com');
       const [stored] = await fixture.db.select().from(switchServers);
       expect(stored?.name).toBe('Switch Cloud');
 
@@ -747,7 +747,7 @@ describe('servers-store: one address per server', () => {
       await addServer({ name: 'Switch Cloud', url: 'https://cloud.example.com' });
 
       const names = (await listServers()).map((server) => server.name).sort();
-      expect(names).toEqual(['Switch Cloud', 'Switch Cloud (old-cloud.example.com)']);
+      expect(names).toEqual(['Switch Cloud', 'old-cloud.example.com']);
     });
 
     it('keeps its name in a build that names no Cloud, or cannot read which', async () => {
