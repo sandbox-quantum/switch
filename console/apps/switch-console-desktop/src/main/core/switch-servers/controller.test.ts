@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSession from '@main/core/workspaces/workspace-session';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
+import { signInMovedToBrowserChannel } from '@shared/events/switchServerEvents';
 import type * as ServerAddress from './server-address';
 
 const fetchMe = vi.hoisted(() => vi.fn());
@@ -114,6 +115,9 @@ vi.mock('@main/lib/logger', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('./auth', () => ({ oidcLogin, passwordLogin, signup }));
+vi.mock('./authkit-view', () => ({ moveAuthKitView: vi.fn() }));
+const emitEvent = vi.hoisted(() => vi.fn());
+vi.mock('@main/lib/events', () => ({ events: { emit: emitEvent } }));
 // Reads this install's own agent rows, and through them the database client.
 vi.mock('./backfill-agent-icons', () => ({ backfillAgentIcons: vi.fn() }));
 // Reaches the encrypted secrets store, and through it the database client.
@@ -320,37 +324,51 @@ describe('where a browser sign-in is done', () => {
     oidcLogin.mockResolvedValue(CANCELLED);
   });
 
+  const VIEW = { x: 10, y: 20, width: 400, height: 580 };
+
   it.each([
-    ['AuthKit’s page in Console’s window, asked for', config({}), true, 'authKitWindow'],
-    ['the browser, when the browser was asked for', config({}), false, 'browser'],
+    ['the browser, when the browser was asked for', config({}), null, 'browser'],
     [
       'the browser on a server signing in through another provider',
       config({ signInProvider: 'oidc' }),
-      true,
+      VIEW,
       'browser',
     ],
     [
       'the browser on a server predating the field',
       config({ signInProvider: null }),
-      true,
+      VIEW,
       'browser',
     ],
     [
       'the cookie-reading window on a server that cannot hand back',
       config({ oidcBrowserHandoff: false }),
-      true,
+      VIEW,
       'window',
     ],
-  ])('signs in in %s', async (_case, authConfig, inApp, place) => {
+  ])('signs in in %s', async (_case, authConfig, view, place) => {
     fetchAuthConfig.mockResolvedValue(authConfig);
 
-    await expect(switchServersController.oidcLogin('srv', null, inApp)).resolves.toEqual(CANCELLED);
+    await expect(switchServersController.oidcLogin('srv', null, view)).resolves.toEqual(CANCELLED);
 
     expect(oidcLogin).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'srv' }),
       null,
       place
     );
+  });
+
+  it('shows AuthKit’s page where the app’s page asked, and says when it goes on in the browser', async () => {
+    fetchAuthConfig.mockResolvedValue(config({}));
+
+    await expect(switchServersController.oidcLogin('srv', null, VIEW)).resolves.toEqual(CANCELLED);
+
+    const place = oidcLogin.mock.calls[0]![2];
+    expect(place).toMatchObject({ authKitView: VIEW });
+    place.movedToBrowser();
+    expect(emitEvent).toHaveBeenCalledExactlyOnceWith(signInMovedToBrowserChannel, {
+      serverId: 'srv',
+    });
   });
 });
 
@@ -420,7 +438,7 @@ describe('an action a server whose host has gone down cannot take', () => {
     managedServerHostBlocked.mockReturnValue(null);
     fetchAuthConfig.mockRejectedValue(new Error('502 from the server'));
 
-    await expect(switchServersController.oidcLogin('srv', null, false)).rejects.toThrow('502');
+    await expect(switchServersController.oidcLogin('srv', null, null)).rejects.toThrow('502');
 
     expect(trackEvent).toHaveBeenCalledWith(
       'server_sign_in',

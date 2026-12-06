@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { BrowserWindow, session as electronSession } from 'electron';
+import { session as electronSession, WebContentsView, type BrowserWindow } from 'electron';
 import { DEVTOOLS_ENABLED } from '@main/app/devtools';
+import { getMainWindow } from '@main/app/window';
 import { log } from '@main/lib/logger';
 import { registerServerPageLinkHandlers, requestExternalLinkOpen } from '@main/utils/externalLinks';
-import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
+import type { SignInViewBounds, SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import {
   AuthKitNavigationPolicy,
   type AuthKitNavigation,
@@ -32,33 +33,60 @@ function wasAborted(cause: unknown): boolean {
   );
 }
 
+/** The sign-in page on screen for each server, and the window it is in. */
+const shown = new Map<string, { view: WebContentsView; host: BrowserWindow }>();
+
+/** Corner radius of the sign-in page, as the cards around it have. */
+const VIEW_RADIUS = 12;
+
 /**
- * WorkOS AuthKit's hosted sign-in in a window of Console's own, kept to the
- * pages `AuthKitNavigationPolicy` allows. A provider the person picks there
- * is not loaded: the window closes and `toBrowser` is told where to start the
- * sign-in again in the system browser.
+ * `bounds`, which the app's page measures in its own pixels, as the window
+ * counts them: its page may be zoomed.
+ */
+function inWindow(host: BrowserWindow, bounds: SignInViewBounds): Electron.Rectangle {
+  const zoom = host.webContents.getZoomFactor();
+  return {
+    x: Math.round(bounds.x * zoom),
+    y: Math.round(bounds.y * zoom),
+    width: Math.round(bounds.width * zoom),
+    height: Math.round(bounds.height * zoom),
+  };
+}
+
+/** Moves the sign-in page shown for `serverId` to where the app's page now has room for it. */
+export function moveAuthKitView(serverId: string, bounds: SignInViewBounds): void {
+  const on = shown.get(serverId);
+  if (on !== undefined && !on.host.isDestroyed()) on.view.setBounds(inWindow(on.host, bounds));
+}
+
+/**
+ * WorkOS AuthKit's hosted sign-in inside Console's window, over the place the
+ * app's own page keeps for it (`bounds`, moved with `moveAuthKitView`), kept
+ * to the pages `AuthKitNavigationPolicy` allows. A provider the person picks
+ * there is not loaded: the page is taken away and `toBrowser` is told where to
+ * start the sign-in again in the system browser.
  *
- * The window has a session of its own, in memory and new for each attempt, so
+ * The page has a session of its own, in memory and new for each attempt, so
  * nothing of one sign-in is left for the next or for another server; no
  * preload and no Node, so the page reaches nothing of Console's; and the
  * permission policy every session gets (`web-security.ts`).
  */
-export function authKitWindowPage(
+export function authKitViewPage(
   server: SwitchServer,
   serverOrigins: readonly string[],
+  bounds: SignInViewBounds,
   toBrowser: (handOff: BrowserHandOff) => void
 ): SignInPage {
-  let win: BrowserWindow | null = null;
+  let putAway: (() => void) | null = null;
   return {
     open: async (startUrl, handoffUrl, cancel) => {
+      const host = getMainWindow();
+      if (host === null || host.isDestroyed())
+        throw new Error('Switch Console has no window to show the sign-in page in.');
       const partition = `switch-authkit:${server.id}:${randomUUID()}`;
       const ses = electronSession.fromPartition(partition, { cache: false });
       ses.on('will-download', (event) => event.preventDefault());
-      const opened = new BrowserWindow({
-        width: 480,
-        height: 720,
-        title: `Sign in to ${server.name}`,
-        autoHideMenuBar: true,
+      const view = new WebContentsView({
         webPreferences: {
           partition,
           nodeIntegration: false,
@@ -70,14 +98,32 @@ export function authKitWindowPage(
           devTools: DEVTOOLS_ENABLED,
         },
       });
-      win = opened;
-      const contents = opened.webContents;
+      const contents = view.webContents;
+      // The app's page reloading or its process dying leaves nothing to put
+      // the sign-in page away: it goes with the page that asked for it.
+      const hostGone = () => cancel();
+      host.webContents.on('did-navigate', hostGone);
+      host.webContents.on('render-process-gone', hostGone);
+      const on = { view, host };
+      putAway = () => {
+        if (shown.get(server.id) === on) shown.delete(server.id);
+        if (host.isDestroyed()) return;
+        host.webContents.off('did-navigate', hostGone);
+        host.webContents.off('render-process-gone', hostGone);
+        host.contentView.removeChildView(view);
+        if (!contents.isDestroyed()) contents.close();
+      };
+      view.setBorderRadius(VIEW_RADIUS);
+      view.setBounds(inWindow(host, bounds));
+      host.contentView.addChildView(view);
+      shown.set(server.id, on);
+
       // Its refusals of other schemes in any frame stand; the window-open
       // handler is replaced below.
       registerServerPageLinkHandlers(contents);
       const policy = new AuthKitNavigationPolicy(serverOrigins, startUrl, handoffUrl);
       let handedOff = false;
-      // The window's requests to the server say they are Console's, as every
+      // The page's requests to the server say they are Console's, as every
       // other request this app makes to it does; WorkOS's are left alone.
       ses.webRequest.onBeforeSendHeaders((details, callback) => {
         callback({
@@ -91,7 +137,7 @@ export function authKitWindowPage(
         if (decision.kind === 'allow') return;
         preventDefault();
         if (decision.kind === 'block') {
-          log.warn('switch-servers: the AuthKit sign-in window refused a page', {
+          log.warn('switch-servers: the AuthKit sign-in page refused a page', {
             server: server.id,
             url,
           });
@@ -100,7 +146,7 @@ export function authKitWindowPage(
         if (handedOff) return;
         handedOff = true;
         log.info('switch-servers: AuthKit sign-in goes on in the browser', {
-          event: 'authkit_window_hand_off',
+          event: 'authkit_view_hand_off',
           server: server.id,
           provider: decision.handOff.provider ?? 'authkit',
           host: decision.handOff.host,
@@ -122,28 +168,23 @@ export function authKitWindowPage(
         else apply(decision, url, () => {});
         return { action: 'deny' };
       });
-      opened.on('closed', () => {
-        win = null;
-        cancel();
-      });
 
       try {
-        await opened.loadURL(startUrl);
+        await contents.loadURL(startUrl);
       } catch (cause) {
-        // Cancelled by the policy, or by the window closing, which say so themselves.
-        if (wasAborted(cause) || opened.isDestroyed()) return;
+        // Cancelled by the policy, or by the page being put away, which say so themselves.
+        if (wasAborted(cause) || contents.isDestroyed()) return;
         throw cause;
       }
+      // So the address can be typed straight away, without a click on the form first.
+      if (!contents.isDestroyed()) contents.focus();
     },
     // Put away on the next turn: the sign-in can settle inside one of the
-    // window's own navigation events.
+    // page's own navigation events.
     close: () => {
-      const closing = win;
-      win = null;
-      if (closing !== null)
-        setImmediate(() => {
-          if (!closing.isDestroyed()) closing.destroy();
-        });
+      const closing = putAway;
+      putAway = null;
+      if (closing !== null) setImmediate(closing);
     },
   };
 }

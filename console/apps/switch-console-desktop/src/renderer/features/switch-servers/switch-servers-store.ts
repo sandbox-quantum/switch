@@ -13,6 +13,7 @@ import type {
   ServerConnectionStatus,
   SignupMachine,
   SignupParams,
+  SignInViewBounds,
   SwitchAuthConfig,
   SwitchServer,
   UpdateServerResult,
@@ -785,12 +786,16 @@ export class SwitchServersStore {
 
   /**
    * `provider`: one of the server's sign-in options, or null for its one SSO
-   * button. `inApp`: WorkOS AuthKit's page in a window of Console's own rather
-   * than the system browser, for a server signing in through AuthKit.
+   * button. `view`: where on this page WorkOS AuthKit's page is shown, for a
+   * server signing in through AuthKit; null for the system browser.
    */
-  async oidcLogin(serverId: string, provider: string | null, inApp: boolean): Promise<boolean> {
+  async oidcLogin(
+    serverId: string,
+    provider: string | null,
+    view: SignInViewBounds | null
+  ): Promise<boolean> {
     runInAction(() => this.signInErrors.delete(serverId));
-    const result = await rpc.switchServers.oidcLogin(serverId, provider, inApp);
+    const result = await rpc.switchServers.oidcLogin(serverId, provider, view);
     if (!result.success) {
       // A user-cancelled window is not an error worth shouting about.
       if (result.error.kind !== 'cancelled') {
@@ -811,10 +816,15 @@ export class SwitchServersStore {
     return true;
   }
 
-  /** Gives up a sign-in waiting on the system browser or in the AuthKit window; its
+  /** Gives up a sign-in waiting on the system browser or on AuthKit's page; its
    * `oidcLogin` resolves as cancelled. */
   cancelOidcLogin(serverId: string): void {
     void rpc.switchServers.cancelOidcLogin(serverId);
+  }
+
+  /** Moves AuthKit's page, shown for a sign-in under way, to `bounds` on this page. */
+  moveSignInView(serverId: string, bounds: SignInViewBounds): void {
+    void rpc.switchServers.moveSignInView(serverId, bounds);
   }
 
   async logout(serverId: string): Promise<void> {
