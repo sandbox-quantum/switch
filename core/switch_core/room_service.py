@@ -884,6 +884,7 @@ class RoomService:
         await self._room_store.update_fields(
             session, room.id, read_visibility="private"
         )
+        room.read_visibility = "private"
         logger.warning(
             "Room %s made private: it is now bound to a %s, whose messages only "
             "the channel's members may read",
@@ -2691,7 +2692,6 @@ class RoomService:
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
-        bound_by_id = False
         if external_channel_id is None and collaboration_core is not None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -2705,7 +2705,6 @@ class RoomService:
             external_channel_id = created.id
             created_channel_name = created.name
         elif external_channel_id is not None and collaboration_core is not None:
-            bound_by_id = True
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,
@@ -2727,9 +2726,7 @@ class RoomService:
                     channel_type=channel_type,
                     external_channel_id=external_channel_id,
                 )
-                await self._keep_private_channel_private(
-                    session, room, channel_type, bound_by_id=bound_by_id
-                )
+                await self._keep_private_channel_private(session, room, channel_type)
                 if created_channel_name is not None:
                     await self._room_store.set_created_channel_name(
                         session, room_id, created_channel_name
@@ -3040,7 +3037,6 @@ class RoomService:
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
         creator_left_out = False
-        bound_by_id = external_channel_id is not None
         if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
@@ -3089,7 +3085,6 @@ class RoomService:
                             session,
                             room,
                             resolved_channel_type,
-                            bound_by_id=bound_by_id,
                         )
                         if created_channel_name is not None:
                             await self._room_store.set_created_channel_name(

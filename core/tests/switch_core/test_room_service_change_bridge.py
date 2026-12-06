@@ -1385,7 +1385,39 @@ class TestLinkBridgeToRoom:
         )
 
         assert room_store.visibility_changes == [("room-1", "private")]
+        assert room.read_visibility == "private"
         assert room_store.update_bridge_calls[0]["channel_type"] == "channel_private"
+
+    async def test_a_public_room_given_a_new_public_channel_stays_public(
+        self,
+    ) -> None:
+        events: list[Any] = []
+        room = self._room()
+        room.owner_id = None
+        room.read_visibility = "public"
+        bridge = _FakeCollaborationCore(
+            events, transport_user_id="@bot:switch.local", new_channel_id="chan-new"
+        )
+        svc, room_store = _build_service(
+            room=room,
+            agent_ids=[],
+            agent_names={},
+            bridges={"bridge-1": bridge},
+            events=events,
+        )
+        _owner_account(svc, linked=False)
+
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-1",
+            "channel_public",
+            acting_user_id=None,
+            acting_is_admin=True,
+        )
+
+        assert room_store.visibility_changes == []
+        assert room.read_visibility == "public"
+        assert room_store.update_bridge_calls[0]["channel_type"] == "channel_public"
 
     async def test_raises_when_target_bridge_not_running(self) -> None:
         events: list[Any] = []
