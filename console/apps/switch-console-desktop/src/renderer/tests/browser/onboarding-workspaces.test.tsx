@@ -25,6 +25,8 @@ const listOrganizationsWithoutWorkspace = vi.hoisted(() => vi.fn());
 const leaveOrganization = vi.hoisted(() => vi.fn());
 const acceptInvitation = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
+const listManagedAgents = vi.hoisted(() => vi.fn());
+const navigate = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -56,6 +58,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       leaveOrganization,
       switchCloud: () => Promise.resolve(null),
     },
+    managedAgents: { list: listManagedAgents },
     embeddedController: { precheckProviders: () => {} },
   },
   events: { on: () => () => {}, emit: () => {} },
@@ -120,8 +123,12 @@ vi.mock('@renderer/features/switch-buddy/buddy-step', () => ({
   BuddyStep: () => <div>Meet switch-buddy</div>,
 }));
 
+vi.mock('@renderer/features/free-beta/free-beta-landing', () => ({
+  readFreeBetaBeforeLanding: () => Promise.resolve(),
+}));
+
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
-  useNavigate: () => ({ navigate: vi.fn() }),
+  useNavigate: () => ({ navigate }),
 }));
 
 vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
@@ -158,6 +165,8 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
+  listManagedAgents.mockReset().mockResolvedValue([]);
+  navigate.mockReset();
   resolveWorkspaces.mockReset();
   createWorkspace.mockReset();
   setActiveWorkspace.mockReset().mockResolvedValue(undefined);
@@ -388,6 +397,32 @@ describe('picking a workspace after signing in', () => {
 
     expect(setActiveWorkspace).not.toHaveBeenCalled();
     expect(el.textContent).toContain('gateway unreachable');
+  });
+
+  it('opens the app, with no buddy page in between, for someone who has a switch-buddy there', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Globex')]);
+    let answer: (agents: unknown[]) => void = () => {};
+    listManagedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+    const el = await renderAtPickWorkspace();
+    await click(el, 'Globex');
+
+    // The picker stays while the workspace's agents are read.
+    expect(listManagedAgents).toHaveBeenCalledWith('srv-1');
+    expect(onboardingStore.page).toBe('pickWorkspace');
+
+    await act(async () => answer([{ name: 'switch-buddy-ada' }]));
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('server', { serverId: 'srv-1' }));
+    expect(el.textContent).not.toContain('Meet switch-buddy');
+  });
+
+  it('goes on to the buddy page when the agents there cannot be read', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    listManagedAgents.mockRejectedValue(new Error('gateway unreachable'));
+
+    await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('meetBuddy');
   });
 
   it('does not ask a question with one answer', async () => {
