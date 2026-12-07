@@ -40,7 +40,7 @@ from switch_core.db.audit import (
     record_audit_event,
     record_organization_audit_event,
 )
-from switch_core.db.models import Invitation, Organization, User
+from switch_core.db.models import Agent, Invitation, Organization, User
 from switch_core.db.session_scope import organization_session, tenant_session
 from switch_core.db.stores.invitation_store import (
     InvitationNotUsableError,
@@ -186,6 +186,84 @@ async def _record(
         await session.commit()
 
 
+async def mint_organization_invite_link(
+    session_factory: async_sessionmaker[AsyncSession],
+    organization_directory: OrganizationDirectory,
+    invitation_store: InvitationStore,
+    organization: Organization,
+    user: User,
+    subject: str | None,
+    *,
+    expires_in_hours: int,
+    uses_remaining: int,
+    allowed_domains: list[str] | None,
+    via_agent: Agent | None,
+) -> tuple[Invitation, str]:
+    """Make an invite link to `organization`, whose members its directory
+    keeps, as `user`, once the directory says they administer it (`subject`
+    is who the directory knows them as, `UserStore.oidc_subject`). Returns
+    the invitation and its token. Shared by the route and the
+    `invite_to_workspace` agent operation, which names the agent that asked
+    (`via_agent`) for the audit logs. Holds no connection while the directory
+    is asked."""
+    try:
+        administers = await organization_directory.administers(organization, subject)
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+    if not administers:
+        raise HTTPException(status_code=403, detail=NOT_AN_ADMIN_THERE)
+
+    agent_details: dict[str, object] = (
+        {}
+        if via_agent is None
+        else {"via_agent": {"id": via_agent.id, "name": via_agent.name}}
+    )
+    tenant_id = await _the_workspace(session_factory, organization.id)
+    async with tenant_session(session_factory, tenant_id) as workspace:
+        invitation, token = await invitation_store.create(
+            workspace,
+            role="member",
+            email=None,
+            expires_at=datetime.now(UTC) + timedelta(hours=expires_in_hours),
+            uses_remaining=uses_remaining,
+            created_by=user.id,
+            organization_link=True,
+            allowed_domains=allowed_domains,
+        )
+        await record_audit_event(
+            workspace,
+            tenant_id=tenant_id,
+            actor_user_id=user.id,
+            action=AuditAction.INVITATION_CREATED,
+            target_type="invitation",
+            target_id=invitation.id,
+            details={
+                "role": "member",
+                "email": None,
+                "uses_remaining": invitation.uses_remaining,
+                "organization_link": True,
+                "allowed_domains": allowed_domains,
+                **agent_details,
+            },
+        )
+        await workspace.commit()
+        await workspace.refresh(invitation)
+    await _record(
+        session_factory,
+        organization,
+        user,
+        OrganizationAuditAction.INVITE_LINK_CREATED,
+        invitation,
+        {
+            "uses_remaining": invitation.uses_remaining,
+            "expires_at": invitation.expires_at.isoformat(),
+            "allowed_domains": allowed_domains,
+            **agent_details,
+        },
+    )
+    return invitation, token
+
+
 @router.post("/organizations/current/invitation-links", status_code=201)
 async def create_organization_invite_link(
     req: OrganizationInviteLinkCreateRequest,
@@ -217,53 +295,17 @@ async def create_organization_invite_link(
     )
     # Let go of the request's connection while the directory is asked.
     await session.commit()
-    try:
-        administers = await organization_directory.administers(organization, subject)
-    except DirectoryError as error:
-        raise directory_failed(error, NOTHING_CHANGED) from None
-    if not administers:
-        raise HTTPException(status_code=403, detail=NOT_AN_ADMIN_THERE)
-
-    tenant_id = await _the_workspace(session_factory, organization.id)
-    async with tenant_session(session_factory, tenant_id) as workspace:
-        invitation, token = await invitation_store.create(
-            workspace,
-            role="member",
-            email=None,
-            expires_at=datetime.now(UTC) + timedelta(hours=req.expires_in_hours),
-            uses_remaining=req.uses_remaining,
-            created_by=user.id,
-            organization_link=True,
-            allowed_domains=domains,
-        )
-        await record_audit_event(
-            workspace,
-            tenant_id=tenant_id,
-            actor_user_id=user.id,
-            action=AuditAction.INVITATION_CREATED,
-            target_type="invitation",
-            target_id=invitation.id,
-            details={
-                "role": "member",
-                "email": None,
-                "uses_remaining": invitation.uses_remaining,
-                "organization_link": True,
-                "allowed_domains": domains,
-            },
-        )
-        await workspace.commit()
-        await workspace.refresh(invitation)
-    await _record(
+    invitation, token = await mint_organization_invite_link(
         session_factory,
+        organization_directory,
+        invitation_store,
         organization,
         user,
-        OrganizationAuditAction.INVITE_LINK_CREATED,
-        invitation,
-        {
-            "uses_remaining": invitation.uses_remaining,
-            "expires_at": invitation.expires_at.isoformat(),
-            "allowed_domains": domains,
-        },
+        subject,
+        expires_in_hours=req.expires_in_hours,
+        uses_remaining=req.uses_remaining,
+        allowed_domains=domains,
+        via_agent=None,
     )
     return OrganizationInviteLinkCreateResponse(
         **_response(invitation, {user.id: user}).model_dump(), token=token

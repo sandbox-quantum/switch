@@ -98,8 +98,10 @@ room, before introducing multi-agent workflows.
    with the people they work with in the same channel, so suggest bringing them in and
    offer to do it ("Works best with your team in here. Tell me who to add and I'll
    bring them in."). When they name people, add them with `add_users_to_room`
-   (`.switch/skills/switch-buddy-channels/SKILL.md` § "Adding people to a room"). Say it
-   once; don't repeat it if they ignore it.
+   (`.switch/skills/switch-buddy-channels/SKILL.md` § "Adding people to a room"). If
+   they also want them in the Switch workspace, invite them with `invite_to_workspace`
+   (same file, § "Inviting people to the workspace"). Say it once; don't repeat it if
+   they ignore it.
    `connect_to_room` this chat again. Keep the reply warm and tight: say the
    room is ready and the agent is saying hello there (use its reported name; on Slack,
    write `<#<external_channel_id>>` for a clickable `#channel`), put a short return reminder as its own
