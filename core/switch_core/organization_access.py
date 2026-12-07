@@ -193,9 +193,11 @@ async def remove_membership(
     audit log with `details`; `keep_agent_keys` as `revoke_workspace_access`
     has it.
 
-    What they own there passes to an heir (`removal_heir`), so the workspace
-    is not left with rooms, packages and the like owned by someone who can no
-    longer reach them. Agents they own are left as they are: the callers
+    What they own there passes on (`hand_over_everything`): what the
+    workspace may see to an heir (`removal_heir`), a private room to someone
+    in it, so the workspace is not left with rooms, packages and the like
+    owned by someone who can no longer reach them. A private library item,
+    or a private room nobody else is in, stays theirs. Agents they own are left as they are: the callers
     refuse, or record a conflict, while there are any. Raises `ServiceError`
     when a connection is busy, before anything is removed."""
     revoked = await revoke_workspace_access(
@@ -257,12 +259,11 @@ async def _hand_over_to_heir(
     actor_id: str | None,
     reason: str,
 ) -> tuple[str | None, dict[str, int]]:
-    """Hand what `user_id` owns in `tenant_id` to their `removal_heir`, for
-    `reason`. Returns the heir, or None when there is none and nothing moved,
-    and how many of each kind passed."""
+    """Pass on what `user_id` owns in `tenant_id` (`hand_over_everything`),
+    what the workspace may see to their `removal_heir`, for `reason`. Returns
+    the heir, or None when there is none, and how many of each kind passed to
+    them."""
     heir = await removal_heir(session, tenant_id, user_id, actor_id, lock=True)
-    if heir is None:
-        return None, {}
     handed = await hand_over_everything(
         session,
         tenant_id=tenant_id,
@@ -282,12 +283,13 @@ async def removal_heir(
     *,
     lock: bool,
 ) -> str | None:
-    """Who takes over what `user_id` owns in `tenant_id` when they lose access
-    to it: the person removing them, when they are a member of the workspace
-    themselves; otherwise, as for a removal the organization's directory made
-    or the server's operator made from outside, the longest-standing other
-    admin, then the lowest id. None when the workspace has no other admin, and
-    what they own stays theirs.
+    """Who takes over what `user_id` owns in `tenant_id` that the workspace
+    may see, when they lose access to it (`hand_over_everything`): the person
+    removing them, when they are a member of the workspace themselves;
+    otherwise, as for a removal the organization's directory made or the
+    server's operator made from outside, the longest-standing other admin,
+    then the lowest id. None when the workspace has no other admin, and what
+    the workspace may see of theirs stays theirs.
 
     With `lock`, as for the removal itself, the heir's membership is locked
     until the caller commits, so a removal of the heir running at the same
