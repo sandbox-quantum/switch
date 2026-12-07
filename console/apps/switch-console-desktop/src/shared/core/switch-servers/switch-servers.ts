@@ -1446,6 +1446,15 @@ export type AddressingPolicy = {
   rules: AddressingRule[];
 };
 
+/** An agent's addressing policy, and what the signed-in user may do with it. */
+export type AgentAddressing = {
+  /** Null when the agent is open (no policy set). */
+  policy: AddressingPolicy | null;
+  /** They may let more people or agents address it: its owner, or a
+   * workspace admin when it acts for no person. */
+  canWiden: boolean;
+};
+
 /**
  * Result of checking whether an agent exists on a chosen server.
  * `found` — the server owns the agent. `not-found` — it doesn't (wrong server

@@ -67,6 +67,7 @@ function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormSta
         unlinkedApps={unlinkedApps}
         onOpenMessagingApps={onOpenMessagingApps}
         inlineLabel={null}
+        // The agent is created for whoever creates it, and its owner may let anyone in.
         canWiden
         suggestedIndex={null}
       />

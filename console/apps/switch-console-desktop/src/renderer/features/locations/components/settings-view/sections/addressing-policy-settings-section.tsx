@@ -13,6 +13,7 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { log } from '@renderer/utils/logger';
+import type { AgentAddressing } from '@shared/core/switch-servers/switch-servers';
 
 /**
  * Per-Switch-agent scoped addressing policy (CHOO-1585) — who may address the
@@ -134,8 +135,10 @@ export function AddressingPolicyRow({
     agents: agentOptions,
     choicesLoaded:
       savedPolicy.isSuccess && rooms.isSuccess && users.isSuccess && remoteAgents.isSuccess,
-    // Console shows this row only for the person's own agents, and an owner may let anyone in.
-    canWiden: true,
+    // Not every agent here is the viewer's own: one loaded from another
+    // person's credentials on disk, or handed to someone else since, has this
+    // row too.
+    canWiden: savedPolicy.data?.canWiden ?? false,
     unlinkedApps,
     onOpenMessagingApps: () => navigate('server', { serverId }),
     save: async (policy) => {
@@ -145,7 +148,11 @@ export function AddressingPolicyRow({
         log.error('Failed to update addressing policy', { agentId, error: err });
         throw new Error(failureText(err, 'Could not save the addressing policy.'));
       }
-      queryClient.setQueryData(policyKey, policy);
+      const written = queryClient.setQueryData<AgentAddressing>(
+        policyKey,
+        (current) => current && { ...current, policy }
+      );
+      if (written === undefined) await queryClient.invalidateQueries({ queryKey: policyKey });
     },
   };
 
@@ -153,7 +160,7 @@ export function AddressingPolicyRow({
     <div className="flex flex-col gap-2">
       {showName && <span className="text-sm font-medium">{displayName}</span>}
       <AddressingPolicySetting
-        saved={savedPolicy.data ?? null}
+        saved={savedPolicy.data?.policy ?? null}
         host={host}
         readOnly={false}
         suggestion={suggestion}
