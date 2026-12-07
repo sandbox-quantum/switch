@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hostBoxMode, insideBox } from '../box-mode';
+import { stopProvidersOnTermination } from '../provider-process';
 import { loadCredentialEnvironment } from './agent-env';
 import { openSwitchStream, runAgentHost } from './agent-host';
 import { AttachmentTransfers } from './attachment-transfers';
@@ -61,6 +62,7 @@ async function main(): Promise<void> {
   if (!root || !configPath)
     throw new Error('Shared SDK host requires a state directory and configuration file.');
   if (root === '--models') {
+    stopProvidersOnTermination();
     const provider = sharedConfigSchema.shape.start.shape.provider.parse(configPath);
     const adapter = adapterFor(provider, process.argv[5], '', []);
     const sessionId = randomUUID();
@@ -114,6 +116,7 @@ async function main(): Promise<void> {
     return;
   }
   if (root === '--probe') {
+    stopProvidersOnTermination();
     console.log(
       JSON.stringify(
         await checkProviderReadiness({
