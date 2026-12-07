@@ -1,4 +1,7 @@
-"""The room permissions matrix, row by row, against `room_policy.decide`."""
+"""The room permissions matrix, row by row, against `room_policy.decide`.
+
+The operator is in every room's owner tier. A workspace or organization admin
+is not: outside a room, they stand where any bystander does."""
 
 from __future__ import annotations
 
@@ -21,6 +24,9 @@ OWNER = RoomCaller(
 )
 ADMIN = RoomCaller(
     Principal("u-admin", is_admin=True, is_operator=False), in_room=False
+)
+OPERATOR = RoomCaller(
+    Principal("u-operator", is_admin=True, is_operator=True), in_room=False
 )
 MEMBER = RoomCaller(
     Principal("u-member", is_admin=False, is_operator=False), in_room=True
@@ -50,13 +56,14 @@ def _room(
 PRIVATE = _room(visibility="private")
 PUBLIC = _room(visibility="public")
 
-OWN = {"owner", "admin"}
+OWN = {"owner", "operator"}
 RA = OWN | {"room_admin"}
 OP = RA | {"member", "unlinked"}
-ALL = OP | {"bystander"}
+ALL = OP | {"bystander", "admin"}
 
 CALLERS = {
     "owner": OWNER,
+    "operator": OPERATOR,
     "admin": ADMIN,
     "room_admin": ROOM_ADMIN,
     "member": MEMBER,
@@ -124,8 +131,9 @@ class TestOwnThings:
 class TestRoomWithNoOwner:
     ROOM = _room(visibility="public", owner_id=None)
 
-    def test_only_admins_change_it(self) -> None:
-        assert allows(ADMIN, self.ROOM, "configure")
+    def test_only_the_operator_changes_it(self) -> None:
+        assert allows(OPERATOR, self.ROOM, "configure")
+        assert not allows(ADMIN, self.ROOM, "configure")
         assert not allows(MEMBER, self.ROOM, "configure")
 
     def test_a_caller_with_no_identity_does_not_own_it(self) -> None:
@@ -141,7 +149,7 @@ class TestFixedMembership:
     @pytest.mark.parametrize("action", ["add_agent", "add_person", "remove_member"])
     def test_nobody_changes_members(self, channel, action) -> None:
         room = _room(visibility="private", channel=channel)
-        for caller in (OWNER, ADMIN, MEMBER):
+        for caller in (OWNER, OPERATOR, ADMIN, MEMBER):
             decision = decide(caller, room, action, owns_target=True)
             assert not decision.allowed
             assert "direct or group conversation" in (decision.reason or "")
@@ -169,8 +177,8 @@ class TestAgentOpenToOthers:
         return RoomCaller(caller.principal, caller.in_room, owner_rights=False)
 
     @pytest.mark.parametrize("action", ["configure", "archive", "remove_member"])
-    def test_cannot_use_its_owners_room_owner_or_admin_rights(self, action) -> None:
-        for caller in (OWNER, ADMIN):
+    def test_cannot_use_its_owners_room_owner_or_operator_rights(self, action) -> None:
+        for caller in (OWNER, OPERATOR):
             decision = decide(self._open(caller), PUBLIC, action, owns_target=False)
             assert not decision.allowed
             assert "takes requests from people other than its owner" in (
@@ -219,22 +227,22 @@ class TestRoomAdmin:
     def test_owner_only_refusal_does_not_name_room_admins(self, action) -> None:
         reason = decide(ROOM_ADMIN, PUBLIC, action, owns_target=False).reason
         assert reason is not None
-        assert reason.startswith("Only the room's owner or a workspace admin can")
+        assert reason.startswith("Only the room's owner can")
 
     def test_room_admin_tier_refusal_names_them(self) -> None:
         reason = decide(MEMBER, PUBLIC, "configure", owns_target=False).reason
-        assert reason == (
-            "Only the room's owner, a room admin or a workspace admin can change "
-            "this room's settings."
+        assert (
+            reason
+            == "Only the room's owner or a room admin can change this room's settings."
         )
 
     def test_removes_anyone_but_the_owner(self) -> None:
         assert allows(ROOM_ADMIN, PUBLIC, "remove_member")
         decision = decide(ROOM_ADMIN, PUBLIC, "remove_owner", owns_target=False)
         assert not decision.allowed
-        assert decision.reason == (
-            "Only the room's owner or a workspace admin can remove this room's "
-            "owner from it."
+        assert (
+            decision.reason
+            == "Only the room's owner can remove this room's owner from it."
         )
 
     def test_their_open_agent_is_capped_at_in_the_room(self) -> None:
@@ -265,7 +273,7 @@ class TestReasons:
     def test_owner_tier(self) -> None:
         with pytest.raises(
             RoomPermissionError,
-            match="room's owner, a room admin or a workspace admin can change",
+            match="room's owner or a room admin can change",
         ):
             require(MEMBER, PUBLIC, "configure")
 

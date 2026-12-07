@@ -4,10 +4,11 @@ Cookie-authenticated through `get_current_user`, which binds the caller's
 tenant; every route then acts only on the caller's own controllers and
 agents, except that an admin of the workspace, or of its organization, sees
 every device and managed agent in it (`GET /workspace`), and removes any of
-them. Someone else's is otherwise answered exactly like one that does not
-exist, so these routes disclose nothing about another person's machines.
-The agent list (`gateway/agents.py`) names the device each agent is placed
-on to its owner and to workspace admins too.
+them (`authz.can_oversee`). Changing one, or what it runs, stays its owner's.
+Someone else's is otherwise answered exactly like one that does not exist, so
+these routes disclose nothing about another person's machines. The agent
+list (`gateway/agents.py`) names the device each agent is placed on to its
+owner and to workspace admins too.
 
 Failures use the same error envelope as the controller routes.
 """

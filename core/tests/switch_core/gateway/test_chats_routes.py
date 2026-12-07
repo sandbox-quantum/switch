@@ -136,7 +136,7 @@ async def test_a_member_who_does_not_manage_cannot_join_or_invite(
     assert read.status_code == 403
 
 
-async def test_a_manager_invites_tenant_members_and_may_join_themselves(
+async def test_a_manager_invites_tenant_members(
     chats: _Harness,
 ) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
@@ -157,15 +157,15 @@ async def test_a_manager_invites_tenant_members_and_may_join_themselves(
     assert outsider.status_code == 422
     assert _code(outsider) == "NOT_A_TENANT_MEMBER"
 
-    # A tenant admin manages every room, so may add themselves to this one.
+    # A chat is its people's: administering the workspace manages nobody
+    # else's, so an admin may not add themselves to it, or read it.
     joined = await chats.invite(chats.admin, room_id, chats.admin)
-    assert joined.status_code == 200
-    members = await chats.client.get(
-        f"/chats/{room_id}/members", headers=chats.as_user(chats.admin)
+    assert joined.status_code == 403
+    assert _code(joined) == "NOT_A_MANAGER"
+    unread = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.admin)
     )
-    assert [m for m in members.json()["members"] if m["isOwner"]] == [
-        {"userId": chats.alice.id, "name": "alice", "isOwner": True}
-    ]
+    assert unread.status_code == 403
 
 
 async def test_losing_the_tenant_role_revokes_access(chats: _Harness) -> None:
@@ -1892,6 +1892,12 @@ async def test_an_agent_owner_cannot_leave_or_be_removed(chats: _Harness) -> Non
     room_id = await chats.new_chat(chats.alice, agent, "c1")
     assert (await _listed(chats, chats.alice))[room_id]["ownsAgent"] is True
 
+    # Someone who may manage the chat besides its owner: the operator.
+    async with chats.factory() as session:
+        await session.execute(
+            update(User).where(User.id == chats.admin.id).values(role="admin")
+        )
+        await session.commit()
     removed = await chats.client.delete(
         f"/chats/{room_id}/members/{chats.alice.id}",
         headers=chats.as_user(chats.admin),

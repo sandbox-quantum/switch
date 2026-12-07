@@ -341,7 +341,9 @@ def _disconnect_refusal(
             if principal.is_admin
             else "Only an admin can disconnect a chat whose room is gone."
         )
-    if not room_policy.is_room_owner(principal, room):
+    # The install is the workspace's to manage, whoever's room the chat is,
+    # so an admin may end it too; that shows them nothing in the room.
+    if not (room_policy.is_room_owner(principal, room) or principal.is_admin):
         return (
             "Only someone who can change this chat's room in Switch, its owner or "
             "an admin, can disconnect it."

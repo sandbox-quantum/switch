@@ -48,8 +48,9 @@ async def rotate_agent_key(
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> RotateAgentKeyResponse:
     """Give the agent a new key and refuse the old one everywhere, closing
-    every connection made with it. Its owner, a workspace admin or the
-    server's operator. Whatever runs the agent with its own key has to be
+    every connection made with it. Its owner or the server's operator: the
+    new key is answered to whoever asks, and holding it is acting as the
+    agent. Whatever runs the agent with its own key has to be
     given the new one; an agent run by a device is not affected, since its
     device acts for it with credentials of its own."""
     tenant_id = require_tenant_id()
@@ -64,8 +65,7 @@ async def rotate_agent_key(
     if not can_manage(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
-            detail="Only the agent's owner, a workspace admin or the server's "
-            "operator can rotate its key.",
+            detail="Only the agent's owner can rotate its key.",
         )
     reissued = await reissue_agent_key(session, agent, config.keyring)
     await AgentConnectionStore().delete_agent(

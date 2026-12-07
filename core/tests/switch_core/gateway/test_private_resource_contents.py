@@ -1,8 +1,9 @@
 """Who reads what is in a private reference, document or package.
 
-As the documentation has it: its owner and the workspace's admins; whoever
-may read a room it is attached to, since attaching shares it; and whoever may
-read a package its owner put it in. What was wrong:
+As the documentation has it: its owner and the operator; whoever may read a
+room it is attached to, since attaching shares it; and whoever may read a
+package its owner put it in. Administering the workspace adds nothing: an
+admin reads someone else's private item as any member would. What was wrong:
 
 - A package handed out everything in it, so someone else's item, readable
   when it was added and private since, went to every reader of the package,
@@ -10,7 +11,8 @@ read a package its owner put it in. What was wrong:
   package public. Now a package shares only what its owner put in it of
   theirs (`can_read_in_package`); anything else private in it is withheld.
 - The lists hid others' private items from admins while the detail routes
-  gave them out. Now an admin's lists hold them too, whole.
+  gave them out. Now the operator's lists hold them too, whole, and an
+  admin's hold them no more than their pages open them.
 - `can_read` said false while the contents came with the row. Now it is true
   wherever the contents come, and the item's own page then opens too, and
   false only where they are withheld.
@@ -77,8 +79,8 @@ def _svc(session_factory: async_sessionmaker[AsyncSession]) -> ResourceService:
     )
 
 
-async def _user(session: AsyncSession, name: str) -> User:
-    user = User(name=name, email=f"{name}@example.com", role="user")
+async def _user(session: AsyncSession, name: str, *, role: str = "user") -> User:
+    user = User(name=name, email=f"{name}@example.com", role=role)
     session.add(user)
     await session.flush()
     return user
@@ -89,8 +91,7 @@ async def _reference(
 ) -> Reference:
     return await svc.create_reference(
         session,
-        owner_id=owner.id,
-        is_admin=False,
+        owner=Principal(owner.id, is_admin=False, is_operator=False),
         read_visibility=read,
         write_visibility="private",
         type="github",
@@ -123,12 +124,14 @@ class _World:
     else's reference and document (`other` made them public, and private
     after they went in), and `own`, their own private reference and
     document. The package was private, and `member` then made it public.
-    `reader` is a third member, and `admin` administers the workspace."""
+    `reader` is a third member, `admin` administers the workspace, and
+    `operator` runs the server."""
 
     other: User
     member: User
     reader: User
     admin: User
+    operator: User
     package: Package
     theirs_ref: Reference
     theirs_doc: Document
@@ -141,6 +144,7 @@ async def _world(session: AsyncSession, svc: ResourceService) -> _World:
     member = await _user(session, "member")
     reader = await _user(session, "reader")
     admin = await _user(session, "admin")
+    operator = await _user(session, "operator", role="admin")
     theirs_ref = await _reference(svc, session, other, "theirs", "public")
     theirs_doc = await _document(svc, session, other, "theirs", "public")
     own_ref = await _reference(svc, session, member, "own", "private")
@@ -156,32 +160,48 @@ async def _world(session: AsyncSession, svc: ResourceService) -> _World:
     )
     for ref in (theirs_ref, own_ref):
         await svc.add_reference_to_package(
-            session, package.id, ref.id, user_id=member.id, is_admin=False
+            session,
+            package.id,
+            ref.id,
+            principal=Principal(member.id, is_admin=False, is_operator=False),
         )
     for doc in (theirs_doc, own_doc):
         await svc.add_document_to_package(
-            session, package.id, doc.id, user_id=member.id, is_admin=False
+            session,
+            package.id,
+            doc.id,
+            principal=Principal(member.id, is_admin=False, is_operator=False),
         )
     await svc.update_reference(
         session,
         theirs_ref.id,
-        user_id=other.id,
-        is_admin=False,
+        principal=Principal(other.id, is_admin=False, is_operator=False),
         read_visibility="private",
     )
     await svc.update_document(
         session,
         theirs_doc.id,
-        user_id=other.id,
-        is_admin=False,
+        principal=Principal(other.id, is_admin=False, is_operator=False),
         read_visibility="private",
     )
     await svc.update_package(
-        session, package.id, user_id=member.id, is_admin=False, read_visibility="public"
+        session,
+        package.id,
+        principal=Principal(member.id, is_admin=False, is_operator=False),
+        read_visibility="public",
     )
     await session.commit()
     return _World(
-        other, member, reader, admin, package, theirs_ref, theirs_doc, own_ref, own_doc
+        other,
+        member,
+        reader,
+        admin,
+        operator,
+        package,
+        theirs_ref,
+        theirs_doc,
+        own_ref,
+        own_doc,
     )
 
 
@@ -227,10 +247,15 @@ async def test_a_package_shares_its_owners_own_items_and_withholds_anyone_elses(
                 **shared,
                 **withheld,
             }
-        # Its owner and admins still read it, through the package too.
-        for user, admin in ((w.other, False), (w.admin, True)):
+        # Its owner and the operator still read it, through the package too;
+        # an admin is a reader like any other.
+        for user, admin in ((w.other, False), (w.operator, True)):
             rows = await _package_rows(session, svc, w, user, admin)
             assert rows["ref:theirs"] == (True, {"urls": [SECRET_URL]})
+        assert await _package_rows(session, svc, w, w.admin, True) == {
+            **shared,
+            **withheld,
+        }
 
         # What the package shares opens on its own page; what it withholds
         # does not.
@@ -274,7 +299,10 @@ async def test_an_agent_is_given_a_package_by_the_same_rule(
         session.add(room)
         await session.flush()
         await svc.attach_package_to_room(
-            session, room.id, w.package.id, user_id=w.member.id
+            session,
+            room.id,
+            w.package.id,
+            principal=Principal(w.member.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -307,7 +335,7 @@ async def test_an_agent_is_given_a_package_by_the_same_rule(
         assert [entry.content for entry in owners] == [SECRET]
 
 
-async def test_an_admins_lists_hold_others_private_items_whole_as_their_pages_do(
+async def test_the_operators_lists_hold_others_private_items_whole_as_their_pages_do(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     svc = _svc(session_factory)
@@ -324,44 +352,48 @@ async def test_an_admins_lists_hold_others_private_items_whole_as_their_pages_do
         )
         await session.commit()
 
-        refs = await list_references(session, svc, _USER_STORE, w.admin, True)
+        refs = await list_references(session, svc, _USER_STORE, w.operator, True)
         _honest(refs)
         assert {r.name: r.value for r in refs} == {
             "theirs": {"urls": [SECRET_URL]},
             "own": {"urls": [SECRET_URL]},
         }
         docs = await list_documents(
-            session, svc, _USER_STORE, _AGENT_STORE, w.admin, True
+            session, svc, _USER_STORE, _AGENT_STORE, w.operator, True
         )
         _honest(docs)
         assert {d.name: d.instructions for d in docs} == {
             "theirs": SECRET,
             "own": SECRET,
         }
-        packages = await list_packages(session, svc, _USER_STORE, w.admin, True)
+        packages = await list_packages(session, svc, _USER_STORE, w.operator, True)
         assert {p.name: (p.can_read, p.instructions) for p in packages} == {
             "kit": (True, SECRET),
             "others-kit": (True, SECRET),
         }
         for ref in (w.theirs_ref, w.own_ref):
             detail = await get_reference(
-                ref.id, session, svc, _USER_STORE, w.admin, True
+                ref.id, session, svc, _USER_STORE, w.operator, True
             )
             assert (detail.can_read, detail.can_edit, detail.value) == (
                 True,
                 True,
                 {"urls": [SECRET_URL]},
             )
-        package = await get_package(hidden.id, session, svc, _USER_STORE, w.admin, True)
+        package = await get_package(
+            hidden.id, session, svc, _USER_STORE, w.operator, True
+        )
         assert package.instructions == SECRET
 
         # A member's lists hold their own and the public ones, as their pages
-        # open them: someone else's private one is in neither.
-        listed = await list_references(session, svc, _USER_STORE, w.reader, False)
-        assert listed == []
-        with pytest.raises(HTTPException) as refused:
-            await get_package(hidden.id, session, svc, _USER_STORE, w.reader, False)
-        assert refused.value.status_code == 403
+        # open them: someone else's private one is in neither. Administering
+        # the workspace changes neither.
+        for user, admin in ((w.reader, False), (w.admin, True)):
+            listed = await list_references(session, svc, _USER_STORE, user, admin)
+            assert listed == []
+            with pytest.raises(HTTPException) as refused:
+                await get_package(hidden.id, session, svc, _USER_STORE, user, admin)
+            assert refused.value.status_code == 403
 
 
 async def test_a_room_shares_what_is_attached_and_says_so(
@@ -381,10 +413,16 @@ async def test_a_room_shares_what_is_attached_and_says_so(
         session.add(room)
         await session.flush()
         await svc.attach_reference_to_room(
-            session, room.id, w.theirs_ref.id, user_id=w.other.id
+            session,
+            room.id,
+            w.theirs_ref.id,
+            principal=Principal(w.other.id, is_admin=False, is_operator=False),
         )
         await svc.attach_document_to_room(
-            session, room.id, w.theirs_doc.id, user_id=w.other.id
+            session,
+            room.id,
+            w.theirs_doc.id,
+            principal=Principal(w.other.id, is_admin=False, is_operator=False),
         )
         hidden = await svc.create_package(
             session,
@@ -396,7 +434,10 @@ async def test_a_room_shares_what_is_attached_and_says_so(
             instructions=SECRET,
         )
         await svc.attach_package_to_room(
-            session, room.id, hidden.id, user_id=w.other.id
+            session,
+            room.id,
+            hidden.id,
+            principal=Principal(w.other.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 

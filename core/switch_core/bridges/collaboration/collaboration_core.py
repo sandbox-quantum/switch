@@ -589,7 +589,7 @@ def _read_only_notice(refused: RoomReadOnly) -> str:
         )
     return (
         "Your message was not delivered: this room is archived in Switch, so "
-        "nothing new can be posted in it. Its owner or a workspace admin can "
+        "nothing new can be posted in it. Its owner or a room admin can "
         "unarchive it. Agents can't see your message."
     )
 
@@ -3470,7 +3470,7 @@ class CollaborationCore:
         if len(claimants) == 1:
             return claimants[0]
         logger.warning(
-            "Channel %s gets a room with no owner, so only workspace admins can "
+            "Channel %s gets a room with no owner, so only the operator can "
             "change it: %s",
             channel_id,
             "the account that added Switch is not linked to a Switch user in "
@@ -4052,7 +4052,7 @@ class CollaborationCore:
             created_by_kind="system",
             # Whoever added Switch to the channel owns its room, when the
             # platform says who and they have linked their account; otherwise
-            # nobody does, and only workspace admins change it.
+            # nobody does, and only the operator changes it.
             owner_id=owner_id,
             named_after_channel=(
                 channel_name if channel_type != "direct" and channel_name else None

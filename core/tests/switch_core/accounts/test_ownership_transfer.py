@@ -160,10 +160,10 @@ async def test_a_writer_who_is_not_the_owner_is_refused(
                 Principal(member.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 403
-        assert "owner or a workspace admin" in str(refused.value)
+        assert "owner can transfer it" in str(refused.value)
 
 
-async def test_an_admin_may_hand_over_someone_elses_package(
+async def test_the_operator_may_hand_over_someone_elses_package(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -178,20 +178,32 @@ async def test_an_admin_may_hand_over_someone_elses_package(
         )
         session.add(package)
         await session.commit()
+        package_id, admin_id, member_id = package.id, admin.id, member.id
+
+        with pytest.raises(TransferRefused) as refused:
+            await _transfer(
+                session,
+                "package",
+                package_id,
+                member,
+                Principal(admin_id, is_admin=True, is_operator=False),
+            )
+        assert refused.value.status == 403
+        await session.rollback()
 
         await _transfer(
             session,
             "package",
-            package.id,
-            member,
-            Principal(admin.id, is_admin=True, is_operator=False),
+            package_id,
+            await session.get_one(User, member_id),
+            Principal(admin_id, is_admin=True, is_operator=True),
         )
         await session.commit()
         assert (
             await session.scalar(
-                select(Package.owner_id).where(Package.id == package.id)
+                select(Package.owner_id).where(Package.id == package_id)
             )
-        ) == member.id
+        ) == member_id
 
 
 async def test_someone_outside_the_workspace_cannot_receive_it(
@@ -306,8 +318,8 @@ async def test_an_agent_using_its_owners_connections_is_refused(
 async def test_only_its_owner_is_told_which_services_an_agent_uses(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """The grants are made on the owner's own connections, which an admin is
-    not shown either (`gateway/service_connections.py`)."""
+    """The grants are made on the owner's own connections, which the operator
+    is not shown either (`gateway/service_connections.py`)."""
     async with session_factory() as session:
         owner, member, admin = await _people(session)
         agent = await _agent(session, TENANT_ZERO_ID, owner, "helper")
@@ -319,7 +331,7 @@ async def test_only_its_owner_is_told_which_services_an_agent_uses(
                 "agent",
                 agent.id,
                 member,
-                Principal(admin.id, is_admin=True, is_operator=False),
+                Principal(admin.id, is_admin=True, is_operator=True),
             )
         assert refused.value.status == 409
         assert "service access" in str(refused.value)
@@ -434,7 +446,7 @@ async def test_an_unknown_kind_is_refused() -> None:
     assert refused.value.status == 400
 
 
-async def test_an_admin_may_not_take_someone_elses_package_for_themselves(
+async def test_the_operator_may_not_take_someone_elses_package_for_themselves(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -456,7 +468,7 @@ async def test_an_admin_may_not_take_someone_elses_package_for_themselves(
                 "package",
                 package.id,
                 admin,
-                Principal(admin.id, is_admin=True, is_operator=False),
+                Principal(admin.id, is_admin=True, is_operator=True),
             )
         assert "to yourself" in str(refused.value)
 

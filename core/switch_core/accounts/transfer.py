@@ -1,8 +1,10 @@
 """Handing something a person owns to another member of the same workspace.
 
-The current owner, or a workspace admin, may hand an agent, room, package,
+The current owner, or the operator, may hand an agent, room, package,
 reference, reference type, library document or template to anyone who is a
-member of the workspace now. Everything else about the thing stays as it was.
+member of the workspace now. Administering the workspace is not enough: that
+would be taking someone else's things and giving them away. Everything else
+about the thing stays as it was.
 
 An agent carries more than an owner id, so it is refused where the owner id is
 not the whole of what ties it to its owner, and the refusal says what to undo
@@ -352,7 +354,7 @@ async def transfer_ownership(
     if not can_manage(caller, previous):
         raise TransferRefused(
             403,
-            f"Only the {label}'s owner or a workspace admin can transfer it.",
+            f"Only the {label}'s owner can transfer it.",
         )
     membership = await session.get(
         TenantMember,
@@ -377,7 +379,7 @@ async def transfer_ownership(
             "suspension first.",
         )
     if new_owner_id == caller.id:
-        # An admin taking someone's agent would also take its key.
+        # The operator taking someone's agent would also take its key.
         raise TransferRefused(
             403,
             f"You can't transfer someone else's {label} to yourself. "

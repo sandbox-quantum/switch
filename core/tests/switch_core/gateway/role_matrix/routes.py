@@ -24,6 +24,7 @@ from tests.switch_core.gateway.role_matrix.access import (
     org_admin,
     owner,
     owner_or_admins,
+    owner_or_operator,
 )
 from tests.switch_core.gateway.role_matrix.harness import Persona
 
@@ -111,34 +112,36 @@ ROUTES: dict[str, Case] = {
         f"{G}/agents/by-name/{{agent_name}}", owner_or_admins()
     ),
     "PATCH /gateway/agents/{agent_id}/options": patch(
-        f"{G}/agents/{{console_agent}}/options", owner_or_admins(), json={"options": {}}
+        f"{G}/agents/{{console_agent}}/options",
+        owner_or_operator(),
+        json={"options": {}},
     ),
     "PUT /gateway/agents/{agent_id}/mid-turn-delivery": put(
         f"{G}/agents/{{agent}}/mid-turn-delivery",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"mid_turn_delivery": "queue"},
     ),
     "PUT /gateway/agents/{agent_id}/icon": put(
-        f"{G}/agents/{{agent}}/icon", owner_or_admins(), json={"icon_url": None}
+        f"{G}/agents/{{agent}}/icon", owner_or_operator(), json={"icon_url": None}
     ),
     "PUT /gateway/agents/{agent_id}/name": put(
         f"{G}/agents/{{agent}}/name",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"name": "{tag}-renamed", "display_name": None},
     ),
     "PUT /gateway/agents/{agent_id}/display-name": put(
         f"{G}/agents/{{agent}}/display-name",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"display_name": "Renamed"},
     ),
     "PUT /gateway/agents/{agent_id}/description": put(
         f"{G}/agents/{{agent}}/description",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"description": "changed"},
     ),
     "PUT /gateway/agents/{agent_id}/addressing-policy": put(
         f"{G}/agents/{{agent}}/addressing-policy",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"policy": None},
     ),
     "PUT /gateway/agents/{agent_id}/can-manage-agents": put(
@@ -439,7 +442,7 @@ ROUTES: dict[str, Case] = {
         why="Who may suspend it may ask; this one is not suspended.",
     ),
     "POST /gateway/agents/{agent_id}/key/rotate": post(
-        f"{G}/agents/{{agent}}/key/rotate", owner_or_admins()
+        f"{G}/agents/{{agent}}/key/rotate", owner_or_operator()
     ),
     "POST /gateway/users/{user_id}/suspend": post(
         f"{G}/users/{{member_target}}/suspend",
@@ -454,9 +457,9 @@ ROUTES: dict[str, Case] = {
     ),
     "POST /gateway/ownership/transfer": post(
         f"{G}/ownership/transfer",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"kind": "reference", "id": "{reference}", "new_owner_id": "{member}"},
-        why="Its owner or an admin; the member receiving it can't take it for themselves.",
+        why="Its owner or the operator; the member receiving it can't take it for themselves.",
     ),
     # ── Organizations ────────────────────────────────────────────────────
     "GET /gateway/organizations": get(f"{G}/organizations", SELF),
@@ -706,7 +709,7 @@ ROUTES: dict[str, Case] = {
     ),
     "POST /gateway/rooms/from-template-document": post(
         f"{G}/rooms/from-template-document",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         json={
             "template": "{room_yaml}",
             "template_name": "matrix",
@@ -716,54 +719,56 @@ ROUTES: dict[str, Case] = {
         why="Run as a saved template the caller may read: a private one isn't there to anyone else.",
     ),
     "GET /gateway/rooms/{room_id}": get(
-        f"{G}/rooms/{{room}}", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}", owner_or_operator(refused=404)
     ),
     "GET /gateway/rooms/{room_id}/yaml": get(
-        f"{G}/rooms/{{room}}/yaml", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/yaml", owner_or_operator(refused=404)
     ),
     "PATCH /gateway/rooms/{room_id}": patch(
-        f"{G}/rooms/{{room}}", owner_or_admins(), json={"description": "changed"}
+        f"{G}/rooms/{{room}}", owner_or_operator(), json={"description": "changed"}
     ),
-    "DELETE /gateway/rooms/{room_id}": delete(f"{G}/rooms/{{room}}", owner_or_admins()),
+    "DELETE /gateway/rooms/{room_id}": delete(
+        f"{G}/rooms/{{room}}", owner_or_operator()
+    ),
     "POST /gateway/rooms/{room_id}/archive": post(
-        f"{G}/rooms/{{room}}/archive", owner_or_admins()
+        f"{G}/rooms/{{room}}/archive", owner_or_operator()
     ),
     "POST /gateway/rooms/{room_id}/unarchive": post(
-        f"{G}/rooms/{{room}}/unarchive", owner_or_admins()
+        f"{G}/rooms/{{room}}/unarchive", owner_or_operator()
     ),
     "GET /gateway/rooms/{room_id}/admins": get(
-        f"{G}/rooms/{{room}}/admins", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/admins", owner_or_operator(refused=404)
     ),
     "PUT /gateway/rooms/{room_id}/admins/{target_user_id}": put(
         f"{G}/rooms/{{room}}/admins/{{member_target}}",
-        owner_or_admins(ok=400, refused=404),
+        owner_or_operator(ok=400, refused=404),
         why="Let through, then refused: the person isn't in the room.",
     ),
     "DELETE /gateway/rooms/{room_id}/admins/{target_user_id}": delete(
         f"{G}/rooms/{{room}}/admins/{{member_target}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         why="Taking off someone who isn't a room admin changes nothing.",
     ),
     "POST /gateway/rooms/{room_id}/sync-name": post(
         f"{G}/rooms/{{room}}/sync-name",
-        owner_or_admins(ok=409),
+        owner_or_operator(ok=409),
         why="Let through, then refused: the room has no platform channel to name.",
     ),
     "GET /gateway/rooms/{room_id}/roles": get(
-        f"{G}/rooms/{{room}}/roles", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/roles", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/roles": post(
         f"{G}/rooms/{{room}}/roles",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"name": "reviewer", "instructions": "Review.", "exclusive": False},
     ),
     "PATCH /gateway/rooms/{room_id}/roles/{name}": patch(
         f"{G}/rooms/{{room_role}}/roles/reviewer",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"instructions": "Review again."},
     ),
     "DELETE /gateway/rooms/{room_id}/roles/{name}": delete(
-        f"{G}/rooms/{{room_role}}/roles/reviewer", owner_or_admins()
+        f"{G}/rooms/{{room_role}}/roles/reviewer", owner_or_operator()
     ),
     "GET /gateway/decision-settings": get(f"{G}/decision-settings", admins()),
     "PUT /gateway/decision-settings": put(
@@ -774,13 +779,13 @@ ROUTES: dict[str, Case] = {
         f"{G}/decision-settings/test", admins(), json={"backend": "default"}
     ),
     "GET /gateway/rooms/{room_id}/routing": get(
-        f"{G}/rooms/{{room}}/routing", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/routing", owner_or_operator(refused=404)
     ),
     "PUT /gateway/rooms/{room_id}/routing": put(
         f"{G}/rooms/{{room}}/routing",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"mode": "follow_ups"},
-        why="A room setting: the room's owner and admins (`room_policy`), as "
+        why="A room setting: the room's owner and the operator (`room_policy`), as "
         "auto-route.",
     ),
     "GET /gateway/decision-settings/default-routing": get(
@@ -793,16 +798,16 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/rooms/{room_id}/auto-route": put(
         f"{G}/rooms/{{room}}/auto-route",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"on": False},
-        why="A room setting: the room's owner and admins (`room_policy`).",
+        why="A room setting: the room's owner and the operator (`room_policy`).",
     ),
     "GET /gateway/rooms/{room_id}/schedules": get(
-        f"{G}/rooms/{{room}}/schedules", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/schedules", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/schedules": post(
         f"{G}/rooms/{{room_agent}}/schedules",
-        owner_or_admins(),
+        owner_or_operator(),
         json={
             "agent_ids": ["{agent}"],
             "text": "Summarise the new issues.",
@@ -814,7 +819,7 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}": put(
         f"{G}/rooms/{{room_agent}}/schedules/{{room_schedule}}",
-        owner_or_admins(),
+        owner_or_operator(),
         json={
             "agent_ids": ["{agent}"],
             "text": "Summarise the new issues.",
@@ -825,12 +830,12 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/rooms/{room_id}/schedules/{schedule_id}/paused": put(
         f"{G}/rooms/{{room_agent}}/schedules/{{room_schedule}}/paused",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"paused": True},
     ),
     "DELETE /gateway/rooms/{room_id}/schedules/{schedule_id}": delete(
         f"{G}/rooms/{{room_agent}}/schedules/{{room_schedule}}",
-        owner_or_admins(),
+        owner_or_operator(),
     ),
     "POST /gateway/rooms/{room_id}/freeze": post(
         f"{G}/rooms/{{room}}/freeze",
@@ -858,38 +863,42 @@ ROUTES: dict[str, Case] = {
         why="As removing an agent from every room.",
     ),
     "PUT /gateway/rooms/{room_id}/observe": put(
-        f"{G}/rooms/{{room}}/observe", owner_or_admins(), json={"observe_config": {}}
+        f"{G}/rooms/{{room}}/observe", owner_or_operator(), json={"observe_config": {}}
     ),
     "POST /gateway/rooms/{room_id}/agents": post(
         f"{G}/rooms/{{room}}/agents",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         json={"agent_ids": ["{agent}"]},
     ),
     "PATCH /gateway/rooms/{room_id}/agents/{agent_id}": patch(
         f"{G}/rooms/{{room_agent}}/agents/{{agent}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         json={"receives_join_events": True},
     ),
     "DELETE /gateway/rooms/{room_id}/agents/{agent_id}": delete(
-        f"{G}/rooms/{{room_agent}}/agents/{{agent}}", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room_agent}}/agents/{{agent}}", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/users": post(
         f"{G}/rooms/{{room}}/users",
-        owner_or_admins(ok=400, refused=404),
+        owner_or_operator(ok=400, refused=404),
         json={"user_names": []},
         why="Let through, then refused: people join through the room's platform channel, and it has none.",
     ),
     "POST /gateway/rooms/{room_id}/users/remove": post(
         f"{G}/rooms/{{room}}/users/remove",
-        owner_or_admins(ok=400, refused=404),
+        owner_or_operator(ok=400, refused=404),
         json={"user_names": ["nobody"]},
-        why="Removing a person is the owner's or an admin's; let through, then refused, as the room has no platform channel to take them out of.",
+        why="Removing a person is the owner's or the operator's; let through, then refused, as the room has no platform channel to take them out of.",
     ),
     "PUT /gateway/rooms/{room_id}/group": put(
         f"{G}/rooms/{{room}}/group",
-        admins(),
+        operator(),
         json={"group_id": "{room_group}"},
-        why="Filing a room in a group is an admin's: groups feed addressing policies.",
+        why=(
+            "Filing a room in a group is an admin's, as groups feed addressing "
+            "policies, and also takes changing the room: its owner is no admin "
+            "and the admins are not in it, which leaves the operator."
+        ),
     ),
     "POST /gateway/rooms/bulk-delete": post(
         f"{G}/rooms/bulk-delete",
@@ -905,50 +914,50 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/linked-rooms/graph": get(f"{G}/linked-rooms/graph", anyone()),
     "GET /gateway/rooms/{room_id}/linked-rooms": get(
-        f"{G}/rooms/{{room}}/linked-rooms", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/linked-rooms", owner_or_operator(refused=404)
     ),
     "GET /gateway/rooms/{room_id}/linked-rooms/inbound": get(
-        f"{G}/rooms/{{room}}/linked-rooms/inbound", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/linked-rooms/inbound", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/linked-rooms": post(
         f"{G}/rooms/{{room}}/linked-rooms",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"target_room_id": "{other_room}", "label": "related"},
     ),
     "DELETE /gateway/rooms/{room_id}/linked-rooms/{target_room_id}": delete(
-        f"{G}/rooms/{{linked_room}}/linked-rooms/{{other_room}}", owner_or_admins()
+        f"{G}/rooms/{{linked_room}}/linked-rooms/{{other_room}}", owner_or_operator()
     ),
     "GET /gateway/rooms/{room_id}/references": get(
-        f"{G}/rooms/{{room}}/references", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/references", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/references/{reference_id}": post(
-        f"{G}/rooms/{{room}}/references/{{reference}}", owner_or_admins()
+        f"{G}/rooms/{{room}}/references/{{reference}}", owner_or_operator()
     ),
     "DELETE /gateway/rooms/{room_id}/references/{reference_id}": delete(
-        f"{G}/rooms/{{room_reference}}/references/{{reference}}", owner_or_admins()
+        f"{G}/rooms/{{room_reference}}/references/{{reference}}", owner_or_operator()
     ),
     "GET /gateway/rooms/{room_id}/documents": get(
-        f"{G}/rooms/{{room}}/documents", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/documents", owner_or_operator(refused=404)
     ),
     "GET /gateway/rooms/{room_id}/documents/{document_id}": get(
         f"{G}/rooms/{{room_document}}/documents/{{document}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
     ),
     "POST /gateway/rooms/{room_id}/documents/{document_id}": post(
-        f"{G}/rooms/{{room}}/documents/{{document}}", owner_or_admins()
+        f"{G}/rooms/{{room}}/documents/{{document}}", owner_or_operator()
     ),
     "DELETE /gateway/rooms/{room_id}/documents/{document_id}": delete(
         f"{G}/rooms/{{room_document}}/documents/{{document}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
     ),
     "GET /gateway/rooms/{room_id}/packages": get(
-        f"{G}/rooms/{{room}}/packages", owner_or_admins(refused=404)
+        f"{G}/rooms/{{room}}/packages", owner_or_operator(refused=404)
     ),
     "POST /gateway/rooms/{room_id}/packages/{package_id}": post(
-        f"{G}/rooms/{{room}}/packages/{{package}}", owner_or_admins()
+        f"{G}/rooms/{{room}}/packages/{{package}}", owner_or_operator()
     ),
     "DELETE /gateway/rooms/{room_id}/packages/{package_id}": delete(
-        f"{G}/rooms/{{room_package}}/packages/{{package}}", owner_or_admins()
+        f"{G}/rooms/{{room_package}}/packages/{{package}}", owner_or_operator()
     ),
     # ── Room groups ──────────────────────────────────────────────────────
     "GET /gateway/room-groups": get(f"{G}/room-groups", anyone()),
@@ -963,8 +972,9 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/room-groups/{group_id}/rooms": put(
         f"{G}/room-groups/{{room_group}}/rooms",
-        admins(),
+        operator(),
         json={"room_ids": ["{room}"]},
+        why="As filing one room: an admin who may also change each room.",
     ),
     # ── References, documents, packages ──────────────────────────────────
     "GET /gateway/references": get(f"{G}/references", anyone()),
@@ -980,16 +990,16 @@ ROUTES: dict[str, Case] = {
         },
     ),
     "GET /gateway/references/{reference_id}": get(
-        f"{G}/references/{{reference}}", owner_or_admins()
+        f"{G}/references/{{reference}}", owner_or_operator()
     ),
     "PATCH /gateway/references/{reference_id}": patch(
-        f"{G}/references/{{reference}}", owner_or_admins(), json={"description": "x"}
+        f"{G}/references/{{reference}}", owner_or_operator(), json={"description": "x"}
     ),
     "DELETE /gateway/references/{reference_id}": delete(
-        f"{G}/references/{{reference}}", owner_or_admins()
+        f"{G}/references/{{reference}}", owner_or_operator()
     ),
     "GET /gateway/references/{reference_id}/rooms": get(
-        f"{G}/references/{{reference}}/rooms", owner_or_admins()
+        f"{G}/references/{{reference}}/rooms", owner_or_operator()
     ),
     "GET /gateway/references/reference-types": get(
         f"{G}/references/reference-types", anyone()
@@ -1009,11 +1019,11 @@ ROUTES: dict[str, Case] = {
     ),
     "PATCH /gateway/references/reference-types/{type}": patch(
         f"{G}/references/reference-types/{{reference_type}}",
-        owner_or_admins(),
+        owner_or_operator(),
         json={"display_name": "Changed"},
     ),
     "DELETE /gateway/references/reference-types/{type}": delete(
-        f"{G}/references/reference-types/{{reference_type}}", owner_or_admins()
+        f"{G}/references/reference-types/{{reference_type}}", owner_or_operator()
     ),
     "GET /gateway/documents": get(f"{G}/documents", anyone()),
     "POST /gateway/documents": post(
@@ -1027,16 +1037,16 @@ ROUTES: dict[str, Case] = {
         },
     ),
     "GET /gateway/documents/{document_id}": get(
-        f"{G}/documents/{{document}}", owner_or_admins()
+        f"{G}/documents/{{document}}", owner_or_operator()
     ),
     "PATCH /gateway/documents/{document_id}": patch(
-        f"{G}/documents/{{document}}", owner_or_admins(), json={"description": "x"}
+        f"{G}/documents/{{document}}", owner_or_operator(), json={"description": "x"}
     ),
     "DELETE /gateway/documents/{document_id}": delete(
-        f"{G}/documents/{{document}}", owner_or_admins()
+        f"{G}/documents/{{document}}", owner_or_operator()
     ),
     "GET /gateway/documents/{document_id}/rooms": get(
-        f"{G}/documents/{{document}}/rooms", owner_or_admins()
+        f"{G}/documents/{{document}}/rooms", owner_or_operator()
     ),
     "GET /gateway/packages": get(f"{G}/packages", anyone()),
     "POST /gateway/packages": post(
@@ -1045,36 +1055,36 @@ ROUTES: dict[str, Case] = {
         json={"name": "{tag}-new", "description": "", "instructions": ""},
     ),
     "GET /gateway/packages/{package_id}": get(
-        f"{G}/packages/{{package}}", owner_or_admins()
+        f"{G}/packages/{{package}}", owner_or_operator()
     ),
     "PATCH /gateway/packages/{package_id}": patch(
-        f"{G}/packages/{{package}}", owner_or_admins(), json={"description": "x"}
+        f"{G}/packages/{{package}}", owner_or_operator(), json={"description": "x"}
     ),
     "DELETE /gateway/packages/{package_id}": delete(
-        f"{G}/packages/{{package}}", owner_or_admins()
+        f"{G}/packages/{{package}}", owner_or_operator()
     ),
     "GET /gateway/packages/{package_id}/rooms": get(
-        f"{G}/packages/{{package}}/rooms", owner_or_admins()
+        f"{G}/packages/{{package}}/rooms", owner_or_operator()
     ),
     "GET /gateway/packages/{package_id}/references": get(
-        f"{G}/packages/{{package}}/references", owner_or_admins()
+        f"{G}/packages/{{package}}/references", owner_or_operator()
     ),
     "POST /gateway/packages/{package_id}/references/{reference_id}": post(
-        f"{G}/packages/{{package}}/references/{{reference}}", owner_or_admins()
+        f"{G}/packages/{{package}}/references/{{reference}}", owner_or_operator()
     ),
     "DELETE /gateway/packages/{package_id}/references/{reference_id}": delete(
         f"{G}/packages/{{package_reference}}/references/{{reference}}",
-        owner_or_admins(),
+        owner_or_operator(),
     ),
     "GET /gateway/packages/{package_id}/documents": get(
-        f"{G}/packages/{{package}}/documents", owner_or_admins()
+        f"{G}/packages/{{package}}/documents", owner_or_operator()
     ),
     "POST /gateway/packages/{package_id}/documents/{document_id}": post(
-        f"{G}/packages/{{package}}/documents/{{document}}", owner_or_admins()
+        f"{G}/packages/{{package}}/documents/{{document}}", owner_or_operator()
     ),
     "DELETE /gateway/packages/{package_id}/documents/{document_id}": delete(
         f"{G}/packages/{{package_document}}/documents/{{document}}",
-        owner_or_admins(),
+        owner_or_operator(),
     ),
     # ── Templates ────────────────────────────────────────────────────────
     "GET /gateway/templates": get(f"{G}/templates", anyone()),
@@ -1086,36 +1096,37 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/templates/{template_id}": get(
         f"{G}/templates/{{template}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         why="A private template is not there for whoever may not read it.",
     ),
     "GET /gateway/templates/{template_id}/content": get(
-        f"{G}/templates/{{template}}/content", owner_or_admins(refused=404)
+        f"{G}/templates/{{template}}/content", owner_or_operator(refused=404)
     ),
     "POST /gateway/templates/{template_id}/runs": post(
         f"{G}/templates/{{template}}/runs",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         why="Only a template the caller could have run is counted.",
     ),
     "PATCH /gateway/templates/{template_id}": patch(
         f"{G}/templates/{{template}}",
-        owner_or_admins(refused=404),
+        owner_or_operator(refused=404),
         json={"description": "changed"},
     ),
     "DELETE /gateway/templates/{template_id}": delete(
-        f"{G}/templates/{{template}}", owner_or_admins(refused=404)
+        f"{G}/templates/{{template}}", owner_or_operator(refused=404)
     ),
     "GET /gateway/template-runs": get(f"{G}/template-runs", anyone()),
     "POST /gateway/template-runs/{root_room_id}/stop": post(
         f"{G}/template-runs/{{room}}/stop",
-        admins(),
+        operator(),
         why=(
-            "An admin, an owner of an agent in the run, or whoever ran it: "
-            "owning its first room is none of those."
+            "The operator, an owner of an agent in the run, or whoever ran it: "
+            "owning its first room is none of those, and administering the "
+            "workspace isn't either."
         ),
     ),
     "POST /gateway/template-runs/{root_room_id}/continue": post(
-        f"{G}/template-runs/{{room}}/continue", admins()
+        f"{G}/template-runs/{{room}}/continue", operator()
     ),
     # ── Messaging apps ───────────────────────────────────────────────────
     "GET /gateway/collaborations": get(f"{G}/collaborations", anyone()),
@@ -1530,18 +1541,18 @@ ROUTES.update(
         ),
         "POST /gateway/chats/{room_id}/members": post(
             f"{CHAT}/members",
-            owner_or_admins(),
+            owner_or_operator(),
             json={"userId": "{member}"},
             why="Its owner, or an admin, manages who is in it.",
         ),
         "DELETE /gateway/chats/{room_id}/members/{member_user_id}": delete(
-            f"{CHAT}/members/{{chat_guest}}", owner_or_admins()
+            f"{CHAT}/members/{{chat_guest}}", owner_or_operator()
         ),
         "POST /gateway/chats/{room_id}/agents": post(
-            f"{CHAT}/agents", owner_or_admins(), json={"agentId": "{other_agent}"}
+            f"{CHAT}/agents", owner_or_operator(), json={"agentId": "{other_agent}"}
         ),
         "DELETE /gateway/chats/{room_id}/agents/{agent_id}": delete(
-            f"{CHAT}/agents/{{agent}}", owner_or_admins()
+            f"{CHAT}/agents/{{agent}}", owner_or_operator()
         ),
         "POST /gateway/chats/{room_id}/archive": post(
             f"{CHAT}/archive",

@@ -470,7 +470,7 @@ class TestUpdateRoom:
         )
 
         with pytest.raises(
-            RoomPermissionError, match="a room admin or a workspace admin can change"
+            RoomPermissionError, match="owner or a room admin can change"
         ):
             await svc.update_room("agent-1", "room-1", name="Hijacked")
 

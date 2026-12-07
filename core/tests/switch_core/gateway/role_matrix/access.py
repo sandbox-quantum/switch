@@ -37,7 +37,15 @@ def admins(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
 
 
 def owner_or_admins(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
+    """Its owner, and whoever administers the workspace: what administering
+    keeps, such as deleting an agent or removing a device."""
     return _rule(ADMINS | {Persona.OWNER}, ok, refused)
+
+
+def owner_or_operator(ok: Expected = OK, refused: int = 403) -> dict[Persona, Expected]:
+    """Its owner, and the operator, the one standing that reaches what other
+    people own. A workspace or organization admin is refused as any member is."""
+    return _rule(frozenset({Persona.OWNER, Persona.OPERATOR}), ok, refused)
 
 
 def owner(ok: Expected = OK, refused: int = 404) -> dict[Persona, Expected]:

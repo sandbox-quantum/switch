@@ -55,7 +55,7 @@ async def test_a_direct_or_group_conversations_members_are_not_changed_here(
                         )
                     )
                     await session.commit()
-            for persona in (Persona.MEMBER, Persona.WORKSPACE_ADMIN):
+            for persona in (Persona.MEMBER, Persona.WORKSPACE_ADMIN, Persona.OPERATOR):
                 headers = people.headers(persona)
                 for what, response in (
                     (
@@ -85,10 +85,11 @@ async def test_a_direct_or_group_conversations_members_are_not_changed_here(
                     answers[(f"{channel_type} {what}", persona.value)] = (
                         response.status_code
                     )
-    # A member not in it can't see it at all: a DM or group is private
-    # whatever its stored visibility. An admin is told why it is refused.
+    # Someone not in it can't see it at all, a workspace admin included: a DM
+    # or group is private whatever its stored visibility. The operator, who
+    # sees every room, is told why it is refused.
     for (_what, persona), status in answers.items():
-        assert status == (404 if persona == Persona.MEMBER.value else 409), answers
+        assert status == (409 if persona == Persona.OPERATOR.value else 404), answers
 
 
 async def test_adding_to_a_package_takes_reading_what_is_added(
@@ -158,12 +159,19 @@ async def test_a_rooms_own_document_is_changed_in_its_room_not_the_library(
                     )
                 ).status_code,
             )
-            for persona in (Persona.OWNER, Persona.WORKSPACE_ADMIN, Persona.MEMBER)
+            for persona in (
+                Persona.OWNER,
+                Persona.OPERATOR,
+                Persona.WORKSPACE_ADMIN,
+                Persona.MEMBER,
+            )
         }
     assert answers == {
         Persona.OWNER.value: (409, 409),
-        Persona.WORKSPACE_ADMIN.value: (409, 409),
-        # Not told what it is: it can't read it.
+        Persona.OPERATOR.value: (409, 409),
+        # Not told what it is: they can't read it, administering the workspace
+        # or not.
+        Persona.WORKSPACE_ADMIN.value: (403, 403),
         Persona.MEMBER.value: (403, 403),
     }
 

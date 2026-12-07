@@ -191,9 +191,10 @@ class TestUserStoreAdministers:
 class TestRoomAuthzThroughTenantRole:
     """The same claims, one layer up: a real `authz.can` decision on a real
     `Room` neither party personally owns, built from `UserStore.administers`
-    the way `gateway/rooms.py` and `gateway/auth.py` build it."""
+    the way `gateway/rooms.py` and `gateway/auth.py` build it. Administering
+    the workspace is read from the role, and reaches nobody else's room."""
 
-    async def test_workspace_admin_can_delete_a_room_they_do_not_personally_own(
+    async def test_workspace_admin_cannot_delete_a_room_they_do_not_personally_own(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         store = UserStore()
@@ -218,7 +219,8 @@ class TestRoomAuthzThroughTenantRole:
                 is_admin=await store.administers(session, admin),
                 is_operator=False,
             )
-            assert can(principal, "delete", room)
+            assert principal.is_admin
+            assert not can(principal, "delete", room)
 
     async def test_workspace_admin_cannot_delete_the_same_room_from_another_tenant(
         self, session_factory: async_sessionmaker[AsyncSession]

@@ -12,6 +12,7 @@ import asyncio
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Document, Package, Reference, ReferenceType
 from switch_core.db.stores.document_store import DocumentStore
@@ -88,23 +89,34 @@ async def test_a_writer_edits_the_description_but_not_the_visibility(
         await session.commit()
 
         await service.update_reference(
-            session, reference_id, user_id=writer.id, is_admin=False, description="x"
+            session,
+            reference_id,
+            principal=Principal(writer.id, is_admin=False, is_operator=False),
+            description="x",
         )
         await service.update_package(
-            session, package_id, user_id=writer.id, is_admin=False, description="x"
+            session,
+            package_id,
+            principal=Principal(writer.id, is_admin=False, is_operator=False),
+            description="x",
         )
         await service.update_reference_type(
-            session, slug, user_id=writer.id, is_admin=False, instructions="x"
+            session,
+            slug,
+            principal=Principal(writer.id, is_admin=False, is_operator=False),
+            instructions="x",
         )
         await service.update_document(
-            session, document_id, user_id=writer.id, is_admin=False, content="x"
+            session,
+            document_id,
+            principal=Principal(writer.id, is_admin=False, is_operator=False),
+            content="x",
         )
         with pytest.raises(PermissionError, match="reference's owner"):
             await service.update_reference(
                 session,
                 reference_id,
-                user_id=writer.id,
-                is_admin=False,
+                principal=Principal(writer.id, is_admin=False, is_operator=False),
                 read_visibility="private",
                 write_visibility="private",
             )
@@ -112,24 +124,21 @@ async def test_a_writer_edits_the_description_but_not_the_visibility(
             await service.update_package(
                 session,
                 package_id,
-                user_id=writer.id,
-                is_admin=False,
+                principal=Principal(writer.id, is_admin=False, is_operator=False),
                 write_visibility="private",
             )
         with pytest.raises(PermissionError, match="reference type's owner"):
             await service.update_reference_type(
                 session,
                 slug,
-                user_id=writer.id,
-                is_admin=False,
+                principal=Principal(writer.id, is_admin=False, is_operator=False),
                 write_visibility="private",
             )
         with pytest.raises(PermissionError, match="document's owner"):
             await service.update_document(
                 session,
                 document_id,
-                user_id=writer.id,
-                is_admin=False,
+                principal=Principal(writer.id, is_admin=False, is_operator=False),
                 read_visibility="private",
             )
 
@@ -151,16 +160,28 @@ async def test_the_owner_and_an_admin_change_the_visibility(
         private = {"read_visibility": "private", "write_visibility": "private"}
 
         reference = await service.update_reference(
-            session, reference_id, user_id=actor, is_admin=as_admin, **private
+            session,
+            reference_id,
+            principal=Principal(actor, is_admin=as_admin, is_operator=as_admin),
+            **private,
         )
         package = await service.update_package(
-            session, package_id, user_id=actor, is_admin=as_admin, **private
+            session,
+            package_id,
+            principal=Principal(actor, is_admin=as_admin, is_operator=as_admin),
+            **private,
         )
         reference_type = await service.update_reference_type(
-            session, slug, user_id=actor, is_admin=as_admin, **private
+            session,
+            slug,
+            principal=Principal(actor, is_admin=as_admin, is_operator=as_admin),
+            **private,
         )
         document = await service.update_document(
-            session, document_id, user_id=actor, is_admin=as_admin, **private
+            session,
+            document_id,
+            principal=Principal(actor, is_admin=as_admin, is_operator=as_admin),
+            **private,
         )
     for row in (reference, package, reference_type, document):
         assert (row.read_visibility, row.write_visibility) == ("private", "private")
@@ -194,14 +215,16 @@ async def test_a_writer_racing_the_owner_is_checked_against_the_committed_row(
             session_factory() as writer_session,
         ):
             await update(
-                owner_session, key, user_id=owner.id, is_admin=False, **private
+                owner_session,
+                key,
+                principal=Principal(owner.id, is_admin=False, is_operator=False),
+                **private,
             )
             writer_edit = asyncio.create_task(
                 update(
                     writer_session,
                     key,
-                    user_id=writer.id,
-                    is_admin=False,
+                    principal=Principal(writer.id, is_admin=False, is_operator=False),
                     **OPEN,
                     **edit,
                 )

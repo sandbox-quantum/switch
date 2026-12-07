@@ -676,8 +676,8 @@ async def delete_room_document(document_id: str) -> dict[str, str]:
     """Delete a room-scoped document in the connected room.
 
     A document an agent created can be deleted only by that agent; one the
-    room's template made, by an agent whose owner can edit the room. Users
-    can also delete from the room UI as an admin escape hatch.
+    room's template made, by an agent whose owner can edit the room. The
+    room's owner can also delete one from the room UI, as an escape hatch.
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
@@ -1069,12 +1069,13 @@ async def create_room(
         linked_rooms: Directed links from this room to existing rooms. Each
             entry is `{"target_room_id": "...", "label": "..."}`.
         read_visibility: Who may see the room: "public" (everyone in the
-            workspace) or "private" (those taking part, its owner and
-            admins). Omit it and the room follows its channel: a public
-            channel makes a public room, anything else a private one, and a
-            room is private unless you ask for public. A private channel or
-            DM cannot have a public room. Only the owner and admins change a
-            room, whichever it is.
+            workspace) or "private" (those taking part and its owner;
+            administering the workspace does not let anyone in). Omit it and
+            the room follows its channel: a public channel makes a public
+            room, anything else a private one, and a room is private unless
+            you ask for public. A private channel or DM cannot have a public
+            room. Only the owner and room admins change a room, whichever it
+            is.
         write_visibility: Ignored. Accepted so older instructions that pass
             it still work; a room has no write visibility of its own.
         group_name: Optional existing room group to file this room under (a
@@ -1218,7 +1219,7 @@ async def define_role(
     name: str, instructions: str, exclusive: bool = False
 ) -> dict[str, Any]:
     """Define a new role in the connected room. Your owner must be the room's
-    owner or a workspace admin.
+    owner or a room admin.
 
     Args:
         name: Role name, unique within the room (e.g. "manager", "worker").
@@ -1242,7 +1243,7 @@ async def edit_role(
     exclusive: bool | None = None,
 ) -> dict[str, Any]:
     """Edit a role's instructions and/or exclusivity. Your owner must be the
-    room's owner or a workspace admin.
+    room's owner or a room admin.
 
     Edits take effect on the next `assume_role`; any current holder keeps the
     instructions it already received.
@@ -1259,7 +1260,7 @@ async def edit_role(
 async def delete_role(name: str) -> dict[str, Any]:
     """Delete a role from the connected room (and any lease on it).
 
-    Your owner must be the room's owner or a workspace admin.
+    Your owner must be the room's owner or a room admin.
     """
     agent_id = get_agent_id()
     room_id = await require_connected_room()
@@ -1389,8 +1390,8 @@ async def create_reference(
 async def attach_reference_to_room(room_id: str, reference_id: str) -> dict[str, bool]:
     """Attach an existing Reference to an existing room.
 
-    Authorization: your agent's owner must be able to access the
-    reference (public, owned by them, or they are an admin). Use
+    Authorization: your agent's owner must be able to read the reference
+    (public, or owned by them) and be in the room. Use
     `create_reference` first if you need to create one.
 
     Args:
@@ -1548,7 +1549,7 @@ async def create_room_schedule(
     It is posted as you, so each agent answers it as it would answer you, and
     it stops (paused, the room told) if you leave the room. You need to be in
     the room, and your owner needs to be allowed to manage it (its owner or a
-    workspace admin). Give exactly one of `cron` and `run_at`. A room and a
+    room admin). Give exactly one of `cron` and `run_at`. A room and a
     workspace hold a limited number of schedules, one addresses a limited
     number of agents, and a recurring one runs at most so often; a refusal
     says which limit it met.
@@ -1784,9 +1785,9 @@ async def remove_users_from_room(room_id: str, user_names: list[str]) -> dict[st
     Each person is taken out of the room's platform channel and then the
     Switch room, which stops what reaches them and ends what being in the
     room let them do. The room's history records that you removed them. Only
-    the room's owner, a room admin or a workspace admin may (an agent acts
-    with its owner's rights). A direct or group conversation is refused: its platform fixes who
-    is in it. Confirm with the person asking first.
+    the room's owner or a room admin may (an agent acts with its owner's
+    rights). A direct or group conversation is refused: its platform fixes
+    who is in it. Confirm with the person asking first.
 
     The room follows its channel, so someone the platform will not remove
     stays in the room too: everyone on Telegram, whose bots cannot remove
@@ -1828,8 +1829,8 @@ async def list_all_rooms(
 ) -> dict[str, Any]:
     """List the rooms on this Switch instance this agent may see, a page at
     a time, oldest first: every room its owner can read (public rooms and
-    ones the owner takes part in; all rooms for a workspace admin) plus the
-    rooms it is a member of. Use `list_rooms` instead to see only the rooms
+    ones the owner takes part in, which administering the workspace does not
+    widen) plus the rooms it is a member of. Use `list_rooms` instead to see only the rooms
     this agent is assigned to.
 
     Args:
@@ -2153,6 +2154,7 @@ async def _provision_as_agent(
                     parsed.spec,
                     user_id=owner.id,
                     is_admin=False,
+                    is_operator=False,
                     creator_name=builtins["$creator"],
                     origin=origin,
                     template_name=template_name,
@@ -2165,6 +2167,7 @@ async def _provision_as_agent(
                     kickoff=parsed.kickoff,
                     user_id=owner.id,
                     is_admin=False,
+                    is_operator=False,
                     creator_name=builtins["$creator"],
                     origin=origin,
                     template_name=template_name,
@@ -2626,8 +2629,7 @@ async def list_agents(
         oauth_client_id, created_at, parent_agent_id, known_agent_type,
         known_agent_options}.
         `known_agent_options` and `oauth_client_id`, how an agent is set up
-        on its owner's machine, are null unless your owner owns the agent or
-        administers the workspace.
+        on its owner's machine, are null unless your owner owns the agent.
         `icon_url` is null when the agent has no icon set. `display_name` is
         null when the agent has no display name set; fall back to `name`.
         Address agents by `name`: `display_name` is a human label that routes
@@ -2648,9 +2650,10 @@ async def get_agent_detail(agent_id: str) -> dict[str, Any]:
     Readable for any agent (not just your own). Use it to inspect another
     agent's configuration, capabilities, room memberships, and live sessions.
     A room your owner cannot read is not named in it, and nor is a session
-    there. Unless your owner owns the agent or administers the workspace,
-    `known_agent_options`, `oauth_client_id` and a session's `controller_id`
-    (how and where it is set up on its owner's machine) are null.
+    there. Unless your owner owns the agent, `known_agent_options` and
+    `oauth_client_id` (how it is set up on its owner's machine) are null, and
+    so is a session's `controller_id` (the device it runs on) unless your
+    owner also administers the workspace, whose admins see every device.
 
     Args:
         agent_id: The target agent's id (from `list_participants` or
@@ -2877,7 +2880,7 @@ async def update_agent_detail(
         # A rename changes what everyone types to reach the agent, so an agent
         # may only do it with the same capability that lets it change an
         # agent's model or machine. People rename from the gateway or with
-        # the chat commands, under the owner-or-admin rule.
+        # the chat commands, under the owner-only rule.
         await permitted_to_manage()
         current = await protocol.get_agent_detail(caller_id, agent_id)
         rename_label = current.display_name if display_name is None else display_name
@@ -3078,8 +3081,8 @@ async def update_room(
             real channel on the target bridge whose bridge bot is a member,
             and one the bridge serves: a channel belonging to another Discord
             server than the bridge's is refused. A private channel is refused
-            unless your owner is a workspace admin or, through the account
-            they linked on that platform, a member of the channel, and a room
+            unless your owner, through the account they linked on that
+            platform, is a member of the channel, and a room
             moved onto a channel that is not public is made private. Ignored
             unless `bridge_id` is given.
         aliases: Per-room agent aliases to set, keyed by agent name → alias.
@@ -3129,7 +3132,7 @@ async def archive_room(room_id: str) -> dict[str, Any]:
     feature-implementation or bug-fix room) to keep the active list tidy.
     Reverse it with `unarchive_room`.
 
-    Your owner must be the room's owner or a workspace admin; fails with a
+    Your owner must be the room's owner or a room admin; fails with a
     permission error otherwise.
 
     Args:
@@ -3150,7 +3153,7 @@ async def unarchive_room(room_id: str) -> dict[str, Any]:
     active room lists.
 
     The inverse of `archive_room`. Your owner must be the room's owner or a
-    workspace admin; fails with a permission error otherwise.
+    room admin; fails with a permission error otherwise.
 
     Args:
         room_id: The Switch room id (UUID string).

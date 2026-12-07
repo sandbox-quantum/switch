@@ -128,7 +128,10 @@ class AgentTemplates:
         kind: str | None,
     ) -> list[dict[str, Any]]:
         rows = await self._store.list_all(
-            session, viewer_id=acting.owner.id, is_admin=False, query=query, kind=kind
+            session,
+            viewer=Principal(acting.owner.id, is_admin=False, is_operator=False),
+            query=query,
+            kind=kind,
         )
         hidden = await self._store.hidden_official_slugs(session)
         official = [

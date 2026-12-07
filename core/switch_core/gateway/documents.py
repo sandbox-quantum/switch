@@ -233,7 +233,7 @@ async def list_documents(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[DocumentSummary]:
     docs = await resource_service.list_documents_shown_to(
-        session, user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
     reader = caller_principal(user, is_admin)
     return await _enrich_summaries(
@@ -293,7 +293,7 @@ async def get_document(
 ) -> DocumentDetail:
     try:
         doc = await resource_service.open_document(
-            session, document_id, user.id, is_admin=is_admin
+            session, document_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -313,15 +313,14 @@ async def _refuse_room_document(
     session: AsyncSession,
     resource_service: ResourceService,
     document_id: str,
-    user_id: str,
-    is_admin: bool,
+    principal: Principal,
 ) -> None:
     """Raise 409 for a room's own document, which is changed and removed in
     its room, not here; first refusing whoever may not read it, as the change
     itself would, so the refusal names nothing they couldn't see."""
     try:
         doc = await resource_service.get_document_for_user(
-            session, document_id, user_id, is_admin=is_admin
+            session, document_id, principal
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -346,14 +345,13 @@ async def patch_document(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> DocumentDetail:
     await _refuse_room_document(
-        session, resource_service, document_id, user.id, is_admin
+        session, resource_service, document_id, caller_principal(user, is_admin)
     )
     try:
         doc = await resource_service.update_document(
             session,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
             name=req.name,
             description=req.description,
             instructions=req.instructions,
@@ -385,7 +383,7 @@ async def delete_document(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> DocumentDeleteResponse:
     await _refuse_room_document(
-        session, resource_service, document_id, user.id, is_admin
+        session, resource_service, document_id, caller_principal(user, is_admin)
     )
     affected_packages = await resource_service.list_packages_for_document(
         session, document_id
@@ -394,8 +392,7 @@ async def delete_document(
         detached = await resource_service.delete_document(
             session,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -420,14 +417,14 @@ async def list_rooms_for_document(
 ) -> list[ResourceRoom]:
     try:
         resource = await resource_service.open_document(
-            session, document_id, user.id, is_admin=is_admin
+            session, document_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     rooms = await resource_service.list_rooms_for_document(
-        session, document_id, reader_id=user.id, reader_is_admin=is_admin
+        session, document_id, reader=caller_principal(user, is_admin)
     )
     return await resource_rooms(
         session,
@@ -492,8 +489,7 @@ async def attach_document_to_room(
             session,
             room_id,
             document_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -501,7 +497,7 @@ async def attach_document_to_room(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     doc = await resource_service.get_document_for_user(
-        session, document_id, user.id, is_admin=is_admin
+        session, document_id, caller_principal(user, is_admin)
     )
     return await _enrich_detail(
         session,
@@ -524,9 +520,9 @@ async def detach_document_from_room(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> None:
     """For globally-owned docs: unlink from the room, which its owner and
-    admins may do, and the document's owner if they are in the room. For
+    room admins may do, and the document's owner if they are in the room. For
     room-scoped docs: hard-delete them entirely (since they live only in this
-    room), which their creator, the room's owner and admins may do."""
+    room), which their creator, the room's owner and room admins may do."""
     room = await require_room_access(
         session, room_store, room_id, user, "read", is_admin
     )

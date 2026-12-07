@@ -211,7 +211,7 @@ class RoomCreateConfig(BaseModel):
     # rooms). `created_by` is immutable audit; `owner_id` is what `can()` reads.
     owner_id: str | None = None
     # Who may see the room: "public" (everyone in the workspace) or "private"
-    # (those taking part, its owner and admins). Left unset, the room takes it
+    # (those taking part and its owner). Left unset, the room takes it
     # from its channel: see `visibility_for_channel`. A room carries no write
     # visibility of its own any more; changing a room is its owner's
     # (`room_policy`), so every room is stored write-private.
@@ -230,7 +230,12 @@ class RoomCreateConfig(BaseModel):
     # `@<alias>` then addresses that agent in the room like its real name.
     aliases: dict[str, str] | None = None
     acting_user_id: str | None = None
+    # Whether the acting person administers the workspace, which filing the
+    # room in a group needs, and whether they are the operator, the one
+    # standing that reaches what other people keep private: their private
+    # references, packages and rooms, and a private channel they are not in.
     acting_is_admin: bool = False
+    acting_is_operator: bool = False
     # Not derivable from `created_by`, which holds the *agent's owner* on the
     # agent path. Stamped into the room's metadata so it survives. `system` is
     # a channel the platform delivered to the bridge, so it is the one kind
@@ -251,6 +256,18 @@ class RoomCreateConfig(BaseModel):
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
+
+
+def _acting(config: RoomCreateConfig) -> Principal:
+    """Who `config` acts for, as a `Principal`: the person whose read access
+    attaching its references and packages takes."""
+    if config.acting_user_id is None:
+        raise ValueError("acting_user_id is required to attach references or packages")
+    return Principal(
+        config.acting_user_id,
+        is_admin=config.acting_is_admin,
+        is_operator=config.acting_is_operator,
+    )
 
 
 class RoomCreateResult(BaseModel):
@@ -601,7 +618,7 @@ class RoomService:
             principal = Principal(
                 config.acting_user_id,
                 is_admin=config.acting_is_admin,
-                is_operator=False,
+                is_operator=config.acting_is_operator,
             )
             for ref_id in config.reference_ids or []:
                 ref = await self._resource_service._references.get(session, ref_id)
@@ -646,11 +663,7 @@ class RoomService:
             for ref_id in config.reference_ids or []:
                 try:
                     await self._resource_service.attach_reference_to_room(
-                        session,
-                        room_id,
-                        ref_id,
-                        user_id=config.acting_user_id,  # type: ignore[arg-type]
-                        is_admin=config.acting_is_admin,
+                        session, room_id, ref_id, principal=_acting(config)
                     )
                 except Exception as e:
                     failures.append(
@@ -659,11 +672,7 @@ class RoomService:
             for pkg_id in config.package_ids or []:
                 try:
                     await self._resource_service.attach_package_to_room(
-                        session,
-                        room_id,
-                        pkg_id,
-                        user_id=config.acting_user_id,  # type: ignore[arg-type]
-                        is_admin=config.acting_is_admin,
+                        session, room_id, pkg_id, principal=_acting(config)
                     )
                 except Exception as e:
                     failures.append({"kind": "package", "id": pkg_id, "error": str(e)})
@@ -788,7 +797,7 @@ class RoomService:
         external_channel_id: str,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
         except_room_id: str | None = None,
     ) -> None:
         """Everything asked of a channel named by id before a room is bound to
@@ -813,7 +822,7 @@ class RoomService:
             bridge_id,
             external_channel_id,
             acting_user_id=acting_user_id,
-            acting_is_admin=acting_is_admin,
+            acting_is_operator=acting_is_operator,
         )
 
     async def _require_private_channel_access(
@@ -823,18 +832,19 @@ class RoomService:
         external_channel_id: str,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         """Refuse to bind a private channel for someone who cannot read it.
 
         A room bound to a channel receives everything posted there, so binding
-        a private one is reading it. A workspace admin may; anyone else only
-        when an account they linked to Switch and confirmed is in the channel
-        now. Every channel type but a public channel counts as private, and a
-        platform that cannot say who is in a channel leaves it to admins. A
-        lookup that fails refuses the bind with the platform's reason.
+        a private one is reading it. The operator may; anyone else, a
+        workspace admin included, only when an account they linked to Switch
+        and confirmed is in the channel now. Every channel type but a public
+        channel counts as private, and a platform that cannot say who is in a
+        channel leaves it to the operator. A lookup that fails refuses the
+        bind with the platform's reason.
         """
-        if acting_is_admin:
+        if acting_is_operator:
             return
         adapter = collaboration_core.adapter
         if channel_is_public(await adapter.get_channel_type(external_channel_id)):
@@ -842,17 +852,16 @@ class RoomService:
         platform = adapter.platform_name
         if not adapter.checks_channel_membership:
             raise PrivateChannelBindRefused(
-                f"Only a workspace admin can connect a private {platform} "
-                "channel to a room."
+                f"Switch can't check who is in a private {platform} channel, so "
+                "only the server's operator can connect one to a room."
             )
         accounts = await self._confirmed_accounts(bridge_id, acting_user_id)
         if not accounts:
             raise PrivateChannelBindRefused(
-                f"Only a workspace admin, or a member of the channel, can connect "
-                f"a private {platform} channel to a room, and you have no "
-                f"{platform} account linked to Switch to show you are in it. Link "
-                f"your {platform} account in Switch Console under Settings → "
-                "Messaging apps, or ask a workspace admin."
+                f"Only a member of the channel can connect a private {platform} "
+                f"channel to a room, and you have no {platform} account linked "
+                f"to Switch to show you are in it. Link your {platform} account "
+                "in Switch Console under Settings → Messaging apps."
             )
         for account in accounts:
             if await adapter.is_channel_member(
@@ -860,10 +869,9 @@ class RoomService:
             ):
                 return
         raise PrivateChannelBindRefused(
-            f"Only a workspace admin, or a member of the channel, can connect a "
-            f"private {platform} channel to a room, and the {platform} account "
-            "linked to you is not in it. Join the channel first, or ask a "
-            "workspace admin."
+            f"Only a member of the channel can connect a private {platform} "
+            f"channel to a room, and the {platform} account linked to you is "
+            "not in it. Join the channel first."
         )
 
     async def _keep_private_channel_private(
@@ -1327,7 +1335,7 @@ class RoomService:
                 bridge_id,  # type: ignore[arg-type]
                 external_channel_id,
                 acting_user_id=config.acting_user_id,
-                acting_is_admin=config.acting_is_admin,
+                acting_is_operator=config.acting_is_operator,
             )
             channel_type = await collaboration_core.adapter.get_channel_type(
                 external_channel_id
@@ -2690,7 +2698,7 @@ class RoomService:
         external_channel_id: str | None = None,
         *,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
@@ -2722,7 +2730,7 @@ class RoomService:
                 bridge_id,
                 external_channel_id,
                 acting_user_id=acting_user_id,
-                acting_is_admin=acting_is_admin,
+                acting_is_operator=acting_is_operator,
                 except_room_id=room_id,
             )
             channel_type = await collaboration_core.adapter.get_channel_type(
@@ -2973,7 +2981,7 @@ class RoomService:
         channel_type: ChannelType | None = None,
         external_channel_id: str | None = None,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         """Move a room onto a different collaboration bridge.
 
@@ -2988,8 +2996,9 @@ class RoomService:
         for the id being a real channel on that bridge whose bridge bot is a
         member, and the bridge refuses one that is not its own to bind
         (`require_bindable_channel`); agents are still (re-)added to it. A
-        private channel is bound only for a workspace admin or a member of it
-        (``acting_user_id``, ``acting_is_admin``: the person the move is for).
+        private channel is bound only for the operator or a member of it
+        (``acting_user_id``, ``acting_is_operator``: the person the move is
+        for).
         The channel's type is then the platform's, whatever ``channel_type``
         says, and a room bound to one that is not public is made private in
         the same write, so the move shows its messages to nobody new.
@@ -3064,7 +3073,7 @@ class RoomService:
                 bridge_id,
                 external_channel_id,
                 acting_user_id=acting_user_id,
-                acting_is_admin=acting_is_admin,
+                acting_is_operator=acting_is_operator,
                 except_room_id=room_id,
             )
             resolved_channel_type = await new_bridge.adapter.get_channel_type(

@@ -21,7 +21,7 @@ from switch_core.db.models import AgentSessionActivityItem, Room, User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
     get_agent_store,
     get_protocol,
@@ -74,7 +74,6 @@ async def _run(
     root_id: str,
     *,
     user: User,
-    is_admin: bool,
 ) -> TemplateRun | None:
     rooms = await room_store.run_rooms(session, root_id)
     root = next((r for r in rooms if r.id == root_id), None)
@@ -119,7 +118,7 @@ async def _run(
             control.repeat_of if control and control.state == "paused" else None
         ),
         can_control=await protocol.run_service().may_control(
-            session, root_id, user_id=user.id, is_admin=is_admin
+            session, root_id, user_id=user.id, is_operator=user.role == "admin"
         ),
         rooms=[entry(r) for r in rooms],
     )
@@ -153,13 +152,13 @@ async def list_template_runs(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user: Annotated[User, Depends(get_current_user)],
-    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[TemplateRun]:
     """The viewer's recent runs, newest first: templates they ran and rooms
-    their agents created. An admin sees every run in the workspace, so a run
-    can be stopped by someone whose Console never saw it start."""
+    their agents created. The operator sees every run in the workspace, so a
+    run can be stopped by someone whose Console never saw it start; a
+    workspace admin sees their own, as anyone does."""
     roots = await room_store.recent_run_roots(
-        session, user_id=None if is_admin else user.id, limit=RECENT_RUNS
+        session, user_id=None if user.role == "admin" else user.id, limit=RECENT_RUNS
     )
     runs = [
         await _run(
@@ -169,7 +168,6 @@ async def list_template_runs(
             agent_store,
             root_id,
             user=user,
-            is_admin=is_admin,
         )
         for root_id in roots
     ]
@@ -184,19 +182,18 @@ async def _control(
     room_store: RoomStore,
     agent_store: AgentStore,
     user: User,
-    is_admin: bool,
 ) -> TemplateRun:
     service = protocol.run_service()
     if await room_store.get(session, root_id) is None:
         raise HTTPException(status_code=404, detail="No such run")
     if not await service.may_control(
-        session, root_id, user_id=user.id, is_admin=is_admin
+        session, root_id, user_id=user.id, is_operator=user.role == "admin"
     ):
         raise HTTPException(
             status_code=403,
             detail=(
-                "Only the owner of an agent in this run, the person who ran its "
-                "template, or an admin can do that."
+                "Only the owner of an agent in this run, or the person who ran "
+                "its template, can do that."
             ),
         )
     # Not held across set_state, which opens its own session and posts in every room.
@@ -217,7 +214,6 @@ async def _control(
         agent_store,
         root_id,
         user=user,
-        is_admin=is_admin,
     )
     assert run is not None
     return run
@@ -231,7 +227,6 @@ async def stop_template_run(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user: Annotated[User, Depends(get_current_user)],
-    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> TemplateRun:
     """Stop a run: agents can no longer create rooms in it, and each of its
     rooms gets a note saying so. The rooms themselves stay as they are."""
@@ -243,7 +238,6 @@ async def stop_template_run(
         room_store,
         agent_store,
         user,
-        is_admin,
     )
 
 
@@ -255,7 +249,6 @@ async def continue_template_run(
     room_store: Annotated[RoomStore, Depends(get_room_store)],
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     user: Annotated[User, Depends(get_current_user)],
-    is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> TemplateRun:
     """Let a paused run go on. The agent whose request paused it is woken in
     the room it was working in to carry on. The request may now be made once
@@ -268,5 +261,4 @@ async def continue_template_run(
         room_store,
         agent_store,
         user,
-        is_admin,
     )

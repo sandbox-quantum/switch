@@ -209,19 +209,22 @@ async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
                 "deleted" if action == "bulk-delete" else "updated"
             ]
             refused[persona.value] = counted["refused"]
+    # Administering the workspace lets nobody delete or change someone
+    # else's private room; the operator still may.
+    let_through = {Persona.OWNER, Persona.OPERATOR}
     assert counts == {
-        **dict.fromkeys(Persona, 1),
-        Persona.MEMBER: 0,
+        persona.value: 1 if persona in let_through else 0 for persona in Persona
     }
     gone = {"room_id": "no-such-room", "reason": "Room not found"}
     why = {
-        "bulk-delete": "Only the room's owner or a workspace admin can delete this room.",
+        "bulk-delete": "Only the room's owner can delete this room.",
         "bulk-archive": (
-            "Only the room's owner, a room admin or a workspace admin can "
-            "archive or unarchive this room."
+            "Only the room's owner or a room admin can archive or unarchive this room."
         ),
     }[action]
     assert refused == {
-        **{persona.value: [gone] for persona in Persona},
-        Persona.MEMBER: [{"room_id": room_ids[Persona.MEMBER], "reason": why}, gone],
+        persona.value: [gone]
+        if persona in let_through
+        else [{"room_id": room_ids[persona.value], "reason": why}, gone]
+        for persona in Persona
     }

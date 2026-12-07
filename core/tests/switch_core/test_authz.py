@@ -14,6 +14,7 @@ from switch_core.authz import (
     can_delete_room_document,
     can_delete_workspace,
     can_manage,
+    can_oversee,
     can_unlink_from_room,
     owns,
     require,
@@ -34,17 +35,25 @@ def _resource(
 
 
 ADMIN = Principal("u-admin", is_admin=True, is_operator=False)
+OPERATOR = Principal("u-operator", is_admin=True, is_operator=True)
 ALICE = Principal("u-alice", is_admin=False, is_operator=False)
 ANON = Principal(None, is_admin=False, is_operator=False)
 
 
 class TestCan:
-    def test_admin_may_do_anything(self) -> None:
+    def test_the_operator_may_do_anything(self) -> None:
         # Even on a fully private resource owned by someone else.
         res = _resource(owner_id="u-bob")
-        assert can(ADMIN, "read", res)
-        assert can(ADMIN, "write", res)
-        assert can(ADMIN, "delete", res)
+        assert can(OPERATOR, "read", res)
+        assert can(OPERATOR, "write", res)
+        assert can(OPERATOR, "delete", res)
+
+    def test_an_admin_is_any_member_on_someone_elses_resource(self) -> None:
+        res = _resource(owner_id="u-bob")
+        assert not can(ADMIN, "read", res)
+        assert not can(ADMIN, "write", res)
+        assert not can(ADMIN, "delete", res)
+        assert can(ADMIN, "read", _resource(owner_id="u-bob", read_visibility="public"))
 
     def test_owner_may_do_anything(self) -> None:
         res = _resource(owner_id="u-alice")
@@ -99,9 +108,13 @@ class TestCanManage:
     def test_owner_may_manage(self) -> None:
         assert can_manage(ALICE, "u-alice")
 
-    def test_admin_may_manage_anything(self) -> None:
-        assert can_manage(ADMIN, "u-bob")
-        assert can_manage(ADMIN, None)
+    def test_the_operator_may_manage_anything(self) -> None:
+        assert can_manage(OPERATOR, "u-bob")
+        assert can_manage(OPERATOR, None)
+
+    def test_an_admin_may_not_manage_someone_elses(self) -> None:
+        assert not can_manage(ADMIN, "u-bob")
+        assert not can_manage(ADMIN, None)
 
     def test_non_owner_may_not_manage(self) -> None:
         assert not can_manage(ALICE, "u-bob")
@@ -113,6 +126,17 @@ class TestCanManage:
         with pytest.raises(PermissionError):
             require_manage(ALICE, "u-bob")
         require_manage(ALICE, "u-alice")  # owner — no raise
+
+
+class TestCanOversee:
+    def test_the_owner_and_admins_may(self) -> None:
+        assert can_oversee(ALICE, "u-alice")
+        assert can_oversee(ADMIN, "u-bob")
+        assert can_oversee(OPERATOR, "u-bob")
+
+    def test_anyone_else_may_not(self) -> None:
+        assert not can_oversee(ALICE, "u-bob")
+        assert not can_oversee(ANON, None)
 
 
 class TestAdministersTenant:
@@ -168,17 +192,18 @@ class TestAdministersTenant:
 
 
 class TestCanUnlinkFromRoom:
-    def test_those_taking_part_and_admins_may(self) -> None:
+    def test_those_taking_part_and_the_operator_may(self) -> None:
         assert can_unlink_from_room(ALICE, takes_part=True)
-        assert can_unlink_from_room(ADMIN, takes_part=False)
+        assert can_unlink_from_room(OPERATOR, takes_part=False)
 
     def test_anyone_else_may_not(self) -> None:
         assert not can_unlink_from_room(ALICE, takes_part=False)
+        assert not can_unlink_from_room(ADMIN, takes_part=False)
         assert not can_unlink_from_room(ANON, takes_part=False)
 
 
 class TestCanDeleteRoomDocument:
-    def test_its_creator_the_room_owner_and_an_admin_may(self) -> None:
+    def test_its_creator_the_room_owner_and_the_operator_may(self) -> None:
         assert can_delete_room_document(
             ALICE, room_owner_id="u-bob", document_owner_id="u-alice"
         )
@@ -186,12 +211,15 @@ class TestCanDeleteRoomDocument:
             ALICE, room_owner_id="u-alice", document_owner_id="u-bob"
         )
         assert can_delete_room_document(
-            ADMIN, room_owner_id="u-bob", document_owner_id="u-carol"
+            OPERATOR, room_owner_id="u-bob", document_owner_id="u-carol"
         )
 
     def test_anyone_else_may_not(self) -> None:
         assert not can_delete_room_document(
             ALICE, room_owner_id="u-bob", document_owner_id="u-carol"
+        )
+        assert not can_delete_room_document(
+            ADMIN, room_owner_id="u-bob", document_owner_id="u-carol"
         )
 
     def test_a_missing_owner_matches_nobody(self) -> None:
@@ -224,8 +252,9 @@ class TestValidateVisibilityPair:
 
 
 class TestRequireVisibilityChange:
-    """Changing who may see or edit a resource is its owner's or an admin's,
-    like a room's; write access alone does not reach it."""
+    """Changing who may see or edit a resource is its owner's or the
+    operator's, like a room's; write access alone does not reach it, and nor
+    does administering the workspace."""
 
     def _open(self) -> SimpleNamespace:
         return _resource(
@@ -233,7 +262,7 @@ class TestRequireVisibilityChange:
         )
 
     def test_a_writer_may_not_change_visibility(self) -> None:
-        with pytest.raises(PermissionError, match="owner or a workspace admin"):
+        with pytest.raises(PermissionError, match="Only the reference's owner can"):
             require_visibility_change(ALICE, self._open(), "private", None, "reference")
         with pytest.raises(PermissionError):
             require_visibility_change(ALICE, self._open(), None, "private", "package")
@@ -242,10 +271,18 @@ class TestRequireVisibilityChange:
         require_visibility_change(ALICE, self._open(), "public", "public", "reference")
         require_visibility_change(ALICE, self._open(), None, None, "reference")
 
-    def test_the_owner_and_an_admin_may_change_it(self) -> None:
+    def test_the_owner_and_the_operator_may_change_it(self) -> None:
         owner = Principal("u-owner", is_admin=False, is_operator=False)
         require_visibility_change(owner, self._open(), "private", "private", "package")
-        require_visibility_change(ADMIN, self._open(), "private", "private", "package")
+        require_visibility_change(
+            OPERATOR, self._open(), "private", "private", "package"
+        )
+
+    def test_an_admin_may_not(self) -> None:
+        with pytest.raises(PermissionError):
+            require_visibility_change(
+                ADMIN, self._open(), "private", "private", "package"
+            )
 
 
 class TestOwns:

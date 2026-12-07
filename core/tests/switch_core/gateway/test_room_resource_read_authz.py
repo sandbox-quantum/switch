@@ -13,6 +13,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.db.models import Document, Room, User
 from switch_core.db.stores.agent_store import AgentStore
@@ -335,7 +336,10 @@ class TestRoomListingsHidePrivateRooms:
             svc = _svc(session_factory)
             for room in (public, private):
                 await svc.attach_document_to_room(
-                    session, room.id, doc.id, user_id=owner.id
+                    session,
+                    room.id,
+                    doc.id,
+                    principal=Principal(owner.id, is_admin=False, is_operator=False),
                 )
 
             async def rooms_for(user: User) -> set[str]:

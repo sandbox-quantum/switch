@@ -394,8 +394,7 @@ async def list_templates(
     """Browse the catalogue. `q` matches name or description, case-insensitively."""
     rows = await template_store.list_all(
         session,
-        viewer_id=user.id,
-        is_admin=is_admin,
+        viewer=caller_principal(user, is_admin),
         query=q,
         kind=kind,
         owner_id=owner_id,

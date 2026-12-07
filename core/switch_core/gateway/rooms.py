@@ -519,8 +519,7 @@ async def list_rooms(
     rooms, next_page = next_cursor(
         await room_store.page_readable(
             session,
-            user.id,
-            is_admin=is_admin,
+            caller_principal(user, is_admin),
             include_archived=include_archived,
             search=search,
             after=decode_cursor(cursor, by_time=True) if cursor else None,
@@ -666,6 +665,7 @@ async def create_room(
         owner_id=user.id,
         acting_user_id=user.id,
         acting_is_admin=is_admin,
+        acting_is_operator=user.role == "admin",
         read_visibility=req.read_visibility,
         roles=([RoleSpec(**r.model_dump()) for r in req.roles] if req.roles else None),
     )
@@ -755,6 +755,7 @@ async def create_room_from_yaml(
                 parsed.spec,
                 user_id=user.id,
                 is_admin=is_admin,
+                is_operator=user.role == "admin",
                 creator_name=builtins["$creator"],
                 template_name=template_name or parsed.spec.group.name,
             )
@@ -763,6 +764,7 @@ async def create_room_from_yaml(
             kickoff=parsed.kickoff,
             user_id=user.id,
             is_admin=is_admin,
+            is_operator=user.role == "admin",
             creator_name=builtins["$creator"],
             template_name=template_name or parsed.spec.name,
         )
@@ -1103,6 +1105,7 @@ async def _run_as_person(
                         parsed.spec,
                         user_id=user.id,
                         is_admin=is_admin,
+                        is_operator=user.role == "admin",
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
@@ -1113,6 +1116,7 @@ async def _run_as_person(
                         kickoff=parsed.kickoff,
                         user_id=user.id,
                         is_admin=is_admin,
+                        is_operator=user.role == "admin",
                         creator_name=builtins["$creator"],
                         template_name=template_name,
                         on_room_made=room_made,
@@ -1189,7 +1193,7 @@ async def room_agent_candidates(
             external_user_store,
             agents=agents,
             user_id=user.id,
-            is_admin=is_admin,
+            is_operator=user.role == "admin",
             room=room,
         )
     )
@@ -1507,7 +1511,7 @@ async def put_auto_route(
 ) -> RoomAutoRoute:
     """Turn the room's auto-route on or off, and name or clear its triage
     agent: the same settings as `!auto-route` and `!auto-route fallback`.
-    Both are room settings, for the room's owner or a workspace admin. On
+    Both are room settings, for the room's owner or a room admin. On
     sets the room's routing mode to Auto-route, off to Follow-ups
     (`PUT /rooms/{id}/routing` sets every mode; this route is kept for a
     release). Turning it on where it cannot act (`available` false) is
@@ -1573,7 +1577,7 @@ async def post_room_agents(
                 req.include_subagents_for,
             ),
             user_id=user.id,
-            is_admin=is_admin,
+            is_operator=user.role == "admin",
         )
     except InviteRefused as refused:
         raise HTTPException(status_code=403, detail=str(refused)) from refused
@@ -1620,7 +1624,7 @@ async def patch_room_agent(
 ) -> RoomDetail:
     principal = caller_principal(user, is_admin)
     # An agent's own owner may change its settings here, as they may remove
-    # it; otherwise it takes the room's owner or an admin.
+    # it; otherwise it takes the room's owner or a room admin.
     agent = await session.get(Agent, agent_id)
     readable = await authorize_room(session, room_store, room_id, principal, "read")
     await ensure_room_action(
@@ -1752,8 +1756,7 @@ async def post_room_users_remove(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomUsersRemoved:
     """Take people out of a bridged room and its channel, by their names on
-    its platform: the room's owner, a room admin or a workspace admin
-    (`remove_member`). Only the owner tier may take out the owner
+    its platform: the room's owner or a room admin (`remove_member`). Only the owner tier may take out the owner
     (`remove_owner`)."""
     principal = caller_principal(user, is_admin)
     to_check = await authorize_room(session, room_store, room_id, principal, "read")
@@ -1905,9 +1908,8 @@ async def add_room_admin(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    """Make a person in the room one of its room admins: the room's owner or a
-    workspace admin (`manage_admins`). Making someone who already is one
-    changes nothing."""
+    """Make a person in the room one of its room admins: the room's owner
+    (`manage_admins`). Making someone who already is one changes nothing."""
     return await _change_room_admin(
         room_id,
         target_user_id,
@@ -1936,9 +1938,9 @@ async def remove_room_admin(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    """Take someone off the room's room admins: the room's owner or a
-    workspace admin, or the room admin themselves stepping down. Taking off
-    someone who isn't one changes nothing."""
+    """Take someone off the room's room admins: the room's owner, or the room
+    admin themselves stepping down. Taking off someone who isn't one changes
+    nothing."""
     return await _change_room_admin(
         room_id,
         target_user_id,
@@ -1969,7 +1971,7 @@ async def sync_room_name(
 ) -> RoomDetail:
     """Name the room after its linked channel (`linked_channel_name`), as the
     bridge names its own rooms, so it follows the channel's renames from now
-    on. The room's owner or an admin only."""
+    on. The room's owner or a room admin only."""
     principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "configure")
     channel_name = (room.metadata_ or {}).get(LINKED_CHANNEL_NAME_KEY)
@@ -2099,6 +2101,12 @@ async def _freeze_result(
     room = await room_store.get(session, room_id)
     if room is None:
         raise HTTPException(status_code=404, detail="Room not found")
+    # `require_tenant_admin` let them freeze it.
+    principal = caller_principal(user, True)
+    if not (
+        await decide_room_action(session, room_store, room, principal, "read")
+    ).allowed:
+        return RoomFreezeResult(room=None, notice_error=notice_error)
     detail = await _build_room_detail(
         session,
         room,
@@ -2106,7 +2114,7 @@ async def _freeze_result(
         bridge_store,
         external_user_store,
         protocol,
-        caller_principal(user, True),
+        principal,
         decisions,
     )
     return RoomFreezeResult(room=detail, notice_error=notice_error)

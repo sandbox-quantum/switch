@@ -203,7 +203,7 @@ async def list_reference_types(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[ReferenceTypeInfo]:
     views = await resource_service.list_reference_types_for_principal(
-        session, user_id=user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
     owners = await _owner_names(
         session, user_store, {v.owner_id for v in views if v.owner_id is not None}
@@ -223,7 +223,7 @@ async def list_owned_reference_types(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[ReferenceTypeDetail]:
     rows = await resource_service.list_owned_reference_types(
-        session, user_id=user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
     owners = await _owner_names(session, user_store, {e.row.owner_id for e in rows})
     reader = caller_principal(user, is_admin)
@@ -275,8 +275,7 @@ async def patch_reference_type(
         row = await resource_service.update_reference_type(
             session,
             type,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
             display_name=req.display_name,
             instructions=req.instructions,
             value_hint=req.value_hint,
@@ -308,8 +307,7 @@ async def delete_reference_type(
         await resource_service.delete_reference_type(
             session,
             type,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ReferenceTypeInUseError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -330,7 +328,7 @@ async def list_references(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[ReferenceDetail]:
     refs = await resource_service.list_references_shown_to(
-        session, user.id, is_admin=is_admin
+        session, caller_principal(user, is_admin)
     )
     reader = caller_principal(user, is_admin)
     return await _enrich(
@@ -350,8 +348,7 @@ async def create_reference(
     try:
         ref = await resource_service.create_reference(
             session,
-            owner_id=user.id,
-            is_admin=is_admin,
+            owner=caller_principal(user, is_admin),
             read_visibility=req.read_visibility,
             write_visibility=req.write_visibility,
             type=req.type,
@@ -380,7 +377,7 @@ async def get_reference(
 ) -> ReferenceDetail:
     try:
         ref = await resource_service.open_reference(
-            session, reference_id, user.id, is_admin=is_admin
+            session, reference_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -405,8 +402,7 @@ async def patch_reference(
         ref = await resource_service.update_reference(
             session,
             reference_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
             name=req.name,
             description=req.description,
             instructions=req.instructions,
@@ -439,8 +435,7 @@ async def delete_reference(
         detached = await resource_service.delete_reference(
             session,
             reference_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -465,14 +460,14 @@ async def list_rooms_for_reference(
 ) -> list[ResourceRoom]:
     try:
         resource = await resource_service.open_reference(
-            session, reference_id, user.id, is_admin=is_admin
+            session, reference_id, caller_principal(user, is_admin)
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     rooms = await resource_service.list_rooms_for_reference(
-        session, reference_id, reader_id=user.id, reader_is_admin=is_admin
+        session, reference_id, reader=caller_principal(user, is_admin)
     )
     return await resource_rooms(
         session,
@@ -523,8 +518,7 @@ async def attach_reference_to_room(
             session,
             room_id,
             reference_id,
-            user_id=user.id,
-            is_admin=is_admin,
+            principal=caller_principal(user, is_admin),
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
@@ -532,7 +526,7 @@ async def attach_reference_to_room(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     ref = await resource_service.get_reference_for_user(
-        session, reference_id, user.id, is_admin=is_admin
+        session, reference_id, caller_principal(user, is_admin)
     )
     return await _enrich_one(
         session, ref, resource_service, user_store, caller_principal(user, is_admin)
@@ -557,7 +551,7 @@ async def detach_reference_from_room(
         user,
         is_admin,
         owns_target=ref is not None
-        and owns(Principal(user.id, is_admin=False, is_operator=False), ref.owner_id),
+        and owns(caller_principal(user, is_admin), ref.owner_id),
     )
     await resource_service.detach_reference_from_room(session, room_id, reference_id)
     await session.commit()

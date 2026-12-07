@@ -6,7 +6,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core import room_policy
 from switch_core.db.models import RoomGroup, User
 from switch_core.db.stores.room_group_store import (
     RoomGroupNameTaken,
@@ -15,6 +14,7 @@ from switch_core.db.stores.room_group_store import (
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
     caller_principal,
+    decide_room_action,
     get_current_user,
     get_tenant_is_admin,
     require_group_filing_or_403,
@@ -32,7 +32,6 @@ from switch_core.gateway.schemas import (
     RoomGroupDetail,
     RoomGroupUpdateRequest,
 )
-from switch_core.room_policy import RoomCaller
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 
@@ -54,7 +53,7 @@ async def _readable_room_counts(
 ) -> Counter[str]:
     """Rooms directly in each group, counting only rooms `user` may read."""
     rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
+        session, caller_principal(user, is_admin), include_archived=True
     )
     return Counter(r.group_id for r in rooms if r.group_id is not None)
 
@@ -161,8 +160,8 @@ async def assign_rooms_to_group(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomGroupAssignResponse:
     """Bulk-assign rooms into a group. Requires a workspace admin (see
-    `require_group_filing`) and write access to each room; unknown room ids
-    are skipped."""
+    `require_group_filing`) who may also change each room's settings
+    (`room_policy`'s "configure"); unknown room ids are skipped."""
     # Before the lookup: whether a group exists is not for someone who may
     # not file into it.
     require_group_filing_or_403(is_admin)
@@ -177,9 +176,10 @@ async def assign_rooms_to_group(
         room = rooms.get(room_id)
         if room is None:
             continue  # skip unknown ids rather than failing the whole batch
-        if not room_policy.allows(
-            RoomCaller(principal, in_room=False), room, "configure"
-        ):
+        decision = await decide_room_action(
+            session, room_store, room, principal, "configure"
+        )
+        if not decision.allowed:
             forbidden.append(room_id)
             continue
         allowed.append(room_id)

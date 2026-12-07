@@ -46,7 +46,7 @@ class _FakeRoomService:
         channel_type: str | None,
         external_channel_id: str | None,
         acting_user_id: str | None,
-        acting_is_admin: bool,
+        acting_is_operator: bool,
     ) -> None:
         self.change_bridge_calls.append(
             {
@@ -55,7 +55,7 @@ class _FakeRoomService:
                 "channel_type": channel_type,
                 "external_channel_id": external_channel_id,
                 "acting_user_id": acting_user_id,
-                "acting_is_admin": acting_is_admin,
+                "acting_is_operator": acting_is_operator,
             }
         )
 
@@ -119,7 +119,7 @@ class TestUpdateRoomBridge:
                 "channel_type": "channel_private",
                 "external_channel_id": None,
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]
 
@@ -162,6 +162,6 @@ class TestUpdateRoomBridge:
                 "channel_type": None,
                 "external_channel_id": "C-PRIVATE",
                 "acting_user_id": "owner-1",
-                "acting_is_admin": False,
+                "acting_is_operator": False,
             }
         ]

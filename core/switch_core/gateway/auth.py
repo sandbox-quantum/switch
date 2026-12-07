@@ -2257,9 +2257,9 @@ async def require_room_access(
 
     `is_admin` comes from ``get_tenant_is_admin``; it is a parameter rather
     than a read of its own so that a route cannot end up authorizing against
-    a different admin bit than the one its own dependencies resolved. A
-    workspace admin is in the owner tier of every room in their workspace,
-    private ones included.
+    a different admin bit than the one its own dependencies resolved.
+    Administering the workspace puts nobody in a room's owner tier: only the
+    room's owner and the operator are in it (`room_policy`).
     """
     return await authorize_room(
         session,
@@ -2350,9 +2350,9 @@ async def require_room_unlink(
     owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it: raise HTTP 403 unless `user` is its owner or a tenant admin, or
-    owns what is unlinked and is in the room. `owns_target` is whether `user`
-    owns it."""
+    from it: raise HTTP 403 unless `user` is its owner, one of its room
+    admins or the operator, or owns what is unlinked and is in the room.
+    `owns_target` is whether `user` owns it."""
     return await require_room_access(
         session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )
@@ -2370,16 +2370,14 @@ async def takes_part_in_room(
 
 
 async def readable_room_ids(
-    session: AsyncSession, room_store: RoomStore, user: User, is_admin: bool
+    session: AsyncSession, room_store: RoomStore, reader: Principal
 ) -> set[str]:
-    """Ids of every room `user` may read, archived ones included.
+    """Ids of every room `reader` may read, archived ones included.
 
     For endpoints that list rooms reached through something else (a document,
     a package, a reference) so they do not name rooms the caller cannot see.
     """
-    rooms = await room_store.list_readable(
-        session, user.id, is_admin=is_admin, include_archived=True
-    )
+    rooms = await room_store.list_readable(session, reader, include_archived=True)
     return {r.id for r in rooms}
 
 

@@ -125,19 +125,19 @@ async def test_may_control_refuses_cross_tenant_admin_and_creator() -> None:
             session,  # type: ignore[arg-type]
             "run-a",
             user_id="u-admin",
-            is_admin=True,
+            is_operator=True,
         )
         assert not await service.may_control(
             session,  # type: ignore[arg-type]
             "run-b",
             user_id="u-admin",
-            is_admin=True,
+            is_operator=True,
         )
         assert not await service.may_control(
             session,  # type: ignore[arg-type]
             "run-b",
             user_id="u-admin",
-            is_admin=False,
+            is_operator=False,
         )
 
 
