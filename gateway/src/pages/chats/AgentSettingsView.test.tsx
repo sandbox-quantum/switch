@@ -348,7 +348,7 @@ describe("AgentSettingsView", () => {
 
   it("is read-only for someone who cannot change the agent", async () => {
     renderSettings(detail({ can_manage: false, can_change_manage_agents: false }), null);
-    expect(await screen.findByText(/only its owner and this workspace's admins can change it/)).toBeTruthy();
+    expect(await screen.findByText(/only its owner can change it/)).toBeTruthy();
     expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit display name" })).toBeNull();
@@ -357,7 +357,7 @@ describe("AgentSettingsView", () => {
   });
 });
 
-describe("AgentSettingsView for a workspace admin and someone else's agent", () => {
+describe("AgentSettingsView for the platform operator and someone else's agent", () => {
   const theirs = { can_manage: true, can_change_manage_agents: false, owner_id: "u2", owner_name: "Bob" };
   const runForBob: WorkspaceManagedAgent = {
     agent_id: "agent-1",
@@ -379,7 +379,7 @@ describe("AgentSettingsView for a workspace admin and someone else's agent", () 
     can_delete: true,
   };
 
-  it("says how a managed agent runs is its owner's, and offers only what an admin may do", async () => {
+  it("says how a managed agent runs is its owner's, and offers only what the operator may do", async () => {
     const user = userEvent.setup();
     renderSettings(detail(theirs), null, null, runForBob);
     expect(
@@ -409,7 +409,7 @@ describe("AgentSettingsView for a workspace admin and someone else's agent", () 
     renderSettings(detail(theirs), null, null, null);
     expect(await screen.findByRole("button", { name: "Edit description" })).toBeTruthy();
     expect(screen.queryByText(/Only its owner can see and change how it runs/)).toBeNull();
-    expect(screen.queryByText(/only its owner and this workspace's admins can change it/)).toBeNull();
+    expect(screen.queryByText(/only its owner can change it/)).toBeNull();
     expect(screen.queryByText("Danger zone")).toBeNull();
   });
 });

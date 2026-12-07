@@ -45,9 +45,9 @@ export function createsLine(template: TemplateSummary): string | null {
  * the greyed item. */
 function ownedElsewhere(template: TemplateSummary, verb: "change" | "delete"): string {
   if (template.owner_name === null) {
-    return `“${template.name}” belongs to a former member. Only a workspace admin can ${verb} it.`;
+    return `“${template.name}” belongs to a former member. Only they can ${verb} it.`;
   }
-  return `“${template.name}” belongs to ${template.owner_name}. Only they or a workspace admin can ${verb} it.`;
+  return `“${template.name}” belongs to ${template.owner_name}. Only they can ${verb} it.`;
 }
 
 export const OFFICIAL_EDIT_REASON = "Maintained by Switch. Duplicate it to make your own version.";

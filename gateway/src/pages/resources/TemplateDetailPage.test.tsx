@@ -132,7 +132,7 @@ describe("TemplateDetailPage", () => {
     showWith(OWNED);
     expect(
       await screen.findByText(
-        "This template belongs to Bob. You can copy or download it; only they or a workspace admin can change it.",
+        "This template belongs to Bob. You can copy or download it; only they can change it.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Uploaded by Bob")).toBeTruthy();
@@ -142,11 +142,11 @@ describe("TemplateDetailPage", () => {
     expect(screen.getByText("Created", { selector: "span" })).toBeTruthy();
   });
 
-  it("says a template whose owner has left is an admin's to change", async () => {
+  it("says a template whose owner has left is its own to change", async () => {
     showWith({ ...OWNED, owner_name: null });
     expect(
       await screen.findByText(
-        "This template belongs to a former member. You can copy or download it; only a workspace admin can change it.",
+        "This template belongs to a former member. You can copy or download it; only they can change it.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Uploaded by former member")).toBeTruthy();

@@ -196,8 +196,9 @@ function PageMessage({ children }: { children: React.ReactNode }) {
  * instructions, permissions, where it runs and its advanced configuration,
  * all saved together from the bar that appears with the first change. The
  * rows Switch holds (who can talk to it, steering, managing agents) save as
- * they change. Someone who may not change the agent sees it read-only, and a
- * workspace admin is told that how someone else's agent runs is its owner's.
+ * they change. Someone who may not change the agent sees it read-only, and
+ * the platform operator is told that how someone else's agent runs is its
+ * owner's.
  */
 export function AgentSettingsView({
   agentId,
@@ -209,7 +210,7 @@ export function AgentSettingsView({
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
   managedAgent: ManagedAgentView | null;
-  /** Someone else's agent Switch runs, as a workspace admin sees it; null otherwise. */
+  /** Someone else's agent Switch runs, as the platform operator sees it; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */
@@ -422,7 +423,7 @@ function AgentSettings({
           titleActions: null,
           actions: !canEdit ? (
             <p className="text-sm text-foreground-muted">
-              You can see this agent, but only its owner and this workspace's admins can change it.
+              You can see this agent, but only its owner can change it.
             </p>
           ) : (
             runForOwner && (

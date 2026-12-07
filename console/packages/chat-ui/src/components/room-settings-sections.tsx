@@ -43,8 +43,8 @@ function WriteStatus({ state }: { state: WriteState }) {
  * saves as soon as it is picked: a choice from a list is already a decision,
  * unlike half-typed text, so there is nothing to confirm.
  *
- * Access is the owner's and the admins' to change, so for anyone else it is
- * shown as words rather than a control they would only be refused at.
+ * Access is the owner's (or the operator's) to change, so for anyone else it
+ * is shown as words rather than a control they would only be refused at.
  */
 export const AccessAndGroupFields = observer(function AccessAndGroupFields({
   room,

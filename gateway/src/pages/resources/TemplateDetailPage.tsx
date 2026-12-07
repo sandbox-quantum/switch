@@ -61,8 +61,8 @@ function readOnlyReason(template: TemplateDetail): string {
     return "Maintained by Switch, so nobody can change it. Copy or download it to make your own version.";
   }
   return template.owner_name === null
-    ? "This template belongs to a former member. You can copy or download it; only a workspace admin can change it."
-    : `This template belongs to ${template.owner_name}. You can copy or download it; only they or a workspace admin can change it.`;
+    ? "This template belongs to a former member. You can copy or download it; only they can change it."
+    : `This template belongs to ${template.owner_name}. You can copy or download it; only they can change it.`;
 }
 
 /**
@@ -123,9 +123,9 @@ function TemplateDetail() {
   if (fetchError || !id) return <TemplateDetailError error={fetchError ?? "Template not found"} onBack={back} />;
   if (!template) return <TemplateDetailLoading />;
 
-  // The server says what this user may do. The user's global role would not:
-  // a workspace admin whose global role is plain "user" may still manage
-  // every template here, and an open template is edited by anyone.
+  // The server says what this user may do: only its owner (or the platform
+  // operator) may manage a template that isn't theirs, and an open template
+  // is edited by anyone.
   const canEdit = template.can_edit;
   // On an official template, managing it means only removing it from the workspace.
   const canManage = template.can_manage;
@@ -370,7 +370,7 @@ function EditTemplate({
   onCancel,
 }: {
   template: TemplateDetail;
-  /** Only the owner or an admin changes who may see or edit it. */
+  /** Only the owner (or the platform operator) changes who may see or edit it. */
   canManage: boolean;
   onSaved: (updated: TemplateDetail) => void;
   onCancel: () => void;

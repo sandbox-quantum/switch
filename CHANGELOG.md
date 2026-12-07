@@ -897,6 +897,35 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **Workspace and organization admins no longer see or change other people's
+  private things.** Administering a workspace used to put an admin in the
+  owner's place on every room, chat, agent and library item in it, private
+  ones included. Now an admin sees and changes someone else's things only as
+  any member does: a private room or chat they are not in is missing from
+  their lists and answers 404 (its YAML export too); they can't add
+  themselves or their agents to it, make themselves its room admin, hand it
+  on or join its chat; they can't rename someone else's agent, see or edit
+  its options or OAuth client id, change who may address it, rotate its key
+  or transfer it; and someone else's private references, reference types,
+  documents, packages, templates and template runs stay hidden, from their
+  agents' tools as much as from the dashboard. Binding a private channel
+  takes being in it, for admins as for everyone; on platforms other than
+  Slack and Teams, where Switch can't check who is in a channel, only the
+  platform operator can. What admins keep is administering: members, groups,
+  settings, connectors, keys for adding agents, suspensions, freezing rooms,
+  seeing and removing devices and managed agents, deleting agents (agents
+  now report `can_delete` for it), and ending a chat's messaging-app
+  install. Freezing a room and taking someone out of every room still name
+  only the rooms the admin may see: the freeze answers `room: null`, and a
+  removal's `rooms` give a hidden room's id with `name: null`. The platform
+  operator (`users.role = admin`) is the one standing that still reaches
+  everything, so the server can be supported. A schedule an admin set up in
+  a room they neither own nor administer pauses at its next run, saying why.
+  Removing a member no longer hands their private things to the admin
+  removing them: a private room passes to someone already in it, one of its
+  room admins first, and otherwise stays with them, as a private library
+  item does; what the workspace can see still passes to the heir, and
+  `handed_over` now counts only that. The dashboard's copy says the same.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so
@@ -6346,6 +6375,14 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Copy no longer promises admins other people's private things.** Room,
+  template and library visibility texts, room routing and schedule notes,
+  and the Switch skill now say that a private room, agent option or library
+  item is its owner's (and a room's room admins'), not workspace admins' as
+  well, matching the server: administering a workspace no longer reaches what
+  someone else keeps private. The skill also says that binding a private
+  channel takes being in it, and that only the platform operator can on
+  platforms other than Slack and Teams.
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a
   check mark and "Linked @handle to your Switch account" until Done (Continue

@@ -242,9 +242,9 @@ describe("TemplatesPage", () => {
     ]);
     expect(await itemsOf("Retro")).toEqual([
       ["Use template", false],
-      ["Edit template“Retro” belongs to Bob. Only they or a workspace admin can change it.", true],
+      ["Edit template“Retro” belongs to Bob. Only they can change it.", true],
       ["Duplicate as my own", false],
-      ["Delete template…“Retro” belongs to Bob. Only they or a workspace admin can delete it.", true],
+      ["Delete template…“Retro” belongs to Bob. Only they can delete it.", true],
     ]);
     expect(await itemsOf("Switch expert")).toEqual([
       ["Use template", false],

@@ -673,7 +673,7 @@ describe("ChatsPage", () => {
         );
       }
 
-      it("names its owner, and shows a workspace admin who runs it, with no owner's action", async () => {
+      it("names its owner, and shows the platform operator who runs it, with no owner's action", async () => {
         theirAgent(true, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false });
         renderAt("/chats/agents/a3?section=settings", storeWith([]));
         expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();

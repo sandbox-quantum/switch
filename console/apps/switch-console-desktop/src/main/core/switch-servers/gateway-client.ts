@@ -2226,7 +2226,7 @@ export async function ownsOwnerAddressedAgent(server: SwitchServer): Promise<boo
 
 /**
  * Set (or clear, with `policy = null`) an agent's addressing policy
- * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or an admin)
+ * (`PUT /agents/{id}/addressing-policy`). Only the agent's owner (or the platform operator)
  * may change it; a non-owner request surfaces as a `GatewayError`.
  */
 export async function updateAddressingPolicy(
@@ -2362,7 +2362,7 @@ export async function fetchAgentIconChoices(
 
 /**
  * Set (or clear, with `iconUrl = null`) an agent's icon (`PUT /agents/{id}/icon`).
- * Only the agent's owner (or an admin) may change it; a non-owner request
+ * Only the agent's owner (or the platform operator) may change it; a non-owner request
  * surfaces as a `GatewayError`, as does a URL the gateway rejects — it accepts
  * public `https` only, so a link to a private address comes back as a 400.
  *
@@ -2415,7 +2415,7 @@ export async function updateAgentDescription(
 
 /**
  * Set (or clear, with `displayName = null`) an agent's display name
- * (`PUT /agents/{id}/display-name`). Only the agent's owner (or an admin) may
+ * (`PUT /agents/{id}/display-name`). Only the agent's owner (or the platform operator) may
  * change it; a refusal surfaces as a `GatewayError`.
  */
 export async function updateAgentDisplayName(
@@ -2434,7 +2434,7 @@ export async function updateAgentDisplayName(
 /**
  * Rename an agent and set its display name in one step
  * (`PUT /agents/{id}/name`). The display name is always sent: the current one
- * keeps it, null clears it. Only the agent's owner (or an admin) may; a
+ * keeps it, null clears it. Only the agent's owner (or the platform operator) may; a
  * refusal (a name in use, a clash in a room or on a chat platform) surfaces as
  * a `GatewayError` carrying the server's reason.
  */
@@ -3897,7 +3897,7 @@ export type StoredTemplateSummary = {
   official: boolean;
   /** Starts at 1 and goes up by one each time the document is changed. */
   version: number;
-  /** `private` is seen by its owner and admins only. */
+  /** `private` is seen by its owner only (or the platform operator). */
   readVisibility: TemplateVisibility;
   /** `public` lets anyone who can read it change it. */
   writeVisibility: TemplateVisibility;
@@ -3905,7 +3905,7 @@ export type StoredTemplateSummary = {
    * it. Null when the server does not say. */
   canEdit: boolean | null;
   /** Whether the signed-in user may remove it or change who uses it: the
-   * owner, or an admin of the workspace. Null when the server does not say. */
+   * owner, or the platform operator. Null when the server does not say. */
   canManage: boolean | null;
 };
 
@@ -3941,8 +3941,8 @@ function toSummary(t: RegistryTemplateSummary): StoredTemplateSummary {
     official: t.official ?? false,
     // A server that does not report versions is read as being on the first.
     version: t.version ?? 1,
-    // A server without visibility fields shares every template and lets its
-    // owner or an admin change it, which is what these defaults say.
+    // A server without visibility fields shares every template and lets only
+    // its owner change it, which is what these defaults say.
     readVisibility: t.read_visibility ?? 'public',
     writeVisibility: t.write_visibility ?? 'private',
     canEdit: t.can_edit ?? null,
@@ -4508,7 +4508,7 @@ export async function setRoomArchived(
 /**
  * Make a person in the room one of its room admins, or take them off
  * (`PUT|DELETE /rooms/{id}/admins/{userId}`). Choosing them takes the room's
- * owner or a workspace admin; a room admin may take themselves off. The
+ * owner or the platform operator; a room admin may take themselves off. The
  * server refuses someone who cannot be one (an agent, or someone not in the
  * room) in its own words.
  */
@@ -4788,9 +4788,10 @@ export async function deleteRoomSchedule(
  * needs removing by hand. Null when the room had no channel, the channel was
  * kept, or the server predates the report.
  *
- * The gateway decides who may: its owner, or an admin. Switch Console hides the
- * action from anyone else, but that is a courtesy — a refusal here is the
- * authoritative answer and is surfaced rather than swallowed.
+ * The gateway decides who may: its owner, or the platform operator. Switch
+ * Console hides the action from anyone else, but that is a courtesy — a
+ * refusal here is the authoritative answer and is surfaced rather than
+ * swallowed.
  */
 export async function deleteRoom(
   server: SwitchServer,

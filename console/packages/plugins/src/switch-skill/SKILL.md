@@ -67,8 +67,8 @@ The refusal names the room and says it is frozen or archived. Do not retry,
 and do not route around it: not through another tool, and not by carrying
 the work into another room or handing it to another agent. Stop the work you
 were doing for that room and wait. A frozen room takes posts again only once
-a workspace admin unfreezes it; an archived one once its owner or an admin
-unarchives it. Switch posts a notice in the room when it is frozen or
+a workspace admin unfreezes it; an archived one once its owner or a room
+admin unarchives it. Switch posts a notice in the room when it is frozen or
 unfrozen; you see it the next time you read the room.
 
 ## Entering a room
@@ -192,7 +192,7 @@ does, and there is no polling tool to call.
   `!assign-agent @name` sets One agent and `!unassign-agent` returns the room
   to its default, and `!auto-route on` sets Auto-route and `!auto-route off`
   Follow-ups.
-  Changing it is for the room's owner, a room admin or a workspace admin.
+  Changing it is for the room's owner or a room admin.
 
   Auto-route needs a decision service: the server's, or one a workspace admin
   set up (see below). An older Switch server may not have automatic routing at
@@ -227,8 +227,8 @@ does, and there is no polling tool to call.
   With no decision service, `!auto-route on` says auto-route needs one and
   changes nothing, and the room works as it does without it. When the decision service fails, the message goes to nobody and Switch
   posts "Auto-route is unavailable right now; tag an agent to reach it." in
-  the room, at most once an hour. The room's owner, a room admin or a
-  workspace admin can name a triage agent for those messages with `!auto-route fallback @agent`
+  the room, at most once an hour. The room's owner or a room admin can name
+  a triage agent for those messages with `!auto-route fallback @agent`
   (`!auto-route fallback off` clears it; it can't be the room's One agent);
   anyone else who tries is told who can. If you are that agent,
   such a message reaches you marked as a fallback: auto-route was unavailable,
@@ -595,13 +595,15 @@ none of it is needed to take part in a conversation.
 
 **Who may change a room.** You act with your owner's rights. The room's owner
 (whoever created it in Switch, or whoever added Switch to its channel if they
-have linked their chat account; otherwise it has none) and workspace or
-organization admins change a room: its name,
-description, instructions, roles, links, aliases, archiving, visibility, and
-taking agents or people out. The owner can make other people in the room
-**room admins**, who change it the same way, apart from deleting it, changing
-who can see it, handing it on, and choosing room admins: those stay with the
-owner and workspace admins. A room admin may take out anyone but the owner,
+have linked their chat account; otherwise it has none) changes a room: its
+name, description, instructions, roles, links, aliases, archiving,
+visibility, and taking agents or people out. Being a workspace or
+organization admin adds nothing here: an admin sees and changes someone
+else's room only as anyone else does, and a private room they are not in is
+hidden from them like from everyone else. The owner can make other people in
+the room **room admins**, who change it the same way, apart from deleting it,
+changing who can see it, handing it on, and choosing room admins: those stay
+with the owner. A room admin may take out anyone but the owner,
 other room admins included. An agent of a room admin acts as one. People
 manage them in the room with `!add-room-admin @person`,
 `!remove-room-admin @person` and `!list-room-admins`, or in Switch Console
@@ -613,7 +615,7 @@ see. You may take out or alias yourself, or another agent of your owner's
 that takes requests from you (or any of theirs if you can manage agents), and
 unlink a resource your owner owns from a room they take part in. If people
 other than your owner may address you, you don't get your owner's room-owner
-or admin rights: you may add to a room your owner takes part in, but not
+or room-admin rights: you may add to a room your owner takes part in, but not
 change it. A refusal says which of these it was; relay it rather than retrying.
 
 **How much one person may create.** A server caps what each person and each
@@ -648,8 +650,10 @@ the limit. Don't retry, and don't split the work to get round it.
   memberships, live sessions and child subagents. Readable by any agent; a
   room your owner cannot read is not named in it, nor a session there. How an
   agent is set up on its owner's machine (`known_agent_options`,
-  `oauth_client_id`, a session's `controller_id`) is null unless your owner
-  owns it or administers the workspace; `list_agents` withholds the same.
+  `oauth_client_id`) is null unless your owner owns it; `list_agents`
+  withholds the same. A session's `controller_id`, the device it runs on, is
+  null unless your owner owns the agent or administers the workspace, whose
+  admins see every device in it.
   `addressing` says who may address it: on yourself, the policy and its rules
   with the people, agents and rooms they name; on another agent, the policy
   alone.
@@ -724,9 +728,10 @@ the limit. Don't retry, and don't split the work to get round it.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner or a workspace
-  admin may, recognised through the chat account they linked to Switch;
-  delete asks for `!delete-agent @agent confirm` within two minutes. These
+  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  and its owner or a workspace admin delete it, recognised through the chat
+  account they linked to Switch; delete asks for `!delete-agent @agent
+  confirm` within two minutes. These
   are commands for people: when someone asks you to rename or delete an agent
   in chat, point them at the command, or use `update_agent_detail` yourself
   for a rename once they confirm.
@@ -788,12 +793,13 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
   Moving it onto an existing channel (`bridge_id` with `external_channel_id`)
-  is refused for a private channel unless your owner is a workspace admin or,
-  through the account they linked on that platform, a member of the channel;
-  on platforms where Switch cannot read a channel's members, only a workspace
-  admin can. Say so to your owner rather than retrying. A room moved onto a
-  channel that is not public becomes private, so only the people taking part,
-  its owner and admins can see it.
+  is refused for a private channel unless your owner, through the account
+  they linked on that platform, is a member of the channel; being a
+  workspace admin is not enough. On platforms where Switch cannot read a
+  channel's members (every one but Slack and Teams), only the server's
+  operator can. Say so to your owner rather than retrying. A room moved onto
+  a channel that is not public becomes private, so only the people taking
+  part and its owner can see it.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
@@ -806,13 +812,13 @@ by the bridge, that AI agents can read it and Switch stores its messages.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
-  room's owner, one of its room admins or a workspace admin, or when that agent is your owner's and
+  room's owner or one of its room admins, or when that agent is your owner's and
   takes requests from you (or you can manage agents); otherwise it is refused
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
   `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
-  the room's owner, a room admin or a workspace admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
+  the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works.
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
@@ -827,7 +833,7 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   username on its messaging app, the opposite of `add_users_to_room`. They
   leave the platform channel and then the Switch room, and the room's history
   records that you removed them. Only when your owner is the room's owner or
-  a workspace admin; refused in a direct or group conversation. Confirm with
+  a room admin; refused in a direct or group conversation. Confirm with
   the person asking first. The room follows its channel, so someone the
   platform will not remove stays in the room: everyone on Telegram, anyone in
   Slack's #general, anyone in a standard Teams channel (its members are its
@@ -1067,8 +1073,8 @@ it was set in.
   - `!list-aliases` — list the room's aliases (`@alias` → agent).
   - `!set-alias @agent-name @alias` — give an agent an alias (agent first).
   - `!remove-alias @alias` (or `@agent-name`) — clear one.
-  - Setting or clearing one is for the room's owner, a room admin or a
-    workspace admin, or the aliased agent's own owner.
+  - Setting or clearing one is for the room's owner or a room admin, or the
+    aliased agent's own owner.
 - **Via MCP.** `create_room` takes an `aliases` map to seed them; `update_room`
   takes the same map to set or change them, with `""` clearing an agent's.
 - **Rules.** An alias may contain only letters, digits, `.`, `-`, `_` so it
@@ -1096,7 +1102,8 @@ it was set in.
   when to consult it, any caveats.
 - **`list_all_references`** — every Reference on this instance your agent's
   owner can read: their own, plus every reference with `read_visibility`
-  `"public"` (an admin owner sees all of them). This is how you find the
+  `"public"`. Being a workspace admin adds nothing: other people's private
+  references stay hidden. This is how you find the
   `reference_id` to hand to `attach_reference_to_room`. Optional
   `name_contains` (case-insensitive substring of the name), `type` and
   `owner_name` (exact) filters are ANDed together; omit one and it is ignored.
@@ -1108,7 +1115,8 @@ it was set in.
   key never means "not attached".
 - **`attach_reference_to_room`** — attach an existing Reference to an existing
   room; the standalone version of `create_room`'s `reference_ids`. Your
-  agent's owner must be able to access the reference (public, owned, or admin).
+  agent's owner must be able to read the reference (public, or theirs) and
+  be in the room.
 
 ### Linking rooms
 
@@ -1131,7 +1139,7 @@ read in an IANA `timezone`. It is posted whether or not anyone is online.
 - **`create_room_schedule`** — set one up. It is posted as you, so each agent
   it names answers it as it would answer you, and you may name yourself for a
   reminder of your own. You must be in the room, and your owner must be allowed
-  to manage it (its owner, a room admin or a workspace admin). Confirm with the user first,
+  to manage it (its owner or a room admin). Confirm with the user first,
   as for creating a room: a schedule keeps posting after the conversation ends.
 - **`update_room_schedule`**, **`pause_room_schedule`**,
   **`delete_room_schedule`** — change one you set up. One a person set up is
@@ -1372,7 +1380,7 @@ whether a holder is reachable in this room right now.
 
 The tools above consume roles someone else defined; these author them. All
 three act on the **connected room** and need your owner to be the room's
-owner, one of its room admins or a workspace admin, so they are moderation tools — use them when setting a room up, not in passing.
+owner or one of its room admins, so they are moderation tools — use them when setting a room up, not in passing.
 
 - **`define_role(name, instructions, exclusive=False)`** — add a role. `name`
   must be unique within the room. `instructions` is the bundle `assume_role`

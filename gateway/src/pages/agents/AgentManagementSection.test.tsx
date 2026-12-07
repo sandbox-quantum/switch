@@ -35,6 +35,7 @@ const agent: AgentDetail = {
   can_rename: true,
   can_edit_options: true,
   can_transfer: true,
+  can_delete: true,
   transfer_blocked_reason: null,
   suspension: null,
   can_change_manage_agents: true,

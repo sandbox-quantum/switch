@@ -394,7 +394,7 @@ const RoomsSection = observer(function RoomsSection({
   });
   const readable = useReadableRoomsInWorkspace(workspaceId);
   const summaries = new Map(readable.map((room) => [room.id, room]));
-  // Rooms it is in that you cannot open: counted for its owner and admins, never named.
+  // Rooms it is in that you cannot open: counted for whoever can see this page, never named.
   const hidden = item.hiddenRoomsCount ?? 0;
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);

@@ -72,6 +72,7 @@ function agent(id: string, ownerId: string, extra: Partial<AgentListEntry> = {})
     can_rename: true,
     can_edit_options: false,
     can_transfer: true,
+    can_delete: true,
     transfer_blocked_reason: null,
     suspension: null,
     status: "online",
@@ -247,6 +248,7 @@ describe("AgentListPage", () => {
             can_manage: false,
             can_rename: false,
             can_transfer: false,
+            can_delete: false,
             transfer_blocked_reason: "This agent is managed on its owner's device and can't be transferred.",
           }),
         ],
@@ -267,13 +269,40 @@ describe("AgentListPage", () => {
     answer({
       "GET /agents": [
         200,
-        [agent("locked", "u2", { can_manage: false, can_rename: false, can_transfer: false })],
+        [agent("locked", "u2", { can_manage: false, can_rename: false, can_transfer: false, can_delete: false })],
       ],
     });
     show();
 
     await waitFor(() => expect(cards()).toEqual(["locked"]));
     expect(screen.queryByRole("button", { name: "locked actions" })).toBeNull();
+  });
+
+  it("offers delete alone to a workspace or org admin who may not otherwise manage the agent", async () => {
+    signedInAs("admin");
+    answer({
+      "GET /agents": [
+        200,
+        [agent("theirs", "u2", { can_manage: false, can_rename: false, can_transfer: false, can_delete: true })],
+      ],
+    });
+    show();
+
+    const menu = await openActions("theirs");
+    expect(within(menu).getByRole("menuitem", { name: /Delete/ })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: /Rename/ })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: /Transfer ownership/ })).toBeNull();
+  });
+
+  it("hides delete where the server refuses it, even where the agent may otherwise be managed", async () => {
+    signedInAs("admin");
+    answer({
+      "GET /agents": [200, [agent("mine", "u1", { can_manage: true, can_delete: false })]],
+    });
+    show();
+
+    const menu = await openActions("mine");
+    expect(within(menu).queryByRole("menuitem", { name: /Delete/ })).toBeNull();
   });
 
   it("keeps the delete dialog open with the server's reason when the delete is refused", async () => {

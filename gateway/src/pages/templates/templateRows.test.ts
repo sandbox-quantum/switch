@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 describe("templateMenu", () => {
-  it("offers its owner or an admin everything", () => {
+  it("offers its owner everything", () => {
     expect(reasons(template({ can_edit: true, can_manage: true }))).toEqual({
       edit: null,
       duplicate: null,
@@ -55,21 +55,21 @@ describe("templateMenu", () => {
 
   it("greys Edit and Delete on someone else's template, naming them", () => {
     expect(reasons(template())).toEqual({
-      edit: "“Standup” belongs to Bob. Only they or a workspace admin can change it.",
+      edit: "“Standup” belongs to Bob. Only they can change it.",
       duplicate: null,
-      delete: "“Standup” belongs to Bob. Only they or a workspace admin can delete it.",
+      delete: "“Standup” belongs to Bob. Only they can delete it.",
     });
   });
 
   it("leaves Edit open on a template anyone may edit, while Delete stays its owner's", () => {
     const menu = reasons(template({ write_visibility: "public", can_edit: true }));
     expect(menu.edit).toBeNull();
-    expect(menu.delete).toBe("“Standup” belongs to Bob. Only they or a workspace admin can delete it.");
+    expect(menu.delete).toBe("“Standup” belongs to Bob. Only they can delete it.");
   });
 
-  it("says a template whose owner has left is an admin's to change", () => {
+  it("says a template whose owner has left is its own to change", () => {
     expect(reasons(template({ owner_name: null })).edit).toBe(
-      "“Standup” belongs to a former member. Only a workspace admin can change it.",
+      "“Standup” belongs to a former member. Only they can change it.",
     );
   });
 

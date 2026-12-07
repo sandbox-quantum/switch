@@ -542,7 +542,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
   const managedAgent = useManagedAgent(own ? agentId : null);
-  // Only a workspace admin may manage someone else's agent, and only they see the workspace's managed agents.
+  // Only the platform operator may manage someone else's agent, and only they see the workspace's managed agents.
   const runForOwner = useWorkspaceManagedAgent(
     !own && agent.can_manage && capabilities.features.agent_management ? agentId : null,
   );

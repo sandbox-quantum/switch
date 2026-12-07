@@ -100,7 +100,7 @@ describe("ReferenceDetailPage", () => {
     show();
 
     expect(
-      await screen.findByText("This reference belongs to Grace. Only they or a workspace admin can change it."),
+      await screen.findByText("This reference belongs to Grace. Only they can change it."),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to resources" }));
     expect(screen.getByTestId("where").textContent).toBe("/resources?tab=references");
@@ -111,7 +111,7 @@ describe("ReferenceDetailPage", () => {
     show();
 
     expect(
-      await screen.findByText("This reference belongs to a former member. Only a workspace admin can change it."),
+      await screen.findByText("This reference belongs to a former member. Only they can change it."),
     ).toBeTruthy();
   });
 
@@ -171,7 +171,7 @@ describe("ReferenceDetailPage", () => {
     expect(await screen.findByDisplayValue("Roadmap")).toBeTruthy();
   });
 
-  it("names every package it is in to a workspace admin, whose package list holds them all", async () => {
+  it("names every package it is in to the platform operator, whose package list holds them all", async () => {
     signedInAs({ admin: true });
     answerFetch({
       "GET /references/r1": [200, REF],

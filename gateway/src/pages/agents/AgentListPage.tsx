@@ -279,7 +279,7 @@ function AgentList({
         </DropdownMenuItem>,
       );
     }
-    if (agent.can_manage) {
+    if (agent.can_delete) {
       if (items.length > 0) items.push(<DropdownMenuSeparator key="separator" />);
       items.push(
         <DropdownMenuItem
