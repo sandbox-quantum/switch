@@ -1427,7 +1427,9 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/service-connections/{service}/flows/{flow_id}/paste": post(
         f"{G}/service-connections/atlassian/flows/{{service_flow}}/paste",
         owner(ok=503, refused=410),
-        json={"address": "http://127.0.0.1:39235/switch-services/callback?code=m&state=m"},
+        json={
+            "address": "http://127.0.0.1:39235/switch-services/callback?code=m&state=m"
+        },
         why="Its owner's; refused then, this server having no Atlassian app.",
     ),
     "GET /gateway/service-connections/{service}/flows/{flow_id}": get(
