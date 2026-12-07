@@ -574,6 +574,22 @@ ROUTES: dict[str, Case] = {
         org_admin(ok=409),
         why="Its admin's; an organization kept here has no directory invitations.",
     ),
+    "GET /gateway/organizations/current/invitation-links": get(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "POST /gateway/organizations/current/invitation-links": post(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        json={},
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "DELETE /gateway/organizations/current/invitation-links/{invitation_id}": delete(
+        f"{G}/organizations/current/invitation-links/invitation_matrix",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
     "GET /gateway/organizations/current/services": get(
         f"{G}/organizations/current/services", org_admin()
     ),
