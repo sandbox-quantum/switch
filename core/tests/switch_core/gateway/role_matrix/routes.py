@@ -1410,6 +1410,7 @@ ROUTES: dict[str, Case] = {
         anyone(ok=503),
         why="Your own; this server offers no cloud machines.",
     ),
+    "POST /gateway/hosted-machines/wake": post(f"{G}/hosted-machines/wake", SELF),
     "GET /gateway/hosted-machines/{machine_id}": get(
         f"{G}/hosted-machines/no-such-machine",
         anyone(ok=404),
