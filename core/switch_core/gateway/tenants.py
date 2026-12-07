@@ -424,6 +424,10 @@ LINK_DOMAIN_REFUSAL = (
     "This invite link is only for certain email addresses. Sign in with your "
     "work email address, or ask an admin of the organization to invite you."
 )
+ORGANIZATION_LINK_ELSEWHERE = (
+    "This is an organization invite link. An organization admin revokes it in "
+    "Organization settings › Users."
+)
 ORGANIZATION_LINK_GONE = (
     "This invite link no longer works. Ask an admin of the organization for a new one."
 )
@@ -1954,8 +1958,13 @@ async def revoke_invitation(
     invitation_store: Annotated[InvitationStore, Depends(get_invitation_store)],
     user: Annotated[User, Depends(require_tenant_admin)],
 ) -> InvitationDetail:
-    """Revoke an invitation of the bound tenant. Admins only."""
+    """Revoke an invitation of the bound tenant. Admins only. An
+    organization invite link is its organization's to revoke, recorded in
+    its audit log, so it is refused here (and not listed)."""
     _require_bound_tenant(tenant_id)
+    found = await session.get(Invitation, invitation_id)
+    if found is not None and found.organization_link:
+        raise HTTPException(status_code=409, detail=ORGANIZATION_LINK_ELSEWHERE)
     try:
         invitation = await invitation_store.revoke(session, invitation_id)
     except ValueError as exc:

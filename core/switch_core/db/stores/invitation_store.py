@@ -151,13 +151,17 @@ class InvitationStore:
         return invitation
 
     async def list_for_tenant(self, session: AsyncSession) -> list[Invitation]:
-        """Every invitation of the session's bound tenant.
+        """Every invitation of the session's bound tenant that is the
+        workspace's own: an organization invite link is its organization's,
+        listed and revoked there (`gateway/organization_invite_links.py`).
 
         No `WHERE tenant_id = …` of its own: the policy is what narrows this,
         the same as every other listing in this package.
         """
         result = await session.execute(
-            select(Invitation).order_by(Invitation.created_at)
+            select(Invitation)
+            .where(Invitation.organization_link.is_(False))
+            .order_by(Invitation.created_at)
         )
         return list(result.scalars().all())
 
@@ -213,6 +217,26 @@ class InvitationStore:
             .where(Invitation.email.is_not(None), Invitation.created_at > since)
         )
         return int(result.scalar_one())
+
+    async def revoke_organization_links_made_by(
+        self, session: AsyncSession, tenant_id: str, user_id: str
+    ) -> list[Invitation]:
+        """`revoke_made_by` for the organization invite links alone, which
+        stop with their maker's `org_admin` role whatever their role in the
+        workspace."""
+        result = await session.execute(
+            update(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.created_by == user_id,
+                Invitation.organization_link.is_(True),
+                _usable(),
+            )
+            .values(revoked_at=func.now())
+            .returning(Invitation)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
 
     async def revoke_made_by(
         self, session: AsyncSession, tenant_id: str, user_id: str

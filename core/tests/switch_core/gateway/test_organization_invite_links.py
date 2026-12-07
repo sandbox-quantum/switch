@@ -41,9 +41,11 @@ from switch_core.gateway.organization_invite_links import (
 )
 from switch_core.gateway.tenants import (
     LINK_DOMAIN_REFUSAL,
+    ORGANIZATION_LINK_ELSEWHERE,
     ORGANIZATION_LINK_MAKER_GONE,
 )
 from switch_core.organization_invite_link_notices import InviteLinkJoinNotices
+from switch_core.organization_mirror import apply_from_directory
 from switch_core.workos_directory import (
     LINK_MAKER_GONE,
     REMOVED_FROM_ORGANIZATION,
@@ -60,6 +62,9 @@ from tests.switch_core.gateway.test_organization_routes import (
     _client,
     _workspace,
 )
+from tests.switch_core.test_organization_mirror_apply import (
+    _dependencies as _mirror_dependencies,
+)
 
 DASHBOARD = "https://rooms.example.test"
 
@@ -72,6 +77,8 @@ class _WorkOS:
         self.memberships: dict[tuple[str, str], tuple[str, str]] = {}
         self.created: list[dict[str, str]] = []
         self.create_fails = False
+        # The query strings of the lists, as sent.
+        self.listed: list[str] = []
 
     def api(self, request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/user_management/organization_memberships"
@@ -85,6 +92,7 @@ class _WorkOS:
                 body["role_slug"],
             )
             return httpx.Response(201, json={"id": "om_new", **body})
+        self.listed.append(request.url.query.decode())
         subject = request.url.params["user_id"]
         organization = request.url.params.get("organization_id")
         # As WorkOS lists them: active ones only, unless `statuses` (which
@@ -456,6 +464,27 @@ class TestRedeemingALink:
         assert await _uses_left(session_factory, tenant_id, made["id"]) == 2
         assert await _in_organization(session_factory, organization_id, bea) is None
 
+    async def test_it_asks_workos_for_memberships_in_every_status(
+        self, session_factory
+    ) -> None:
+        """WorkOS lists active memberships only unless asked for others, and
+        reads `statuses` repeated, as its own clients send it; an inactive
+        membership missed here would be reactivated by the create."""
+        workos = _WorkOS()
+        ada, tenant_id, _ = await _organization(session_factory, workos)
+        app = _with(session_factory, workos, None)
+        made = await _make_link(app, ada, tenant_id)
+        bea = await _person(session_factory)
+
+        joined = await _accept(app, bea, made["token"])
+
+        assert joined.status_code == 200, joined.text
+        [joiner_query] = [q for q in workos.listed if f"user_id=user_{bea}" in q]
+        assert "statuses=active&statuses=inactive&statuses=pending" in joiner_query, (
+            joiner_query
+        )
+        assert f"organization_id={WORKOS_ORGANIZATION}" in joiner_query
+
     async def test_a_maker_workos_has_demoted_since_is_refused(
         self, session_factory
     ) -> None:
@@ -554,3 +583,66 @@ class TestRedeemingALink:
             for who in (bea, cid)
         ]
         assert joined.count("member") == 1
+
+
+class TestTheWorkspaceRoutes:
+    async def test_they_neither_list_nor_revoke_an_organization_link(
+        self, session_factory
+    ) -> None:
+        workos = _WorkOS()
+        ada, tenant_id, organization_id = await _organization(session_factory, workos)
+        app = _with(session_factory, workos, None)
+        made = await _make_link(app, ada, tenant_id)
+
+        async with _client(app, ada, tenant_id) as client:
+            listed = await client.get(f"/tenants/{tenant_id}/invitations")
+            revoked = await client.delete(
+                f"/tenants/{tenant_id}/invitations/{made['id']}"
+            )
+
+        assert listed.status_code == 200, listed.text
+        assert made["id"] not in [i["id"] for i in listed.json()]
+        assert revoked.status_code == 409
+        assert revoked.json()["detail"] == ORGANIZATION_LINK_ELSEWHERE
+        async with tenant_session(session_factory, tenant_id) as session:
+            link = await session.get(Invitation, made["id"])
+        assert link is not None and link.revoked_at is None
+        assert await _organization_actions(session_factory, organization_id) == [
+            "organization.invite_link_created"
+        ]
+
+
+class TestWhenTheMakerStopsBeingOrgAdmin:
+    async def test_workos_demoting_them_revokes_their_links_though_they_stay_workspace_admin(
+        self, session_factory
+    ) -> None:
+        workos = _WorkOS()
+        ada, tenant_id, organization_id = await _organization(session_factory, workos)
+        app = _with(session_factory, workos, None)
+        made = await _make_link(app, ada, tenant_id)
+        async with tenant_session(session_factory, tenant_id) as session:
+            membership = await session.get(TenantMember, (tenant_id, ada))
+        assert membership is not None and membership.role == "admin"
+
+        await apply_from_directory(
+            session_factory,
+            _mirror_dependencies(session_factory),
+            organization_id=organization_id,
+            workos_organization_id=WORKOS_ORGANIZATION,
+            user_id=ada,
+            wanted="member",
+            source="directory_event",
+        )
+
+        async with tenant_session(session_factory, tenant_id) as session:
+            link = await session.get(Invitation, made["id"])
+            still = await session.get(TenantMember, (tenant_id, ada))
+        assert link is not None and link.revoked_at is not None
+        assert still is not None and still.role == "admin"
+        assert "organization.invite_link_revoked" in await _organization_actions(
+            session_factory, organization_id
+        )
+        bea = await _person(session_factory)
+        refused = await _accept(app, bea, made["token"])
+        assert refused.status_code == 403
+        assert workos.created == []
