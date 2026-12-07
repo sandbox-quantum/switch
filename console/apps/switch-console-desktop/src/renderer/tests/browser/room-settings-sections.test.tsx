@@ -460,6 +460,57 @@ describe('putting a room in a group', () => {
     });
   });
 
+  it('lets a workspace admin who may not change the room still file it and take it out', async () => {
+    permissions.value = {
+      canWrite: false,
+      canChangeMembers: false,
+      canInviteAgents: false,
+      canAddPeople: false,
+      canRemoveMembers: false,
+      canManage: false,
+    };
+    const el = await renderPanel();
+    const picker = el.querySelector<HTMLElement>('[aria-label="Group"]')!;
+    expect(picker).not.toBeNull();
+
+    await click(picker);
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.trim() === 'Design'
+      )!
+    );
+    expect(setRoomGroup).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      roomId: 'room-1',
+      groupId: 'g-1',
+    });
+  });
+
+  it('lets such an admin take a filed room out by picking no group', async () => {
+    permissions.value = {
+      canWrite: false,
+      canChangeMembers: false,
+      canInviteAgents: false,
+      canAddPeople: false,
+      canRemoveMembers: false,
+      canManage: false,
+    };
+    getRoomDetail.mockResolvedValue({ ...ROOM, groupId: 'g-1', groupName: 'Design' });
+    const el = await renderPanel();
+
+    await click(el.querySelector<HTMLElement>('[aria-label="Group"]')!);
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent?.trim() === 'No group'
+      )!
+    );
+    expect(setRoomGroup).toHaveBeenLastCalledWith({
+      workspaceId: 'ws-1',
+      roomId: 'room-1',
+      groupId: null,
+    });
+  });
+
   it('names a group the server does not, without offering to change it', async () => {
     admin.value = false;
     getRoomDetail.mockResolvedValue({ ...ROOM, groupId: 'g-9', groupName: null });

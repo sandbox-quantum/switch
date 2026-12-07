@@ -56,15 +56,17 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
   permissions: RoomPermissions;
   /**
    * Whether the viewer administers the room's workspace. Putting a room in a
-   * group is theirs alone: a group can decide who may address an agent.
-   * Taking it out needs only write access to the room.
+   * group is theirs alone, a group being able to decide who may address an
+   * agent, and they may file any room they can see: seeing its settings means
+   * they can. They take it out by picking "No group"; anyone else needs
+   * write access to the room to take it out.
    */
   administersWorkspace: boolean;
   host: RoomSettingsHost;
 }) {
   const [accessState, setAccessState] = useState<WriteState>({ phase: 'idle' });
   const [groupState, setGroupState] = useState<WriteState>({ phase: 'idle' });
-  const picksGroup = permissions.canWrite && administersWorkspace;
+  const picksGroup = administersWorkspace;
   const groups = useQuery({
     queryKey: ['remote-room-groups', host.scope],
     queryFn: () => host.listGroups(),
@@ -161,7 +163,7 @@ export const AccessAndGroupFields = observer(function AccessAndGroupFields({
         ) : (
           <span className="flex min-h-8 items-center gap-2 text-sm text-foreground">
             {groupText}
-            {permissions.canWrite && room.groupId !== null && (
+            {(permissions.canWrite || administersWorkspace) && room.groupId !== null && (
               <Button
                 size="xs"
                 variant="outline"
