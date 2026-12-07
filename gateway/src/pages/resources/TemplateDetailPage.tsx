@@ -42,7 +42,15 @@ import {
 import { formatDateTime } from "../../theme/format";
 import { duplicateDraft } from "../templates/duplicate";
 import TemplateRunDialog from "../templates/TemplateRunDialog";
-import { FORMER_MEMBER, USE_CASES, createsLine, useCaseLabel } from "../templates/templateRows";
+import {
+  FORMER_MEMBER,
+  USE_CASES,
+  createsLine,
+  formerMember,
+  ownerHasLeft,
+  ownerLabel,
+  useCaseLabel,
+} from "../templates/templateRows";
 import CreateTemplateDialog, { type TemplateDraft } from "./CreateTemplateDialog";
 import { formatBytes, templateFilename } from "./templateFormat";
 import { useTemplateValidation } from "./useTemplateValidation";
@@ -60,8 +68,8 @@ function readOnlyReason(template: TemplateDetail): string {
   if (template.official) {
     return "Maintained by Switch, so nobody can change it. Copy or download it to make your own version.";
   }
-  return template.owner_name === null
-    ? "This template belongs to a former member. You can copy or download it; only the platform operator can change it."
+  return ownerHasLeft(template)
+    ? `This template belongs to ${formerMember(template.owner_name)}. You can copy or download it; only the platform operator can change it.`
     : `This template belongs to ${template.owner_name}. You can copy or download it; only they can change it.`;
 }
 
@@ -135,7 +143,7 @@ function TemplateDetail() {
     ? "Comes with Switch"
     : user !== null && template.owner_id === user.id
       ? "Yours"
-      : `Uploaded by ${template.owner_name ?? FORMER_MEMBER.toLowerCase()}`;
+      : `Uploaded by ${template.owner_name === null ? FORMER_MEMBER.toLowerCase() : ownerLabel(template)}`;
 
   const duplicate = async () => {
     setCopyError(null);

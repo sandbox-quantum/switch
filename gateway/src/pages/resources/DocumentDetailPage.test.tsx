@@ -11,6 +11,7 @@ const doc: DocumentDetail = {
   id: "d1",
   owner_id: "u2",
   owner_name: "Bob",
+  owner_in_workspace: true,
   read_visibility: "public",
   write_visibility: "public",
   name: "Runbook",
@@ -85,6 +86,15 @@ describe("DocumentDetailPage", () => {
     expect(screen.getByText("This document belongs to Bob. Only they can change it.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Transfer ownership" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete document" })).toBeNull();
+  });
+
+  it("leaves a removed member's document to the platform operator", async () => {
+    showWith({ can_edit: false, can_manage: false, can_transfer: false, owner_in_workspace: false });
+    await screen.findByDisplayValue("Runbook");
+    expect(
+      screen.getByText("This document belongs to Bob, a former member. Only the platform operator can change it."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Only they can change it/)).toBeNull();
   });
 
   it("lets someone who may write it edit it, but not who may see it, hand it over or delete it", async () => {

@@ -3893,6 +3893,9 @@ export type StoredTemplateSummary = {
   creator: string;
   /** The owner's user id, so the Console can mark the signed-in user's own templates. Null for one that comes with Switch. */
   ownerId: string | null;
+  /** False once the owner has left the workspace, when only the platform
+   * operator can change it. A server that does not say is read as true. */
+  ownerInWorkspace: boolean;
   /** Comes with Switch: served by the server itself, and nobody can change or delete it. */
   official: boolean;
   /** Starts at 1 and goes up by one each time the document is changed. */
@@ -3919,6 +3922,7 @@ type RegistryTemplateSummary = {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  owner_in_workspace?: boolean;
   name: string;
   description: string;
   kind: string;
@@ -3938,6 +3942,7 @@ function toSummary(t: RegistryTemplateSummary): StoredTemplateSummary {
     kind: t.kind,
     creator: t.owner_name ?? t.owner_id ?? 'Switch',
     ownerId: t.owner_id,
+    ownerInWorkspace: t.owner_in_workspace ?? true,
     official: t.official ?? false,
     // A server that does not report versions is read as being on the first.
     version: t.version ?? 1,

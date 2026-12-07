@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.authz import Principal, can, can_manage, can_read_in_package, owns
 from switch_core.bridges.resource.service import ResourceService
-from switch_core.db.models import Package, User
+from switch_core.db.models import Package, User, require_tenant_id
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
@@ -46,7 +46,8 @@ def _to_detail(
     pkg: Package,
     reader: Principal,
     *,
-    owner_name: str | None = None,
+    owner_name: str | None,
+    owner_in_workspace: bool,
     references_count: int = 0,
     documents_count: int = 0,
     attached_rooms_count: int = 0,
@@ -56,6 +57,7 @@ def _to_detail(
         id=pkg.id,
         owner_id=pkg.owner_id,
         owner_name=owner_name,
+        owner_in_workspace=owner_in_workspace,
         read_visibility=pkg.read_visibility,
         write_visibility=pkg.write_visibility,
         name=pkg.name,
@@ -89,17 +91,15 @@ async def _enrich(
     )
     ref_counts = await resource_service.get_package_reference_counts(session, ids)
     doc_counts = await resource_service.get_package_document_counts(session, ids)
-    owner_ids = list({p.owner_id for p in pkgs})
-    owners: dict[str, str] = {}
-    for oid in owner_ids:
-        u = await user_store.get(session, oid)
-        if u is not None:
-            owners[oid] = u.name
+    owner_ids = {p.owner_id for p in pkgs}
+    owners = await user_store.names_by_id(session, owner_ids)
+    staying = await user_store.on_roster(session, require_tenant_id(), owner_ids)
     return [
         _to_detail(
             p,
             reader,
             owner_name=owners.get(p.owner_id),
+            owner_in_workspace=p.owner_id in staying,
             references_count=ref_counts.get(p.id, 0),
             documents_count=doc_counts.get(p.id, 0),
             attached_rooms_count=rooms[p.id].attached,

@@ -2251,6 +2251,10 @@ class ReferenceDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     type: str
@@ -2473,6 +2477,10 @@ class DocumentDetail(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2517,6 +2525,10 @@ class DocumentSummary(BaseModel):
     id: str
     owner_id: str | None = None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2579,6 +2591,10 @@ class PackageDetail(BaseModel):
     id: str
     owner_id: str
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     read_visibility: str
     write_visibility: str
     name: str
@@ -2648,6 +2664,10 @@ class TemplateSummary(BaseModel):
     # None for an official template, which comes with Switch.
     owner_id: str | None
     owner_name: str | None = None
+    # Whether the owner is still in the workspace (a member, or an org_admin
+    # of its organization); false when they have left, or there is none. Only
+    # the platform operator can change what a former member still owns.
+    owner_in_workspace: bool
     name: str
     description: str
     kind: str

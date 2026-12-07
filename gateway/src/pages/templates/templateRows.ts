@@ -6,6 +6,18 @@ export const TEMPLATE_NAME_MAX = 200;
 /** What the catalogue calls an owner who has left the workspace. */
 export const FORMER_MEMBER = "Former member";
 
+/** An owner who has left the workspace, in a sentence: "Carol, a former
+ * member", or "a former member" when the server has no name for them. */
+export function formerMember(name: string | null): string {
+  return name === null ? "a former member" : `${name}, a former member`;
+}
+
+/** Whether a template's owner has left the workspace, and with it the
+ * standing to change it. */
+export function ownerHasLeft(template: TemplateSummary): boolean {
+  return template.owner_id !== null && (!template.owner_in_workspace || template.owner_name === null);
+}
+
 /** The server's list of use cases, in the order a picker offers them. */
 export const USE_CASES: readonly { value: TemplateUseCase; label: string }[] = [
   { value: "engineering", label: "Engineering" },
@@ -23,7 +35,8 @@ export function useCaseLabel(useCase: TemplateUseCase): string {
 }
 
 export function ownerLabel(template: TemplateSummary): string {
-  return template.owner_name ?? FORMER_MEMBER;
+  if (!ownerHasLeft(template)) return template.owner_name ?? FORMER_MEMBER;
+  return template.owner_name === null ? FORMER_MEMBER : `${template.owner_name} (former member)`;
 }
 
 const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`;
@@ -45,8 +58,8 @@ export function createsLine(template: TemplateSummary): string | null {
  * the greyed item. A former member can do neither, so only the platform
  * operator can. */
 function ownedElsewhere(template: TemplateSummary, verb: "change" | "delete"): string {
-  if (template.owner_name === null) {
-    return `“${template.name}” belongs to a former member. Only the platform operator can ${verb} it.`;
+  if (ownerHasLeft(template)) {
+    return `“${template.name}” belongs to ${formerMember(template.owner_name)}. Only the platform operator can ${verb} it.`;
   }
   return `“${template.name}” belongs to ${template.owner_name}. Only they can ${verb} it.`;
 }

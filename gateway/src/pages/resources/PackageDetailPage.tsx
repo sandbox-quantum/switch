@@ -72,7 +72,7 @@ export default function PackageDetailPage() {
         </Typography>
         <AccessChip pair={pkg} />
       </Stack>
-      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name)} />}
+      {!pkg.can_edit && <ReadOnlyBanner whose={ownerCanChange("package", pkg.owner_id, pkg.owner_name, pkg.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <InfoSection pkg={pkg} />

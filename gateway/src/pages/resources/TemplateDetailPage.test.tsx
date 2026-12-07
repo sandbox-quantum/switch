@@ -12,6 +12,7 @@ const OWNED: TemplateDetail = {
   id: "t-1",
   owner_id: "u-2",
   owner_name: "Bob",
+  owner_in_workspace: true,
   official: false,
   name: "Standup",
   description: "A daily standup room",
@@ -142,14 +143,25 @@ describe("TemplateDetailPage", () => {
     expect(screen.getByText("Created", { selector: "span" })).toBeTruthy();
   });
 
-  it("says a template whose owner has left is its own to change", async () => {
-    showWith({ ...OWNED, owner_name: null });
+  it("leaves a template whose owner has no name to the platform operator", async () => {
+    showWith({ ...OWNED, owner_name: null, owner_in_workspace: false });
     expect(
       await screen.findByText(
         "This template belongs to a former member. You can copy or download it; only the platform operator can change it.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Uploaded by former member")).toBeTruthy();
+  });
+
+  it("names a removed member as a former member, whom it no longer answers to", async () => {
+    showWith({ ...OWNED, owner_name: "Carol", owner_in_workspace: false });
+    expect(
+      await screen.findByText(
+        "This template belongs to Carol, a former member. You can copy or download it; only the platform operator can change it.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Uploaded by Carol (former member)")).toBeTruthy();
+    expect(screen.queryByText(/only they can change it/)).toBeNull();
   });
 
   it("says what the template is for, what it creates, and when it was last used", async () => {

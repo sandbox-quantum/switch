@@ -16,6 +16,7 @@ const template = (over: Partial<TemplateSummary> = {}): TemplateSummary => ({
   id: "t-1",
   owner_id: "u-2",
   owner_name: "Bob",
+  owner_in_workspace: true,
   official: false,
   name: "Standup",
   description: "A daily standup room",
@@ -65,6 +66,14 @@ describe("templateMenu", () => {
     const menu = reasons(template({ write_visibility: "public", can_edit: true }));
     expect(menu.edit).toBeNull();
     expect(menu.delete).toBe("“Standup” belongs to Bob. Only they can delete it.");
+  });
+
+  it("leaves a removed member's template to the platform operator, naming them", () => {
+    expect(reasons(template({ owner_name: "Carol", owner_in_workspace: false }))).toEqual({
+      edit: "“Standup” belongs to Carol, a former member. Only the platform operator can change it.",
+      duplicate: null,
+      delete: "“Standup” belongs to Carol, a former member. Only the platform operator can delete it.",
+    });
   });
 
   it("leaves a template whose owner has left to the platform operator", () => {
@@ -118,6 +127,10 @@ describe("what a card says", () => {
 
   it("calls an owner who has left a former member", () => {
     expect(ownerLabel(template({ owner_name: null }))).toBe("Former member");
+    expect(ownerLabel(template({ owner_name: "Carol", owner_in_workspace: false }))).toBe(
+      "Carol (former member)",
+    );
+    expect(ownerLabel(template({ owner_name: "Carol" }))).toBe("Carol");
   });
 });
 

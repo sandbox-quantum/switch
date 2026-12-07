@@ -12,6 +12,7 @@ const REF: ReferenceDetail = {
   id: "r1",
   owner_id: "u1",
   owner_name: "Ada",
+  owner_in_workspace: true,
   read_visibility: "public",
   write_visibility: "private",
   type: "github",
@@ -104,6 +105,22 @@ describe("ReferenceDetailPage", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to resources" }));
     expect(screen.getByTestId("where").textContent).toBe("/resources?tab=references");
+  });
+
+  it("names a removed member as a former member, leaving their reference to the operator", async () => {
+    answerFetch({
+      ...PAGE_READS,
+      "GET /references/r1": [
+        200,
+        { ...REF, owner_id: "u9", owner_name: "Carol", owner_in_workspace: false, can_edit: false, can_manage: false },
+      ],
+    });
+    show();
+
+    expect(
+      await screen.findByText("This reference belongs to Carol, a former member. Only the platform operator can change it."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Only they can change it/)).toBeNull();
   });
 
   it("names a former member as the owner of a reference whose owner has no name", async () => {

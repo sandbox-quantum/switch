@@ -12,6 +12,7 @@ const PKG: PackageDetail = {
   id: "p1",
   owner_id: "u1",
   owner_name: "Ada",
+  owner_in_workspace: true,
   read_visibility: "public",
   write_visibility: "private",
   name: "Onboarding",

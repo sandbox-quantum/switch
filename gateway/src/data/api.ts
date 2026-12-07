@@ -3167,6 +3167,9 @@ export interface ReferenceDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   type: string;
@@ -3225,6 +3228,9 @@ export interface DocumentSummary {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3592,6 +3598,9 @@ export interface PackageDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3788,6 +3797,9 @@ export interface TemplateSummary {
   /** Null for a template that comes with Switch. */
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   /** Comes with Switch: on every workspace, and changed by nobody. */
   official: boolean;
   name: string;

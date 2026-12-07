@@ -14,7 +14,7 @@ from switch_core.bridges.resource.service import (
     ReferenceTypeView,
     ResourceService,
 )
-from switch_core.db.models import Reference, User
+from switch_core.db.models import Reference, User, require_tenant_id
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
@@ -52,7 +52,8 @@ def _to_detail(
     reader: Principal,
     *,
     readable: bool,
-    owner_name: str | None = None,
+    owner_name: str | None,
+    owner_in_workspace: bool,
     type_display_name: str | None = None,
     attached_rooms_count: int = 0,
     hidden_rooms_count: int,
@@ -62,6 +63,7 @@ def _to_detail(
         id=ref.id,
         owner_id=ref.owner_id,
         owner_name=owner_name,
+        owner_in_workspace=owner_in_workspace,
         read_visibility=ref.read_visibility,
         write_visibility=ref.write_visibility,
         type=ref.type,
@@ -105,11 +107,8 @@ async def _enrich(
         session, [r.id for r in refs]
     )
     owner_ids = {r.owner_id for r in refs if r.owner_id is not None}
-    owners: dict[str, str] = {}
-    for oid in owner_ids:
-        u = await user_store.get(session, oid)
-        if u is not None:
-            owners[oid] = u.name
+    owners = await user_store.names_by_id(session, owner_ids)
+    staying = await user_store.on_roster(session, require_tenant_id(), owner_ids)
     type_names = await resource_service.resolve_display_names(
         session, {r.type for r in refs}
     )
@@ -119,6 +118,7 @@ async def _enrich(
             reader,
             readable=readable(r),
             owner_name=owners.get(r.owner_id),
+            owner_in_workspace=r.owner_id in staying,
             type_display_name=type_names.get(r.type),
             attached_rooms_count=counts[r.id].attached,
             hidden_rooms_count=counts[r.id].hidden,

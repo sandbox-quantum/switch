@@ -407,6 +407,83 @@ class TestTemplateRuns:
         assert run_id in _ids(listed, "root_room_id")
 
 
+class TestAFormerMembersThings:
+    async def test_say_whether_their_owner_is_still_in_the_workspace(
+        self, asker: Asker
+    ) -> None:
+        """A removed member still owns what they left behind, so its pages
+        say they are no longer in the workspace, and with that, that only the
+        operator can change it. The organization's admin is in it without a
+        membership row."""
+        with tenant_scope(TENANT):
+            async with asker.session_factory() as session:
+                leaver = User(
+                    name="Carol", email="carol@privacy.example.invalid", role="user"
+                )
+                session.add(leaver)
+                await session.flush()
+                owners = {
+                    "former": leaver.id,
+                    "member": asker.id_of(Persona.OWNER),
+                    "org admin": asker.id_of(Persona.ORG_ADMIN),
+                }
+                items: dict[str, dict[str, str]] = {}
+                for who, owner_id in owners.items():
+                    reference = _reference(owner_id, "public")
+                    reference.name = f"{who} reference"
+                    document = Document(
+                        owner_id=owner_id,
+                        name=f"{who} document",
+                        description="",
+                        instructions="",
+                        content="",
+                        read_visibility="public",
+                        write_visibility="private",
+                    )
+                    package = Package(
+                        owner_id=owner_id,
+                        name=f"{who} package",
+                        description="",
+                        instructions="",
+                        read_visibility="public",
+                        write_visibility="private",
+                    )
+                    template = Template(
+                        owner_id=owner_id,
+                        name=f"{who} template",
+                        description="",
+                        kind="room",
+                        content="name: kept\n",
+                        read_visibility="public",
+                        write_visibility="private",
+                    )
+                    session.add_all([reference, document, package, template])
+                    await session.flush()
+                    items[who] = {
+                        "references": reference.id,
+                        "documents": document.id,
+                        "packages": package.id,
+                        "templates": template.id,
+                    }
+                await session.commit()
+
+        expected = {"former": False, "member": True, "org admin": True}
+        for kind in ("references", "documents", "packages", "templates"):
+            listed = await asker.ask(Persona.MEMBER, "GET", f"/{kind}")
+            assert listed.status_code == 200, listed.text
+            in_list = {row["id"]: row["owner_in_workspace"] for row in listed.json()}
+            for who, staying in expected.items():
+                item = items[who][kind]
+                detail = await asker.ask(Persona.MEMBER, "GET", f"/{kind}/{item}")
+                assert detail.status_code == 200, detail.text
+                assert (
+                    detail.json()["owner_in_workspace"],
+                    in_list[item],
+                ) == (staying, staying), (kind, who)
+                if who == "former":
+                    assert detail.json()["owner_name"] == "Carol"
+
+
 class TestRemovingAMember:
     async def test_their_private_things_do_not_pass_to_the_admin(
         self, session_factory: async_sessionmaker[AsyncSession]

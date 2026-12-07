@@ -24,6 +24,9 @@ export type LibraryItem = {
   ownerId: string;
   /** Null when the server could not name the owner. */
   ownerName: string | null;
+  /** False once the owner has left the workspace, when only the platform
+   * operator can change it. A server that does not say is read as true. */
+  ownerInWorkspace: boolean;
   readVisibility: LibraryVisibility;
   writeVisibility: LibraryVisibility;
   /** A reference's type slug ("github"); null for a document. */

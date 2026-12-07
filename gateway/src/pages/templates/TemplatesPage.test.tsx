@@ -15,6 +15,7 @@ const template = (over: Partial<TemplateSummary>): TemplateSummary => ({
   id: "t-1",
   owner_id: "u-1",
   owner_name: "Ada",
+  owner_in_workspace: true,
   official: false,
   name: "Standup",
   description: "A daily standup room",

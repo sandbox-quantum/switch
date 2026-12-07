@@ -177,10 +177,16 @@ export function parseUrls(text: string): string[] {
 }
 
 export function ownerText(
-  item: Pick<LibraryItem, 'ownerId' | 'ownerName'>,
+  item: Pick<LibraryItem, 'ownerId' | 'ownerName' | 'ownerInWorkspace'>,
   viewerId: string | null
 ) {
   if (viewerId !== null && item.ownerId === viewerId) return 'Owned by you';
+  // Someone who has left can no longer change it, so the name alone would
+  // send people to ask them.
+  if (!item.ownerInWorkspace)
+    return item.ownerName
+      ? `Owned by ${item.ownerName}, a former member`
+      : 'Owned by a former member';
   return item.ownerName ? `Owned by ${item.ownerName}` : null;
 }
 
