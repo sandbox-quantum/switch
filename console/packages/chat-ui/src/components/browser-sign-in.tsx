@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { Check, CircleAlert, CircleCheck, Copy, ExternalLink } from 'lucide-react';
+import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link } from 'lucide-react';
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import { browserSignInAccount } from '../model/buddy-setup';
@@ -193,6 +193,7 @@ export function BrowserSignInPanel({
           </SignInStep>
         )}
       </ol>
+      <OtherComputerLink url={url} />
       {!waitingForCode && (visited || sending.isSuccess) && (
         <p className="flex items-center gap-2 text-xs text-foreground-muted" role="status">
           <Spinner className="size-3" />
@@ -207,6 +208,42 @@ export function BrowserSignInPanel({
           {failureText(sending.error, 'The code could not be sent. Start the sign-in again.')}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The sign-in page's address, to open in another browser or on another
+ * computer: one where the account is signed in, as following the button here
+ * can lead to a login page that loses it.
+ */
+function OtherComputerLink({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="space-y-1 text-xs text-foreground-muted">
+      <p>Signing in somewhere else? Open this address there:</p>
+      <div className="flex items-center gap-2">
+        <code
+          className="min-w-0 flex-1 truncate rounded bg-background-2 px-2 py-1 font-mono select-all"
+          title={url}
+        >
+          {url}
+        </code>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label="Copy the sign-in link"
+          onClick={() =>
+            void navigator.clipboard?.writeText(url).then(
+              () => setCopied(true),
+              () => {}
+            )
+          }
+        >
+          {copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
+          {copied ? 'Copied' : 'Copy link'}
+        </Button>
+      </div>
     </div>
   );
 }

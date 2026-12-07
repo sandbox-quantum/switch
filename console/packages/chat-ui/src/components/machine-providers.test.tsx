@@ -537,10 +537,21 @@ describe('GiveMachineLogin', () => {
       expect(screen.getByText('Paste it on the sign-in page in your browser')).toBeInTheDocument();
       expect(screen.getByText('Waiting for you to finish signing in…')).toBeInTheDocument();
 
+      // The address itself, for a browser elsewhere signed in to the account.
+      expect(screen.getByText(device)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Copy the sign-in link' }));
+      expect(writeText).toHaveBeenLastCalledWith(device);
+      writeText.mockClear();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Copy the sign-in link' })).toHaveTextContent(
+          'Copied'
+        )
+      );
+
       // Opening it again does not copy again.
       await userEvent.click(screen.getByRole('link', { name: /Open the page again/ }));
       await waitFor(() => expect(openPage).toHaveBeenCalledTimes(2));
-      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).not.toHaveBeenCalled();
     });
 
     it('still opens the page where there is no clipboard to copy the code to', async () => {
