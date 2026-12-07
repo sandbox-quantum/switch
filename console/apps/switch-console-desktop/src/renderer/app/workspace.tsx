@@ -66,7 +66,8 @@ export const Workspace = observer(function Workspace() {
   }, []);
 
   // Here rather than in the sidebar's agent list, which is not always drawn.
-  useWakeOnReturn(switchServersStore.activeServerId);
+  const serverId = switchServersStore.activeServerId;
+  useWakeOnReturn(serverId, workspacesStore.idOnServerInScope(serverId));
 
   useEffect(
     () =>

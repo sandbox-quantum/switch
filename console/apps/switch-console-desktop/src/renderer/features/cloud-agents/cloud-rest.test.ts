@@ -34,9 +34,35 @@ const NOW = Date.parse('2026-01-15T00:00:00Z');
 describe('cloudRest', () => {
   it('tells a sleeping machine, one waking up, and one at work apart', () => {
     expect(cloudRest(asleep, NOW)).toBe('asleep');
-    const waking = { ...asleep, desired_state: 'running', stop_reason: null, sleeping: false };
+    const waking = {
+      ...asleep,
+      desired_state: 'running',
+      stop_reason: null,
+      sleeping: false,
+      start: { kind: 'wake', since: null, waiting_for_room: false },
+    };
     expect(cloudRest({ ...waking, state: 'provisioning' } as CloudMachine, NOW)).toBe('waking');
-    expect(cloudRest({ ...waking, state: 'ready' } as CloudMachine, NOW)).toBeNull();
+    expect(cloudRest({ ...waking, state: 'ready', start: null } as CloudMachine, NOW)).toBeNull();
+  });
+
+  it('does not call a first start, or a box waiting for room, a wake', () => {
+    const starting = {
+      ...asleep,
+      state: 'provisioning',
+      desired_state: 'running',
+      stop_reason: null,
+      sleeping: false,
+    };
+    const first = { kind: 'first', since: null, waiting_for_room: false };
+    const noRoom = { kind: 'wake', since: null, waiting_for_room: true };
+    expect(cloudRest({ ...starting, start: first } as CloudMachine, NOW)).toBeNull();
+    expect(cloudRest({ ...starting, start: noRoom } as CloudMachine, NOW)).toBeNull();
+    // Asked to run again and not yet on its way up, so with no start said: a wake.
+    expect(cloudRest({ ...starting, state: 'stopped', start: null } as CloudMachine, NOW)).toBe(
+      'waking'
+    );
+    // A v1 machine takes minutes to boot: never called a wake.
+    expect(cloudRest({ ...starting, backend: 'vm' } as CloudMachine, NOW)).toBeNull();
   });
 
   it('says nothing for a machine its owner stopped, or none', () => {
@@ -47,7 +73,7 @@ describe('cloudRest', () => {
 });
 
 describe('wakeDue', () => {
-  it('wakes at most once a minute per server', () => {
+  it('wakes at most once a minute per server and workspace', () => {
     const last = new Map<string, number>();
     expect(wakeDue('a', NOW, last)).toBe(true);
     expect(wakeDue('a', NOW + 1_000, last)).toBe(false);

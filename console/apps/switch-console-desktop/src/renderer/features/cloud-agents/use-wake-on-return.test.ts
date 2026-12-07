@@ -20,18 +20,22 @@ const START = Date.parse('2026-01-15T00:00:00Z');
 let unmount: () => void = () => {};
 
 /** Mounts the hook on `serverId`: each test takes a server of its own, since the throttle is kept per server. */
-async function open(serverId: string, client = new QueryClient()) {
+async function open(serverId: string, client = new QueryClient(), workspaceId = 'w-1') {
   const host = document.createElement('div');
   const root = createRoot(host);
-  function Probe() {
-    useWakeOnReturn(serverId);
+  function Probe({ workspace }: { workspace: string }) {
+    useWakeOnReturn(serverId, workspace);
     return null;
   }
-  await act(async () => {
-    root.render(createElement(QueryClientProvider, { client }, createElement(Probe)));
-  });
+  const show = (workspace: string) =>
+    act(async () => {
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(Probe, { workspace }))
+      );
+    });
+  await show(workspaceId);
   unmount = () => act(() => root.unmount());
-  return client;
+  return { client, show };
 }
 
 /** A sign of the person at the window, and the wake it sends (if any) settled. */
@@ -95,6 +99,17 @@ describe('useWakeOnReturn', () => {
     vi.setSystemTime(START + WAKE_EVERY_MS);
     await sign(window, 'focus');
     expect(wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('wakes the box of another workspace on the same server at once', async () => {
+    const { show } = await open('two');
+    expect(wake).toHaveBeenCalledTimes(1);
+    // Each workspace has a box of its own: the minute just spent on the
+    // first does not hold this one off.
+    await show('w-2');
+    expect(wake).toHaveBeenCalledTimes(2);
+    await show('w-1');
+    expect(wake).toHaveBeenCalledTimes(2);
   });
 
   it('stops listening once it is gone', async () => {

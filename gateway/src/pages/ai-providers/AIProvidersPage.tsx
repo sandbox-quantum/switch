@@ -19,9 +19,19 @@ const STATE: Record<string, string> = {
  * and the person being here wakes it (`CloudWarmUp`). Null when it is neither.
  */
 export function cloudRestLabel(machine: CloudMachine | undefined): string | null {
-  if (machine === undefined) return null;
+  // In error it is neither: the device's own state says so, and nothing here wakes it.
+  if (machine === undefined || machine.state === "error") return null;
   if (machine.sleeping) return "Asleep · it wakes as soon as you are back";
-  if (machine.desired_state === "running" && machine.state !== "ready" && machine.state !== "error")
+  // A box's wake only: a first start, one waiting for room, and a v1
+  // machine's boot all take minutes. `start` is said only once the box is on
+  // its way up, so none said is still a wake.
+  if (
+    machine.backend === "box" &&
+    machine.desired_state === "running" &&
+    machine.state !== "ready" &&
+    machine.start?.kind !== "first" &&
+    !machine.start?.waiting_for_room
+  )
     return "Waking up · back in about half a minute";
   return null;
 }
