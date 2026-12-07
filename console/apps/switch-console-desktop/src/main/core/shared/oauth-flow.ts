@@ -29,7 +29,6 @@ export async function executeOAuthFlow(
     authorizeUrl,
     exchangeUrl,
     successRedirectUrl,
-    errorRedirectUrl,
     extraParams,
     timeoutMs = 300_000,
   } = options;
@@ -41,7 +40,6 @@ export async function executeOAuthFlow(
   const { code } = await startLoopbackServer({
     authorizeUrl,
     successRedirectUrl,
-    errorRedirectUrl,
     state,
     codeChallenge,
     extraParams,
@@ -58,7 +56,6 @@ export async function executeOAuthFlow(
 interface LoopbackOptions {
   authorizeUrl: string;
   successRedirectUrl: string;
-  errorRedirectUrl: string;
   state: string;
   codeChallenge: string;
   extraParams?: Record<string, string>;
@@ -69,7 +66,6 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
   const {
     authorizeUrl,
     successRedirectUrl,
-    errorRedirectUrl,
     state,
     codeChallenge,
     extraParams,
@@ -99,9 +95,7 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
       const code = url.searchParams.get('code');
 
       if (returnedState !== state || !code) {
-        res.writeHead(302, { Location: errorRedirectUrl }).end();
-        reject(new Error('State mismatch or missing code in OAuth callback'));
-        setTimeout(() => server.close(), 1000);
+        res.writeHead(400).end();
         return;
       }
 

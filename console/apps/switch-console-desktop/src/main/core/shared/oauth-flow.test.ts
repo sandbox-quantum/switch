@@ -115,4 +115,89 @@ describe('executeOAuthFlow', () => {
       exchangeServer.close();
     }
   });
+
+  it('ignores unsolicited or invalid /callback requests without aborting the OAuth flow', async () => {
+    const exchangeServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as {
+          state: string;
+          code: string;
+          code_verifier: string;
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            access_token: 'test-token',
+            received_code: parsed.code,
+            received_state: parsed.state,
+          })
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => exchangeServer.listen(0, '127.0.0.1', resolve));
+    const exchangePort = (exchangeServer.address() as { port: number }).port;
+
+    openExternalMock.mockImplementation(async (authorizeFullUrl: string) => {
+      const parsedAuthUrl = new URL(authorizeFullUrl);
+      const state = parsedAuthUrl.searchParams.get('state')!;
+      const redirectUri = parsedAuthUrl.searchParams.get('redirect_uri')!;
+      const callbackUrl = new URL(redirectUri);
+      const port = Number(callbackUrl.port);
+
+      // Unsolicited request with no state or code
+      const noParamsRes = await sendRawRequest(port, '/callback', '127.0.0.1');
+      expect(noParamsRes.statusCode).toBe(400);
+
+      // Unsolicited request with mismatched state
+      const badStateRes = await sendRawRequest(
+        port,
+        '/callback?state=wrong-state&code=attacker-code',
+        '127.0.0.1'
+      );
+      expect(badStateRes.statusCode).toBe(400);
+
+      // Callback with missing code
+      const missingCodeRes = await sendRawRequest(
+        port,
+        `/callback?state=${encodeURIComponent(state)}`,
+        '127.0.0.1'
+      );
+      expect(missingCodeRes.statusCode).toBe(400);
+
+      // Wait past the old 1000ms server.close() delay to ensure the server stays open
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+
+      // Legitimate callback arrives with valid state and code
+      const validRes = await sendRawRequest(
+        port,
+        `/callback?state=${encodeURIComponent(state)}&code=legit-code`,
+        '127.0.0.1'
+      );
+      expect(validRes.statusCode).toBe(302);
+      expect(validRes.headers.location).toBe('https://example.com/success');
+    });
+
+    try {
+      const result = await executeOAuthFlow({
+        authorizeUrl: 'https://example.com/oauth/authorize',
+        exchangeUrl: `http://127.0.0.1:${exchangePort}/exchange`,
+        successRedirectUrl: 'https://example.com/success',
+        errorRedirectUrl: 'https://example.com/error',
+        timeoutMs: 5000,
+      });
+
+      expect(result).toEqual({
+        access_token: 'test-token',
+        received_code: 'legit-code',
+        received_state: expect.any(String),
+      });
+    } finally {
+      exchangeServer.close();
+    }
+  });
 });
