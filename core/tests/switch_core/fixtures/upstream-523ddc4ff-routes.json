@@ -87,6 +87,10 @@
   ],
   [
    "DELETE",
+   "/organizations/current/invitation-links/{invitation_id}"
+  ],
+  [
+   "DELETE",
    "/organizations/current/invitations/{invitation_id}"
   ],
   [
@@ -516,6 +520,10 @@
   [
    "GET",
    "/organizations/current/guardrails"
+  ],
+  [
+   "GET",
+   "/organizations/current/invitation-links"
   ],
   [
    "GET",
@@ -1140,6 +1148,10 @@
   [
    "POST",
    "/organizations/current/connector-apps/{service}/manifest/conversion"
+  ],
+  [
+   "POST",
+   "/organizations/current/invitation-links"
   ],
   [
    "POST",

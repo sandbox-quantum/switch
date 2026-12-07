@@ -88,7 +88,7 @@ def build_service_harness(
     harness.app.state.service_broker = broker
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        None, {}, SignInFlows(session_factory, TEST_KEYRING)
+        None, {}, SignInFlows(session_factory, TEST_KEYRING), "auto"
     )
     return harness, broker
 

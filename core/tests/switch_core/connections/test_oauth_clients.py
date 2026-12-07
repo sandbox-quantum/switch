@@ -419,26 +419,26 @@ async def test_the_runtime_role_registers_outside_any_tenant(
     assert row.oauth_client_id == client.client_id
 
 
-def test_registers_cores_callback_only_where_sign_ins_use_it() -> None:
+def test_registers_cores_callback_wherever_the_entry_lists_it_and_the_server_has_a_public_url() -> (
+    None
+):
     core = f"{PUBLIC}/gateway/service-connections/example/flows/callback"
     both: list[RedirectMode] = ["loopback", "core"]
-    # Beside loopback, Core's callback is registered only once the server
-    # names it, and only where it has a public URL.
-    assert redirect_uris("example", both, None, PUBLIC, None) == [LOOPBACK_REDIRECT_URI]
-    assert redirect_uris("example", both, "loopback", PUBLIC, None) == [
-        LOOPBACK_REDIRECT_URI
-    ]
-    assert redirect_uris("example", both, "core", PUBLIC, None) == [
+    # Beside loopback, Core's callback is registered wherever the server has a
+    # public URL, as sign-ins started on the web come back to it.
+    assert redirect_uris("example", both, PUBLIC, None) == [
         LOOPBACK_REDIRECT_URI,
         core,
     ]
-    assert redirect_uris("example", both, "core", None, [43123, 43124]) == [
+    assert redirect_uris("example", both, None, [43123, 43124]) == [
         "http://127.0.0.1:43123/switch-services/callback",
         "http://127.0.0.1:43124/switch-services/callback",
     ]
-    # Alone, it is registered wherever the server has a public URL.
-    assert redirect_uris("example", ["core"], None, PUBLIC, None) == [core]
-    assert redirect_uris("example", ["core"], None, None, None) == []
+    assert redirect_uris("example", ["loopback"], PUBLIC, None) == [
+        LOOPBACK_REDIRECT_URI
+    ]
+    assert redirect_uris("example", ["core"], PUBLIC, None) == [core]
+    assert redirect_uris("example", ["core"], None, None) == []
     assert core_callback(PUBLIC + "/", "example") == core
 
 
@@ -466,10 +466,10 @@ def test_signs_in_the_way_the_server_names_where_it_can_else_the_entrys_first(
     assert sign_in_mode(modes, named, public_url) == mode
 
 
-async def test_naming_core_registers_again_with_cores_callback(
+async def test_a_public_url_registers_again_with_cores_callback(
     session_factory, vendor
 ) -> None:
-    def client(named: RedirectMode | None) -> RegisteredClient:
+    def client(public_url: str | None) -> RegisteredClient:
         return RegisteredClient(
             service="example",
             name="Example",
@@ -478,7 +478,7 @@ async def test_naming_core_registers_again_with_cores_callback(
             http=vendor.client(),
             client_name="Switch (switch.example.com)",
             redirect_uris=redirect_uris(
-                "example", ["loopback", "core"], named, PUBLIC, PORTS
+                "example", ["loopback", "core"], public_url, PORTS
             ),
             scopes=SCOPES,
         )
@@ -488,7 +488,7 @@ async def test_naming_core_registers_again_with_cores_callback(
     loopback = [loopback_redirect(port) for port in PORTS]
     assert vendor.registrations[-1]["redirect_uris"] == loopback
     assert (await client(None).credentials(endpoints, "")) == first
-    second = await client("core").credentials(endpoints, "")
+    second = await client(PUBLIC).credentials(endpoints, "")
     assert second.client_id != first.client_id
     assert vendor.registrations[-1]["redirect_uris"] == [
         *loopback,

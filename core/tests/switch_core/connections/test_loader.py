@@ -324,7 +324,7 @@ def test_the_shipped_sentry_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
     assert oauth.revocation_discovered is True
@@ -611,7 +611,7 @@ def test_the_shipped_trello_entry_asks_for_the_whole_groups_trello_grants():
     # nothing to set up on the server.
     assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
     assert oauth.client_settings is None
-    assert oauth.redirect == ["loopback"]
+    assert oauth.redirect == ["loopback", "core"]
     # A client registered without a port signed in on one it never named.
     assert oauth.loopback_ports is None
     assert oauth.prompt == "consent"
@@ -793,7 +793,7 @@ def test_the_shipped_notion_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert (oauth.authorization_url, oauth.token_url) == (None, None)
@@ -830,7 +830,7 @@ def test_the_shipped_supabase_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     # Supabase matches a loopback redirect's port, so the ports are fixed.
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
@@ -1118,7 +1118,7 @@ def test_the_shipped_cloudflare_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert oauth.revocation_discovered is True
@@ -1732,6 +1732,19 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
             "    redirect: [loopback, core]\n    unchecked: Publish it.\n",
             "unchecked is for a static client",
         ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: Allow it.\n"
+            "      docs: https://docs.example.test/allow\n",
+            "allow_list is for an entry that lists core",
+        ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [core]\n    manual_sign_in: true\n",
+            "manual_sign_in is for an entry that lists loopback",
+        ),
     ],
 )
 def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
@@ -1741,6 +1754,42 @@ def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
     _write_example(catalog_copy, OAUTH_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=f"(?s)example is invalid.*{message}"):
         load_catalog(catalog_copy)
+
+
+def test_an_oauth_entry_may_say_what_its_vendors_admin_allows(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: In Example, open Settings and add Switch's address.\n"
+            "      docs: https://docs.example.test/allow\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.allow_list is not None
+    assert oauth.allow_list.admin == "An Example admin"
+    assert oauth.allow_list.docs == "https://docs.example.test/allow"
+
+
+def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
+    """Atlassian, Bitbucket, Pendo and Datadog refuse a web sign-in until an
+    admin allows Core's callback; the others need nothing."""
+    allowing = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.allow_list is not None
+    }
+    assert allowing == {"atlassian", "bitbucket", "pendo", "datadog"}
+    manual = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.manual_sign_in
+    }
+    assert manual == allowing
 
 
 GET_IDENTITY = (

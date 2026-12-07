@@ -256,6 +256,12 @@ _ALLOWED_MODULES = {
     "switch_core.visibility.hosted_migration",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
+    # An organization invite link stops when its maker stops being the
+    # organization's `org_admin`, whichever of its workspaces it sits in and
+    # whatever their membership there: enumerate the organization's
+    # workspaces, then revoke each one's links with it bound. The WorkOS
+    # mirror calls this with nothing bound at all.
+    "switch_core.invitation_revocation",
 }
 
 # Every module allowed to open a session straight from the factory. Not short,
