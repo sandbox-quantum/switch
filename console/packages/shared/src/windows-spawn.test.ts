@@ -119,7 +119,9 @@ describe('resolveWindowsCommandPath', () => {
 
   it('does not search the working directory for bare command names', () => {
     const repoOnly = existsIn(['C:\\repo\\npm.cmd']);
-    expect(resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists: repoOnly })).toBeNull();
+    expect(
+      resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists: repoOnly })
+    ).toBeNull();
     expect(
       resolveWindowsCommandPath({
         command: 'npm',
