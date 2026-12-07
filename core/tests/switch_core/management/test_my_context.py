@@ -372,6 +372,7 @@ async def _another_workspace_with_a_bridge(harness: Harness) -> str:
     async with harness.session_factory() as session:
         session.add(Tenant(id="tenant-other", slug="other", name="Other"))
         await session.commit()
+    await add_member(harness.session_factory, "other-member", "tenant-other")
     async with tenant_session(harness.session_factory, "tenant-other") as session:
         client = Client(
             type="bridge",
@@ -398,8 +399,10 @@ async def test_it_lists_only_its_own_workspaces_messaging_apps(
     buddy_id, key, _ = await _setup(harness)
     other_bridge_id = await _another_workspace_with_a_bridge(harness)
 
-    apps = (await _context(client, buddy_id, key))["messaging_apps"]
+    context = await _context(client, buddy_id, key)
+    apps = context["messaging_apps"]
 
+    assert context["workspace"]["members"] == 1
     assert sorted(app["name"] for app in apps["connected"]) == [
         "Acme Discord",
         "Acme Slack",

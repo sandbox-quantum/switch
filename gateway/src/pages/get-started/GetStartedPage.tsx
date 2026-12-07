@@ -492,6 +492,7 @@ function MeetPage({
 
   return (
     <BuddyFrame
+      intro={null}
       step="meet"
       title="Meet switch-buddy"
       lines={intro}
@@ -849,6 +850,7 @@ function ProviderPage({
   }, [startOnceReady]);
   return (
     <BuddyFrame
+      intro={null}
       step="providers"
       title="Set up an AI provider"
       lines={[PROVIDER_ASK]}
@@ -1601,6 +1603,7 @@ function SettingUpPage({
 
   return (
     <BuddyFrame
+      intro={null}
       step={done ? "ready" : "setup"}
       title="Setting up switch-buddy"
       lines={lines}

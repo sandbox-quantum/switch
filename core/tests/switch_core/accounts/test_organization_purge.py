@@ -522,6 +522,42 @@ async def test_a_failed_account_is_recorded_and_retried_after_the_organization_w
     assert await _count(session_factory, User, User.id == dave) == 0
 
 
+async def test_a_kept_accounts_box_in_a_purged_workspace_is_torn_down(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A box serves one workspace. When that workspace is purged the box has
+    nothing left to serve, so it goes too, though its owner is kept: taken
+    off the workspace instead, it would be left pointing at one that is gone."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    _, (elsewhere,) = await _organization(session_factory, 1)
+    owner = await _person(session_factory, "owner", [workspace, elsewhere], None)
+    async with tenant_session(session_factory, workspace) as session:
+        machine = await seed_machine(
+            session,
+            owner_id=owner,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="box",
+        )
+        await session.commit()
+        machine_id = machine.id
+    purge, _, _ = _purge(session_factory)
+
+    plan = await purge.plan(organization_id)
+    assert plan.refusals == []
+    assert plan.machines == [machine_id] and plan.detached_machines == []
+    first = await purge.run(plan, "TICKET-9")
+
+    assert not first.finished
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert machine is not None and machine.desired_state == "deleted"
+    assert await _count(session_factory, Tenant, Tenant.id == workspace) == 1
+    assert await _count(session_factory, User, User.id == owner) == 1
+
+
 @pytest.mark.parametrize(("backend", "revoked"), [("box", True), ("vm", False)])
 async def test_tearing_down_a_box_machine_revokes_its_controller(
     session_factory: async_sessionmaker[AsyncSession], backend: str, revoked: bool

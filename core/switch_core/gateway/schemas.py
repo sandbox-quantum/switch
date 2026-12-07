@@ -1966,6 +1966,8 @@ class JoinableTenant(BaseModel):
     tenant_id: str
     tenant_slug: str
     tenant_name: str
+    # None only for a workspace from before organizations.
+    organization_name: str | None
     domain: str
 
 

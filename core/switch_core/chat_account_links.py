@@ -11,6 +11,7 @@ typed somewhere else.
 import logging
 from collections.abc import Callable, Mapping
 from typing import Literal
+from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,14 +50,18 @@ MESSAGING_APPS_PATH = "/settings/messaging-apps"
 _warned_no_dashboard = False
 
 
-def way_back_to_switch(dashboard_base_url: str | None) -> str | None:
+def way_back_to_switch(
+    dashboard_base_url: str | None, linked_bridge_id: str | None
+) -> str | None:
     """The line that points a chat account's holder back to where they link
     accounts in Switch, for the end of a message about a link.
 
     Most people start a link in a browser and come here to tap a number, so
-    the message says where to go back to. None on a server with no dashboard
-    address, where there is nowhere true to point: said once in the log
-    rather than guessed at.
+    the message says where to go back to. After a link is confirmed,
+    `linked_bridge_id` names the app it was in, and the page opens on saying
+    so, as it does for someone who waited there. None on a server with no
+    dashboard address, where there is nowhere true to point: said once in the
+    log rather than guessed at.
     """
     global _warned_no_dashboard
     if dashboard_base_url is None:
@@ -69,7 +74,10 @@ def way_back_to_switch(dashboard_base_url: str | None) -> str | None:
                 "serves the dashboard."
             )
         return None
-    return f"Back to Switch: {dashboard_base_url.rstrip('/')}{MESSAGING_APPS_PATH}"
+    page = f"{dashboard_base_url.rstrip('/')}{MESSAGING_APPS_PATH}"
+    if linked_bridge_id is not None:
+        page = f"{page}?{urlencode({'linked': linked_bridge_id})}"
+    return f"Back to Switch: {page}"
 
 
 def with_way_back(text: str, way_back: str | None) -> str:

@@ -73,7 +73,10 @@ from switch_core.bridges.collaboration.models import (
     RetireOutcome,
     error_kind_for_status,
 )
-from switch_core.bridges.collaboration.session.renderers import position_action
+from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
+    position_action,
+)
 from switch_core.bridges.collaboration.session.renderers.slack import (
     STREAM_SLOTS,
     SlackMessage,
@@ -83,6 +86,7 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
     render_attention,
     render_request,
     render_turn_with_request,
+    ticked_positions,
     with_mention,
 )
 from switch_core.bridges.collaboration.slack.agent_groups import (
@@ -426,32 +430,10 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 
 # Where Slack serves private files from, commercial and GovSlack.
-# Each entry carries a leading dot so suffix checks never match lookalike
-# domains such as attacker-slack.com or evil-slack-gov.com.
-_SLACK_FILE_DOMAINS = (".slack.com", ".slack-gov.com")
-_SLACK_FILE_ROOT_HOSTS = frozenset({"slack.com", "slack-gov.com"})
-
-
-def _is_slack_file_url(url: str) -> bool:
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower().rstrip(".")
-    if (
-        parts.scheme != "https"
-        or not host
-        or host.startswith(".")
-        or ".." in host
-        or parts.port not in (None, 443)
-        or "@" in parts.netloc
-        or parts.username is not None
-        or parts.password is not None
-    ):
-        return False
-    return host in _SLACK_FILE_ROOT_HOSTS or any(
-        host == domain.lstrip(".")
-        or host.endswith(domain if domain.startswith(".") else f".{domain}")
-        for domain in _SLACK_FILE_DOMAINS
-    )
-
+_SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -3402,6 +3384,8 @@ class SlackAdapter(PlatformAdapter):
             )
         return RetireOutcome(outcome="archived")
 
+    dm_channel_is_private_channel: ClassVar[bool] = True
+
     async def create_dm_channel(
         self,
         *,
@@ -4766,6 +4750,11 @@ class SlackAdapter(PlatformAdapter):
                         sender_display_name=user.display_name,
                         action_id=action_id,
                         value=value,
+                        picked=ticked_positions(
+                            payload, str(action.get("block_id", ""))
+                        )
+                        if action_id == PICKS_ACTION
+                        else [],
                         message_ref=message_ref,
                         thread_ref=thread_ref,
                         interaction_id=str(
@@ -5430,7 +5419,26 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        if not _is_slack_file_url(url):
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError as exc:
+            raise ValueError(f"{url!r} is not a Slack file URL") from exc
+        host = (parts.hostname or "").lower().rstrip(".")
+        if (
+            "\\" in url
+            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+            or parts.scheme != "https"
+            or port not in (None, 443)
+            or "@" in parts.netloc
+            or parts.username
+            or parts.password
+            or not _SLACK_FILE_HOST_RE.fullmatch(host)
+            or not any(
+                host == domain or host.endswith(f".{domain}")
+                for domain in _SLACK_FILE_DOMAINS
+            )
+        ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (
             httpx.AsyncClient(follow_redirects=False) as client,

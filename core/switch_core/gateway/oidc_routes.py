@@ -40,6 +40,7 @@ from switch_core.gateway.auth import (
     initial_tenant_claim,
     set_session_cookie,
     signed_in_now,
+    signed_in_tenant_claim,
     signup_refused_by_edge,
     tenants_with_invitations_for,
 )
@@ -49,6 +50,7 @@ from switch_core.gateway.authkit_sign_in import (
     authorize_provider,
     forwarded_from,
     take_authkit_sign_in,
+    with_invited_organization,
 )
 from switch_core.gateway.browser_handoff import checked_next
 from switch_core.gateway.dependencies import (
@@ -570,7 +572,7 @@ async def oidc_login(
             request,
             _redirect_uri(request, config),
             pending,
-            forwarded_from(request),
+            await with_invited_organization(request, forwarded_from(request)),
             config.keyring,
             provider=authorize_provider(authkit_provider),
             restarted=restart is not None,
@@ -667,6 +669,7 @@ async def _oidc_identity(request: Request, config: SwitchConfig) -> Identity:
         name=claims.get("name") or email.split("@")[0],
         match_legacy=True,
         provider_session=None,
+        workos_organization_id=None,
     )
 
 
@@ -927,7 +930,9 @@ async def oidc_callback(
     response = RedirectResponse(
         url=_on_dashboard(config, pending.next or "/"), status_code=303
     )
-    tenant_id = await initial_tenant_claim(session_factory, user_store, user)
+    tenant_id = await signed_in_tenant_claim(
+        session_factory, user_store, user, identity.workos_organization_id
+    )
     set_session_cookie(
         response,
         user,

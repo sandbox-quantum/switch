@@ -25,6 +25,8 @@ const listOrganizationsWithoutWorkspace = vi.hoisted(() => vi.fn());
 const leaveOrganization = vi.hoisted(() => vi.fn());
 const acceptInvitation = vi.hoisted(() => vi.fn());
 const oidcLogin = vi.hoisted(() => vi.fn());
+const listManagedAgents = vi.hoisted(() => vi.fn());
+const navigate = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -56,6 +58,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       leaveOrganization,
       switchCloud: () => Promise.resolve(null),
     },
+    managedAgents: { list: listManagedAgents },
     embeddedController: { precheckProviders: () => {} },
   },
   events: { on: () => () => {}, emit: () => {} },
@@ -120,8 +123,12 @@ vi.mock('@renderer/features/switch-buddy/buddy-step', () => ({
   BuddyStep: () => <div>Meet switch-buddy</div>,
 }));
 
+vi.mock('@renderer/features/free-beta/free-beta-landing', () => ({
+  readFreeBetaBeforeLanding: () => Promise.resolve(),
+}));
+
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
-  useNavigate: () => ({ navigate: vi.fn() }),
+  useNavigate: () => ({ navigate }),
 }));
 
 vi.mock('@renderer/lib/telemetry/report', () => ({ report: vi.fn() }));
@@ -130,7 +137,7 @@ import { runInAction } from 'mobx';
 import { OnboardingFlow } from '@renderer/features/onboarding/onboarding-flow';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 
-function workspace(id: string, name: string) {
+function workspace(id: string, name: string, organization: string | null = null) {
   return {
     id,
     serverId: 'srv-1',
@@ -138,6 +145,8 @@ function workspace(id: string, name: string) {
     tenantId: `tenant-${id}`,
     slug: name.toLowerCase(),
     role: 'member' as const,
+    organizationId: organization === null ? null : `org-${organization}`,
+    organizationName: organization,
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:00:00Z',
   };
@@ -158,6 +167,8 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
+  listManagedAgents.mockReset().mockResolvedValue([]);
+  navigate.mockReset();
   resolveWorkspaces.mockReset();
   createWorkspace.mockReset();
   setActiveWorkspace.mockReset().mockResolvedValue(undefined);
@@ -356,11 +367,55 @@ describe('picking a workspace after signing in', () => {
     expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toContain('Retry');
   });
 
-  it('offers workspaces open to your e-mail domain, and joins one', async () => {
+  it('does not offer workspaces open to your e-mail domain to someone already in one', async () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     listJoinableWorkspaces.mockResolvedValue({
       kind: 'listed',
-      workspaces: [{ tenantId: 't-9', workspaceName: 'Skunkworks', domain: 'acme.example' }],
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Skunkworks',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    // Nothing to choose between: the one they are in opens.
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+    expect(el.querySelectorAll('[data-testid="joinable-workspace-row"]')).toHaveLength(0);
+  });
+
+  it('goes on for someone already in a workspace though the domain check failed', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    listJoinableWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
+
+    await renderAtPickWorkspace();
+
+    expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
+  });
+
+  it('offers workspaces open to your e-mail domain to someone in none who cannot set one up, and joins one', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Skunkworks',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
     });
     joinByDomain.mockResolvedValue(workspace('ws-9', 'Skunkworks'));
 
@@ -380,14 +435,124 @@ describe('picking a workspace after signing in', () => {
     expect(onboardingStore.page).toBe('meetBuddy');
   });
 
+  it('goes on to setting up an organization past a workspace open to your e-mail domain', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Default',
+          organizationName: null,
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).not.toContain('Open to anyone at acme.example');
+    expect(el.textContent).not.toContain('Choose your');
+  });
+
   it('does not choose for you when the domain check failed', async () => {
-    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
     listJoinableWorkspaces.mockRejectedValue(new Error('gateway unreachable'));
 
     const el = await renderAtPickWorkspace();
 
     expect(setActiveWorkspace).not.toHaveBeenCalled();
     expect(el.textContent).toContain('gateway unreachable');
+  });
+
+  it('draws a spinner and nothing of the first run while it asks where the account stands', async () => {
+    resolveWorkspaces.mockReturnValue(new Promise(() => {}));
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.querySelector('[data-testid="first-run-waiting"]')).not.toBeNull();
+    expect(el.textContent).toBe('');
+  });
+
+  it('opens the app, with no buddy page in between, for someone who has a switch-buddy there', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Globex')]);
+    let answer: (agents: unknown[]) => void = () => {};
+    listManagedAgents.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+
+    const el = await renderAtPickWorkspace();
+    await click(el, 'Globex');
+
+    // The picker stays while the workspace's agents are read.
+    expect(listManagedAgents).toHaveBeenCalledWith('srv-1');
+    expect(onboardingStore.page).toBe('pickWorkspace');
+
+    await act(async () => answer([{ name: 'switch-buddy-ada' }]));
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('server', { serverId: 'srv-1' }));
+    expect(el.textContent).not.toContain('Meet switch-buddy');
+  });
+
+  it('goes on to the buddy page when the agents there cannot be read', async () => {
+    resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
+    listManagedAgents.mockRejectedValue(new Error('gateway unreachable'));
+
+    await renderAtPickWorkspace();
+
+    expect(onboardingStore.page).toBe('meetBuddy');
+  });
+
+  it('names organizations, with the workspace only where one has several', async () => {
+    resolveWorkspaces.mockResolvedValue([
+      workspace('ws-1', 'Default', 'Acme'),
+      workspace('ws-2', 'Default', 'Globex'),
+      workspace('ws-3', 'Research', 'Globex'),
+    ]);
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('Choose your organization');
+    expect(el.textContent).not.toContain('Choose your workspace');
+    const rows = [...el.querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows).toEqual([
+      'AAcmememberOpen',
+      'GGlobexDefaultmemberOpen',
+      'GGlobexResearchmemberOpen',
+    ]);
+  });
+
+  it('names the organization of a workspace open to your e-mail domain', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    workspaceCreation.mockResolvedValue({
+      canCreate: false,
+      canAddWorkspace: false,
+      oneWorkspacePerOrganization: true,
+      organizations: true,
+      workspaceId: 'ws-1',
+    });
+    listJoinableWorkspaces.mockResolvedValue({
+      kind: 'listed',
+      workspaces: [
+        {
+          tenantId: 't-9',
+          workspaceName: 'Default',
+          organizationName: 'Initech',
+          domain: 'acme.example',
+        },
+      ],
+    });
+
+    const el = await renderAtPickWorkspace();
+
+    expect(el.textContent).toContain('Choose your organization');
+    const rows = [...el.querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows).toEqual(['IInitechOpen to anyone at acme.exampleJoin']);
   });
 
   it('does not ask a question with one answer', async () => {
@@ -509,7 +674,7 @@ describe('picking a workspace after signing in', () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
     expect(onboardingStore.page).toBe('meetBuddy');
   });
@@ -794,7 +959,7 @@ describe('in no organization where organizations live in the shared account', ()
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme')]);
     await click(el, 'Sign in again');
 
-    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, false);
+    expect(oidcLogin).toHaveBeenCalledWith('srv-1', null, null);
     expect(setActiveWorkspace).toHaveBeenCalledWith('ws-1');
   });
 });

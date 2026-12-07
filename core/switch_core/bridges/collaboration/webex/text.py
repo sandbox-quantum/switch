@@ -214,6 +214,7 @@ def read_message(message: dict[str, object], bot_id: str | None) -> Inbound:
 
 # A Webex mention in raw markup: `<@personId:…>`, `<@personEmail:…>`, `<@all>`.
 _RAW_MENTION = re.compile(r"<@", re.IGNORECASE)
+_ZERO_WIDTH_SPACE = "\u200b"
 
 
 def defuse_raw_mentions(text: str) -> str:
@@ -224,7 +225,7 @@ def defuse_raw_mentions(text: str) -> str:
     the mentions this bridge writes itself, for people Switch knows, may do
     that. A zero-width space keeps the text legible and the markup inert.
     """
-    return _RAW_MENTION.sub("<​@", text)
+    return _RAW_MENTION.sub(f"<{_ZERO_WIDTH_SPACE}@", text)
 
 
 def mention(person_id: str, name: str | None = None) -> str:
@@ -244,7 +245,7 @@ def render_mentions(text: str, targets: dict[str, str]) -> str:
         return text
     names = sorted(targets, key=len, reverse=True)
     pattern = re.compile(
-        r"(?<![\w@<])@("
+        r"(?<![\w@<\u200b])@("
         + "|".join(re.escape(name) for name in names)
         + r")(?![\w.-]*\w)",
         re.IGNORECASE,

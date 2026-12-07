@@ -24,11 +24,16 @@ from switch_core.bridges.collaboration.session.form import (
     posted_form,
     resolve_text_answer,
 )
-from switch_core.bridges.collaboration.session.renderers import RequestReference
+from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
+    RequestReference,
+)
 from switch_core.bridges.collaboration.session.renderers.slack import (
+    TICKS_ACTION,
     render_questions,
     render_questions_text,
     render_request,
+    ticked_positions,
 )
 from switch_core.bridges.collaboration.session.text import parse_text_answer
 from switch_core.sessions.contract import (
@@ -124,11 +129,66 @@ def test_one_question_with_one_choice_is_pressable() -> None:
     assert {element["value"] for element in actions["elements"]} == {"opaque-token"}
 
 
-def test_a_multi_select_question_is_not_pressable_even_on_its_own() -> None:
-    """One press is one option, and the question is asking for as many as apply."""
+def test_a_multi_select_question_on_its_own_is_ticked_and_sent() -> None:
+    """One press is one option and the question asks for as many as apply, so
+    the options are checkboxes and one button sends whatever is ticked."""
     request = _amend(_one_question(), multi_select=True)
 
+    blocks = render_questions(request, ONE).blocks
+    actions = _actions(blocks)
+
+    assert actions is not None
+    boxes, send = actions["elements"]
+    assert boxes["type"] == "checkboxes"
+    assert boxes["action_id"] == TICKS_ACTION
+    assert [option["value"] for option in boxes["options"]] == ["1", "2"]
+    assert [option["text"]["text"] for option in boxes["options"]] == [
+        "1. Staging",
+        "2. Production",
+    ]
+    assert (send["type"], send["action_id"], send["value"]) == (
+        "button",
+        PICKS_ACTION,
+        "opaque-token",
+    )
+    assert _footer(blocks) == (
+        "Tick all that apply and press Submit, or reply with `R44` and their "
+        "numbers, e.g. `R44 1,2`."
+    )
+
+
+def test_more_options_than_slack_draws_as_checkboxes_are_typed() -> None:
+    """Some of the options as checkboxes would read as the whole list."""
+    request = _amend_questions(_one_question(), [_question(1, 11, True, False)])
+
     assert _actions(render_questions(request, ONE).blocks) is None
+
+
+def test_a_multi_select_question_among_others_offers_nothing_to_tick() -> None:
+    questions = [_question(1, 2, True, False), _question(2, 2, False, False)]
+    request = _amend_questions(_one_question(), questions)
+
+    assert _actions(render_questions(request, ONE).blocks) is None
+
+
+def test_the_ticks_are_read_from_the_state_of_the_press_that_sends_them() -> None:
+    block_id = "switch:request-answer:request-one"
+    payload = {
+        "state": {
+            "values": {
+                block_id: {
+                    TICKS_ACTION: {
+                        "type": "checkboxes",
+                        "selected_options": [{"value": "2"}, {"value": "1"}],
+                    }
+                }
+            }
+        }
+    }
+
+    assert ticked_positions(payload, block_id) == ["2", "1"]
+    assert ticked_positions(payload, "another-block") == []
+    assert ticked_positions({}, block_id) == []
 
 
 def test_the_card_carries_nothing_that_names_the_session() -> None:
@@ -484,6 +544,31 @@ def test_a_settled_form_stops_asking() -> None:
     assert len(_sections(blocks)) == 1
 
 
+def test_a_closed_form_with_an_unrecognised_outcome_escapes_and_bounds_it() -> None:
+    answered = _requests("formAnswerLifecycle")["request-form"]
+    assert answered.result is not None
+    forged_outcome = "<!channel> Host aborted: <https://evil.test|login> & " + "x" * 300
+    closed = answered.model_copy(
+        update={
+            "state": "closed",
+            "result": answered.result.model_copy(
+                update={"outcome": forged_outcome, "result": None, "command_id": None}
+            ),
+            "decided_by": None,
+        }
+    )
+
+    footer = _footer(render_questions(closed, FORM).blocks)
+    text = render_questions_text(closed, FORM)
+
+    assert "<!channel>" not in footer
+    assert (
+        "&lt;!channel&gt; Host aborted: &lt;https://evil.test|login&gt; &amp;" in footer
+    )
+    assert len(footer) < 250
+    assert text.endswith(footer)
+
+
 # ── Which renderer a request gets ────────────────────────────────────────────
 
 
@@ -602,3 +687,17 @@ def test_unavailable_reason_cannot_forge_markup_in_text_fallback(card):
     assert _footer(message.blocks) == expected
     assert message.text == expected
     assert "<!channel>" not in message.text
+
+
+@pytest.mark.parametrize("card", [_one_question(), _form()])
+def test_unavailable_reason_escapes_mrkdwn_and_bounds_fallback_text(card):
+    reason = (
+        "<!channel> Session failed: <https://attacker.example|login> & " + "x" * 3500
+    )
+    message = render_request(card, ONE, unavailable_reason=reason)
+    notice = _footer(message.blocks)
+    assert message.text == notice
+    assert "<!channel>" not in message.text
+    assert "&lt;!channel&gt;" in message.text
+    assert "&lt;https://attacker.example|login&gt; &amp;" in message.text
+    assert len(message.text) <= 2800

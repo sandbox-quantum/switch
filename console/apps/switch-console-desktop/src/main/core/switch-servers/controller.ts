@@ -33,6 +33,7 @@ import {
   listWorkspacesForServer,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
+import { events } from '@main/lib/events';
 import { log } from '@main/lib/logger';
 import { HostUnreachableError } from '@shared/core/remote-hosts/reachability';
 import type {
@@ -68,6 +69,7 @@ import {
   type SignupResult,
   type StoppedForDeletedAccount,
   type SwitchApiKey,
+  type SignInViewBounds,
   type SwitchAuthConfig,
   type SwitchServer,
   type SwitchUser,
@@ -89,6 +91,7 @@ import type {
   PendingInvitations,
 } from '@shared/core/workspaces/invitations';
 import { isWithdrawnWorkspace, type Workspace } from '@shared/core/workspaces/workspaces';
+import { signInMovedToBrowserChannel } from '@shared/events/switchServerEvents';
 import { createRPCController } from '@shared/lib/ipc/rpc';
 import {
   cancelOidcLogin,
@@ -99,6 +102,7 @@ import {
   type SignupError,
   signup,
 } from './auth';
+import { moveAuthKitView } from './authkit-view';
 import { openDashboardPage } from './dashboard-page';
 import {
   fetchDecisionSettingsFromServer,
@@ -169,6 +173,7 @@ import {
   cancelGitHubBrowserFlow,
 } from './github-browser-flow';
 import { deleteManagedClaudeCredential } from './managed-claude-credential';
+import { recentAuthConfig, rememberAuthConfig } from './recent-auth-config';
 import { hostUnreachable, requireReachableServer, requireServer } from './require-server';
 import {
   assertEncryptedOrConfirmed,
@@ -216,19 +221,24 @@ const SIGN_IN_FAILURE: Record<LoginError['kind'], TelemetrySignInFailure> = {
 
 /**
  * Where a browser sign-in to `server` is done: in Console's own window on a
- * server that cannot hand one back to this computer; WorkOS AuthKit's page in
- * Console's window when that was asked for and the server signs in through
- * AuthKit; the system browser otherwise. A server that stopped signing in
- * through AuthKit since the screen asked gets the browser, and the log says so.
+ * server that cannot hand one back to this computer; WorkOS AuthKit's page on
+ * the app's own sign-in page, at `view`, when that was asked for and the
+ * server signs in through AuthKit; the system browser otherwise. A server that
+ * stopped signing in through AuthKit since the screen asked gets the browser,
+ * and the log says so.
  */
 function oidcSignInPlace(
   server: SwitchServer,
   config: SwitchAuthConfig,
-  inApp: boolean
+  view: SignInViewBounds | null
 ): OidcSignInPlace {
   if (!config.oidcBrowserHandoff) return 'window';
-  if (!inApp) return 'browser';
-  if (config.signInProvider === 'workos') return 'authKitWindow';
+  if (view === null) return 'browser';
+  if (config.signInProvider === 'workos')
+    return {
+      authKitView: view,
+      movedToBrowser: () => events.emit(signInMovedToBrowserChannel, { serverId: server.id }),
+    };
   log.warn('switch-servers: the server no longer signs in through AuthKit; using the browser', {
     server: server.id,
     signInProvider: config.signInProvider,
@@ -555,7 +565,17 @@ async function reportingCloudMachine<T>(
 async function readAuthConfig(server: SwitchServer): Promise<SwitchAuthConfig> {
   const config = await fetchAuthConfig(server);
   recordServerDeploymentKind(server.url, config.deploymentKind);
+  rememberAuthConfig(server.url, config);
   return config;
+}
+
+/**
+ * The server's sign-in settings as read a moment ago, else read now. A
+ * sign-in starts right after the page that offers it read them, and reading
+ * them twice makes the person wait for the same answer.
+ */
+async function authConfigForSignIn(server: SwitchServer): Promise<SwitchAuthConfig> {
+  return recentAuthConfig(server.url) ?? readAuthConfig(server);
 }
 
 /** The servers asked this run, so one predating the answer is not asked on every status check. */
@@ -1145,13 +1165,13 @@ export const switchServersController = createRPCController({
 
   /**
    * `provider`: one of the server's sign-in options, or null for its one SSO
-   * button. `inApp`: show WorkOS AuthKit's page in a window of Console's own
-   * rather than the system browser, on a server signing in through AuthKit.
+   * button. `view`: where on the app's page to show WorkOS AuthKit's page, on
+   * a server signing in through AuthKit; null for the system browser.
    */
   oidcLogin: async (
     serverId: string,
     provider: string | null,
-    inApp: boolean
+    view: SignInViewBounds | null
   ): Promise<Result<true, LoginError>> => {
     const server = await requireServer(serverId);
     const unreachable = hostUnreachable(server);
@@ -1161,8 +1181,8 @@ export const switchServersController = createRPCController({
     }
     let result: Result<true, LoginError>;
     try {
-      const config = await readAuthConfig(server);
-      result = await oidcLogin(server, provider, oidcSignInPlace(server, config, inApp));
+      const config = await authConfigForSignIn(server);
+      result = await oidcLogin(server, provider, oidcSignInPlace(server, config, view));
     } catch (error) {
       // The server's sign-in settings could not be read, or the sign-in threw.
       reportSignIn('oidc', server, 'failed');
@@ -1173,8 +1193,12 @@ export const switchServersController = createRPCController({
     return result;
   },
 
-  /** Gives up a sign-in waiting on the system browser or in the AuthKit window. */
+  /** Gives up a sign-in waiting on the system browser or on AuthKit's page. */
   cancelOidcLogin: (serverId: string): void => cancelOidcLogin(serverId),
+
+  /** Moves AuthKit's page, shown for a sign-in under way, to where the app's page now keeps room for it. */
+  moveSignInView: (serverId: string, bounds: SignInViewBounds): void =>
+    moveAuthKitView(serverId, bounds),
 
   signup: async (params: SignupParams): Promise<Result<SignupResult, SignupError>> => {
     const server = await requireServer(params.serverId);

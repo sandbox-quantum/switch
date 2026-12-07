@@ -58,6 +58,7 @@ class _FakeCore:
 
         self.adapter = SimpleNamespace(
             create_dm_channel=create_dm_channel,
+            dm_channel_is_private_channel=True,
             ensure_channel_subscriptions=ensure_channel_subscriptions,
         )
 
@@ -180,7 +181,9 @@ async def test_a_bridged_chat_opens_a_dm_with_the_callers_linked_account(
     assert response.status_code == 200, response.text
     chat = response.json()["chat"]
     assert chat["bridgeType"] == "slack"
-    assert chat["channelType"] == "direct"
+    # Slack gives the chat a private channel, so its room is a private room:
+    # it routes and takes members like one.
+    assert chat["channelType"] == "channel_private"
     assert core.dm_calls == [
         {"agent_name": "helper", "user_name": "alice.s", "user_external_id": "U-ALICE"}
     ]

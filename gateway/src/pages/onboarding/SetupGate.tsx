@@ -3,6 +3,7 @@ import { FIRST_RUN_PRIMARY_BUTTON } from "@switch-console/chat-ui/components/fir
 import type { LicenseAcceptance, TeamSurvey } from "@switch-console/chat-ui/contracts/onboarding";
 import {
   TEAM_SURVEY_LINES,
+  buddyIntro,
   clearPendingAccept,
   greeting,
   licenseLines,
@@ -89,6 +90,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
   const signingUp = steps.license.accepted_version === null;
   const step = !accepted ? (
     <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false}
+      intro={signingUp ? buddyIntro(user?.name) : null}
       step="license"
       title="Review the license"
       lines={signingUp ? [greeting(user?.name), ...licenseLines("first")] : licenseLines("changed")}
@@ -100,7 +102,7 @@ function FirstRunSteps({ onboarding, children }: { onboarding: boolean; children
       />
     </BuddyFrame>
   ) : steps.survey !== null && steps.survey.answers === null && steps.survey.asked !== false ? (
-    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
+    <BuddyFrame carriedLineId={null} lastLineId={null} cardDelay={0} exit={null} actions={null} leaving={false} intro={null} step="team" title="Tell us about your team" lines={TEAM_SURVEY_LINES}>
       <TeamSurveyStep survey={steps.survey} onAnswered={(survey) => setSteps({ ...steps, survey })} />
     </BuddyFrame>
   ) : null;

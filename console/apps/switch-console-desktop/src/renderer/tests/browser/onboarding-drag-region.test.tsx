@@ -61,7 +61,10 @@ describe('onboarding drag region', () => {
   });
 
   it('keeps the title bar draggable around the way out, and the way out clickable', async () => {
-    const el = await renderSurface({ label: 'Back to the app', onExit: () => {} });
+    const el = await renderSurface({
+      label: 'Back to the app',
+      onExit: () => {},
+    });
     const bar = titlebar(el);
     const exit = [...el.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === 'Back to the app'
@@ -91,6 +94,7 @@ describe('the dashboard’s first-run frame in this window', () => {
     return render(
       <WizardChromeProvider chrome="page" exit={exit}>
         <FirstRunFrame
+          intro={null}
           step="license"
           title="Review the license"
           lines={['First things first – the license.']}

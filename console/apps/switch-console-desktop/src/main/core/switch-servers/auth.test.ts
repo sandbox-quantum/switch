@@ -9,9 +9,12 @@ const keepSeparateDashboard = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('electron', () => ({
   BrowserWindow: vi.fn(),
+  WebContentsView: vi.fn(),
   session: { fromPartition: vi.fn() },
   shell: { openExternal: vi.fn(async () => {}) },
 }));
+const getMainWindow = vi.hoisted(() => vi.fn());
+vi.mock('@main/app/window', () => ({ getMainWindow }));
 vi.mock('@main/app/deeplinks', () => ({ appReturnUrl: () => null, bringToFront: vi.fn() }));
 vi.mock('@main/core/managed-switch-server/secrets', () => ({ readSecrets }));
 vi.mock('@main/core/managed-switch-server/host/host-for-server', () => ({
@@ -54,6 +57,7 @@ const {
   SILENT_LOGIN_HOLD_MS,
   signup,
 } = await import('./auth');
+const { moveAuthKitView } = await import('./authkit-view');
 const electron = await import('electron');
 const { signInErrorMessage } = await import('@switch-console/chat-ui/model/sign-in-options');
 
@@ -999,22 +1003,25 @@ describe('oidcLogin in the system browser', () => {
   });
 });
 
-describe('oidcLogin in the AuthKit window', () => {
+describe('oidcLogin on AuthKit’s page in the app’s window', () => {
   const AUTHORIZE = 'https://api.workos.example/user_management/authorize?client_id=c';
   const AUTHKIT = 'https://auth.example.org/?client_id=c';
   const signedInResponse = () =>
     new Response('{}', { status: 200, headers: { 'set-cookie': 'switch_auth=jwt; Path=/' } });
 
-  /** The sign-in window, with handles on what it would see and do. */
+  const BOUNDS = { x: 100, y: 200, width: 400, height: 580 };
+  const movedToBrowser = vi.fn();
+  /** AuthKit's page, asked for at `BOUNDS`. */
+  const IN_VIEW = { authKitView: BOUNDS, movedToBrowser };
+
+  /** The sign-in page in the app's window, with handles on what it would see and do. */
   function authKitWindow() {
     const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
     let openHandler: ((details: { url: string }) => { action: string }) | undefined;
-    let closed: (() => void) | undefined;
     let destroyed = false;
     const loadURL = vi.fn(async (_url: string) => {});
     const destroy = vi.fn(() => {
       destroyed = true;
-      closed?.();
     });
     const webContents = {
       on: (event: string, listener: (...args: unknown[]) => void) => {
@@ -1023,6 +1030,10 @@ describe('oidcLogin in the AuthKit window', () => {
       setWindowOpenHandler: (handler: typeof openHandler) => {
         openHandler = handler;
       },
+      loadURL,
+      isDestroyed: () => destroyed,
+      close: destroy,
+      focus: vi.fn(),
     };
     let addHeaders:
       | ((
@@ -1038,16 +1049,23 @@ describe('oidcLogin in the AuthKit window', () => {
         }),
       },
     } as never);
-    vi.mocked(electron.BrowserWindow).mockImplementation(function () {
-      return {
-        loadURL,
-        webContents,
-        on: (event: string, listener: () => void) => {
-          if (event === 'closed') closed = listener;
-        },
-        isDestroyed: () => destroyed,
-        destroy,
-      } as never;
+    const setBounds = vi.fn();
+    const view = { webContents, setBounds, setBorderRadius: vi.fn() };
+    vi.mocked(electron.WebContentsView).mockImplementation(function () {
+      return view as never;
+    });
+    // The app's own window, whose page the sign-in page is shown over.
+    const hostListeners = new Map<string, () => void>();
+    const addChildView = vi.fn();
+    const removeChildView = vi.fn();
+    getMainWindow.mockReturnValue({
+      isDestroyed: () => false,
+      contentView: { addChildView, removeChildView },
+      webContents: {
+        getZoomFactor: () => 1.5,
+        on: (event: string, listener: () => void) => hostListeners.set(event, listener),
+        off: (event: string) => hostListeners.delete(event),
+      },
     });
     const emit = (event: string, details: Record<string, unknown>) => {
       const preventDefault = vi.fn();
@@ -1058,6 +1076,10 @@ describe('oidcLogin in the AuthKit window', () => {
       loadURL,
       destroy,
       webContents,
+      view,
+      setBounds,
+      addChildView,
+      removeChildView,
       /** The page the window was opened on. */
       async started(): Promise<URL> {
         await vi.waitFor(() => expect(loadURL).toHaveBeenCalledOnce());
@@ -1074,8 +1096,8 @@ describe('oidcLogin in the AuthKit window', () => {
         });
         return headers;
       },
-      /** The person closes the window. */
-      close: () => closed?.(),
+      /** The app's own page reloads, taking with it the form that asked for the sign-in page. */
+      close: () => hostListeners.get('did-navigate')?.(),
     };
   }
 
@@ -1097,10 +1119,10 @@ describe('oidcLogin in the AuthKit window', () => {
     return new URL(vi.mocked(electron.shell.openExternal).mock.calls[0]![0]);
   }
 
-  it('opens AuthKit’s sign-in in its window, and is signed in when it hands back', async () => {
+  it('shows AuthKit’s sign-in on the app’s page, and is signed in when it hands back', async () => {
     fetchMock.mockResolvedValue(signedInResponse());
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     const start = await win.started();
 
     expect(`${start.origin}${start.pathname}`).toBe(
@@ -1138,7 +1160,7 @@ describe('oidcLogin in the AuthKit window', () => {
     async (url, provider) => {
       fetchMock.mockResolvedValue(signedInResponse());
       const win = authKitWindow();
-      const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+      const result = oidcLogin(EXTERNAL, null, IN_VIEW);
       const start = await win.started();
       win.redirect(AUTHORIZE);
       win.redirect(AUTHKIT);
@@ -1155,6 +1177,7 @@ describe('oidcLogin in the AuthKit window', () => {
       expect(page.searchParams.get('state')).not.toBe(start.searchParams.get('state'));
       expect(page.searchParams.get('return_to')).not.toBe(start.searchParams.get('return_to'));
       await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+      expect(movedToBrowser).toHaveBeenCalledOnce();
 
       await comeBack(page.searchParams.get('return_to')!, {
         code: 'c',
@@ -1166,7 +1189,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it('sends an organization’s own sign-in to the browser on AuthKit’s page, from the address typed', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     win.redirect(AUTHORIZE);
     win.redirect(AUTHKIT);
@@ -1184,7 +1207,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it('starts AuthKit’s page plainly in the browser when no address was passed on', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     win.redirect(AUTHORIZE);
     win.redirect(AUTHKIT);
@@ -1199,7 +1222,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it('takes a provider a page opens in a new window to the browser, and links to the browser as links', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     win.redirect(AUTHORIZE);
     win.redirect(AUTHKIT);
@@ -1220,7 +1243,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it('starts the browser once, however many ways the page tries to leave', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     win.redirect(AUTHORIZE);
     win.redirect(AUTHKIT);
@@ -1235,7 +1258,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it('refuses a page that is not on the web, and starts nothing', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
 
     expect(win.navigate('switchdash://open')).toHaveBeenCalledOnce();
@@ -1247,7 +1270,7 @@ describe('oidcLogin in the AuthKit window', () => {
 
   it("says its requests to the server are Console's, and leaves WorkOS's alone", async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
 
     expect(win.sent('https://switch.example.com/gateway/auth/oidc/callback?code=x')).toEqual({
@@ -1264,18 +1287,39 @@ describe('oidcLogin in the AuthKit window', () => {
     await result;
   });
 
-  it('takes the window closed for the sign-in cancelled', async () => {
+  it('takes the app’s page reloading for the sign-in cancelled, and puts the sign-in page away', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     win.close();
     expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
     expect(electron.shell.openExternal).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(win.removeChildView).toHaveBeenCalledExactlyOnceWith(win.view));
+    expect(win.destroy).toHaveBeenCalledOnce();
   });
 
-  it('closes the window when the sign-in is cancelled from Console', async () => {
+  it('puts the page where the app’s page keeps room for it, in the window’s own pixels, and moves it', async () => {
     const win = authKitWindow();
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
+    await win.started();
+
+    // The app's page is zoomed to 150%.
+    expect(win.addChildView).toHaveBeenCalledExactlyOnceWith(win.view);
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 150, y: 300, width: 600, height: 870 });
+    moveAuthKitView('srv-external', { x: 100, y: 120, width: 400, height: 580 });
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 150, y: 180, width: 600, height: 870 });
+
+    cancelOidcLogin('srv-external');
+    await result;
+    await vi.waitFor(() => expect(win.removeChildView).toHaveBeenCalledOnce());
+    // Nothing left to move once it is put away.
+    moveAuthKitView('srv-external', { x: 0, y: 0, width: 1, height: 1 });
+    expect(win.setBounds).toHaveBeenCalledTimes(2);
+  });
+
+  it('puts the sign-in page away when the sign-in is cancelled from Console', async () => {
+    const win = authKitWindow();
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     cancelOidcLogin('srv-external');
     expect(await result).toMatchObject({ success: false, error: { kind: 'cancelled' } });
@@ -1287,7 +1331,7 @@ describe('oidcLogin in the AuthKit window', () => {
     win.loadURL.mockRejectedValueOnce(
       Object.assign(new Error('ERR_NAME_NOT_RESOLVED (-105)'), { code: 'ERR_NAME_NOT_RESOLVED' })
     );
-    expect(await oidcLogin(EXTERNAL, null, 'authKitWindow')).toEqual({
+    expect(await oidcLogin(EXTERNAL, null, IN_VIEW)).toEqual({
       success: false,
       error: {
         kind: 'failed',
@@ -1296,12 +1340,12 @@ describe('oidcLogin in the AuthKit window', () => {
     });
   });
 
-  it('does not take a load the window cancelled for a failure', async () => {
+  it('does not take a load the page cancelled for a failure', async () => {
     const win = authKitWindow();
     win.loadURL.mockRejectedValueOnce(
       Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED' })
     );
-    const result = oidcLogin(EXTERNAL, null, 'authKitWindow');
+    const result = oidcLogin(EXTERNAL, null, IN_VIEW);
     await win.started();
     let done = false;
     void result.then(() => (done = true));

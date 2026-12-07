@@ -34,7 +34,7 @@ import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { JoinableWorkspace, PendingInvitation } from '@shared/core/workspaces/invitations';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
 import { enterFirstRunWorkspace } from './enter-workspace';
-import { FirstRunBackdrop } from './first-run-frame';
+import { FirstRunWaiting } from './first-run-frame';
 import { onboardingStore } from './onboarding-store';
 import { onboardingStepTelemetry, reportOnboardingAction } from './onboarding-telemetry';
 import { OrganizationsWithoutWorkspace } from './organizations-without-workspace';
@@ -83,6 +83,8 @@ export async function prefetchWorkspaceChoices(client: QueryClient, serverId: st
  */
 type PickDecision = 'wait' | 'create' | 'open' | 'show';
 
+const NO_OFFERS: JoinableWorkspace[] = [];
+
 /**
  * Which of the server's workspaces the window should be scoped to.
  *
@@ -126,10 +128,19 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   const invitationsQuery = usePendingInvitations(server.id);
   const invitations = listedInvitations(invitationsQuery.data);
   const joinableQuery = useJoinableWorkspaces(server.id);
-  const joinable = listedJoinable(joinableQuery.data);
-  const unconfirmed = emailUnverifiedMessage(invitationsQuery.data, joinableQuery.data);
   const creation = useQuery(workspaceCreationQuery(server.id));
   const canCreate = creation.data?.canCreate ?? true;
+  // Workspaces open to the account's domain are offered here only to someone
+  // with no other way in: in no workspace, and not allowed to set up an
+  // organization. Anyone else goes on to their own, or to setting one up, and
+  // finds these in the workspace switcher once the app is open.
+  const offersDomain = (workspaces?.length ?? 0) === 0 && creation.data?.canCreate === false;
+  const joinable = offersDomain ? listedJoinable(joinableQuery.data) : NO_OFFERS;
+  const joinableFailed = offersDomain && joinableQuery.isError;
+  const unconfirmed = emailUnverifiedMessage(
+    invitationsQuery.data,
+    offersDomain ? joinableQuery.data : undefined
+  );
 
   const open = useCallback(
     async (workspace: Workspace, automatic: boolean) => {
@@ -209,10 +220,10 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   // where it is shown, rather than skipping past it on a guess.
   const settled = useRef(false);
   const offers = invitations.length + joinable.length;
-  const offersPending = invitationsQuery.isPending || joinableQuery.isPending;
+  const offersPending = invitationsQuery.isPending || (offersDomain && joinableQuery.isPending);
   // An address not confirmed yet hides offers that may be there, so the page
   // stops to say so, as it does for a check that failed.
-  const offersFailed = invitationsQuery.isError || joinableQuery.isError || unconfirmed !== null;
+  const offersFailed = invitationsQuery.isError || joinableFailed || unconfirmed !== null;
   // Decided as the page draws, so a page about to go on by itself is never
   // painted as a picker first.
   const decision: PickDecision =
@@ -276,16 +287,27 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
     }
   };
 
-  // Going on by itself: the neutral frame, until the next page is drawn. A
+  // Going on by itself: a spinner and nothing else, until the next page is drawn. A
   // workspace that could not be opened is shown on the picker, with why.
   const going = settledAs ?? decision;
   if (going === 'wait' || going === 'create' || (going === 'open' && openError === null))
-    return <FirstRunBackdrop />;
+    return <FirstRunWaiting />;
+
+  // Rows go by their organization where the server names one: sign-up names
+  // an organization and calls its first workspace "Default", which says nothing.
+  const byOrganization =
+    (workspaces ?? []).some((workspace) => workspace.organizationName !== null) ||
+    joinable.some((offer) => offer.organizationName !== null);
+  const pageTitle = byOrganization ? 'Choose your organization' : 'Choose your workspace';
 
   return (
     <WizardFrame
-      title="Choose your workspace"
-      subtitle={`${pickSubtitle(workspaces?.length ?? 0, offers)} A workspace holds your agents, rooms and templates; nothing in it is visible to other workspaces.`}
+      title={pageTitle}
+      subtitle={`${pickSubtitle(workspaces?.length ?? 0, offers)} ${
+        byOrganization
+          ? 'An organization holds your agents, rooms and templates; nothing in it is visible to other organizations.'
+          : 'A workspace holds your agents, rooms and templates; nothing in it is visible to other workspaces.'
+      }`}
       /* The chevron below repeats this. It is unlabelled, so it cannot be the
          only way back from a page whose rows all lead forward. Both are held
          shut while a workspace is being opened, since leaving now would land
@@ -296,7 +318,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
         </Button>
       }
       pager={{
-        pageName: 'Choose your workspace',
+        pageName: pageTitle,
         onBack: opening === null ? onBack : null,
         onNext: null,
       }}
@@ -324,6 +346,13 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
               <WorkspaceRow
                 key={workspace.id}
                 workspace={workspace}
+                named={rowNames(
+                  workspace.name,
+                  workspace.organizationName,
+                  (workspaces ?? []).filter(
+                    (other) => other.organizationId === workspace.organizationId
+                  ).length
+                )}
                 opening={opening === workspace.id}
                 disabled={opening !== null}
                 onOpen={() => void open(workspace, false)}
@@ -342,6 +371,12 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
               <JoinableRow
                 key={offer.tenantId}
                 offer={offer}
+                named={rowNames(
+                  offer.workspaceName,
+                  offer.organizationName,
+                  joinable.filter((other) => other.organizationName === offer.organizationName)
+                    .length
+                )}
                 joining={opening === offer.tenantId}
                 disabled={opening !== null}
                 onJoin={() => void join(offer)}
@@ -373,7 +408,7 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
             <ConfirmEmailNotice serverId={server.id} message={unconfirmed} compact={false} />
           )}
 
-          {joinableQuery.isError && (
+          {joinableFailed && (
             <div className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-sm text-destructive">
                 {failureText(
@@ -484,13 +519,34 @@ export const PickWorkspacePage = observer(function PickWorkspacePage({
   );
 });
 
+/**
+ * What a row is called: its organization, with the workspace under it only
+ * where the list holds several of that organization's, and the workspace
+ * alone where no organization is named.
+ */
+function rowNames(
+  workspaceName: string,
+  organizationName: string | null,
+  listedOfOrganization: number
+): { name: string; workspace: string | null } {
+  if (organizationName === null) return { name: workspaceName, workspace: null };
+  return {
+    name: organizationName,
+    workspace: listedOfOrganization > 1 ? workspaceName : null,
+  };
+}
+
+type RowNames = ReturnType<typeof rowNames>;
+
 function JoinableRow({
   offer,
+  named,
   joining,
   disabled,
   onJoin,
 }: {
   offer: JoinableWorkspace;
+  named: RowNames;
   joining: boolean;
   disabled: boolean;
   onJoin: () => void;
@@ -505,14 +561,14 @@ function JoinableRow({
         className="flex w-full items-center gap-3 rounded-[10px] border border-border bg-[var(--surface-2)] px-3.5 py-3 text-left hover:bg-[var(--sel-soft)] disabled:opacity-60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background-tertiary text-sm font-semibold text-foreground">
-          {initialOf(offer.workspaceName)}
+          {initialOf(named.name)}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-foreground">
-            {offer.workspaceName}
-          </span>
+          <span className="block truncate text-sm font-medium text-foreground">{named.name}</span>
           <span className="block truncate text-xs text-foreground-muted">
-            {joinableSummary(offer.domain)}
+            {named.workspace === null
+              ? joinableSummary(offer.domain)
+              : `${named.workspace} · ${joinableSummary(offer.domain)}`}
           </span>
         </span>
         {joining ? (
@@ -569,11 +625,13 @@ function InvitationRow({
 
 function WorkspaceRow({
   workspace,
+  named,
   opening,
   disabled,
   onOpen,
 }: {
   workspace: Workspace;
+  named: RowNames;
   opening: boolean;
   disabled: boolean;
   onOpen: () => void;
@@ -587,10 +645,13 @@ function WorkspaceRow({
         className="flex w-full items-center gap-3 rounded-[10px] border border-border bg-[var(--surface-2)] px-3.5 py-3 text-left hover:bg-[var(--sel-soft)] disabled:opacity-60"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background-tertiary text-sm font-semibold text-foreground">
-          {initialOf(workspace.name)}
+          {initialOf(named.name)}
         </span>
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-          {workspace.name}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">{named.name}</span>
+          {named.workspace !== null && (
+            <span className="block truncate text-xs text-foreground-muted">{named.workspace}</span>
+          )}
         </span>
         {workspace.role && (
           <span className="shrink-0 rounded bg-background-tertiary px-1 py-px text-[10px] font-medium tracking-wide text-foreground-muted uppercase">

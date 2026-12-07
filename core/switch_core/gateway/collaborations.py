@@ -1272,7 +1272,11 @@ async def _identity_on_bridge(
     external_user_row_id: str,
 ) -> ExternalUser:
     external_user = await external_user_store.get(session, external_user_row_id)
-    if external_user is None or external_user.bridge_id != bridge_id:
+    if (
+        external_user is None
+        or external_user.bridge_id != bridge_id
+        or external_user.tenant_id != require_tenant_id()
+    ):
         raise HTTPException(status_code=404, detail="Identity not found")
     return external_user
 
@@ -1471,6 +1475,7 @@ async def verify_identity_with_session(
     ],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
 ) -> ExternalUserSummary:
     """Confirm the caller's pending link with the account's own session token.
 
@@ -1480,6 +1485,8 @@ async def verify_identity_with_session(
     post, since the platform says whose it is. Mattermost only.
     """
     caller_id = user.id
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
@@ -1549,7 +1556,7 @@ async def verify_identity_with_session(
         target_id=external_user.id,
         details={"bridge_id": bridge_id, "user_id": caller_id, "by": "session"},
     )
-    bridge = await session.get(CollaborationBridge, bridge_id)
+    bridge = await bridge_store.get(session, bridge_id)
     # Both ids together, so Amplitude merges what the chat account did before
     # it was linked into the person's account.
     with as_person(
@@ -1664,6 +1671,7 @@ async def cancel_identity_link_request(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Stop waiting for the account to confirm a link (CHOO-3881) — your own,
@@ -1674,12 +1682,22 @@ async def cancel_identity_link_request(
     `release_bridge_identity`.
     """
     viewer = Principal(user.id, is_admin)
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "cancel a link to a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
     try:
         await external_user_store.cancel_link_request(
             session, external_user, target_user_id
@@ -1718,18 +1736,29 @@ async def release_bridge_identity(
     user_store: Annotated[UserStore, Depends(get_user_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
     user_id: str | None = None,
 ) -> ExternalUserSummary:
     """Drop a claim on a platform account, and any link to it still waiting to
     be confirmed — your own, or someone else's if you are an admin. Anyone
     else's claim on the same account is left standing."""
     viewer = Principal(user.id, is_admin)
+    if await bridge_store.get(session, bridge_id) is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
     external_user = await _identity_on_bridge(
         session, external_user_store, bridge_id, external_user_row_id
     )
     target_user_id = _require_self_or_admin(
         user, is_admin, user_id, "release a messaging identity"
     )
+    if (
+        target_user_id != user.id
+        and await user_store.effective_tenant_role(
+            session, require_tenant_id(), target_user_id
+        )
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Switch user not found")
 
     try:
         released = await external_user_store.release(

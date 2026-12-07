@@ -56,6 +56,7 @@ from . import (
     INTERRUPT_LABEL,
     INTERRUPT_QUEUED_NOTE,
     NO_OPTIONS,
+    PICKS_ACTION,
     STEERED_MARKER,
     RequestReference,
     example_value,
@@ -72,6 +73,12 @@ _MAX_ACTION_ID = 255
 _MAX_BUTTON_TEXT = 75
 _MAX_VALUE = 2000
 _MAX_ELEMENTS = 25
+# Slack draws at most ten options in one group of checkboxes.
+_MAX_CHECKBOXES = 10
+# The checkboxes themselves. Slack reports each tick under this id; the bridge
+# waits for the send button and reads the ticks from the press's state.
+TICKS_ACTION = "switch:request-ticks"
+SEND_TICKS_LABEL = "Submit"
 
 # Budgets for the values this renderer does not control. A title and a detail
 # share one section with a heading and a few characters of framing, so they are
@@ -595,7 +602,8 @@ def _footer(
     # A closed request reporting `answered` contradicts itself. Say both rather
     # than pick one, and never the word that would read as a decision.
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."
@@ -706,6 +714,18 @@ def render_questions(
                 ],
             }
         )
+    tickable = _tickable(request, content)
+    if tickable is not None:
+        blocks.append(
+            {
+                "type": "actions",
+                "block_id": f"{ANSWER_ACTION}:{request.request_id}",
+                "elements": [
+                    _tick_boxes(tickable),
+                    _send_ticks_button(reference),
+                ],
+            }
+        )
     blocks.append(
         {
             "type": "context",
@@ -713,7 +733,11 @@ def render_questions(
                 {
                     "type": "mrkdwn",
                     "text": _questions_footer(
-                        request, content, reference, buttons=pressable is not None
+                        request,
+                        content,
+                        reference,
+                        buttons=pressable is not None,
+                        ticks=tickable is not None,
                     ),
                 }
             ],
@@ -761,6 +785,7 @@ def render_questions_text(request: SnapshotRequest, reference: RequestReference)
             content,
             reference,
             buttons=_pressable(request, content) is not None,
+            ticks=_tickable(request, content) is not None,
         )
     )
     return "\n".join(lines)
@@ -789,6 +814,70 @@ def _pressable(request: SnapshotRequest, content: QuestionsContent) -> Question 
     if len(question.options) > _MAX_ELEMENTS:
         return None
     return question
+
+
+def _tickable(request: SnapshotRequest, content: QuestionsContent) -> Question | None:
+    """The one question a set of checkboxes could answer, if there is one.
+
+    The counterpart of `_pressable` for a question that takes as many options
+    as apply: only while the request is open, only when it is the whole form,
+    and only when Slack will draw every option as a checkbox.
+    """
+    if request.state != "open" or len(content.questions) != 1:
+        return None
+    question = content.questions[0]
+    if not question.multi_select or not question.options:
+        return None
+    if len(question.options) > _MAX_CHECKBOXES:
+        return None
+    return question
+
+
+def _tick_boxes(question: Question) -> dict[str, Any]:
+    """The question's options as checkboxes, each worth its number on the card.
+
+    The value is the position rather than the option's id: Slack allows a
+    checkbox value 75 characters and an option id is whatever the host chose.
+    """
+    return {
+        "type": "checkboxes",
+        "action_id": TICKS_ACTION,
+        "options": [
+            {
+                "text": {
+                    "type": "plain_text",
+                    "text": _truncate(f"{position}. {option.label}", _MAX_BUTTON_TEXT),
+                    "emoji": True,
+                },
+                "value": str(position),
+            }
+            for position, option in enumerate(question.options, start=1)
+        ],
+    }
+
+
+def _send_ticks_button(reference: RequestReference) -> dict[str, Any]:
+    if len(reference.token) > _MAX_VALUE:
+        raise ValueError("Request reference is too long for a Slack button value.")
+    return {
+        "type": "button",
+        "action_id": PICKS_ACTION,
+        "value": reference.token,
+        "style": "primary",
+        "text": {"type": "plain_text", "text": SEND_TICKS_LABEL, "emoji": True},
+    }
+
+
+def ticked_positions(payload: dict[str, Any], block_id: str) -> list[str]:
+    """What was ticked on the card when its send button was pressed.
+
+    Slack reports a checkbox as it changes and again, whole, in the state of
+    any later press on the same message. Only that state is read, so the
+    answer is what the card showed at the moment it was sent.
+    """
+    values = ((payload.get("state") or {}).get("values") or {}).get(block_id) or {}
+    selected = (values.get(TICKS_ACTION) or {}).get("selected_options") or []
+    return [str(option.get("value") or "") for option in selected]
 
 
 def _question_section(position: int, question: Question) -> str:
@@ -856,6 +945,7 @@ def _questions_footer(
     reference: RequestReference,
     *,
     buttons: bool,
+    ticks: bool,
 ) -> str:
     """The one line under the form that says how to answer it, or how it went.
 
@@ -868,6 +958,11 @@ def _questions_footer(
             return stuck
         example = f"`{_example(reference.handle, content.questions)}`"
         start = f"Reply with `{escape_mrkdwn(reference.handle)}`"
+        if ticks:
+            return (
+                f"Tick all that apply and press {SEND_TICKS_LABEL}, or "
+                f"{start[:1].lower()}{start[1:]} and their numbers, e.g. {example}."
+            )
         if buttons:
             return f"{start} and your answer, e.g. {example}, or press a button."
         if len(content.questions) > 1:
@@ -886,7 +981,8 @@ def _questions_footer(
     if settled is None:
         return "Closed without being answered."
     summary = CLOSED.get(
-        settled.outcome, f"Closed, though the host called it {settled.outcome}."
+        settled.outcome,
+        f"Closed, though the host called it {_fit(settled.outcome, _MAX_LABEL)}.",
     )
     if request.decided_by is not None:
         summary += f" Decided by {_actor(request.decided_by)}."

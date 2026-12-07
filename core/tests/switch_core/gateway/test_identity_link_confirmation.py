@@ -223,6 +223,7 @@ async def _verify(world: _World, caller: User, adapter: _Adapter | None) -> obje
             _Lifecycle(adapter),  # type: ignore[arg-type]
             caller,
             False,
+            CollaborationBridgeStore(),
         )
 
 
@@ -694,6 +695,7 @@ class TestVerifyingWithASession:
                     _Lifecycle(_Adapter(_STAND_IN)),  # type: ignore[arg-type]
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
                 )
 
         assert refused.value.status_code == 409
@@ -726,6 +728,7 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
             )
 
         async with world.session_factory() as session:
@@ -762,6 +765,7 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
             )
 
         claim = await _claim_of(world, world.ada)
@@ -788,6 +792,7 @@ class TestCancelling:
                     UserStore(),
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
                 )
         assert refused.value.status_code == 404
 
@@ -804,6 +809,7 @@ class TestCancelling:
                     UserStore(),
                     world.bob,
                     False,
+                    CollaborationBridgeStore(),
                     user_id=world.ada.id,
                 )
         assert refused.value.status_code == 403
@@ -822,6 +828,7 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
             )
 
         async with world.session_factory() as session:
@@ -846,6 +853,7 @@ class TestCancelling:
                     UserStore(),
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
                 )
         assert refused.value.status_code == 404
 

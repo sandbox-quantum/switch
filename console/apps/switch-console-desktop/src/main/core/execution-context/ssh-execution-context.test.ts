@@ -91,6 +91,13 @@ describe('buildSshCommand', () => {
     expect(command).toBe(
       `'/bin/sh' -c 'cd '\\''/workspace/location'\\'' && printf '\\''%s\\n'\\'' '\\''${EXEC_STDOUT_MARKER}'\\'' && '\\''which'\\'' '\\''claude'\\'''`
     );
+    expect(command).toContain(EXEC_STDOUT_MARKER);
+    const cdAt = command.indexOf('cd ');
+    const printfAt = command.indexOf('printf');
+    const whichAt = command.indexOf('which');
+    expect(cdAt).toBeGreaterThanOrEqual(0);
+    expect(printfAt).toBeGreaterThan(cdAt);
+    expect(whichAt).toBeGreaterThan(printfAt);
   });
 });
 

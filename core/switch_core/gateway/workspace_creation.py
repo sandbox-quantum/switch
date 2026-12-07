@@ -934,6 +934,7 @@ async def ensure_default_workspace(
             select(Organization)
             .where(Organization.id == organization_id)
             .with_for_update(key_share=True, skip_locked=not wait_for_lock)
+            .execution_options(populate_existing=True)
         )
         if organization is None or organization.workos_organization_id is None:
             return None

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from switch_core.agent_icon import BUDDY_ICON_URL, BUDDY_ICON_VERSION, platform_icon_url
 from switch_core.agent_templates import repo_note
 from switch_core.management.schemas import MAX_INSTRUCTIONS_BYTES
 from switch_core.official_templates import (
@@ -169,7 +170,10 @@ def test_switch_buddy_offers_skip_on_every_onboarding_step():
     assert '"No problem, you can come back to this any time."' in instructions
     assert "Skip for now: the skip line, then stop suggesting" in instructions
     assert "Open questions (their job" not in instructions
-    assert '"Want to connect your tools?"' in instructions
+    assert '"Which tools should your agent work with? Pick all that apply"' in (
+        instructions
+    )
+    assert "multi-select question with up to three connectors" in instructions
     assert "ends with **Something else** and **Skip for now**" in instructions
 
 
@@ -382,6 +386,23 @@ def test_switch_buddy_s_icon_is_the_picture_it_is_meant_to_be():
             f"{copy} is not switch-buddy's picture. If the picture is meant to change, "
             "change every copy and _SWITCH_BUDDY_ICON_SHA256 together; if not, put it back."
         )
+
+
+def test_chat_apps_are_handed_switch_buddy_s_picture_under_its_current_version():
+    """Chat apps cache an icon by its URL, so one that loaded an earlier
+    picture would go on showing it: the address they are handed carries the
+    picture's own digest, and changes whenever the picture does."""
+    template = yaml.safe_load((_BUDDY_DIR / "template.yaml").read_text())
+    assert template["resources"]["buddy"]["icon_url"] == BUDDY_ICON_URL
+    assert _SWITCH_BUDDY_ICON_SHA256.startswith(BUDDY_ICON_VERSION), (
+        "BUDDY_ICON_VERSION must be the start of the picture's SHA-256: update it with "
+        "_SWITCH_BUDDY_ICON_SHA256, or chat apps keep showing the picture they cached."
+    )
+    assert (
+        platform_icon_url(BUDDY_ICON_URL) == f"{BUDDY_ICON_URL}?v={BUDDY_ICON_VERSION}"
+    )
+    other = "https://example.com/avatar.png"
+    assert platform_icon_url(other) == other
 
 
 def test_switch_buddy_makes_every_private_room_private_in_switch():

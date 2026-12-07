@@ -2568,11 +2568,19 @@ async def list_joinable_tenants(
                 session, tenant_id=tenant_id, user_id=caller.id
             ):
                 continue
+            organization = (
+                await session.get(Organization, tenant.organization_id)
+                if tenant.organization_id is not None
+                else None
+            )
             found.append(
                 JoinableTenant(
                     tenant_id=tenant.id,
                     tenant_slug=tenant.slug,
                     tenant_name=tenant.name,
+                    organization_name=(
+                        organization.name if organization is not None else None
+                    ),
                     domain=domain,
                 )
             )
