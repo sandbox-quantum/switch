@@ -53,6 +53,13 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **The Slack app has a Home tab.** Opening the app in Slack shows how to add
+  it to a channel, bring in an agent and address one, the commands people use
+  most, and links to the docs, instead of Slack's "still a work in progress"
+  placeholder. Each person gets it the first time they open the tab. The app
+  must be subscribed to the `app_home_opened` event: a Slack app created from
+  Switch's manifest from now on is, and an existing app needs the event added
+  under Event Subscriptions.
 - **Invite people from anywhere in the dashboard, in a directory-linked
   organization too.** A person-plus button above Settings on the rail opens the
   invitation dialog, next to the workspace menu's "Invite people" and Workspace
