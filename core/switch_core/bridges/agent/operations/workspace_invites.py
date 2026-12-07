@@ -54,6 +54,11 @@ MAX_EXPIRES_IN_DAYS = 365
 _INVITATIONS = InvitationStore()
 
 
+class InvitationLimitReached(Exception):
+    """The workspace has sent its daily share of invitation e-mails. Answered
+    429, as the gateway answers it."""
+
+
 @operation
 async def invite_to_workspace(
     email: str | None = None,
@@ -98,7 +103,11 @@ async def invite_to_workspace(
         "not_requested" (a shareable link). `role` is always "member".
         `workspace` is the workspace's name.
     """
+    _require_whole_number("expires_in_days", expires_in_days)
+    _require_whole_number("uses", uses)
     if email is not None:
+        if not isinstance(email, str):
+            raise ValueError("`email` must be an e-mail address, or left out.")
         try:
             email = TypeAdapter(Email).validate_python(email)
         except ValidationError:
@@ -114,7 +123,7 @@ async def invite_to_workspace(
         raise ValueError(f"`uses` must be from 1 to {MAX_INVITATION_USES}.")
 
     protocol = get_protocol()
-    dashboard = protocol.config.dashboard_base_url
+    dashboard = (protocol.config.dashboard_base_url or "").strip() or None
     # Switch Console running the server on the person's own computer: the
     # link names that computer, which nobody else can open. Anyone else's
     # server on a loopback address is a developer's, trying it themselves.
@@ -153,6 +162,7 @@ async def invite_to_workspace(
         tenant = await session.get(Tenant, tenant_id)
         if tenant is None:
             raise ValueError("That workspace doesn't exist.")
+        workspace_name = tenant.name
         await _refuse_in_directory_organization(protocol, session, tenant, owner)
         if not await administers_on_record(
             session,
@@ -183,10 +193,12 @@ async def invite_to_workspace(
                 tenant_id,
                 request,
                 actor=owner,
+                via_agent=agent,
             )
         except HTTPException as error:
-            # The gateway's refusals (archived, the daily e-mail limit) say
-            # in their detail what to pass on.
+            # The gateway's refusals say in their detail what to pass on.
+            if error.status_code == 429:
+                raise InvitationLimitReached(str(error.detail)) from error
             raise PermissionError(str(error.detail)) from error
 
     return {
@@ -197,7 +209,7 @@ async def invite_to_workspace(
         "role": created.role,
         "expires_at": created.expires_at,
         "uses_remaining": created.uses_remaining,
-        "workspace": tenant.name,
+        "workspace": workspace_name,
     }
 
 
@@ -240,6 +252,14 @@ def _only_here(url: str) -> bool:
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _require_whole_number(name: str, value: object) -> None:
+    """Refuse what JSON can carry that is not a whole number: null, a
+    string, a fraction, or true and false, which Python counts as 1 and 0."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"`{name}` must be a whole number.")

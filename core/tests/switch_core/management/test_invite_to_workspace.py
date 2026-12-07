@@ -74,11 +74,12 @@ def _config(
     *,
     dashboard: str | None = DASHBOARD,
     deployment_kind: str = "self_hosted",
+    emails_per_day: int = 50,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         dashboard_base_url=dashboard,
         deployment_kind=deployment_kind,
-        gateway_invite_emails_per_day=50,
+        gateway_invite_emails_per_day=emails_per_day,
     )
 
 
@@ -117,7 +118,7 @@ async def _person(harness: Harness, name: str, *, admin: bool) -> User:
 
 async def _agent(
     harness: Harness,
-    owner: User,
+    owner: User | None,
     name: str,
     *,
     addressing: str = "owner_and_owner_agents",
@@ -132,7 +133,7 @@ async def _agent(
             key_hash=hashlib.sha256(key.encode()).hexdigest(),
             encrypted_key="",
             label=name,
-            user_id=owner.id,
+            user_id=owner.id if owner is not None else await _keyholder(session),
         )
         session.add_all([client, api_key])
         await session.flush()
@@ -144,12 +145,20 @@ async def _agent(
             integration_profile={"connection_model": "auto_session"},
             client_id=client.id,
             api_key_id=api_key.id,
-            owner_id=owner.id,
+            owner_id=owner.id if owner is not None else None,
             addressing_policy=addressing_policy_for(addressing),
         )
         session.add(agent)
         await session.commit()
         return agent.id, key
+
+
+async def _keyholder(session: AsyncSession) -> str:
+    """Someone to hold an ownerless agent's key, which needs a user."""
+    user = User(name="keyholder", email="keyholder@example.invalid", role="user")
+    session.add(user)
+    await session.flush()
+    return user.id
 
 
 async def _invite(
@@ -199,12 +208,18 @@ async def test_a_link_for_anyone_who_has_it(
         )
     assert resolved is not None and resolved.id == invitation.id
     async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
-        actions = list(
+        events = list(
             await session.scalars(
-                select(AuditEvent.action).where(AuditEvent.target_id == invitation.id)
+                select(AuditEvent).where(AuditEvent.target_id == invitation.id)
             )
         )
-    assert actions == ["invitation.created"]
+    assert [event.action for event in events] == ["invitation.created"]
+    # The audit log says which agent asked, not only whose rights it used.
+    assert events[0].actor_user_id == ada.id
+    assert events[0].details["via_agent"] == {
+        "id": agent_id,
+        "name": "switch-buddy-ada",
+    }
 
 
 async def test_an_invitation_to_one_address_is_mailed_and_linked(
@@ -286,6 +301,9 @@ async def test_an_agent_others_may_address_may_not_invite(
         _config(
             dashboard="http://127.0.0.1:5173", deployment_kind="managed_by_console"
         ),
+        _config(dashboard="http://[::1]:5173", deployment_kind="managed_by_console"),
+        _config(dashboard="http://0.0.0.0:5173", deployment_kind="managed_by_console"),
+        _config(dashboard="   "),
     ],
 )
 async def test_no_invitation_where_nobody_else_could_open_the_link(
@@ -328,7 +346,10 @@ async def test_an_archived_workspace_takes_no_invitations(
 
     response = await _invite(client, agent_id, key)
 
-    assert response.status_code in (403, 409), response.text
+    # Switch refuses an archived workspace's agents before the operation
+    # runs, as it does every other request to it.
+    assert response.status_code == 403, response.text
+    assert "archived" in response.text
     assert await _invitations(harness) == []
 
 
@@ -376,6 +397,14 @@ async def test_a_directory_organization_says_how_people_join_instead(
         ({"expires_in_days": 366}, "expires_in_days"),
         ({"uses": 0}, "`uses`"),
         ({"uses": 101}, "`uses`"),
+        ({"uses": None}, "`uses` must be a whole number"),
+        ({"uses": "3"}, "`uses` must be a whole number"),
+        ({"uses": 2.5}, "`uses` must be a whole number"),
+        ({"uses": True}, "`uses` must be a whole number"),
+        ({"expires_in_days": None}, "`expires_in_days` must be a whole number"),
+        ({"expires_in_days": "7"}, "`expires_in_days` must be a whole number"),
+        ({"expires_in_days": False}, "`expires_in_days` must be a whole number"),
+        ({"email": 42}, "`email` must be an e-mail address"),
     ],
 )
 async def test_bad_arguments_are_refused_before_anything_is_made(
@@ -388,3 +417,81 @@ async def test_bad_arguments_are_refused_before_anything_is_made(
     assert response.status_code == 400, response.text
     assert says in response.text
     assert await _invitations(harness) == []
+
+
+async def test_the_daily_email_limit_is_answered_as_a_limit(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    harness.protocol.config = _config(emails_per_day=1)  # type: ignore[assignment]
+    harness.protocol.invite_mailer = _Mailer()  # type: ignore[assignment]
+    agent_id, key, _ = await _admins_buddy(harness)
+
+    first = await _invite(client, agent_id, key, email="sam@example.com")
+    second = await _invite(client, agent_id, key, email="kim@example.com")
+
+    assert first.status_code == 200, first.text
+    assert second.status_code == 429, second.text
+    assert "daily limit" in second.text
+    # A link names no address, so the limit leaves it alone.
+    link = await _invite(client, agent_id, key)
+    assert link.status_code == 200, link.text
+    assert len(await _invitations(harness)) == 2
+
+
+async def test_an_agent_nobody_owns_may_not_invite(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    agent_id, key = await _agent(harness, None, "orphan", addressing="owner_only")
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 403, response.text
+    assert "has no owner" in response.text
+    assert await _invitations(harness) == []
+
+
+async def test_an_org_admins_agent_may_invite(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """An Org Admin administers the organization's workspaces without a
+    workspace admin membership; where Switch keeps the organization's members
+    (no directory), they invite as a workspace admin does."""
+    olga = await _person(harness, "olga", admin=False)
+    async with harness.session_factory() as session:
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=olga.id, role="org_admin"
+            )
+        )
+        await session.commit()
+    agent_id, key = await _agent(harness, olga, "switch-buddy-olga")
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 200, response.text
+
+
+async def test_the_operators_agent_invites_on_record(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """The server's operator, in no admin role here, may invite as they may
+    from the dashboard; the platform access is recorded."""
+    async with harness.session_factory() as session:
+        operator = User(name="op", email="op@example.invalid", role="admin")
+        session.add(operator)
+        await session.commit()
+    agent_id, key = await _agent(harness, operator, "switch-buddy-op")
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 200, response.text
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        recorded = list(
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == "platform.access",
+                    AuditEvent.target_id == agent_id,
+                )
+            )
+        )
+    assert [event.details["event"] for event in recorded] == ["agent_inviting"]
