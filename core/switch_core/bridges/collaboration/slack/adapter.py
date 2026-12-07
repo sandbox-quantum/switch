@@ -5430,6 +5430,7 @@ class SlackAdapter(PlatformAdapter):
             or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
             or parts.scheme != "https"
             or port not in (None, 443)
+            or "@" in parts.netloc
             or parts.username
             or parts.password
             or not _SLACK_FILE_HOST_RE.fullmatch(host)
@@ -5440,7 +5441,7 @@ class SlackAdapter(PlatformAdapter):
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (
-            httpx.AsyncClient() as client,
+            httpx.AsyncClient(follow_redirects=False) as client,
             client.stream(
                 "GET",
                 url,

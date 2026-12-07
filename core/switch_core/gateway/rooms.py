@@ -747,6 +747,8 @@ async def create_room_from_yaml(
         )
         parsed = await rooms_yaml.read_template(text, inputs=inputs, builtins=builtins)
         await rooms_yaml.check_entity_params(parsed, reader=reader)
+        await rooms_yaml.check_bridges(parsed, creator=builtins["$creator"])
+        await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
         if isinstance(parsed.spec, GroupSpec):
             return await rooms_yaml.provision_group(
                 parsed.spec,

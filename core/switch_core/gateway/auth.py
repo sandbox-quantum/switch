@@ -1495,9 +1495,20 @@ async def signed_in_tenant_claim(
     ask them to choose again."""
     if workos_organization_id is not None:
         bindable = set(await tenants_bindable_by(session_factory, user.id))
+        # The lookup also returns the organizations following WorkOS that the
+        # person is already in, so keep only the one this sign-in was for.
         for organization_id in await directory_organizations_of_user(
             session_factory, user.id, [workos_organization_id]
         ):
+            async with organization_session(
+                session_factory, organization_id
+            ) as session:
+                organization = await session.get(Organization, organization_id)
+            if (
+                organization is None
+                or organization.workos_organization_id != workos_organization_id
+            ):
+                continue
             for tenant_id in sorted(
                 await tenants_of_organization(session_factory, organization_id)
             ):

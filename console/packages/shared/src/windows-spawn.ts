@@ -68,14 +68,14 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * cmd.exe expands `%VAR%` (including `%VAR:~start,length%` and `%VAR:old=new%`)
- * before it processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`,
- * `%~…`) aren't expanded on a `cmd /c` command line, and the text a batch
- * file's `%*` substitutes isn't expanded again, so only a variable reference
- * within one value is refused: a lone `%` (`50%`, `%20`, `--format=%s`) is
- * fine.
+ * cmd.exe expands `%VAR%` (including `%VAR:~start,length%`, `%VAR:old=new%`
+ * and hidden dynamic variables such as `%=C:%` and `%=ExitCode%`) before it
+ * processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`, `%~…`) aren't
+ * expanded on a `cmd /c` command line, and the text a batch file's `%*`
+ * substitutes isn't expanded again, so only a variable reference within one
+ * value is refused: a lone `%` (`50%`, `%20`, `--format=%s`) is fine.
  */
-const PERCENT_EXPANSION = /%[A-Za-z_][^%]*%/;
+const PERCENT_EXPANSION = /%[A-Za-z_=][^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -123,13 +123,14 @@ function hasWindowsPathSeparator(command: string): boolean {
 }
 
 /**
- * Resolves a bare command name to a concrete file by walking PATHEXT, the way
- * cmd.exe would. Returns null when the command already carries an extension or
- * no candidate exists.
+ * Resolves a command without an extension to a concrete file by walking
+ * PATHEXT. Returns null when the command already carries an extension or no
+ * candidate exists.
  *
- * `cwd` is only searched when supplied — cmd.exe searches the current directory
- * first, but an exec call resolving a bare name must not pick up a binary
- * sitting in the user's repository.
+ * Bare command names are only searched on `PATH` — `cmd.exe` searches the
+ * current directory first, but an exec call resolving a bare name must not pick
+ * up a binary sitting in the user's repository. `cwd` is only used to resolve
+ * relative command paths that contain a path separator.
  */
 export function resolveWindowsCommandPath({
   command,
@@ -154,10 +155,7 @@ export function resolveWindowsCommandPath({
   } else if (hasWindowsPathSeparator(command)) {
     baseCandidates = cwd === undefined ? [] : [path.win32.join(cwd, command)];
   } else {
-    baseCandidates = [
-      ...(cwd === undefined ? [] : [path.win32.join(cwd, command)]),
-      ...getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command)),
-    ];
+    baseCandidates = getWindowsPathDirs(env).map((dir) => path.win32.join(dir, command));
   }
 
   for (const base of baseCandidates) {

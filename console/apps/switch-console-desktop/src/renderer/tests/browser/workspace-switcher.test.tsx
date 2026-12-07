@@ -313,6 +313,8 @@ describe('the workspaces the switcher offers', () => {
   // A workspace only means anything on its server — two servers can each have a
   // "Default" — so a flat list would offer two rows that read identically.
   it('lists the workspaces on a server under that server', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
       [workspace('ws-a', 'srv-1'), workspace('ws-b', 'srv-1'), workspace('ws-c', 'srv-2')],
@@ -521,6 +523,8 @@ describe('inviting people from the switcher', () => {
 
 describe('new workspaces from the switcher', () => {
   it('is not offered on a server that says you cannot create one there', async () => {
+    // Without the Switch Cloud heading offered to a build that reaches it.
+    state.cloud = 'closed';
     state.noCreate.add('srv-2');
     await openSwitcher(
       [server('srv-1', 'Acme'), server('srv-2', 'Local dev')],
