@@ -26,11 +26,19 @@ const servers = vi.hoisted(() => ({
 }));
 
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
-// A method that needs its store, as the real one does: called detached, it throws.
+// Methods that need their store, as the real ones do: called detached, they throw.
+// `tryNavigate` moves the window as `navigate` does, and answers what the leave
+// guard did: `went` false is the person staying where they were.
 const navigation = vi.hoisted(() => ({
+  went: true,
   navigate(this: unknown, ...args: unknown[]) {
     if (this !== navigation) throw new Error('navigate was called without its store');
     navigate(...args);
+  },
+  tryNavigate(this: unknown, ...args: unknown[]) {
+    if (this !== navigation) throw new Error('tryNavigate was called without its store');
+    navigate(...args);
+    return Promise.resolve(navigation.went);
   },
 }));
 vi.mock('@renderer/lib/stores/app-state', () => ({ appState: { navigation } }));
@@ -69,6 +77,7 @@ const { openConsoleLink } = await import('./open-console-link');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  navigation.went = true;
   servers.activeServerId = 'srv-1';
   workspaces.activeId = 'ws-1';
   workspaces.list = WORKSPACES.map((w) => ({ ...w }));
@@ -281,6 +290,19 @@ describe('openConsoleLink', () => {
       name: 'reviewer',
       section: 'settings',
     });
+  });
+
+  it('leaves no suggested rule behind when the person stays at the prompt about unsaved changes', async () => {
+    list.mockResolvedValueOnce([{ agentId: 'a-1', name: 'reviewer' }]);
+    navigation.went = false;
+    await openConsoleLink('switchdash://open/agent-rule/a-1?allow_username=sam');
+    expect(navigate).toHaveBeenCalledWith('managedAgent', {
+      serverId: 'srv-1',
+      agentId: 'a-1',
+      name: 'reviewer',
+      section: 'settings',
+    });
+    expect(suggestRule).not.toHaveBeenCalled();
   });
 
   it('offers a suggested rule for an agent Console does not manage on the web dashboard', async () => {

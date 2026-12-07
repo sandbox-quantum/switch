@@ -2,8 +2,9 @@
  * A rule an `agent-rule` link suggested, as the agent's settings in Switch
  * Console show it: a draft on top of the saved policy until Save or Discard,
  * gone once the settings close without either or the window leaves them
- * before they show it, and refused where the server says the person looking
- * may not let more in.
+ * before they show it, never left by a link the person declined to follow at
+ * the prompt about unsaved changes, and refused where the server says the
+ * person looking may not let more in.
  */
 import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -30,7 +31,15 @@ vi.hoisted(() => {
   } as unknown as typeof window.electronAPI;
 });
 
-vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc: { workspaces } }));
+const managedAgents = vi.hoisted(() => ({ list: vi.fn() }));
+
+vi.mock('@renderer/lib/ipc', () => ({
+  events: { on: () => () => {} },
+  rpc: { workspaces, managedAgents },
+}));
+vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
+  switchServersStore: { activeServerId: 'srv-1', servers: [] },
+}));
 vi.mock('@renderer/features/switch-servers/use-my-identities', () => ({
   useMyIdentities: () => ({ identities: [] }),
 }));
@@ -38,6 +47,7 @@ vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate: () => {} }),
 }));
 
+import { openConsoleLink } from '@renderer/features/deeplinks/open-console-link';
 import { AddressingPolicyRow } from '@renderer/features/locations/components/settings-view/sections/addressing-policy-settings-section';
 import { suggestRule, takeSuggestedRule } from '@renderer/features/managed-agents/rule-suggestions';
 import { appState } from '@renderer/lib/stores/app-state';
@@ -61,12 +71,14 @@ beforeEach(() => {
   workspaces.listExternalUsers.mockResolvedValue([{ id: 'ext-1', username: 'alice' }]);
   workspaces.listAgents.mockResolvedValue([{ id: 'agent-1', name: 'reviewer' }]);
   workspaces.listBridges.mockResolvedValue([]);
+  managedAgents.list.mockResolvedValue([{ agentId: 'agent-1', name: 'reviewer' }]);
 });
 
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
   takeSuggestedRule('srv-1', 'agent-1');
+  appState.navigation.setLeaveGuard(null);
   vi.clearAllMocks();
 });
 
@@ -116,6 +128,19 @@ const toSettings = () =>
   );
 const elsewhere = () =>
   act(() => appState.navigation.navigate('serverAgents', { serverId: 'srv-1' }));
+
+/**
+ * Follow a link suggesting alice from elsewhere, with unsaved changes there:
+ * `leave` is the person's answer to the prompt about them.
+ */
+async function followFromUnsavedChanges(leave: boolean) {
+  elsewhere();
+  appState.navigation.setLeaveGuard(() => Promise.resolve(leave));
+  await act(async () =>
+    openConsoleLink('switchdash://open/agent-rule/agent-1?allow_username=alice')
+  );
+  appState.navigation.setLeaveGuard(null);
+}
 
 function draft(): HTMLElement | null {
   return host.querySelector('[role="region"][aria-label="Suggested rule"]');
@@ -260,6 +285,23 @@ it('shows the newer of two links followed while the agent’s page was loading',
   toSettings();
   suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   toSettings();
+  await open();
+
+  expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');
+});
+
+it('leaves no rule behind when the person stays at the prompt about unsaved changes', async () => {
+  await followFromUnsavedChanges(false);
+
+  // Straight to the settings, with nothing else in between.
+  toSettings();
+  await open();
+
+  expect(draft()).toBeNull();
+});
+
+it('shows the rule once the person agrees at that prompt to leave their changes', async () => {
+  await followFromUnsavedChanges(true);
   await open();
 
   expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');

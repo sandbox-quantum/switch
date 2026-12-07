@@ -38,11 +38,10 @@ function place({ currentViewId, viewParamsStore }: Navigation): string {
 }
 
 /**
- * Leave `rule` waiting for the agent's settings, which the link goes on to
- * open in `navigation`. The first time the window moves anywhere but those
- * settings, it is withdrawn unless they have taken it, so settings opened
- * later find nothing. Moving onto them keeps it, whether at once or once the
- * person agrees to leave unsaved changes behind.
+ * Leave `rule` waiting for the agent's settings, which the link has just
+ * opened in `navigation`. The first time the window moves anywhere else, it
+ * is withdrawn unless they have taken it, so settings opened later find
+ * nothing.
  */
 export function suggestRule(
   serverId: string,

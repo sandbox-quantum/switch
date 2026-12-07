@@ -272,9 +272,11 @@ async function openBuddy(serverId: string, tab: string | null): Promise<void> {
 
 /**
  * An agent's page is its managed-agent page, on the section the link names,
- * with the rule an `agent-rule` link suggests waiting in its settings. Console
- * has no page for an agent it does not manage: where the server has a web
- * dashboard, the person is offered the agent's page there instead.
+ * with the rule an `agent-rule` link suggests waiting in its settings once the
+ * window is on them. Kept where they were by the prompt about unsaved
+ * changes, the person is left no rule to find later. Console has no page for
+ * an agent it does not manage: where the server has a web dashboard, the
+ * person is offered the agent's page there instead.
  */
 async function openAgent(
   serverId: string,
@@ -311,13 +313,13 @@ async function openAgent(
     });
     return;
   }
-  if (rule !== null) suggestRule(serverId, agentId, rule, appState.navigation);
-  appState.navigation.navigate('managedAgent', {
+  const opened = await appState.navigation.tryNavigate('managedAgent', {
     serverId,
     agentId,
     name: agent.name,
     ...(section !== null ? { section } : {}),
   });
+  if (opened && rule !== null) suggestRule(serverId, agentId, rule, appState.navigation);
 }
 
 /** The dashboard's sections of an agent's page, by the section each is in Console. */
