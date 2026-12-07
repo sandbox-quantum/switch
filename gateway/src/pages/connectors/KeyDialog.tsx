@@ -122,7 +122,7 @@ export default function KeyDialog({
   );
 }
 
-/** What connecting keys that are handed to agents' machines means. */
+/** What connecting keys that are handed to agents' devices means. */
 export function handedKeysNote(name: string): string {
-  return `${name} credentials do not expire. Switch passes them to the machine running each granted agent, hidden from the agent. You can revoke them in ${name}.`;
+  return `${name} credentials do not expire. Switch passes them to the device running each granted agent, hidden from the agent. You can revoke them in ${name}.`;
 }

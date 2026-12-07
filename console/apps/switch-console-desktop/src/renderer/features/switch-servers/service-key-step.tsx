@@ -238,7 +238,7 @@ export function ServiceKeyStep({
             }}
           />
         )}
-        {connection.token_lifetime === null ? (
+        {connection.auth_type !== 'api_key' || connection.token_lifetime === null ? (
           <p className="text-xs text-foreground-muted">
             Switch checks the key with {name}, stores it encrypted, and never shows it again. The
             agent can do whatever this key allows. Keys don't expire; disconnecting removes the key
@@ -246,7 +246,7 @@ export function ServiceKeyStep({
           </p>
         ) : (
           <p className="text-xs text-foreground-muted">
-            {name} credentials do not expire. Switch passes them to the machine running each granted
+            {name} credentials do not expire. Switch passes them to the device running each granted
             agent, hidden from the agent. You can revoke them in {name}.
           </p>
         )}
