@@ -18,6 +18,7 @@ const onboarding = vi.hoisted(() => ({
   fetchHostedMachines: vi.fn(),
   ensureCloudMachine: vi.fn(),
   wakeCloudMachine: vi.fn(),
+  wakeOnReturn: vi.fn(),
 }));
 vi.mock("./onboarding", () => onboarding);
 
@@ -73,6 +74,7 @@ beforeEach(() => {
   localStorage.clear();
   onboarding.fetchHostedMachines.mockResolvedValue({ available: true, machines: [] });
   onboarding.ensureCloudMachine.mockResolvedValue({ machine_id: "m-new" });
+  onboarding.wakeOnReturn.mockReset().mockResolvedValue(undefined);
   onboarding.wakeCloudMachine.mockResolvedValue(undefined);
   management.fetchManagedAgents.mockResolvedValue([]);
 });
@@ -137,6 +139,21 @@ describe("FirstVisitGate", () => {
 });
 
 describe("CloudWarmUp", () => {
+  it("wakes the device when the person comes back, at most once a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts a cloud device for someone who has none", async () => {
     await renderWarmUp();
     await waitFor(() => expect(onboarding.ensureCloudMachine).toHaveBeenCalledTimes(1));

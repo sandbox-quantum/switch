@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { AGENT_MANAGEMENT, HOSTED_AGENTS } from "../../data/featureFlags";
 import { type CloudMachine, fetchManagedAgents } from "../../data/management";
-import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine } from "./onboarding";
+import { ensureCloudMachine, fetchHostedMachines, wakeCloudMachine, wakeOnReturn } from "./onboarding";
 import { GET_STARTED, sentKey } from "./paths";
 import { failureReason } from "../../telemetry/failure";
 import { reportDone, reportFailed } from "../../telemetry/onboarding";
@@ -156,5 +156,29 @@ export default function CloudWarmUp() {
     })();
   }, [on, userId, tenantId]);
 
+  // Each time the person comes back to the page, their sleeping device wakes,
+  // at most once a minute: a sleeping one shows its agents offline otherwise.
+  useEffect(() => {
+    if (!on || userId === null || tenantId === null) return;
+    let last = 0;
+    const wake = () => {
+      if (document.visibilityState === "hidden" || Date.now() - last < WAKE_EVERY_MS) return;
+      last = Date.now();
+      void wakeOnReturn().catch((caught: unknown) =>
+        console.warn("Your cloud device could not be woken:", caught),
+      );
+    };
+    wake();
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", wake);
+    return () => {
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", wake);
+    };
+  }, [on, userId, tenantId]);
+
   return null;
 }
+
+/** At most one wake a minute: focus comes and goes often. */
+const WAKE_EVERY_MS = 60_000;

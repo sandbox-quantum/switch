@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
+import { cloudRest, WAKE_EVERY_MS, wakeDue } from './cloud-rest';
+
+const asleep: CloudMachine = {
+  machine_id: '3f1c2b4a-0000-4000-8000-000000000001',
+  state: 'stopped',
+  desired_state: 'stopped',
+  stop_reason: 'idle',
+  stopped_by_admin: false,
+  sleeping: true,
+  revision: 5,
+  instance_type: null,
+  error: null,
+  error_code: null,
+  retain_until: null,
+  heartbeat_at: '2026-01-01T00:00:00Z',
+  disk: null,
+  memory: null,
+  agents: ['agent-1'],
+  controller_id: 'controller-1',
+  backend: 'box',
+};
+
+const NOW = Date.parse('2026-01-15T00:00:00Z');
+
+describe('cloudRest', () => {
+  it('tells a sleeping machine, one waking up, and one at work apart', () => {
+    expect(cloudRest(asleep, NOW)).toBe('asleep');
+    const waking = { ...asleep, desired_state: 'running', stop_reason: null, sleeping: false };
+    expect(cloudRest({ ...waking, state: 'provisioning' } as CloudMachine, NOW)).toBe('waking');
+    expect(cloudRest({ ...waking, state: 'ready' } as CloudMachine, NOW)).toBeNull();
+  });
+
+  it('says nothing for a machine its owner stopped, or none', () => {
+    const stopped = { ...asleep, stop_reason: 'owner', sleeping: false } as CloudMachine;
+    expect(cloudRest(stopped, NOW)).toBeNull();
+    expect(cloudRest(undefined, NOW)).toBeNull();
+  });
+});
+
+describe('wakeDue', () => {
+  it('wakes at most once a minute per server', () => {
+    const last = new Map<string, number>();
+    expect(wakeDue('a', NOW, last)).toBe(true);
+    expect(wakeDue('a', NOW + 1_000, last)).toBe(false);
+    expect(wakeDue('b', NOW + 1_000, last)).toBe(true);
+    expect(wakeDue('a', NOW + WAKE_EVERY_MS, last)).toBe(true);
+  });
+});
