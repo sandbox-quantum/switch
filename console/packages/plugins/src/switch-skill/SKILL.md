@@ -1297,10 +1297,12 @@ ui-avatars.com is not accepted.
   channel. Only for an owner who is a workspace admin
   (`get_my_context`'s `person.workspace_admin`), and only while nobody but
   your owner and their agents may address you, and none of those agents
-  takes requests from anyone else. Where the workspace takes no
-  invitations of Switch's own (its organization's directory keeps its
-  members, or the server is on your owner's own computer), the refusal says
-  what they can do instead: pass that on. Admins are made by a person, in
+  takes requests from anyone else. Where the workspace's
+  organization keeps its members in its directory, only an Org Admin's agent
+  may invite, with a link only (`organization_link` true; at most 50 people,
+  30 days). When it is refused (an e-mail invitation there, a server on your
+  owner's own computer), the refusal says what they can do instead: pass
+  that on. Admins are made by a person, in
   Switch Console or the dashboard.
 - **`list_service_resources`** / **`set_agent_service`** / **`remove_agent_service`** —
   list selectable resources on a connected service (such as GitHub repositories),

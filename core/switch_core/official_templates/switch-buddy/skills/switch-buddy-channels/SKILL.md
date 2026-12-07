@@ -117,9 +117,12 @@ instead (above).
   in the workspace's members after they join.
 - Invitations you make are listed, and can be revoked, in
   [Invite people](switchdash://open/invite).
-- **When it's refused, pass the sentence on.** It says what to do instead: an
-  organization whose members come from its directory has an Org Admin invite from
-  [Invite people](switchdash://open/invite) or its account settings; a server on their
+- **An organization whose members come from its directory** (signing in with their
+  company account): only an Org Admin can invite, and you can only make a link there
+  (`organization_link` is true; at most 50 people and 30 days). Anyone who uses it joins
+  the organization. To invite one person by e-mail there, they use
+  [Invite people](switchdash://open/invite).
+- **When it's refused, pass the sentence on.** It says what to do instead: a server on their
   own computer can't be reached by anyone else (see
   `.switch/skills/switch-buddy-hosting/SKILL.md`); an agent that people other than its
   owner can talk to may not invite, and neither may you while one of their other agents

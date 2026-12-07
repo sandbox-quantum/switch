@@ -60,8 +60,16 @@ class _Directory:
     """Keeps the members of every organization, as WorkOS does of a linked
     one; `takes_changes` is whether Switch can send it invitations."""
 
-    def __init__(self, *, takes_changes: bool) -> None:
+    identity_issuer = None
+
+    def __init__(self, *, takes_changes: bool, administers: bool = True) -> None:
         self.takes_changes = takes_changes
+        self.lists_admin = administers
+
+    async def administers(
+        self, _organization: Organization, _subject: str | None
+    ) -> bool:
+        return self.lists_admin
 
     def keeps_members_of(self, _organization: Organization) -> bool:
         return True
@@ -357,7 +365,7 @@ async def test_an_archived_workspace_takes_no_invitations(
     ("org_admin", "takes_changes", "says"),
     [
         (False, True, "Ask an admin of your organization to invite them"),
-        (True, True, "Open Invite people in Switch Console"),
+        (True, True, "open Invite people in Switch Console"),
         (True, False, "come from your organization's account settings"),
     ],
 )
@@ -522,3 +530,75 @@ async def test_an_owner_only_agent_is_not_reached_through_an_open_one(
     response = await _invite(client, agent_id, key)
 
     assert response.status_code == 200, response.text
+
+
+async def _org_admins_buddy(harness: Harness, **directory: Any) -> tuple[str, str]:
+    harness.protocol.organization_directory = _Directory(  # type: ignore[assignment]
+        takes_changes=True, **directory
+    )
+    agent_id, key, ada = await _admins_buddy(harness)
+    async with harness.session_factory() as session:
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=ada.id, role="org_admin"
+            )
+        )
+        await session.commit()
+    return agent_id, key
+
+
+async def test_an_org_admin_gets_an_organization_invite_link(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """Where the organization's directory keeps its members, a link is an
+    organization invite link: redeeming it adds the person to the directory,
+    and only an Org Admin the directory lists may make one."""
+    agent_id, key = await _org_admins_buddy(harness)
+
+    response = await _invite(client, agent_id, key, uses=5)
+
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["organization_link"] is True
+    assert result["link"].startswith(f"{DASHBOARD}/invite#token=")
+    assert result["uses_remaining"] == 5
+    [invitation] = await _invitations(harness)
+    assert invitation.id == result["id"]
+    assert invitation.organization_link is True
+    assert invitation.role == "member"
+    async with tenant_session(harness.session_factory, TENANT_ZERO_ID) as session:
+        [event] = list(
+            await session.scalars(
+                select(AuditEvent).where(AuditEvent.target_id == invitation.id)
+            )
+        )
+    assert event.details["organization_link"] is True
+    assert event.details["via_agent"]["id"] == agent_id
+
+
+async def test_an_org_admin_the_directory_no_longer_lists_gets_no_link(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    agent_id, key = await _org_admins_buddy(harness, administers=False)
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 403, response.text
+    assert "doesn't list you as an admin" in response.text
+    assert await _invitations(harness) == []
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [({"uses": 51}, "at most 50 people"), ({"expires_in_days": 31}, "at most 30 days")],
+)
+async def test_an_organization_link_keeps_its_own_limits(
+    harness: Harness, client: httpx.AsyncClient, args: dict[str, Any], says: str
+) -> None:
+    agent_id, key = await _org_admins_buddy(harness)
+
+    response = await _invite(client, agent_id, key, **args)
+
+    assert response.status_code == 400, response.text
+    assert says in response.text
+    assert await _invitations(harness) == []

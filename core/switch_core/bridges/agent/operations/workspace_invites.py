@@ -15,11 +15,13 @@ those takes requests from anyone: that one could pass a stranger's request on.
 It invites Members only. Making an admin is left to a person in the
 dashboard or Console, where they see what they are granting.
 
-Some workspaces take no invitation of Switch's own: one whose organization's
-members come from a directory (WorkOS), where an Org Admin invites people by
-an e-mail the directory sends from their own sign-in, which an agent does not
-have; and one on a server nobody else can reach. Those are refused with a
-sentence the agent can pass on, saying what the person can do instead.
+A workspace whose organization's members come from a directory (WorkOS)
+takes no invitation of Switch's own. There an Org Admin's agent makes an
+organization invite link instead (`gateway/organization_invite_links.py`),
+the one way in that needs no sign-in of theirs: the directory's e-mailed
+invitation is sent with the admin's own sign-in, which an agent does not
+have, so an e-mail invitation is refused with what to do instead. So is
+anything on a server nobody else can reach.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.addressing import parse_policy
 from switch_core.agent_exposure import others_can_address
@@ -47,8 +50,13 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.gateway.invite_mail import invite_link
+from switch_core.gateway.organization_invite_links import (
+    mint_organization_invite_link,
+)
 from switch_core.gateway.schemas import (
     MAX_INVITATION_USES,
+    MAX_ORGANIZATION_LINK_HOURS,
+    MAX_ORGANIZATION_LINK_USES,
     Email,
     InvitationCreateRequest,
 )
@@ -89,12 +97,14 @@ async def invite_to_workspace(
     Only for an owner who may invite people (a workspace admin: see
     `get_my_context`'s `person.workspace_admin`), and only for an agent that
     nobody but its owner and their agents may address, where none of those
-    agents takes requests from anyone else either. Refused, with a
-    sentence to pass on, where the workspace's organization keeps its members
-    in its directory (an Org Admin invites from Switch Console's Invite
-    people, or adds people in the organization's account settings), where
-    this server has no web address others can open, or where the workspace is
-    archived.
+    agents takes requests from anyone else either.
+
+    Where the workspace's organization keeps its members in its directory,
+    only an Org Admin's agent may invite, and only with a link (at most 50
+    people and 30 days): an organization invite link, which adds whoever
+    uses it to the organization. An e-mail invitation there is refused, with
+    a sentence to pass on. So is any invitation where this server has no web
+    address others can open, or where the workspace is archived.
 
     Args:
         email: The address to invite, or omit for a shareable link.
@@ -106,11 +116,13 @@ async def invite_to_workspace(
 
     Returns:
         {id, link, email, email_delivery, role, expires_at, uses_remaining,
-        workspace}. `id` is the invitation's, as Invite people lists it. `email_delivery` is "sent" (Switch e-mailed it),
+        workspace, organization_link}. `id` is the invitation's, as Invite
+        people lists it. `email_delivery` is "sent" (Switch e-mailed it),
         "not_configured" (this server sends no e-mail: pass the link on),
         "failed" (the e-mail did not go out: pass the link on) or
         "not_requested" (a shareable link). `role` is always "member".
-        `workspace` is the workspace's name.
+        `workspace` is the workspace's name. `organization_link` is true
+        for an organization invite link.
     """
     _require_whole_number("expires_in_days", expires_in_days)
     _require_whole_number("uses", uses)
@@ -183,7 +195,61 @@ async def invite_to_workspace(
         if tenant is None:
             raise ValueError("That workspace doesn't exist.")
         workspace_name = tenant.name
-        await _refuse_in_directory_organization(protocol, session, tenant, owner)
+        organization = await _directory_organization(
+            protocol, session, tenant, owner, email
+        )
+        if organization is not None:
+            if uses > MAX_ORGANIZATION_LINK_USES:
+                raise ValueError(
+                    f"An invite link to {organization.name} is good for at most "
+                    f"{MAX_ORGANIZATION_LINK_USES} people."
+                )
+            if expires_in_days * 24 > MAX_ORGANIZATION_LINK_HOURS:
+                raise ValueError(
+                    f"An invite link to {organization.name} lasts at most "
+                    f"{MAX_ORGANIZATION_LINK_HOURS // 24} days."
+                )
+            # Set: an organization comes back only where a directory keeps it.
+            directory = protocol.organization_directory
+            assert directory is not None
+            issuer = directory.identity_issuer
+            subject = (
+                None
+                if issuer is None
+                else await protocol.user_store.oidc_subject(session, owner.id, issuer)
+            )
+    if organization is not None:
+        assert directory is not None
+        # Outside the workspace's session: it holds no connection while the
+        # directory is asked whether the owner administers the organization.
+        try:
+            invitation, token = await mint_organization_invite_link(
+                protocol.session_factory,
+                directory,
+                _INVITATIONS,
+                organization,
+                owner,
+                subject,
+                expires_in_hours=expires_in_days * 24,
+                uses_remaining=uses,
+                allowed_domains=None,
+                via_agent=agent,
+            )
+        except HTTPException as error:
+            raise PermissionError(str(error.detail)) from error
+        return {
+            "id": invitation.id,
+            "link": invite_link(dashboard, token),
+            "email": None,
+            "email_delivery": "not_requested",
+            "role": "member",
+            "expires_at": invitation.expires_at,
+            "uses_remaining": invitation.uses_remaining,
+            "workspace": workspace_name,
+            "organization_link": True,
+        }
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
         if not await administers_on_record(
             session,
             protocol.session_factory,
@@ -230,6 +296,7 @@ async def invite_to_workspace(
         "expires_at": created.expires_at,
         "uses_remaining": created.uses_remaining,
         "workspace": workspace_name,
+        "organization_link": False,
     }
 
 
@@ -250,35 +317,39 @@ async def _open_agent_it_answers(
     return None
 
 
-async def _refuse_in_directory_organization(
-    protocol: Any, session: Any, tenant: Tenant, owner: User
-) -> None:
-    """Refuse where the workspace's organization keeps its members in its
-    directory, saying, as Switch Console's Invite people does, what the
-    owner can do instead."""
+async def _directory_organization(
+    protocol: Any, session: AsyncSession, tenant: Tenant, owner: User, email: str | None
+) -> Organization | None:
+    """The workspace's organization when its directory keeps its members and
+    the owner, one of its Org Admins, asked for a link: what an organization
+    invite link is made for. None where the workspace takes its own
+    invitations. Refuses anything else there, saying, as Switch Console's
+    Invite people does, what the owner can do instead."""
     directory = protocol.organization_directory
     if directory is None or tenant.organization_id is None:
-        return
+        return None
     organization = await session.get(Organization, tenant.organization_id)
     if organization is None or not directory.keeps_members_of(organization):
-        return
+        return None
     role = await protocol.user_store.organization_role(session, tenant.id, owner.id)
     if role != ORGANIZATION_ADMIN_ROLE:
         raise PermissionError(
-            f"People join {organization.name} through an invitation e-mail from "
-            "one of its Org Admins. Ask an admin of your organization to invite "
-            "them."
+            f"People join {organization.name} through an invitation from one of "
+            "its Org Admins. Ask an admin of your organization to invite them."
         )
+    if email is None:
+        return organization
     if directory.sends_changes_for(organization):
         raise PermissionError(
-            f"{organization.name} invites people by an e-mail sent from its "
-            "organization account, which needs your own sign-in. Open Invite "
-            "people in Switch Console and enter their e-mail address, and they "
-            "will get the invitation."
+            f"{organization.name} invites one person by an e-mail sent from its "
+            "organization account, which needs your own sign-in: open Invite "
+            "people in Switch Console and enter their e-mail address. Or leave "
+            "out the e-mail address for an invite link to pass on."
         )
     raise PermissionError(
         f"{organization.name}'s people come from your organization's account "
-        "settings. Add them there and they will show up in Switch shortly."
+        "settings: add them there and they will show up in Switch shortly. Or "
+        "leave out the e-mail address for an invite link to pass on."
     )
 
 
