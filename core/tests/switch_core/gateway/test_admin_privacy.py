@@ -223,10 +223,11 @@ class TestRoomGroups:
 class TestAChat:
     async def test_admins_can_neither_read_nor_join_it(self, asker: Asker) -> None:
         chat = await asker.world.chat()
+        unknown = await asker.ask(Persona.MEMBER, "GET", "/chats/no-such-chat/messages")
         for persona in ADMINS:
-            assert (
-                await asker.ask(persona, "GET", f"/chats/{chat}/messages")
-            ).status_code == 403
+            # Answered exactly as an unknown id is, so it isn't told the chat exists.
+            read = await asker.ask(persona, "GET", f"/chats/{chat}/messages")
+            assert (read.status_code, read.json()) == (404, unknown.json())
             assert (
                 await asker.ask(
                     persona,
@@ -234,7 +235,7 @@ class TestAChat:
                     f"/chats/{chat}/members",
                     {"userId": asker.id_of(persona)},
                 )
-            ).status_code == 403
+            ).status_code == 404
             assert chat not in _ids(await asker.ask(persona, "GET", "/rooms"), "id")
 
 
@@ -340,10 +341,11 @@ class TestLibrary:
         package = await asker.world.package()
         template = await asker.world.template()
         reference_type = await asker.world.reference_type()
+        # Not found, as an unknown id is, so nothing confirms they exist.
         reads = {
-            f"/references/{reference}": 403,
-            f"/documents/{document}": 403,
-            f"/packages/{package}": 403,
+            f"/references/{reference}": 404,
+            f"/documents/{document}": 404,
+            f"/packages/{package}": 404,
             f"/templates/{template}": 404,
         }
         lists = {
@@ -402,7 +404,7 @@ class TestTemplateRuns:
             listed = await asker.ask(persona, "GET", "/template-runs")
             assert run_id not in _ids(listed, "root_room_id")
             stopped = await asker.ask(persona, "POST", f"/template-runs/{run_id}/stop")
-            assert stopped.status_code == 403, stopped.text
+            assert stopped.status_code == 404, stopped.text
         listed = await asker.ask(Persona.OPERATOR, "GET", "/template-runs")
         assert run_id in _ids(listed, "root_room_id")
 

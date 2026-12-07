@@ -16,10 +16,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_runs import RunRefused, RunState, run_control
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.db.models import AgentSessionActivityItem, Room, User
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import (
@@ -184,10 +185,17 @@ async def _control(
     user: User,
 ) -> TemplateRun:
     service = protocol.run_service()
-    if await room_store.get(session, root_id) is None:
+    operator = user.role == "admin"
+    # A run whose first room the caller may not see is not found, as an
+    # unknown id is. Administering the workspace adds nothing to what they see.
+    if not await room_store.visible_room_ids(
+        session,
+        [root_id],
+        readable_by(Principal(user.id, is_admin=False, is_operator=operator)),
+    ):
         raise HTTPException(status_code=404, detail="No such run")
     if not await service.may_control(
-        session, root_id, user_id=user.id, is_operator=user.role == "admin"
+        session, root_id, user_id=user.id, is_operator=operator
     ):
         raise HTTPException(
             status_code=403,

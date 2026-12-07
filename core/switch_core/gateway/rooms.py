@@ -2296,5 +2296,9 @@ async def _bulk_refusal(
     decision = await decide_room_action(session, room_store, room, principal, action)
     if decision.allowed:
         return None
+    if not (
+        await decide_room_action(session, room_store, room, principal, "read")
+    ).allowed:
+        return BulkRoomRefusal(room_id=room_id, reason="Room not found")
     assert decision.reason is not None, "room_policy gives every refusal a reason"
     return BulkRoomRefusal(room_id=room_id, reason=decision.reason)

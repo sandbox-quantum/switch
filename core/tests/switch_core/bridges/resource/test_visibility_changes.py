@@ -192,8 +192,8 @@ async def test_a_writer_racing_the_owner_is_checked_against_the_committed_row(
 ) -> None:
     """The owner makes everything private while a writer, who read it public,
     sends an edit with the visibility it saw. The writer waits for the owner's
-    commit and is then refused, rather than passing a check made on the row as
-    it was before."""
+    commit and is then told it is not there, as it now is not for them, rather
+    than passing a check made on the row as it was before."""
     async with session_factory() as session:
         owner = await _make_user(session, "owner")
         writer = await _make_user(session, "writer")
@@ -232,7 +232,7 @@ async def test_a_writer_racing_the_owner_is_checked_against_the_committed_row(
             await asyncio.sleep(0.2)
             assert not writer_edit.done(), f"the {label} was not locked"
             await owner_session.commit()
-            with pytest.raises(PermissionError):
+            with pytest.raises(ValueError, match="not found"):
                 await writer_edit
             await writer_session.rollback()
 

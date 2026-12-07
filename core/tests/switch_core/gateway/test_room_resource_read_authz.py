@@ -167,7 +167,8 @@ class TestRoomResourceReadAuthz:
                     other,
                     await _is_admin(session, other),
                 )
-            assert exc.value.status_code == 403
+            # A private room they are not in is not there for them.
+            assert exc.value.status_code == 404
 
     async def test_non_owner_cannot_detach_package(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -188,7 +189,8 @@ class TestRoomResourceReadAuthz:
                     other,
                     await _is_admin(session, other),
                 )
-            assert exc.value.status_code == 403
+            # A private room they are not in is not there for them.
+            assert exc.value.status_code == 404
 
     async def test_owner_read_passes_authz(
         self, session_factory: async_sessionmaker[AsyncSession]

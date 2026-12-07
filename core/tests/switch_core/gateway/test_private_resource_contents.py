@@ -393,7 +393,7 @@ async def test_the_operators_lists_hold_others_private_items_whole_as_their_page
             assert listed == []
             with pytest.raises(HTTPException) as refused:
                 await get_package(hidden.id, session, svc, _USER_STORE, user, admin)
-            assert refused.value.status_code == 403
+            assert refused.value.status_code == 404
 
 
 async def test_a_room_shares_what_is_attached_and_says_so(

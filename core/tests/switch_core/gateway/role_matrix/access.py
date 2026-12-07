@@ -25,6 +25,21 @@ def _rule(
     return {persona: ok if persona in allowed else refused for persona in Persona}
 
 
+# Who may see something private to the owner the matrix asks about.
+SEES_PRIVATE = frozenset({Persona.OWNER, Persona.OPERATOR})
+
+
+def hidden(rule: dict[Persona, Expected]) -> dict[Persona, Expected]:
+    """`rule` for a route on something private to its owner: whoever the rule
+    refuses and may not see it at all is told it is not there (404), as for an
+    unknown id, so the answer confirms nothing. Whoever may see it but not do
+    this is still refused with 403."""
+    return {
+        persona: 404 if expected == 403 and persona not in SEES_PRIVATE else expected
+        for persona, expected in rule.items()
+    }
+
+
 def anyone(ok: Expected = OK) -> dict[Persona, Expected]:
     """Anyone who may enter the workspace, the operator included."""
     return {persona: ok for persona in Persona}

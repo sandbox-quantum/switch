@@ -219,7 +219,7 @@ async def test_a_person_who_fails_to_commit_leaves_the_chat_direct(
     with pytest.raises(RuntimeError, match="lost before commit"):
         await chats.invite(chats.alice, room_id, chats.bob)
     assert await _channel_type(chats, room_id) == "direct"
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
     async with chats.factory() as session:
         bob = await chats.service.member_client(session, chats.bob.id)
         assert bob is not None
@@ -645,8 +645,8 @@ async def test_agent_candidates_are_the_agents_the_caller_may_add(
     assert set(in_room.json()["agentIds"]) == {spare.id, scoped.id}
 
     outsider = await _candidates(chats, chats.bob, room_id)
-    assert outsider.status_code == 403
-    assert _code(outsider) == "NOT_A_MANAGER"
+    assert outsider.status_code == 404
+    assert _code(outsider) == "ROOM_NOT_FOUND"
 
 
 # ── Mentions ─────────────────────────────────────────────────────────────────
@@ -766,7 +766,7 @@ async def test_a_thread_is_read_only_by_members_and_only_in_its_room(
         f"/chats/{room_id}/threads/{root['messageId']}/messages",
         headers=chats.as_user(chats.bob),
     )
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_history_stays_readable_once_the_agents_are_gone(
@@ -824,7 +824,7 @@ async def test_unread_counts_others_messages_past_the_read_position(
     assert ahead.status_code == 422
     assert _code(ahead) == "SEQ_OUT_OF_RANGE"
     outsider = await _read(chats, chats.admin, room_id, first["seq"])
-    assert outsider.status_code == 403
+    assert outsider.status_code == 404
 
 
 async def test_reading_re_sends_the_readers_summary(chats: _Harness) -> None:
@@ -902,7 +902,7 @@ async def test_an_ordinary_member_leaves_without_managing(chats: _Harness) -> No
         f"/chats/{room_id}/members/{chats.bob.id}", headers=chats.as_user(chats.bob)
     )
     assert left.status_code == 204
-    assert await _reads(chats, chats.bob, room_id) == 403
+    assert await _reads(chats, chats.bob, room_id) == 404
 
 
 # ── Creating across processes ────────────────────────────────────────────────

@@ -46,7 +46,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from switch_core import room_policy
-from switch_core.authz import Principal, can_manage, owns
+from switch_core.authz import Principal, can, can_manage, owns
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
@@ -63,7 +63,7 @@ from switch_core.db.models import (
     User,
 )
 from switch_core.db.stores.agent_connection_store import AgentConnectionStore
-from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.room_store import RoomStore, readable_by
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -145,6 +145,22 @@ async def _load(
     if row is None or row.tenant_id != tenant_id:
         return None
     return row
+
+
+async def _seen_by(session: AsyncSession, caller: Principal, resource: Owned) -> bool:
+    """Whether `caller` may see `resource` at all, so that refusing to transfer
+    what they may not see answers as an unknown id does and confirms nothing.
+    Every agent in the workspace is listed to its members; a room is seen as
+    it is read (`readable_by`); a library item or template, by reading it."""
+    if isinstance(resource, Agent):
+        return True
+    if isinstance(resource, Room):
+        return (
+            await session.scalar(
+                select(Room.id).where(Room.id == resource.id, readable_by(caller))
+            )
+        ) is not None
+    return can(caller, "read", resource)
 
 
 @dataclass(frozen=True)
@@ -354,6 +370,8 @@ async def transfer_ownership(
         raise TransferRefused(404, f"No such {label} in this workspace.")
     previous = resource.owner_id
     if not can_manage(caller, previous):
+        if not await _seen_by(session, caller, resource):
+            raise TransferRefused(404, f"No such {label} in this workspace.")
         raise TransferRefused(
             403,
             f"Only the {label}'s owner can transfer it.",

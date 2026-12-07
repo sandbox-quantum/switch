@@ -2248,8 +2248,9 @@ async def require_room_access(
     *,
     owns_target: bool = False,
 ) -> Room:
-    """Load a room (404 if missing) and authorize `action` for `user` by the
-    room policy (`room_policy`), raising HTTP 403 with its reason if denied.
+    """Load a room (404 if missing, or if `user` may not see it) and
+    authorize `action` for `user` by the room policy (`room_policy`), raising
+    HTTP 403 with its reason if denied.
 
     Shared chokepoint for gateway routers that act on a room they receive by
     id (attaching references, linking rooms, …) so they cannot operate on a
@@ -2301,15 +2302,21 @@ async def ensure_room_action(
     owns_target: bool = False,
 ) -> None:
     """Raise HTTP 403 with the policy's reason unless `principal` may do
-    `action` to `room`. A room they may not see is not found, so the answer
-    does not confirm that a private room exists."""
+    `action` to `room`. A room they may not see is not found, whatever the
+    action, so the answer does not confirm that a private room exists."""
     decision = await decide_room_action(
         session, room_store, room, principal, action, owns_target=owns_target
     )
-    if not decision.allowed:
-        if action == "read":
-            raise HTTPException(status_code=404, detail="Room not found")
-        raise HTTPException(status_code=403, detail=decision.reason)
+    if decision.allowed:
+        return
+    if (
+        action == "read"
+        or not (
+            await decide_room_action(session, room_store, room, principal, "read")
+        ).allowed
+    ):
+        raise HTTPException(status_code=404, detail="Room not found")
+    raise HTTPException(status_code=403, detail=decision.reason)
 
 
 async def decide_room_action(
@@ -2350,9 +2357,10 @@ async def require_room_unlink(
     owns_target: bool,
 ) -> Room:
     """Load a room and authorize unlinking a reference, document or package
-    from it: raise HTTP 403 unless `user` is its owner, one of its room
-    admins or the operator, or owns what is unlinked and is in the room.
-    `owns_target` is whether `user` owns it."""
+    from it: raise HTTP 404 if `user` may not see the room, else 403 unless
+    they are its owner, one of its room admins or the operator, or own what
+    is unlinked and are in the room. `owns_target` is whether `user` owns
+    it."""
     return await require_room_access(
         session, room_store, room_id, user, "unlink", is_admin, owns_target=owns_target
     )

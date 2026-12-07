@@ -96,7 +96,8 @@ async def test_adding_to_a_package_takes_reading_what_is_added(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     """A package lists what it holds to everyone who may read it, so adding
-    an item someone can't read would show it to them."""
+    an item someone can't read would show it to them. An item they may not see
+    at all is not found, as an unknown id is."""
     gateway = build_gateway(session_factory)
     people = await seed_people(session_factory)
     async with client(gateway) as http:
@@ -122,7 +123,7 @@ async def test_adding_to_a_package_takes_reading_what_is_added(
         listed = await http.get(
             f"/gateway/packages/{package_id}/references", headers=headers
         )
-    assert (reference.status_code, document.status_code) == (403, 403)
+    assert (reference.status_code, document.status_code) == (404, 404)
     assert listed.status_code == 200 and listed.json() == []
 
 
@@ -169,10 +170,10 @@ async def test_a_rooms_own_document_is_changed_in_its_room_not_the_library(
     assert answers == {
         Persona.OWNER.value: (409, 409),
         Persona.OPERATOR.value: (409, 409),
-        # Not told what it is: they can't read it, administering the workspace
-        # or not.
-        Persona.WORKSPACE_ADMIN.value: (403, 403),
-        Persona.MEMBER.value: (403, 403),
+        # Not told it is there: they can't read its room, administering the
+        # workspace or not.
+        Persona.WORKSPACE_ADMIN.value: (404, 404),
+        Persona.MEMBER.value: (404, 404),
     }
 
 

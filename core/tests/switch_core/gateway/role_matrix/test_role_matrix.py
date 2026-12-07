@@ -143,16 +143,13 @@ async def test_only_the_people_in_a_chat_may_upload_to_it(
                 headers=people.headers(persona),
             )
             answers[persona.value] = response.status_code
+    # The chat is private: not there for those who may not see it, and refused
+    # to the operator, who sees every room but is not in this one.
     assert answers == {
         **dict.fromkeys(
-            (
-                Persona.ORG_ADMIN,
-                Persona.WORKSPACE_ADMIN,
-                Persona.MEMBER,
-                Persona.OPERATOR,
-            ),
-            403,
+            (Persona.ORG_ADMIN, Persona.WORKSPACE_ADMIN, Persona.MEMBER), 404
         ),
+        Persona.OPERATOR: 403,
         Persona.OWNER: 200,
     }
 
@@ -185,18 +182,25 @@ async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
 ) -> None:
     """They answer everyone, skipping each room the caller may not delete or
     change, so what each persona was let do is in the count, and naming each
-    room they skipped with the reason the route for that room would give."""
+    room they skipped with the reason the route for that room would give: a
+    room they may not see is not found, as an unknown id is."""
     gateway = build_gateway(session_factory)
     people = await seed_people(session_factory)
     counts: dict[str, int] = {}
     refused: dict[str, list[dict[str, str]]] = {}
     room_ids: dict[str, str] = {}
+    readable_ids: dict[str, str] = {}
     async with client(gateway) as http:
         for persona in Persona:
             world = World(session_factory, people, persona.value, http, gateway)
             room_ids[persona.value] = await world.room()
+            readable_ids[persona.value] = await world.readable_room()
             body: dict[str, object] = {
-                "room_ids": [room_ids[persona.value], "no-such-room"]
+                "room_ids": [
+                    room_ids[persona.value],
+                    readable_ids[persona.value],
+                    "no-such-room",
+                ]
             }
             if action == "bulk-archive":
                 body["archived"] = True
@@ -210,10 +214,10 @@ async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
             ]
             refused[persona.value] = counted["refused"]
     # Administering the workspace lets nobody delete or change someone
-    # else's private room; the operator still may.
+    # else's room; the operator still may.
     let_through = {Persona.OWNER, Persona.OPERATOR}
     assert counts == {
-        persona.value: 1 if persona in let_through else 0 for persona in Persona
+        persona.value: 2 if persona in let_through else 0 for persona in Persona
     }
     gone = {"room_id": "no-such-room", "reason": "Room not found"}
     why = {
@@ -225,6 +229,10 @@ async def test_bulk_room_actions_touch_only_rooms_the_caller_may(
     assert refused == {
         persona.value: [gone]
         if persona in let_through
-        else [{"room_id": room_ids[persona.value], "reason": why}, gone]
+        else [
+            {"room_id": room_ids[persona.value], "reason": "Room not found"},
+            {"room_id": readable_ids[persona.value], "reason": why},
+            gone,
+        ]
         for persona in Persona
     }

@@ -482,8 +482,8 @@ class TestTheToggle:
                 json={"on": True, "fallback_agent": triage.id},
             )
 
-        # A workspace admin is not in the room, and that's all it takes.
-        assert refused.status_code == 403
+        # A workspace admin is not in the private room, so it isn't there for them.
+        assert refused.status_code == 404
         assert put.status_code == 200
         assert put.json()["on"] is True
         assert put.json()["fallback_agent"] == triage.id

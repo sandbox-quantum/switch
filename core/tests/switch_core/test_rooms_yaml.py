@@ -977,7 +977,7 @@ async def test_provision_unknown_package_name_fails(env):
 @pytest.mark.asyncio
 async def test_provision_private_package_of_another_user_fails(env):
     """A template attaches only what its runner could attach by hand: another
-    user's private package is refused by id and invisible by name."""
+    user's private package is not found by id and invisible by name."""
     other = await _other_user(env)
     pkg_id = await _make_package(env, "Secret context", owner_id=other)
 
@@ -990,7 +990,7 @@ async def test_provision_private_package_of_another_user_fails(env):
             - {{ id: "{pkg_id}" }}
         """
     )
-    with pytest.raises(PermissionError, match=f"Cannot attach package '{pkg_id}'"):
+    with pytest.raises(ValueError, match=f"Package not found: {pkg_id}"):
         await _svc(env).provision(
             by_id, user_id=env["user_id"], is_admin=False, is_operator=False
         )
