@@ -34,11 +34,11 @@ auth:
         label: Munchkin ID
         secret: false
         pattern: "[0-9]{3}-[A-Z]{3}-[0-9]{3}"
-        help: In Marketo, Admin > Integration > Munchkin. For example 123-ABC-456.
+        help: Find it in Marketo under Admin > Integration > Munchkin (looks like 123-ABC-456).
       - name: client_id
         label: Client ID
         secret: true
-        help: In Marketo, Admin > Integration > LaunchPoint, View Details on the API-only user's service.
+        help: Find it in Marketo under Admin > Integration > LaunchPoint > View Details.
       - name: client_secret
         label: Client secret
         secret: true
@@ -52,12 +52,10 @@ auth:
       account_id: scope
       label: scope
       refusals:
-        401: >-
-          Adobe's Marketo MCP server did not take the token Marketo made with
-          this client ID and secret.
+        401: Adobe's MCP server rejected the access token.
         403: >-
-          The client ID and secret are right, but Adobe has not turned on MCP
-          for this Munchkin ID. Ask your Marketo admin or Adobe to turn it on.
+          Your keys work, but MCP isn't turned on for this Marketo account.
+          Ask your Marketo admin or Adobe.
     help_url: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/custom-services
 token: { kind: minted, max_lifetime: 3600 }
 mcp:

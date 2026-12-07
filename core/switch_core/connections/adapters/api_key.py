@@ -324,6 +324,12 @@ class ApiKeyAdapter:
         labels = [field.label for field in self._sign_in.fields if field.secret]
         return " and ".join(labels)
 
+    def _check_words(self) -> str:
+        others = [field.label for field in self._sign_in.fields if not field.secret]
+        if not others:
+            return "Check them."
+        return f"Check them and the {' and '.join(others)}."
+
     async def _mint(self, mint: ApiKeyMint, values: Mapping[str, str]) -> Minted:
         """A token from the vendor for the pasted credential: a POST of the
         entry's form to its token URL, redirects not followed. A refusal is
@@ -338,29 +344,24 @@ class ApiKeyAdapter:
             response = await self._http.send(request, follow_redirects=False)
         except httpx.HTTPError:
             raise ServiceUnavailableError(
-                f"{self._name} could not be reached. Please try again."
+                f"Can't reach {self._name}. Try again."
             ) from None
         status = response.status_code
         if status == 429 or status >= 500:
-            raise ServiceUnavailableError(
-                f"{self._name} is unavailable (HTTP {status}). Please try again."
-            )
+            raise ServiceUnavailableError(f"{self._name} isn't responding. Try again.")
         if status in (401, 403) or (
             status == 400 and _oauth_error(response) == "invalid_client"
         ):
             raise MintRefusedError(
-                f"{self._name} refused the {self._credential_words()} "
-                f"(HTTP {status}). Check that they are right and still active, "
-                "and that the other fields are the account's."
+                f"{self._name} rejected the {self._credential_words()}. "
+                f"{self._check_words()}"
             )
         if status != 200:
             # Not a refusal of the credential: the call itself is not what the
             # vendor takes, so nothing is marked for pasting again.
-            raise ServiceAdapterError(
-                f"{self._name} would not make a token (HTTP {status})."
-            )
+            raise ServiceAdapterError(f"{self._name} couldn't create an access token.")
         if len(response.content) > MAX_IDENTITY_BYTES:
-            raise ServiceAdapterError(f"{self._name}'s token answer is too large.")
+            raise ServiceAdapterError(f"{self._name} sent back an unexpected response.")
         try:
             answer = response.json()
         except ValueError:
@@ -373,9 +374,7 @@ class ApiKeyAdapter:
             or type(expires_in) is not int
             or expires_in <= 0
         ):
-            raise ServiceAdapterError(
-                f"{self._name} answered with no usable token and lifetime."
-            )
+            raise ServiceAdapterError(f"{self._name} sent back an unexpected response.")
         assert isinstance(answer, dict)
         return Minted(token, expires_in, answer)
 
@@ -416,7 +415,7 @@ class ApiKeyAdapter:
             },
         )
         unreachable = ServiceUnavailableError(
-            f"{self._name}'s MCP server could not be reached. Please try again."
+            f"Can't reach {self._name}'s MCP server. Try again."
         )
         try:
             response = await self._http.send(
@@ -428,8 +427,7 @@ class ApiKeyAdapter:
             status = response.status_code
             if status == 429 or status >= 500:
                 raise ServiceUnavailableError(
-                    f"{self._name}'s MCP server is unavailable (HTTP {status}). "
-                    "Please try again."
+                    f"Can't reach {self._name}'s MCP server. Try again."
                 )
             if status in (401, 403):
                 explained = next(
@@ -437,15 +435,10 @@ class ApiKeyAdapter:
                     None,
                 )
                 raise InvalidKeyError(
-                    explained
-                    or f"{self._name}'s MCP server refused the token {self._name} "
-                    f"made with the {self._credential_words()} (HTTP {status})."
+                    explained or f"{self._name}'s MCP server rejected the access token."
                 )
             if status != 200:
-                raise ServiceAdapterError(
-                    f"{self._name}'s MCP server answered the check with HTTP "
-                    f"{status}, so nothing was saved."
-                )
+                raise ServiceAdapterError("The MCP check failed, so nothing was saved.")
             try:
                 message = await _first_message(response)
             except httpx.HTTPError:
@@ -454,10 +447,7 @@ class ApiKeyAdapter:
             await response.aclose()
         if not isinstance(message, dict) or not isinstance(message.get("result"), dict):
             # Some servers refuse a credential with a JSON-RPC error and a 200.
-            raise InvalidKeyError(
-                f"{self._name}'s MCP server did not start a session with the token "
-                f"{self._name} made with the {self._credential_words()}."
-            )
+            raise InvalidKeyError("The MCP check failed, so nothing was saved.")
         found = (
             None
             if mint.account_id is None
@@ -467,7 +457,7 @@ class ApiKeyAdapter:
             found = str(found)
         if mint.account_id is not None and (not isinstance(found, str) or not found):
             raise InvalidKeyError(
-                f"{self._name} did not name the credential's account."
+                f"{self._name} didn't say which account these keys belong to."
             )
         account = (
             found
@@ -497,9 +487,7 @@ class ApiKeyAdapter:
             or set(values) != self._sign_in.field_names()
             or not all(isinstance(value, str) for value in values.values())
         ):
-            raise ReauthorizationRequiredError(
-                f"The {self._name} connector no longer holds what Switch asks for."
-            )
+            raise ReauthorizationRequiredError(f"Reconnect {self._name}.")
         return values
 
     def secret(self, values: dict[str, str]) -> ConnectionSecret:
@@ -542,10 +530,7 @@ class ApiKeyAdapter:
             raise ReauthorizationRequiredError(str(error)) from None
         lifetime = timedelta(seconds=minted.expires_in)
         if lifetime < MIN_MINTED_LIFETIME:
-            raise ServiceUnavailableError(
-                f"{self._name}'s current token is about to expire. Please try "
-                "again in a few minutes."
-            )
+            raise ServiceUnavailableError("Try again in a few minutes.")
         public = self.choices(values)
         return IssuedToken(
             token=credential_token({MINTED_FIELD: minted.token}, public),
@@ -561,12 +546,10 @@ class ApiKeyAdapter:
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
         if self._sign_in.mint is not None:
-            words = self._credential_words()
             raise ConnectionNotRevocable(
-                f"Switch has forgotten the {self._name} {words} but cannot revoke "
-                f"them. Tokens already handed to agents work until they expire, "
-                f"within the hour. Revoke the {words} in {self._name} if they "
-                "should stop working."
+                f"Switch deleted your {self._name} keys but can't revoke them. "
+                "Agents keep access for up to an hour. To cut access now, reset "
+                f"the secret in {self._name}."
             )
         raise ConnectionNotRevocable(
             f"Switch has forgotten the {self._name} key but cannot revoke it. "
@@ -578,7 +561,7 @@ class ApiKeyAdapter:
     ) -> str:
         if self._sign_in.mint is not None:
             return (
-                f"{agent_name} uses {self._name} as the account your credentials "
-                "belong to, as far as that account is allowed."
+                f"{agent_name} acts as the {self._name} API user, with that "
+                "user's permissions."
             )
         return f"{agent_name} uses {self._name} with your key, as far as it allows."

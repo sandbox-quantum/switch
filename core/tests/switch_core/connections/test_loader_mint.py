@@ -202,7 +202,7 @@ def test_the_shipped_marketo_entry_mints_from_the_api_users_credential():
     }
     assert (sign_in.mint.account_id, sign_in.mint.label) == ("scope", "scope")
     assert set(sign_in.mint.refusals) == {401, 403}
-    assert "not turned on MCP" in sign_in.mint.refusals[403]
+    assert "MCP isn't turned on" in sign_in.mint.refusals[403]
     assert definition.token is not None
     assert (definition.token.kind, definition.token.max_lifetime) == ("minted", 3600)
     assert definition.mcp is not None

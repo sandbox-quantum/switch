@@ -172,7 +172,7 @@ async def test_an_instance_without_mcp_is_refused_and_nothing_is_stored(
     response = await _connect(harness, owner, FIELDS)
 
     assert response.status_code == 422, response.text
-    assert "Adobe has not turned on MCP for this Munchkin ID" in response.text
+    assert "MCP isn't turned on for this Marketo account" in response.text
     async with harness.session_factory() as session:
         assert list(await session.scalars(select(ServiceConnection))) == []
 
@@ -270,4 +270,4 @@ async def test_disconnecting_says_only_marketo_can_revoke_the_credential(
         )
 
     assert response.status_code == 200, response.text
-    assert "cannot revoke them" in response.json()["warning"]
+    assert "can't revoke them" in response.json()["warning"]

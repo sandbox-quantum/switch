@@ -98,9 +98,8 @@ class TestConnect:
             await adapter.identify({**FIELDS, "client_secret": "wrong-secret"})
 
         assert str(refused.value) == (
-            "Marketo refused the Client ID and Client secret (HTTP 401). Check "
-            "that they are right and still active, and that the other fields "
-            "are the account's."
+            "Marketo rejected the Client ID and Client secret. Check them and the "
+            "Munchkin ID."
         )
         assert len(vendor.requests) == 1
 
@@ -111,14 +110,14 @@ class TestConnect:
             await _adapter(vendor).identify(FIELDS)
 
         assert str(refused.value) == (
-            "The client ID and secret are right, but Adobe has not turned on MCP "
-            "for this Munchkin ID. Ask your Marketo admin or Adobe to turn it on."
+            "Your keys work, but MCP isn't turned on for this Marketo account. "
+            "Ask your Marketo admin or Adobe."
         )
 
     async def test_a_server_that_refuses_minted_tokens_says_so(self) -> None:
         vendor = FakeMarketo(takes_minted_tokens=False)
 
-        with pytest.raises(InvalidKeyError, match="did not take the token"):
+        with pytest.raises(InvalidKeyError, match="rejected the access token"):
             await _adapter(vendor).identify(FIELDS)
 
     async def test_a_session_started_over_an_event_stream_is_taken(self) -> None:
@@ -131,7 +130,7 @@ class TestConnect:
     ) -> None:
         vendor = FakeMarketo(error_in_body=True, streams=streams)
 
-        with pytest.raises(InvalidKeyError, match="did not start a session"):
+        with pytest.raises(InvalidKeyError, match="MCP check failed"):
             await _adapter(vendor).identify(FIELDS)
 
     async def test_an_mcp_answer_that_is_no_refusal_does_not_blame_the_credential(
@@ -149,10 +148,7 @@ class TestConnect:
         with pytest.raises(ServiceAdapterError) as refused:
             await adapter.identify(FIELDS)
         assert not isinstance(refused.value, InvalidKeyError)
-        assert str(refused.value) == (
-            "Marketo's MCP server answered the check with HTTP 404, so nothing "
-            "was saved."
-        )
+        assert str(refused.value) == ("The MCP check failed, so nothing was saved.")
 
     async def test_an_unreachable_vendor_can_be_retried(self) -> None:
         def down(request: httpx.Request) -> httpx.Response:
@@ -178,7 +174,9 @@ class TestConnect:
             CATALOG["marketo"].definition,
             httpx.AsyncClient(transport=httpx.MockTransport(redirect)),
         )
-        with pytest.raises(ServiceAdapterError, match="HTTP 307"):
+        with pytest.raises(
+            ServiceAdapterError, match="couldn.t create an access token"
+        ):
             await adapter.identify(FIELDS)
         assert len(seen) == 1
 
@@ -211,7 +209,7 @@ class TestIssue:
     async def test_a_token_about_to_expire_is_not_handed_out(self) -> None:
         vendor = FakeMarketo(expires_in=90)
 
-        with pytest.raises(ServiceUnavailableError, match="about to expire"):
+        with pytest.raises(ServiceUnavailableError, match="Try again in a few minutes"):
             await _adapter(vendor).issue(_stored(_adapter(vendor)), REQUEST)
 
     async def test_a_credential_revoked_at_marketo_must_be_pasted_again(
@@ -222,7 +220,7 @@ class TestIssue:
         stored = _stored(adapter)
         vendor.clients = {}
 
-        with pytest.raises(ReauthorizationRequiredError, match="refused"):
+        with pytest.raises(ReauthorizationRequiredError, match="rejected"):
             await adapter.issue(stored, REQUEST)
 
     @pytest.mark.parametrize("status", [429, 503])
@@ -230,7 +228,7 @@ class TestIssue:
         vendor = FakeMarketo(identity_status=status)
         adapter = _adapter(vendor)
 
-        with pytest.raises(ServiceUnavailableError, match=f"HTTP {status}"):
+        with pytest.raises(ServiceUnavailableError, match="isn't responding"):
             await adapter.issue(_stored(adapter), REQUEST)
 
     async def test_a_call_marketo_does_not_take_is_no_refusal_of_the_credential(
@@ -262,7 +260,7 @@ class TestIssue:
             CATALOG["marketo"].definition,
             httpx.AsyncClient(transport=httpx.MockTransport(no_lifetime)),
         )
-        with pytest.raises(Exception, match="no usable token and lifetime"):
+        with pytest.raises(Exception, match="unexpected response"):
             await adapter.issue(_stored(adapter), REQUEST)
 
 
@@ -271,8 +269,6 @@ async def test_disconnecting_says_only_marketo_can_revoke_the_credential() -> No
     with pytest.raises(ConnectionNotRevocable) as refused:
         await adapter.revoke_connection(ConnectionSecret({}), "keys")
     assert str(refused.value) == (
-        "Switch has forgotten the Marketo Client ID and Client secret but cannot "
-        "revoke them. Tokens already handed to agents work until they expire, "
-        "within the hour. Revoke the Client ID and Client secret in Marketo if "
-        "they should stop working."
+        "Switch deleted your Marketo keys but can't revoke them. Agents keep "
+        "access for up to an hour. To cut access now, reset the secret in Marketo."
     )
