@@ -11,7 +11,10 @@ import {
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { observer } from 'mobx-react-lite';
 import { useState } from 'react';
-import { useMachineRests } from '@renderer/features/managed-agents/use-machine-rest';
+import {
+  useDeviceRests,
+  useMachineRests,
+} from '@renderer/features/managed-agents/use-machine-rest';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import { isFrozenServer } from '@renderer/features/switch-servers/managed-server-state';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -90,6 +93,7 @@ function DevicesBody({
   const managed = useManagedAgents(serverId);
   const host = useDevicesHost(serverId, managed.data);
   const restOf = useMachineRests(serverId, managed.data);
+  const deviceRestOf = useDeviceRests(serverId, machines.data);
 
   // A frozen workspace's banner already says why the server cannot answer.
   if (machines.error && !machines.data)
@@ -112,7 +116,7 @@ function DevicesBody({
 
   return (
     <DevicesGrid
-      machines={machines.data}
+      machines={machines.data.map((machine) => ({ ...machine, rest: deviceRestOf(machine) }))}
       managed={deviceAgents(managed, restOf)}
       filter={filter}
       notices={

@@ -1,7 +1,8 @@
 import {
-  type CloudMachineRest,
-  cloudMachineRest,
-} from '@renderer/features/cloud-agents/cloud-machine-state';
+  agentRestState,
+  deviceRest,
+  type MachineRest,
+} from '@switch-console/chat-ui/model/cloud-machine-state';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
   isCloudMachine,
@@ -22,42 +23,45 @@ export type ManagedAgentState = {
  * Why the agent's machine is not connected when that is no trouble, from the
  * owner's cloud machines as the server lists them (null before they are read,
  * or where the server has none): only a Switch Cloud machine can be resting,
- * and only while its controller is not connected.
+ * and only while its controller is not connected (`deviceRest`).
  */
 export function agentMachineRest(
   machine: ManagedMachine | null,
   cloudMachines: readonly CloudMachine[] | null,
   now: number
-): CloudMachineRest {
+): MachineRest | null {
   if (!machine || !machineMayRest(machine)) return null;
-  const cloud = cloudMachines?.find((candidate) => candidate.controller_id === machine.id);
-  return cloud ? cloudMachineRest(cloud, now) : null;
+  return deviceRest(machine, cloudMachines, now);
 }
 
 /** Whether the machine is not connected for a reason Switch Cloud can explain. */
-export function machineMayRest(machine: ManagedMachine): boolean {
+export function machineMayRest(machine: Pick<ManagedMachine, 'kind' | 'state'>): boolean {
   return isCloudMachine(machine) && machine.state !== 'online' && machine.state !== 'revoked';
 }
 
-const RESTING: Record<NonNullable<CloudMachineRest>, ManagedAgentState> = {
-  asleep: { label: 'Asleep', tone: 'idle', detail: 'wakes on the next message' },
-  'put-away': { label: 'Asleep', tone: 'idle', detail: 'start its machine to wake it' },
-  stopped: { label: 'Machine stopped', tone: 'idle', detail: 'start its machine to run it' },
-  waking: { label: 'Waking up', tone: 'busy', detail: null },
-};
+/**
+ * The agents in the order the server listed them, with the ones that cannot
+ * run right now — no machine, or a machine that is offline or removed — at the
+ * bottom, where they stay out of the way of the agents that can. An agent on
+ * a resting Switch Cloud machine (`restOf`: asleep, waking) comes back on its
+ * own, so it sits between the two.
+ */
+export function disconnectedLast(
+  agents: ManagedAgentView[],
+  restOf: (machine: ManagedAgentView['machine']) => MachineRest | null
+): ManagedAgentView[] {
+  const rank = (agent: ManagedAgentView) => {
+    if (agent.machine === null) return 2;
+    if (agent.machine.state === 'online') return 0;
+    return machineMayRest(agent.machine) && restOf(agent.machine) ? 1 : 2;
+  };
+  return [0, 1, 2].flatMap((tier) => agents.filter((agent) => rank(agent) === tier));
+}
 
-/** How a resting machine is said in a sentence about it, by name. */
-export function machineRestSentence(name: string, rest: NonNullable<CloudMachineRest>): string {
-  switch (rest) {
-    case 'asleep':
-      return `${name} is asleep. It wakes on the next message.`;
-    case 'put-away':
-      return `${name} is asleep. Start it from its device page to wake it.`;
-    case 'stopped':
-      return `${name} is stopped. Start it from its device page to run the agent.`;
-    case 'waking':
-      return `${name} is waking up.`;
-  }
+/** An agent on a resting machine, in the words and colours the web dashboard uses too. */
+function restingState(rest: MachineRest): ManagedAgentState {
+  const state = agentRestState(rest, 'machine');
+  return { ...state, tone: state.tone === 'warning' ? 'busy' : 'idle' };
 }
 
 /**
@@ -67,7 +71,7 @@ export function machineRestSentence(name: string, rest: NonNullable<CloudMachine
  */
 export function managedAgentState(
   agent: ManagedAgentView,
-  rest: CloudMachineRest
+  rest: MachineRest | null
 ): ManagedAgentState {
   const status = agent.status;
   const detail = status?.detail ?? status?.reason ?? null;
@@ -82,7 +86,7 @@ export function managedAgentState(
       : { label: 'Stopped', tone: 'idle', detail: null };
   }
   if (agent.machine.state !== 'online')
-    return rest ? RESTING[rest] : { label: 'Machine offline', tone: 'problem', detail: null };
+    return rest ? restingState(rest) : { label: 'Machine offline', tone: 'problem', detail: null };
   if (!status) return { label: 'Starting', tone: 'busy', detail: null };
   switch (status.process) {
     case 'running':
@@ -126,7 +130,7 @@ export function managedAgentLabel(agent: ManagedAgentView): string {
 export function machineProblem(
   agent: ManagedAgentView,
   machine: OwnedMachine | null,
-  rest: CloudMachineRest
+  rest: MachineRest | null
 ): string | null {
   if (!agent.machine) return 'This agent is placed on no machine, so nothing runs it.';
   const name = agent.machine.name;
@@ -152,7 +156,7 @@ export function machineProblem(
 export function machineTone(
   agent: ManagedAgentView,
   machine: OwnedMachine | null,
-  rest: CloudMachineRest
+  rest: MachineRest | null
 ): 'ok' | 'problem' | 'idle' {
   if (machineProblem(agent, machine, rest) !== null) return 'problem';
   return managedAgentState(agent, rest).tone === 'ok' ? 'ok' : 'idle';

@@ -1,0 +1,53 @@
+import { type MachineRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
+import type { AgentListEntry } from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
+import { HOSTED_AGENTS } from "../../data/featureFlags";
+import { type WorkspaceManagedAgent, fetchCloudMachines } from "../../data/management";
+import { providersQueryClient } from "../ai-providers/DeviceProviders";
+
+/** Often enough that a cloud device waking or going to sleep shows while the page is looked at. */
+const CLOUD_REST_REFRESH_MS = 15_000;
+
+/** Why a device rests, by its id and connection state (`deviceRest`). */
+export type RestOf = (device: { id: string; state: string }) => MachineRest | null;
+
+/**
+ * Why each of the person's own Switch Cloud devices is not connected when
+ * that is no trouble (asleep, put away, waking), from their cloud machines.
+ * Null for anyone else's device, for every device while the machines are not
+ * read (or could not be: it then reads as offline, as before), and where the
+ * server runs no Switch Cloud. Kept in `providersQueryClient`, so any page
+ * can ask, inside its provider or not.
+ */
+export function useCloudRests(): RestOf {
+  const { capabilities } = useAuth();
+  const hosted = capabilities.features[HOSTED_AGENTS] === true;
+  const machines = useQuery(
+    {
+      queryKey: ["cloud-rests"],
+      queryFn: fetchCloudMachines,
+      enabled: hosted,
+      refetchInterval: CLOUD_REST_REFRESH_MS,
+    },
+    providersQueryClient,
+  );
+  const listed = hosted ? machines.data : undefined;
+  return useCallback((device) => deviceRest(device, listed, Date.now()), [listed]);
+}
+
+/**
+ * Why an agent the list says is offline is away when that is no trouble: the
+ * person's own Switch Cloud device it runs on is resting. Null for any other.
+ */
+export function agentRest(agent: Pick<AgentListEntry, "status" | "device">, restOf: RestOf): MachineRest | null {
+  if (agent.status !== "offline" || agent.device === null || agent.device.removed) return null;
+  return restOf({ id: agent.device.id, state: "offline" });
+}
+
+/** Why a managed agent's device rests (`deviceRest`), by the device the workspace's list places it on. */
+export function agentDeviceRest(agent: WorkspaceManagedAgent, restOf: RestOf): MachineRest | null {
+  if (agent.controller_id === null || agent.controller_state === null) return null;
+  return restOf({ id: agent.controller_id, state: agent.controller_state });
+}

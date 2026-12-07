@@ -109,6 +109,40 @@ describe("DevicesPage", () => {
     expect(await card("Switch Cloud")).toBeTruthy();
   });
 
+  it("shows your sleeping cloud device and its agent asleep, muted, and an offline computer as offline", async () => {
+    signedInAs("member", { ...ALL_OFF, hosted_agents: true });
+    const offline = {
+      state: "offline" as const,
+      connection: {
+        connected_at: "2026-11-12T09:00:00Z",
+        disconnected_at: "2026-11-12T09:30:00Z",
+        disconnect_reason: "socket_closed",
+      },
+    };
+    serve(
+      [device("cloud-1", { ...offline, kind: "ec2", type: "cloud", can_edit: false, can_remove: false }), device("laptop", offline)],
+      [managed("scout", { controller_id: "cloud-1", controller_kind: "ec2", controller_state: "offline", process: null })],
+      [
+        cloud({
+          controller_id: "cloud-1",
+          state: "stopped",
+          desired_state: "stopped",
+          stop_reason: "idle",
+          sleeping: true,
+          backend: "box",
+          agents: ["scout"],
+        }),
+      ],
+    );
+    renderAt();
+
+    const sleeping = await card("Switch Cloud");
+    expect(await within(sleeping).findByLabelText("Asleep")).toBeTruthy();
+    expect(within(sleeping).getByLabelText("Asleep").className).toContain("bg-foreground-muted");
+    expect(within(await card("laptop")).getByLabelText("Offline").className).toContain("bg-red-500");
+    expect(within(await screen.findByTestId("row-scout")).getByText("asleep")).toBeTruthy();
+  });
+
   it("offers no Switch Cloud filter where Switch Cloud is not offered", async () => {
     signedInAs("member");
     serve([device("laptop")]);

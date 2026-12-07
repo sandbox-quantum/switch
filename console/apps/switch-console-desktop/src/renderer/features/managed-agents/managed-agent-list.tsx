@@ -1,4 +1,5 @@
 import { byLatestDirectChat } from '@switch-console/chat-ui/model/agent-conversations';
+import { machineRestSentence } from '@switch-console/chat-ui/model/cloud-machine-state';
 import {
   Tooltip,
   TooltipContent,
@@ -16,12 +17,12 @@ import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agen
 import { getProvider, isValidProviderId } from '@shared/core/providers/agent-provider-registry';
 import { type AgentPresence, SidebarAgentRow } from '../sidebar/agent-row';
 import {
+  disconnectedLast,
   type ManagedAgentState,
-  machineRestSentence,
   managedAgentLabel,
   managedAgentState,
 } from './managed-agent-state';
-import { useMachineRest } from './use-machine-rest';
+import { useMachineRest, useMachineRests } from './use-machine-rest';
 import { useManagedAgents, useRunsOnThisComputer } from './use-managed-agents';
 
 /**
@@ -32,6 +33,7 @@ import { useManagedAgents, useRunsOnThisComputer } from './use-managed-agents';
 export const ManagedAgentList = observer(function ManagedAgentList() {
   const serverId = switchServersStore.activeServerId;
   const agents = useManagedAgents(serverId);
+  const restOf = useMachineRests(serverId, agents.data);
   if (serverId === null) return null;
   // A frozen workspace's banner already says why nothing can be listed.
   const server = switchServersStore.serverById(serverId);
@@ -49,23 +51,12 @@ export const ManagedAgentList = observer(function ManagedAgentList() {
       : null;
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Managed agents">
-      {disconnectedLast(byLatestDirectChat(agents.data, chats)).map((agent) => (
+      {disconnectedLast(byLatestDirectChat(agents.data, chats), restOf).map((agent) => (
         <ManagedAgentRow key={agent.agentId} agent={agent} />
       ))}
     </div>
   );
 });
-
-/**
- * The agents in the order the server listed them, with the ones that cannot
- * run right now — no machine, or a machine that is offline or removed — at the
- * bottom, where they stay out of the way of the agents that can.
- */
-export function disconnectedLast(agents: ManagedAgentView[]): ManagedAgentView[] {
-  const disconnected = (agent: ManagedAgentView) =>
-    agent.machine === null || agent.machine.state !== 'online';
-  return [...agents.filter((agent) => !disconnected(agent)), ...agents.filter(disconnected)];
-}
 
 const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: ManagedAgentView }) {
   const { navigate } = useNavigate();
@@ -111,12 +102,13 @@ const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: Ma
               render={
                 <span role="img" aria-label={machineLabel} className="flex shrink-0 items-center">
                   {agent.machine && isCloudMachine(agent.machine) ? (
-                    machineDown && (rest === 'asleep' || rest === 'put-away') ? (
+                    machineDown &&
+                    (rest === 'asleep' || rest === 'put-away' || rest === 'retained') ? (
                       <CloudMoon
                         aria-hidden="true"
                         className="h-3.5 w-3.5 shrink-0 text-foreground-muted"
                       />
-                    ) : machineDown && rest !== 'waking' ? (
+                    ) : machineDown && rest !== 'waking' && rest !== 'starting' ? (
                       <CloudOff
                         aria-hidden="true"
                         className={`h-3.5 w-3.5 shrink-0 ${rest === 'stopped' ? 'text-foreground-muted' : 'text-foreground-destructive'}`}

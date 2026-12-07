@@ -3,6 +3,7 @@ import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import type { ManagedAgentView, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
 import {
   agentMachineRest,
+  disconnectedLast,
   machineProblem,
   machineTone,
   machineWorkspaceFor,
@@ -265,5 +266,36 @@ describe('a Switch Cloud machine at rest', () => {
     expect(machineTone(CLOUD_AGENT, null, 'asleep')).toBe('idle');
     expect(machineTone(CLOUD_AGENT, null, 'stopped')).toBe('idle');
     expect(machineTone(CLOUD_AGENT, null, null)).toBe('problem');
+  });
+});
+
+describe('disconnectedLast', () => {
+  const online = { ...AGENT, agentId: 'online' };
+  const asleep = { ...CLOUD_AGENT, agentId: 'asleep' };
+  const broken = { ...CLOUD_AGENT, agentId: 'broken' };
+  const placedNowhere = { ...AGENT, agentId: 'nowhere', machine: null };
+  const offline = {
+    ...AGENT,
+    agentId: 'offline',
+    machine: { ...AGENT.machine!, state: 'offline' as const },
+  };
+
+  it('keeps an agent on a sleeping cloud machine above the ones that cannot run', () => {
+    const restOf = (machine: ManagedAgentView['machine']) =>
+      machine === asleep.machine ? ('asleep' as const) : null;
+    const agents = [
+      placedNowhere,
+      asleep,
+      offline,
+      online,
+      { ...broken, machine: { ...CLOUD_AGENT.machine! } },
+    ];
+    expect(disconnectedLast(agents, restOf).map((agent) => agent.agentId)).toEqual([
+      'online',
+      'asleep',
+      'nowhere',
+      'offline',
+      'broken',
+    ]);
   });
 });

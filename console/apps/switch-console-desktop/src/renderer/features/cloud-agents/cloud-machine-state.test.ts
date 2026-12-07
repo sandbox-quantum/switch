@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
-  cloudMachineRest,
   FirstSeenStarts,
   GETTING_READY_LABEL,
   FRESH_BOX_SLOW_MS,
@@ -296,31 +295,6 @@ describe('isMachineAsleep', () => {
     ['running', machine(running), false],
   ])('%s', (_name, input, asleep) => {
     expect(isMachineAsleep(input, NOW)).toBe(asleep);
-  });
-});
-
-describe('cloudMachineRest', () => {
-  it.each([
-    ['asleep after going idle', machine({}), 'asleep'],
-    ['asleep while still stopping', machine({ state: 'stopping' }), 'asleep'],
-    [
-      'a box put away',
-      machine({ backend: 'box', state: 'retained', desired_state: 'retained', sleeping: false }),
-      'put-away',
-    ],
-    ['stopped by its owner', machine({ ...ownerStopped }), 'stopped'],
-    ['waking up', machine({ ...running, state: 'provisioning' }), 'waking'],
-    ['up, so its controller should be connected', machine({ ...running, state: 'ready' }), null],
-    ['in error', machine({ ...running, state: 'error', error_code: 'x' }), null],
-    ['stopped by an administrator', machine({ stopped_by_admin: true }), null],
-    ['being deleted', machine({ state: 'deleting' }), null],
-    [
-      'a retained machine that is not a box',
-      machine({ state: 'retained', desired_state: 'retained', sleeping: false }),
-      null,
-    ],
-  ])('%s', (_name, input, rest) => {
-    expect(cloudMachineRest(input, NOW)).toBe(rest);
   });
 });
 

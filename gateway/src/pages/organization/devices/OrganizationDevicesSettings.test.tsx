@@ -1,10 +1,48 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OrganizationDevices, WorkspaceDevice, WorkspaceManagedAgent } from "../../../data/management";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuth } from "../../../data/AuthContext";
+import type {
+  CloudMachine,
+  OrganizationDevices,
+  WorkspaceDevice,
+  WorkspaceManagedAgent,
+} from "../../../data/management";
 import { answerFetch } from "../../../test/answerFetch";
+import { providersQueryClient } from "../../ai-providers/DeviceProviders";
 import OrganizationDevicesSettings from "./OrganizationDevicesSettings";
 
 vi.mock("../../../components/DataTable", () => import("../../../test/FakeDataTable"));
+vi.mock("../../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+
+function hostedAgents(on: boolean) {
+  vi.mocked(useAuth).mockReturnValue({
+    capabilities: { features: { agent_management: true, hosted_agents: on, switch_cloud: false } },
+  } as unknown as ReturnType<typeof useAuth>);
+}
+
+/** The viewer's own cloud machine, asleep after going idle, enrolled as `controllerId`. */
+function asleepMachine(controllerId: string): CloudMachine {
+  return {
+    machine_id: "m1",
+    state: "stopped",
+    desired_state: "stopped",
+    stop_reason: "idle",
+    stopped_by_admin: false,
+    sleeping: true,
+    revision: 2,
+    instance_type: null,
+    error: null,
+    error_code: null,
+    retain_until: null,
+    heartbeat_at: null,
+    disk: null,
+    memory: null,
+    agents: ["scout"],
+    controller_id: controllerId,
+    backend: "box",
+    start: null,
+  };
+}
 
 const CORE = { workspace_id: "w1", workspace_name: "Core" };
 const LAB = { workspace_id: "w2", workspace_name: "Lab" };
@@ -87,9 +125,51 @@ async function menuOf(rowId: string, name: string): Promise<string[]> {
 }
 
 describe("OrganizationDevicesSettings", () => {
+  beforeEach(() => hostedAgents(false));
+
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    providersQueryClient.clear();
+  });
+
+  it("shows the viewer's own sleeping cloud device and its agent asleep, and anyone else's offline device as offline", async () => {
+    hostedAgents(true);
+    const cloudOffline = {
+      type: "cloud" as const,
+      kind: "ec2" as const,
+      state: "offline" as const,
+      can_remove: false,
+      connection: {
+        connected_at: "2026-11-12T09:00:00Z",
+        disconnected_at: "2026-11-12T09:30:00Z",
+        disconnect_reason: "socket_closed",
+      },
+    };
+    answerFetch({
+      "GET /organizations/current/devices": [
+        200,
+        {
+          devices: [
+            { ...device("my-cloud", cloudOffline), ...CORE },
+            { ...device("their-cloud", cloudOffline), ...LAB },
+          ],
+          managed_agents: [
+            { ...managed("scout", { controller_id: "my-cloud", controller_kind: "ec2", controller_state: "offline" }), ...CORE },
+            { ...managed("ranger", { controller_id: "their-cloud", controller_kind: "ec2", controller_state: "offline" }), ...LAB },
+          ],
+        },
+      ],
+      "GET /management/providers": [200, { providers: [] }],
+      "GET /hosted-machines": [200, { available: true, machines: [asleepMachine("my-cloud")] }],
+    });
+    render(<OrganizationDevicesSettings organizationName="Acme" />);
+
+    expect(await within(await screen.findByTestId("row-my-cloud")).findByText("Asleep")).toBeTruthy();
+    expect(within(screen.getByTestId("row-my-cloud")).queryByText("Offline")).toBeNull();
+    expect(within(screen.getByTestId("row-their-cloud")).getByText("Offline")).toBeTruthy();
+    expect(within(screen.getByTestId("row-scout")).getByText("asleep")).toBeTruthy();
+    expect(within(screen.getByTestId("row-ranger")).getByText("device offline")).toBeTruthy();
   });
 
   it("lists every workspace's devices and agents with the workspace each is in", async () => {

@@ -3,9 +3,9 @@ import {
   AgentProfileHeader,
   ProfileButton,
 } from '@switch-console/chat-ui/components/agent-page';
+import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 import { Cloud, Laptop, type LucideIcon, Plug, ServerOff, Settings } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { CloudMachineRest } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import type { AgentSection } from './agent-sections';
 import { managedAgentState } from './managed-agent-state';
@@ -29,7 +29,7 @@ export type AgentMachineLine = AgentLine;
 export function managedAgentMachineLine(
   agent: ManagedAgentView,
   thisComputer: boolean,
-  rest: CloudMachineRest
+  rest: MachineRest | null
 ): AgentMachineLine {
   const machine = agent.machine;
   if (!machine)

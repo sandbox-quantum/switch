@@ -1,11 +1,16 @@
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+  machineRestSentence,
+} from '@switch-console/chat-ui/model/cloud-machine-state';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@switch-console/chat-ui/primitives/popover';
+import { TONE_DOT } from '@switch-console/chat-ui/primitives/tone-pill';
 import { ChevronDown, CircleAlert, Cloud, Laptop, Server } from 'lucide-react';
-import type { CloudMachineRest } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -15,12 +20,7 @@ import {
   type ManagedAgentView,
   type OwnedMachine,
 } from '@shared/core/managed-agents/managed-agents';
-import {
-  machineProblem,
-  machineRestSentence,
-  machineTone,
-  managedAgentState,
-} from './managed-agent-state';
+import { machineProblem, machineTone, managedAgentState } from './managed-agent-state';
 import { useMachineRest } from './use-machine-rest';
 
 const DOT: Record<ReturnType<typeof machineTone>, string> = {
@@ -84,7 +84,7 @@ function MachineCard({
 }: {
   agent: ManagedAgentView;
   machine: OwnedMachine | null;
-  rest: CloudMachineRest;
+  rest: MachineRest | null;
   machinesLoading: boolean;
   machinesError: unknown;
 }) {
@@ -174,29 +174,32 @@ function MachineCard({
   );
 }
 
-const REST_LABEL: Record<NonNullable<CloudMachineRest>, string> = {
-  asleep: 'Asleep',
-  'put-away': 'Asleep',
-  stopped: 'Stopped',
-  waking: 'Waking up',
-};
-
 function MachineStatePill({
   state,
   rest,
 }: {
   state: 'online' | 'offline' | 'unknown' | 'revoked';
-  rest: CloudMachineRest;
+  rest: MachineRest | null;
 }) {
   if (state === 'revoked')
     return <span className="shrink-0 text-xs text-foreground-muted">Removed</span>;
-  if (state !== 'online' && rest)
+  if (state !== 'online' && rest) {
+    const badge = MACHINE_REST_BADGE[rest];
     return (
-      <span className="flex shrink-0 items-center gap-1.5 rounded-md bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-muted">
-        <span aria-hidden className="size-1.5 rounded-full bg-foreground-muted" />
-        {REST_LABEL[rest]}
+      <span
+        title={badge.title}
+        className={cn(
+          'flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs',
+          badge.tone === 'warning'
+            ? 'bg-background-warning text-foreground-warning'
+            : 'bg-background-tertiary text-foreground-muted'
+        )}
+      >
+        <span aria-hidden className={cn('size-1.5 rounded-full', TONE_DOT[badge.tone])} />
+        {badge.label}
       </span>
     );
+  }
   const online = state === 'online';
   return (
     <span

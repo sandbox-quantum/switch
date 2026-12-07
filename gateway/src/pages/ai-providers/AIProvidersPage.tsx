@@ -1,5 +1,6 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { MACHINE_REST_BADGE, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { Link as RouterLink } from "react-router";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
@@ -31,6 +32,7 @@ function AIProviders() {
   const label = (provider: string) => providerLabel(providers.data ?? [], provider);
   const list = devices.data ?? [];
   const cloudToSetUp = hosted.data?.available === true && !list.some((device) => device.kind === "ec2");
+  const now = Date.now();
 
   let body;
   if (devices.isPending) body = <CircularProgress aria-label="Loading your devices" />;
@@ -63,19 +65,26 @@ function AIProviders() {
             </Button>
           </Card>
         )}
-        {list.map((device) => (
-          <Card key={device.id} variant="outlined" sx={{ borderRadius: "16px", p: 2.5 }}>
-            <Stack direction="row" spacing={1.5} sx={{ alignItems: "baseline", mb: 1.5 }}>
-              <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
-                {deviceName(device)}
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                {STATE[device.state] ?? device.state}
-              </Typography>
-            </Stack>
-            <DeviceProviders device={device} label={label} />
-          </Card>
-        ))}
+        {list.map((device) => {
+          const rest = deviceRest(device, hosted.data?.machines, now);
+          return (
+            <Card key={device.id} variant="outlined" sx={{ borderRadius: "16px", p: 2.5 }}>
+              <Stack direction="row" spacing={1.5} sx={{ alignItems: "baseline", mb: 1.5 }}>
+                <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
+                  {deviceName(device)}
+                </Typography>
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  title={rest ? MACHINE_REST_BADGE[rest].title : undefined}
+                >
+                  {rest ? MACHINE_REST_BADGE[rest].label : (STATE[device.state] ?? device.state)}
+                </Typography>
+              </Stack>
+              <DeviceProviders device={device} label={label} />
+            </Card>
+          );
+        })}
         {cloudToSetUp && (
           <Card variant="outlined" sx={{ borderRadius: "16px", p: 2.5 }}>
             <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
