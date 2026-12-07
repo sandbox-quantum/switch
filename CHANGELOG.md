@@ -60,10 +60,10 @@ version of their own to them without also giving them a release of their own.
   before. A sign-in started in the browser comes back to the server's callback,
   `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`;
   one started in Console comes back to Console unless
-  `SERVICE_SIGN_IN_REDIRECT` names `core` for the service. Atlassian,
-  Bitbucket and Trello take the server's callback only once an admin of the
-  person's Atlassian organization allows the server's domain for the
-  Atlassian MCP server, Pendo once an organization admin approves the
+  `SERVICE_SIGN_IN_REDIRECT` names `core` for the service. Atlassian and
+  Bitbucket take the server's callback only once an admin of the person's
+  Atlassian site allows it, Trello only where its organization's admin has
+  not limited the Atlassian MCP server's allowed domains, Pendo once an organization admin approves the
   server's host under OAuth approvals, and Datadog once an organization admin
   adds the callback to the MCP OAuth redirect URLs; until then the browser
   sign-in stops at the vendor's own error page, and Console's keeps working.
