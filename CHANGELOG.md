@@ -362,6 +362,14 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Switch, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  The banner above New Room asks them to link their account instead of
+  connecting an app.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -6346,6 +6354,14 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **switch-buddy's setup cards offer someone who is not a workspace admin
+  only the messaging apps already connected.** In the Welcome chat they see
+  those apps beside staying in Console, and never a Connect step the server
+  would refuse; with none connected, they are told to ask a workspace admin,
+  and "Use another app" replaces "Connect another app" once set up. Admins
+  see the connected apps first and the rest under "Or connect another app".
+  The banner above New Room asks them to link their account instead of
+  connecting an app.
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a
   check mark and "Linked @handle to your Switch account" until Done (Continue
