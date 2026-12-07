@@ -5,6 +5,7 @@ import {
   PopoverTrigger,
 } from '@switch-console/chat-ui/primitives/popover';
 import { ChevronDown, CircleAlert, Cloud, Laptop, Server } from 'lucide-react';
+import type { CloudMachineRest } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -14,7 +15,13 @@ import {
   type ManagedAgentView,
   type OwnedMachine,
 } from '@shared/core/managed-agents/managed-agents';
-import { machineProblem, machineTone, managedAgentState } from './managed-agent-state';
+import {
+  machineProblem,
+  machineRestSentence,
+  machineTone,
+  managedAgentState,
+} from './managed-agent-state';
+import { useMachineRest } from './use-machine-rest';
 
 const DOT: Record<ReturnType<typeof machineTone>, string> = {
   ok: 'bg-green-500',
@@ -35,7 +42,8 @@ export function ManagedMachinePill({
   machines: { data: OwnedMachine[] | null | undefined; error: unknown };
 }) {
   const machine = machines.data?.find((candidate) => candidate.id === agent.machine?.id) ?? null;
-  const tone = machineTone(agent, machine);
+  const rest = useMachineRest(agent);
+  const tone = machineTone(agent, machine, rest);
   return (
     <Popover>
       <PopoverTrigger
@@ -58,6 +66,7 @@ export function ManagedMachinePill({
         <MachineCard
           agent={agent}
           machine={machine}
+          rest={rest}
           machinesLoading={machines.data === undefined && !machines.error}
           machinesError={machines.error}
         />
@@ -69,16 +78,18 @@ export function ManagedMachinePill({
 function MachineCard({
   agent,
   machine,
+  rest,
   machinesLoading,
   machinesError,
 }: {
   agent: ManagedAgentView;
   machine: OwnedMachine | null;
+  rest: CloudMachineRest;
   machinesLoading: boolean;
   machinesError: unknown;
 }) {
-  const problem = machineProblem(agent, machine);
-  const state = managedAgentState(agent);
+  const problem = machineProblem(agent, machine, rest);
+  const state = managedAgentState(agent, rest);
   const Icon =
     machine?.local?.kind === 'this-computer'
       ? Laptop
@@ -107,7 +118,7 @@ function MachineCard({
           </span>
           {subtitle && <span className="text-xs text-foreground-muted">{subtitle}</span>}
         </div>
-        {agent.machine && <MachineStatePill state={agent.machine.state} />}
+        {agent.machine && <MachineStatePill state={agent.machine.state} rest={rest} />}
       </div>
       {problem && (
         <div
@@ -117,6 +128,11 @@ function MachineCard({
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
           <span>{problem}</span>
         </div>
+      )}
+      {!problem && rest && agent.machine && agent.machine.state !== 'online' && (
+        <p className="text-sm text-foreground-muted">
+          {machineRestSentence(agent.machine.name, rest)}
+        </p>
       )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-sm">
         <dt className="text-foreground-muted">Agent</dt>
@@ -158,9 +174,29 @@ function MachineCard({
   );
 }
 
-function MachineStatePill({ state }: { state: 'online' | 'offline' | 'unknown' | 'revoked' }) {
+const REST_LABEL: Record<NonNullable<CloudMachineRest>, string> = {
+  asleep: 'Asleep',
+  'put-away': 'Asleep',
+  stopped: 'Stopped',
+  waking: 'Waking up',
+};
+
+function MachineStatePill({
+  state,
+  rest,
+}: {
+  state: 'online' | 'offline' | 'unknown' | 'revoked';
+  rest: CloudMachineRest;
+}) {
   if (state === 'revoked')
     return <span className="shrink-0 text-xs text-foreground-muted">Removed</span>;
+  if (state !== 'online' && rest)
+    return (
+      <span className="flex shrink-0 items-center gap-1.5 rounded-md bg-background-tertiary px-1.5 py-0.5 text-xs text-foreground-muted">
+        <span aria-hidden className="size-1.5 rounded-full bg-foreground-muted" />
+        {REST_LABEL[rest]}
+      </span>
+    );
   const online = state === 'online';
   return (
     <span

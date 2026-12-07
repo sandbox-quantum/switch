@@ -5,6 +5,7 @@ import type {
 } from '@switch-console/chat-ui/contracts/devices';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
 import { useMemo } from 'react';
+import type { CloudMachineRest } from '@renderer/features/cloud-agents/cloud-machine-state';
 import {
   managedAgentLabel,
   managedAgentState,
@@ -14,7 +15,7 @@ import { MessageBox } from '@renderer/features/switch-servers/server-page-ui';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import type { ManagedAgentView, ManagedMachine } from '@shared/core/managed-agents/managed-agents';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { CONSOLE_DEVICE_WORDS } from './machine-state';
 import { useDeviceActions } from './use-device-actions';
@@ -43,8 +44,8 @@ function DeviceNoticeBox({ notice }: { notice: DeviceNotice }) {
 }
 
 /** One of the person's managed agents as a device's page lists it. */
-function deviceAgent(agent: ManagedAgentView): DeviceAgent {
-  const state = managedAgentState(agent);
+function deviceAgent(agent: ManagedAgentView, rest: CloudMachineRest): DeviceAgent {
+  const state = managedAgentState(agent, rest);
   return {
     agentId: agent.agentId,
     name: managedAgentLabel(agent),
@@ -56,13 +57,22 @@ function deviceAgent(agent: ManagedAgentView): DeviceAgent {
   };
 }
 
-/** The person's managed agents query as the devices list and a device's page read it. */
-export function deviceAgents(managed: {
-  data: ManagedAgentView[] | null | undefined;
-  isError: boolean;
-}): { data: DeviceAgent[] | null | undefined; isError: boolean } {
+/**
+ * The person's managed agents query as the devices list and a device's page
+ * read it. `restOf` says why a machine is not connected when that is no
+ * trouble (`useMachineRests`).
+ */
+export function deviceAgents(
+  managed: {
+    data: ManagedAgentView[] | null | undefined;
+    isError: boolean;
+  },
+  restOf: (machine: ManagedMachine | null) => CloudMachineRest
+): { data: DeviceAgent[] | null | undefined; isError: boolean } {
   return {
-    data: managed.data ? managed.data.map(deviceAgent) : managed.data,
+    data: managed.data
+      ? managed.data.map((agent) => deviceAgent(agent, restOf(agent.machine)))
+      : managed.data,
     isError: managed.isError,
   };
 }

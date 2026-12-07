@@ -156,6 +156,25 @@ function machineLabel(machine: CloudMachine, now: number): string {
   return 'Provisioning';
 }
 
+/**
+ * Why a Switch Cloud machine is not connected when that is no trouble:
+ * `asleep` after it went idle (the next message wakes it), `put-away` for a
+ * box put away while its person was away (Start brings it back), `stopped` by
+ * its owner, or `waking` while it starts. Null when none of these is why: it
+ * is in error, stopped by an administrator, being deleted, or should be up.
+ */
+export type CloudMachineRest = 'asleep' | 'put-away' | 'stopped' | 'waking' | null;
+
+export function cloudMachineRest(machine: CloudMachine, now: number): CloudMachineRest {
+  if (isAdminStopped(machine) || isBeingDeleted(machine, now) || machine.state === 'error')
+    return null;
+  if (isRetained(machine)) return isBox(machine) ? 'put-away' : null;
+  if (isMachineAsleep(machine, now)) return 'asleep';
+  if (machine.desired_state === 'stopped') return 'stopped';
+  if (machine.desired_state === 'running' && machine.state !== 'ready') return 'waking';
+  return null;
+}
+
 function machineProblem(machine: CloudMachine, now: number): string | null {
   if (isAdminStopped(machine))
     return 'A server administrator stopped the machine. Contact them to have it released.';

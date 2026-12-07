@@ -4,7 +4,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
-import { Cloud, CloudOff, Server, ServerOff } from 'lucide-react';
+import { Cloud, CloudMoon, CloudOff, Server, ServerOff } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { isFrozenServer } from '@renderer/features/switch-servers/managed-server-state';
@@ -17,9 +17,11 @@ import { getProvider, isValidProviderId } from '@shared/core/providers/agent-pro
 import { type AgentPresence, SidebarAgentRow } from '../sidebar/agent-row';
 import {
   type ManagedAgentState,
+  machineRestSentence,
   managedAgentLabel,
   managedAgentState,
 } from './managed-agent-state';
+import { useMachineRest } from './use-machine-rest';
 import { useManagedAgents, useRunsOnThisComputer } from './use-managed-agents';
 
 /**
@@ -71,12 +73,15 @@ const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: Ma
   const { params } = useParams('managedAgent');
   const label = managedAgentLabel(agent);
   const provider = agent.definition.provider;
-  const state = managedAgentState(agent);
+  const rest = useMachineRest(agent);
+  const state = managedAgentState(agent, rest);
   const thisComputer = useRunsOnThisComputer(agent);
   const machineDown = agent.machine !== null && agent.machine.state !== 'online';
   const machineLabel = agent.machine
     ? machineDown
-      ? `${agent.machine.name} is ${agent.machine.state}. The agent resumes when it reconnects.`
+      ? rest
+        ? machineRestSentence(agent.machine.name, rest)
+        : `${agent.machine.name} is ${agent.machine.state}. The agent resumes when it reconnects.`
       : `Runs on ${agent.machine.name}${agent.definition.directory ? ` · ${agent.definition.directory}` : ''}`
     : 'It has no machine to run on.';
   const providerName = isValidProviderId(provider) ? getProvider(provider)?.name : null;
@@ -106,10 +111,15 @@ const ManagedAgentRow = observer(function ManagedAgentRow({ agent }: { agent: Ma
               render={
                 <span role="img" aria-label={machineLabel} className="flex shrink-0 items-center">
                   {agent.machine && isCloudMachine(agent.machine) ? (
-                    machineDown ? (
+                    machineDown && (rest === 'asleep' || rest === 'put-away') ? (
+                      <CloudMoon
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 text-foreground-muted"
+                      />
+                    ) : machineDown && rest !== 'waking' ? (
                       <CloudOff
                         aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0 text-foreground-destructive"
+                        className={`h-3.5 w-3.5 shrink-0 ${rest === 'stopped' ? 'text-foreground-muted' : 'text-foreground-destructive'}`}
                       />
                     ) : (
                       <Cloud
