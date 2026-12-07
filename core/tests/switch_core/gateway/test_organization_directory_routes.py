@@ -808,9 +808,7 @@ class TestRemoving:
             response = await client.delete(f"/organizations/current/members/{bob}")
 
         assert response.status_code == 409
-        assert response.json()["detail"] == (
-            "Unable to remove user with active workspace agents"
-        )
+        assert response.json()["detail"]["error"] == "owns_agents"
         assert directory.asked == []
         async with tenant_session(session_factory, tenant_id) as session:
             assert await session.get(TenantMember, (tenant_id, bob)) is not None

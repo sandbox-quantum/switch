@@ -480,9 +480,7 @@ class TestChangingMembers:
             refused = await client.delete(f"/organizations/current/members/{bob}")
 
         assert refused.status_code == 409
-        assert refused.json()["detail"] == (
-            "Unable to remove user with active workspace agents"
-        )
+        assert refused.json()["detail"]["error"] == "owns_agents"
         assert workos.refreshes == []
 
     async def test_a_token_not_accepted_after_access_was_ended_says_so(
