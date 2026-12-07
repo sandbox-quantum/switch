@@ -62,6 +62,12 @@ def forwarded_from(request: Request) -> dict[str, str]:
         if not _FORWARDED_VALUE[name].match(value):
             raise HTTPException(status_code=400, detail=f"Malformed {name}")
         found[name] = value
+    # Names only: which of these WorkOS sends, after an invitation say, is
+    # what decides whether a sign-in can skip AuthKit's organization chooser.
+    logger.info(
+        "Sign-in started with %s from WorkOS",
+        ", ".join(sorted(found)) or "nothing",
+    )
     return found
 
 
