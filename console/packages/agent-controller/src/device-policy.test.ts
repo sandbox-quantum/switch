@@ -18,6 +18,7 @@ import {
   unallowedDirectory,
 } from './device-policy';
 import { silentLogger } from './log';
+import { definitionProblem } from './reconcile';
 import type { AgentAssignment } from './schemas';
 
 function agent(definition: Partial<AgentAssignment['definition']>): AgentAssignment {
@@ -143,14 +144,15 @@ describe('a directory outside the workspaces folder', () => {
     expect(unallowedDirectory(agent({ directory: home }), dir)).toBe(home);
   });
 
-  it('refuses a relative directory path instead of treating it as allowed', () => {
+  it('asks no consent for a relative directory, which definitionProblem refuses outright', () => {
     const { dir } = layout();
     for (const rel of ['../../../../../etc', '../../../../etc', './', '.', '..', 'relative/dir']) {
       const entry = agent({ directory: rel });
-      expect(unallowedDirectory(entry, dir)).toBe(rel);
-      expect(consentNeeds([entry], dir)).toEqual([
-        { agentId: 'agent-1', name: 'scout', displayName: null, bypass: false, directory: rel },
-      ]);
+      expect(unallowedDirectory(entry, dir)).toBeNull();
+      expect(consentNeeds([entry], dir)).toEqual([]);
+      expect(definitionProblem(entry, dir)).toBe(
+        `The working directory '${rel}' is not an absolute path.`
+      );
     }
   });
 });

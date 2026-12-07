@@ -183,4 +183,17 @@ describe('MermaidDiagramPreview', () => {
 
     expect(sanitizeMermaidSvg('<img src="x" onerror="alert(1)">')).toBe('');
   });
+
+  it('keeps encoded label text intact and is stable when applied repeatedly', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg"><g aria-label="a &amp; &quot;b&quot;"><text>x &amp; y &lt;z&gt; \'q\'</text></g></svg>';
+
+    const once = sanitizeMermaidSvg(svg);
+    expect(sanitizeMermaidSvg(once)).toBe(once);
+    expect(sanitizeMermaidSvg(sanitizeMermaidSvg(once))).toBe(once);
+
+    const parsed = new dom.window.DOMParser().parseFromString(once, 'image/svg+xml');
+    expect(parsed.querySelector('text')?.textContent).toBe("x & y <z> 'q'");
+    expect(parsed.querySelector('g')?.getAttribute('aria-label')).toBe('a & "b"');
+  });
 });

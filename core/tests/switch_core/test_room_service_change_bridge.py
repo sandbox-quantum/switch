@@ -18,6 +18,7 @@ from switch_core.bridges.collaboration.models import (
     PrivateChannelBindRefused,
 )
 from switch_core.room_service import RoomService
+from switch_core.tenant_context import tenant_scope
 
 
 class _FakeSessionCM:
@@ -1450,7 +1451,6 @@ class TestUpdateRoomVisibilityOnChannel:
     async def test_a_room_on_a_non_public_channel_cannot_be_made_public(
         self, channel_type: str | None
     ) -> None:
-        from switch_core.tenant_context import tenant_scope
 
         events: list[Any] = []
         room = SimpleNamespace(
@@ -1484,7 +1484,6 @@ class TestUpdateRoomVisibilityOnChannel:
     async def test_a_room_on_a_public_channel_can_be_made_private_and_public(
         self,
     ) -> None:
-        from switch_core.tenant_context import tenant_scope
 
         events: list[Any] = []
         room = SimpleNamespace(

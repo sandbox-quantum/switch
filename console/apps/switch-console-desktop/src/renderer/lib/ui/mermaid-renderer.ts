@@ -1,5 +1,4 @@
 import type { MermaidConfig } from 'mermaid';
-import { sanitizeMermaidSvg } from './mermaid-diagram-preview';
 
 let idCounter = 0;
 let renderQueue: Promise<void> = Promise.resolve();
@@ -43,7 +42,7 @@ export async function renderMermaidDiagram({
     }
 
     const { svg } = await mermaid.render(id, chart);
-    return sanitizeMermaidSvg(svg);
+    return svg;
   };
 
   const result = renderQueue.then(render, render);

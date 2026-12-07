@@ -15,6 +15,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -60,6 +61,7 @@ from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.gateway.rooms import create_room_from_yaml
 from switch_core.room_invites import InviteRefused, not_addressable_refusal
 from switch_core.room_policy import visibility_for_channel
 from switch_core.room_service import RoomCreateConfig, RoomCreateResult
@@ -73,7 +75,9 @@ from switch_core.rooms_yaml import (
     ExistingReferenceById,
     GroupSpec,
     ParamSpec,
+    ParsedTemplate,
     RoomReader,
+    RoomSpec,
     RoomYamlService,
     coerce_param,
     interpolate,
@@ -1705,11 +1709,8 @@ async def test_provision_template_missing_required_400(env):
 async def test_endpoint_json_body(env):
     """Call the real create_room_from_yaml with a JSON request."""
     import json
-    from unittest.mock import AsyncMock
 
     from fastapi import HTTPException
-
-    from switch_core.gateway.rooms import create_room_from_yaml
 
     svc = _svc(env)
     user_id = env["user_id"]
@@ -1749,10 +1750,6 @@ async def test_endpoint_checks_bridges_and_invites_before_provisioning():
     """create_room_from_yaml runs check_bridges and check_invites before
     provisioning, refusing unauthorized invites with 403 and invalid bridges
     with 400."""
-    from unittest.mock import AsyncMock
-
-    from switch_core.gateway.rooms import create_room_from_yaml
-    from switch_core.rooms_yaml import ParsedTemplate, RoomSpec
 
     user = User(name="alice", email="alice@example.com", role="member")
     object.__setattr__(user, "id", "user-alice")
@@ -2862,9 +2859,6 @@ rooms:
 async def test_endpoint_json_body_group(env):
     """The /from-yaml endpoint provisions a group document, for an admin."""
     import json
-    from unittest.mock import AsyncMock
-
-    from switch_core.gateway.rooms import create_room_from_yaml
 
     svc = _svc(env)
     user = User(name="alice", email="alice@example.com", role="member")

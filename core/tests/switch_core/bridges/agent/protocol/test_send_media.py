@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +16,7 @@ from switch_core.delivery.media_limits import (
     WorkspaceMediaFull,
 )
 from switch_core.tenant_context import tenant_scope
+from switch_core.transport.types import DownloadResult
 
 
 @pytest.fixture(autouse=True)
@@ -271,10 +274,6 @@ async def test_a_post_the_file_limits_refuse_stores_nothing(
 
 async def test_download_media_refuses_attachment_not_in_room() -> None:
     """An agent in room A cannot download media attached only to room B."""
-    from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
-
-    from switch_core.transport.types import DownloadResult
 
     room_attachments = {("room-b", "mxc://s/secret")}
 

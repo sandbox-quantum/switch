@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.agent_icon import generated_icon_url
@@ -633,7 +634,6 @@ class _RecordingSession:
 
 class TestRenameTenantQueryScope:
     async def test_rename_in_run_controls_filters_by_bound_tenant(self) -> None:
-        from sqlalchemy.dialects import postgresql
 
         svc = object.__new__(AgentCore)
         room = Room(
@@ -668,7 +668,6 @@ class TestRenameTenantQueryScope:
             )
 
     async def test_templates_mentioning_filters_by_bound_tenant(self) -> None:
-        from sqlalchemy.dialects import postgresql
 
         svc = object.__new__(AgentCore)
         session = _RecordingSession([("ops", "agents:\n  - old-bot\n")])

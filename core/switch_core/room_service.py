@@ -867,8 +867,6 @@ class RoomService:
         session: AsyncSession,
         room: Room,
         channel_type: ChannelType,
-        *,
-        bound_by_id: bool = True,
     ) -> None:
         """Make a room private when it is bound to a channel that is not
         public, in the same transaction as the binding.
@@ -2692,7 +2690,7 @@ class RoomService:
 
         created_channel_name: str | None = None
         creator: ExternalUser | None = None
-        if external_channel_id is None and collaboration_core is not None:
+        if external_channel_id is None:
             await self._require_channel_creation(bridge_id)
             created, creator = await self._create_channel(
                 collaboration_core,
@@ -2704,7 +2702,7 @@ class RoomService:
             )
             external_channel_id = created.id
             created_channel_name = created.name
-        elif external_channel_id is not None and collaboration_core is not None:
+        else:
             await self._check_existing_channel(
                 collaboration_core,
                 bridge_id,
@@ -2735,31 +2733,28 @@ class RoomService:
             except IntegrityError as error:
                 raise self._channel_in_use(error, external_channel_id) from error
 
-        if collaboration_core and external_channel_id:
-            collaboration_core.add_room_mapping(
-                room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        collaboration_core.add_room_mapping(
+            room.id, room.transport_room_id, external_channel_id, room.tenant_id
+        )
+        self._collab_lifecycle.rooms_changed(bridge_id)
+        await _announce_connection(collaboration_core, external_channel_id, room.id)
+        await self._ensure_channel_capture(
+            collaboration_core, external_channel_id, channel_type
+        )
+        # Only a private channel the owner cannot get into is an error:
+        # a public one they can still join themselves.
+        if (
+            await self._add_creator_to_channel(
+                collaboration_core,
+                room.id,
+                room.transport_room_id,
+                external_channel_id,
+                creator,
+                channel_type,
             )
-        if external_channel_id:
-            self._collab_lifecycle.rooms_changed(bridge_id)
-        if collaboration_core and external_channel_id:
-            await _announce_connection(collaboration_core, external_channel_id, room.id)
-            await self._ensure_channel_capture(
-                collaboration_core, external_channel_id, channel_type
-            )
-            # Only a private channel the owner cannot get into is an error:
-            # a public one they can still join themselves.
-            if (
-                await self._add_creator_to_channel(
-                    collaboration_core,
-                    room.id,
-                    room.transport_room_id,
-                    external_channel_id,
-                    creator,
-                    channel_type,
-                )
-                and channel_type == "channel_private"
-            ):
-                raise self._creator_left_out(collaboration_core)
+            and channel_type == "channel_private"
+        ):
+            raise self._creator_left_out(collaboration_core)
 
         logger.info("Linked bridge %s to room %s", bridge_id, room_id)
 

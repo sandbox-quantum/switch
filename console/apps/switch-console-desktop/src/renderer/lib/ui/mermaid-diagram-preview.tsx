@@ -384,6 +384,30 @@ function decodeNumericEntities(value: string): string {
     .replace(/&(colon|tab|newline);/gi, ':');
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+};
+
+// Serialized markup arrives entity-encoded; decoding in one pass before
+// escapeHtml keeps the output identical however many times it is sanitized.
+function decodeHtmlEntities(value: string): string {
+  return value.replace(
+    /&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([a-zA-Z]+));/g,
+    (entity, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+      if (name !== undefined) return NAMED_HTML_ENTITIES[name] ?? entity;
+      const code = Number.parseInt(hex ?? dec ?? '', hex !== undefined ? 16 : 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : entity;
+    }
+  );
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -501,7 +525,7 @@ export function sanitizeMermaidSvg(raw: string): string {
         return '';
       }
       if (skipDepth === 0 && svgDepth > 0) {
-        out.push(escapeHtml(text));
+        out.push(escapeHtml(decodeHtmlEntities(text)));
       }
     }
     lastIndex = tagRegex.lastIndex;
@@ -554,9 +578,9 @@ export function sanitizeMermaidSvg(raw: string): string {
 
       if (lowerAttr === 'href' || lowerAttr === 'xlink:href') {
         if (lowerTag === 'a' && isSafeMermaidLinkHref(attrVal)) {
-          attrs.push(` ${lowerAttr}="${escapeHtml(attrVal.trim())}"`);
+          attrs.push(` ${lowerAttr}="${escapeHtml(decodeHtmlEntities(attrVal.trim()))}"`);
         } else if (FRAGMENT_HREF_TAGS.has(lowerTag) && isSafeFragmentHref(attrVal)) {
-          attrs.push(` ${lowerAttr}="${escapeHtml(attrVal.trim())}"`);
+          attrs.push(` ${lowerAttr}="${escapeHtml(decodeHtmlEntities(attrVal.trim()))}"`);
         }
         continue;
       }
@@ -566,7 +590,7 @@ export function sanitizeMermaidSvg(raw: string): string {
         (/^(?:data-[a-z0-9_.:-]+|aria-[a-z0-9_-]+)$/.test(lowerAttr) ? lowerAttr : undefined);
       if (!canonicalAttr) continue;
       if (!isSafeSvgAttrValue(attrVal)) continue;
-      attrs.push(` ${canonicalAttr}="${escapeHtml(attrVal)}"`);
+      attrs.push(` ${canonicalAttr}="${escapeHtml(decodeHtmlEntities(attrVal))}"`);
     }
 
     const isSelfClosing = Boolean(selfClosingSlash);
