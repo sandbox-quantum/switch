@@ -41,6 +41,7 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import Request
@@ -75,6 +76,7 @@ from switch_core.connections.sign_in_flows import (
     digest,
     vendor_refusal,
 )
+from switch_core.loopback import http_on_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +93,13 @@ RETURNS_TO_WEB = {"returns_to": "web"}
 # with nothing listening there: the person pastes that address back.
 RETURNS_BY_PASTE = {"returns_to": "paste"}
 NO_LISTENER = 0
-# The port a pasted sign-in names, for a vendor that takes any loopback port.
-PASTE_PORT = 39231
+# Where the dashboard offers a manual-step sign-in: `auto`, except on a
+# loopback server; `always`, there too, to try it in local development.
+ManualSignIn = Literal["auto", "always"]
+# The port a pasted sign-in names, for a vendor that takes any loopback port:
+# away from the ports Switch Console listens on first, so a Console sign-in
+# in progress doesn't answer the browser in place of the page that won't load.
+PASTE_PORT = 39299
 NOT_THIS_SIGN_IN = (
     "This address is from a sign-in you didn't start here. Paste the one "
     "from the sign-in you just opened."
@@ -219,8 +226,12 @@ class ServiceFlows:
         public_url: str | None,
         redirects: Mapping[str, RedirectMode],
         flows: SignInFlows,
+        manual_sign_in: ManualSignIn,
     ) -> None:
         self._public_url = public_url
+        # Where the dashboard offers a manual-step sign-in
+        # (`SERVICE_MANUAL_SIGN_IN`).
+        self._manual_sign_in = manual_sign_in
         # The way back each service's sign-ins take where the server names
         # one (`SERVICE_SIGN_IN_REDIRECT`).
         self._redirects = redirects
@@ -240,6 +251,22 @@ class ServiceFlows:
     def public_url(self) -> str | None:
         """Where Core's callback is, when this server knows its address."""
         return self._public_url
+
+    @property
+    def on_loopback(self) -> bool:
+        """This server is at this computer's own address, as in local
+        development: a web sign-in comes back to a loopback address, which a
+        vendor takes without its admin's approval, as it does Console's."""
+        return self._public_url is not None and http_on_loopback(self._public_url)
+
+    def offers_manual(self, definition: ConnectionDefinition) -> bool:
+        """Whether the dashboard offers a manual-step sign-in to the entry:
+        where the entry has one, except on a loopback server, whose direct
+        sign-in needs no admin either, unless the server always offers it."""
+        oauth = definition.auth.oauth
+        if oauth is None or not oauth.manual_sign_in:
+            return False
+        return self._manual_sign_in == "always" or not self.on_loopback
 
     def web_ready(self, definition: ConnectionDefinition) -> bool:
         """Whether a sign-in to `definition` can start and finish in the
@@ -354,7 +381,9 @@ class ServiceFlows:
         oauth = definition.auth.oauth
         if oauth is None or not oauth.manual_sign_in:
             raise FlowError(f"{definition.name} has no manual sign-in step.")
-        port = PASTE_PORT if oauth.loopback_ports is None else oauth.loopback_ports[0]
+        # Console listens on the first free port of the list, so this takes
+        # the last.
+        port = PASTE_PORT if oauth.loopback_ports is None else oauth.loopback_ports[-1]
         return await self._start(
             definition=definition,
             tenant_id=tenant_id,
@@ -367,6 +396,15 @@ class ServiceFlows:
             choices=choices,
             marks=RETURNS_BY_PASTE,
         )
+
+    def pasted_again(self, flow: ServiceFlow, address: str) -> bool:
+        """The address of a manual sign-in that has already connected,
+        pasted a second time (a double click, or a reload before the answer
+        arrived): nothing more to do."""
+        if not flow.by_paste or flow.status != "connected":
+            return False
+        params = pasted_params(address)
+        return params is not None and params.get("state") == flow.state
 
     async def finish_paste(
         self,

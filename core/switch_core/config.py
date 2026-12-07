@@ -597,6 +597,13 @@ class SwitchConfig(BaseSettings):
     # same value on every replica: they share one registered client per
     # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server at a loopback address (local development), whose own callback a
+    # vendor takes without approval; `always` offers it there too, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to

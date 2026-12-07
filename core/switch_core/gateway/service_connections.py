@@ -235,8 +235,7 @@ async def list_service_connections(
                 # back, with no admin approval at the vendor.
                 "manual_sign_in": standing.connectable
                 and standing.sign_in_unavailable is None
-                and definition.auth.oauth is not None
-                and definition.auth.oauth.manual_sign_in,
+                and flows.offers_manual(definition),
                 # The ports Switch Console's listener may take a sign-in back
                 # on, for a vendor that matches them; null for any port.
                 "loopback_ports": (
@@ -491,7 +490,12 @@ def web_allow_list(
     """What the vendor's admin allows before a web sign-in comes back to
     Core's callback, which is named whole for them to copy."""
     oauth = definition.auth.oauth
-    if oauth is None or oauth.allow_list is None or flows.public_url is None:
+    if (
+        oauth is None
+        or oauth.allow_list is None
+        or flows.public_url is None
+        or flows.on_loopback
+    ):
         return None
     return {
         "admin": oauth.allow_list.admin,

@@ -299,6 +299,7 @@ class World:
             self.public_url,
             config.service_sign_in_redirect,
             SignInFlows(self.session_factory, TEST_KEYRING),
+            "auto",
         )
         app.include_router(connector_apps_router)
         app.include_router(service_connections_router)

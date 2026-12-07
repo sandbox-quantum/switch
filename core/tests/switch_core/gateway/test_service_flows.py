@@ -164,6 +164,7 @@ def _world(
         public_url,
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
     )
     harness.gateway_app.state.service_flows = flows
     harness.gateway_app.include_router(service_connections_router)
@@ -1346,7 +1347,8 @@ class TestPaste:
             assert started.status_code == 200, started.text
             state = started.json()["id"]
             landed = world.vendor.authorize(started.json()["url"])
-            assert landed.startswith("http://127.0.0.1:43123/")
+            # The last listed port: Switch Console listens on the first free one.
+            assert landed.startswith("http://127.0.0.1:43124/")
             # Copied without its scheme and with a stray line break.
             pasted = landed.removeprefix("http://").replace("&", "\n&", 1)
             finished = await client.post(
@@ -1355,6 +1357,15 @@ class TestPaste:
                 json={"address": pasted},
             )
             assert finished.status_code == 200, finished.text
+            # Pasted again, after it connected: nothing more to do.
+            again = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert again.status_code == 200, again.text
+            assert again.json()["already"] is True
+            assert again.json()["account"] == "ada@example.test"
         connection = await _connection(session_factory, ada.id)
         assert connection is not None
         assert (connection.external_identity, connection.status) == (
@@ -2474,6 +2485,7 @@ def _sites_world(
         public_url,
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
+        "auto",
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)

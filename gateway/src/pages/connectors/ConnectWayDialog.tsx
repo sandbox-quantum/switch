@@ -30,6 +30,41 @@ type Way = "manual" | "direct";
  * checking it. */
 type Step = { at: "choose" } | { at: "paste"; id: string; url: string } | { at: "checking"; id: string; url: string };
 
+// A manual sign-in waiting for its pasted address, kept for this tab so a
+// reload comes back to the paste step rather than losing the sign-in.
+const PENDING_KEY = "switch.manualSignIn";
+// As long as Core keeps the sign-in open.
+const PENDING_MS = 10 * 60 * 1000;
+
+type Pending = { slug: string; id: string; url: string; startedAt: number };
+
+/** The manual sign-in this tab started for `slug` and hasn't finished, while
+ * it can still be finished. */
+export function pendingManualSignIn(slug: string): Pending | null {
+  let kept: Partial<Pending> | null;
+  try {
+    kept = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? "null") as Partial<Pending> | null;
+  } catch {
+    return null;
+  }
+  if (
+    kept === null ||
+    kept.slug !== slug ||
+    typeof kept.id !== "string" ||
+    typeof kept.url !== "string" ||
+    typeof kept.startedAt !== "number" ||
+    Date.now() - kept.startedAt > PENDING_MS
+  ) {
+    return null;
+  }
+  return kept as Pending;
+}
+
+function keepPending(pending: Pending | null): void {
+  if (pending === null) sessionStorage.removeItem(PENDING_KEY);
+  else sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+}
+
 /**
  * Connecting a service whose vendor sends a web sign-in back to Switch only
  * once its admin has approved Switch. The person picks the vendor's site
@@ -60,7 +95,10 @@ export default function ConnectWayDialog({
   const fields = connection.sign_in_choices ?? [];
   const [choices, setChoices] = useState<Record<string, string>>(() => initialChoices(connection));
   const [way, setWay] = useState<Way>(connection.manual_sign_in ? "manual" : "direct");
-  const [step, setStep] = useState<Step>({ at: "choose" });
+  const [step, setStep] = useState<Step>(() => {
+    const pending = pendingManualSignIn(connection.slug);
+    return pending === null ? { at: "choose" } : { at: "paste", id: pending.id, url: pending.url };
+  });
   const [showAdmin, setShowAdmin] = useState(false);
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
@@ -79,6 +117,7 @@ export default function ConnectWayDialog({
         return;
       }
       const started = await startManualSignIn(connection.slug, choices);
+      keepPending({ slug: connection.slug, ...started, startedAt: Date.now() });
       setAddress("");
       setStep({ at: "paste", ...started });
     } catch (err) {
@@ -94,16 +133,23 @@ export default function ConnectWayDialog({
     setError(null);
     try {
       await finishManualSignIn(connection.slug, step.id, address);
+      keepPending(null);
       onConnected();
     } catch (err) {
       setStep({ ...step, at: "paste" });
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+        keepPending(null);
         setStale(true);
         setError("That sign-in has expired, or a newer one replaced it. Start again.");
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
     }
+  };
+
+  const close = () => {
+    keepPending(null);
+    onClose();
   };
 
   const consoleLink = workspaceId ? consoleConnectorsLink(workspaceId, window.location.origin) : null;
@@ -126,7 +172,7 @@ export default function ConnectWayDialog({
   if (step.at !== "choose") {
     const checking = step.at === "checking";
     return (
-      <Dialog open onClose={checking ? undefined : onClose} maxWidth="sm" fullWidth>
+      <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth>
         <DialogTitle>Sign in with a manual step</DialogTitle>
         <DialogContent>
           <Stack spacing={2.5} component="ol" sx={{ m: 0, pl: 2.5 }}>
@@ -195,7 +241,7 @@ export default function ConnectWayDialog({
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={onClose} disabled={checking}>
+          <Button onClick={close} disabled={checking}>
             Cancel
           </Button>
           <Button variant="contained" onClick={() => void finish()} disabled={checking || address.trim() === ""}>

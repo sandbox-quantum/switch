@@ -321,6 +321,8 @@ async def finish_paste(
     code from it, exchanges it, and writes the connection, as for Console's.
     Only the person who started the sign-in can finish it."""
     flow = await _owned(flows, service, flow_id, user)
+    if flows.pasted_again(flow, body.address):
+        return {"already": True, "warning": flow.warning, "account": flow.account_label}
     try:
         _, adapter = await broker.sign_in(session, service)
     except ServiceError as error:

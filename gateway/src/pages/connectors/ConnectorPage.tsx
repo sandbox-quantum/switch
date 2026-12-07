@@ -42,7 +42,7 @@ import {
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
 import { AllowListAfterFailure } from "./AllowListSteps";
-import ConnectWayDialog from "./ConnectWayDialog";
+import ConnectWayDialog, { pendingManualSignIn } from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
@@ -239,7 +239,8 @@ export default function ConnectorPage() {
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
   const [askingChoices, setAskingChoices] = useState(false);
   // How to sign in, for a vendor whose admin must approve Switch first.
-  const [askingWay, setAskingWay] = useState(false);
+  // Open again after a reload while a manual sign-in waits for its address.
+  const [askingWay, setAskingWay] = useState(() => pendingManualSignIn(connectorId) !== null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);

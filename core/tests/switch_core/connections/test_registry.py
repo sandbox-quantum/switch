@@ -216,7 +216,7 @@ def test_console_first_entries_sign_in_on_the_web_and_in_console(
 
     def flows(public_url: str | None, named: dict) -> ServiceFlows:
         return ServiceFlows(
-            public_url, named, SignInFlows(async_sessionmaker(), TEST_KEYRING)
+            public_url, named, SignInFlows(async_sessionmaker(), TEST_KEYRING), "auto"
         )
 
     # With a public URL, one client lists Console's listener and Core's
@@ -764,6 +764,7 @@ class TestServiceSignInRedirect:
             config.gateway_public_url,
             config.service_sign_in_redirect,
             SignInFlows(async_sessionmaker(), TEST_KEYRING),
+            "auto",
         )
         assert flows.mode(CATALOG["atlassian"].definition) == "loopback"
         adapter = build_adapters(
@@ -790,3 +791,29 @@ class TestServiceSignInRedirect:
             "GATEWAY_PUBLIC_URL is unset, so google-workspace cannot be "
             "connected until it is set."
         ]
+
+
+@pytest.mark.parametrize(
+    ("public_url", "setting", "offered"),
+    [
+        ("https://switch.example.test", "auto", True),
+        (None, "auto", True),
+        ("http://localhost:5173", "auto", False),
+        ("http://127.0.0.1:8000", "auto", False),
+        ("http://localhost:5173", "always", True),
+    ],
+)
+def test_manual_sign_in_is_left_out_on_a_loopback_server(
+    public_url: str | None, setting: str, offered: bool
+) -> None:
+    """A server at a loopback address gets its own sign-ins back there,
+    which a vendor takes without its admin's approval: the manual step adds
+    nothing, unless the server always offers it to try it."""
+    flows = ServiceFlows(
+        public_url,
+        {},
+        SignInFlows(async_sessionmaker(), TEST_KEYRING),
+        setting,  # type: ignore[arg-type]
+    )
+    assert flows.offers_manual(CATALOG["atlassian"].definition) is offered
+    assert flows.offers_manual(CATALOG["notion"].definition) is False

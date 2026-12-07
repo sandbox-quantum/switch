@@ -760,6 +760,7 @@ describe("connecting from a connector's page", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    sessionStorage.clear();
     assign.mockClear();
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
   });
@@ -923,6 +924,30 @@ describe("connecting from a connector's page", () => {
     expect(await screen.findByText("Example is connected.")).toBeTruthy();
     const pasted = calls.find((call) => call.method === "POST" && call.path.endsWith("/flow-7/paste"));
     expect(pasted?.body).toEqual({ address: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" });
+  });
+
+  it("comes back to the paste step after a reload, until it is closed", async () => {
+    signedIn();
+    server(serviceConnection({ manual_sign_in: true }), [], null, {
+      "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
+    await screen.findByRole("dialog", { name: "Sign in with a manual step" });
+
+    cleanup();
+    renderPage();
+    const step = await screen.findByRole("dialog", { name: "Sign in with a manual step" });
+    expect(within(step).getByRole("link", { name: /Open Example sign-in/ }).getAttribute("href")).toBe(
+      "https://vendor.example.test/authorize?state=flow-7",
+    );
+    fireEvent.click(within(step).getByRole("button", { name: "Cancel" }));
+
+    cleanup();
+    renderPage();
+    await screen.findByRole("button", { name: /^Connect / });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("asks to start again when a pasted sign-in has expired", async () => {
