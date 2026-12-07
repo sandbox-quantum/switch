@@ -2107,7 +2107,9 @@ async def _provision_as_agent(
 
     rooms_yaml = protocol.room_yaml_service()
     # As the owner without admin reach, plus the rooms the agent is in.
-    reader = RoomReader(Principal(owner.id, False), agent_id=agent.id)
+    reader = RoomReader(
+        Principal(owner.id, is_admin=False, is_operator=False), agent_id=agent.id
+    )
     inputs = await rooms_yaml.resolve_defaults(yaml, inputs, reader=reader)
     builtins = await rooms_yaml.builtins_for(
         user_id=owner.id, name=owner.name, email=owner.email, text=yaml, inputs=inputs
@@ -2415,7 +2417,8 @@ async def _run_document(
             content,
             inputs,
             reader=RoomReader(
-                Principal(acting.owner.id, False), agent_id=acting.agent.id
+                Principal(acting.owner.id, is_admin=False, is_operator=False),
+                agent_id=acting.agent.id,
             ),
         )
     builtins = await rooms_yaml.builtins_for(

@@ -49,6 +49,7 @@ from switch_core.decision.room import (
 from switch_core.decision.settings import DecisionAvailability
 from switch_core.gateway.auth import (
     authorize_room,
+    caller_principal,
     decide_room_action,
     ensure_room_action,
     get_current_user,
@@ -554,7 +555,7 @@ async def list_rooms(
     # Not held across the deeplinks, which can ask the platform on a cache miss.
     await session.commit()
 
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     summaries = []
     for room in rooms:
         if people_are_members(room):
@@ -694,7 +695,7 @@ async def create_room(
         bridge_store,
         external_user_store,
         protocol,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         decisions,
     )
 
@@ -740,7 +741,7 @@ async def create_room_from_yaml(
             text = (await request.body()).decode("utf-8")
             inputs = None
             template_name = None
-        reader = RoomReader(Principal(user.id, is_admin))
+        reader = RoomReader(caller_principal(user, is_admin))
         inputs = await rooms_yaml.resolve_defaults(text, inputs, reader=reader)
         builtins = await rooms_yaml.builtins_for(
             user_id=user.id, name=user.name, email=user.email, text=text, inputs=inputs
@@ -954,7 +955,7 @@ async def run_template_document(
                 await rooms_yaml.resolve_defaults(
                     body.template,
                     inputs,
-                    reader=RoomReader(Principal(user.id, is_admin)),
+                    reader=RoomReader(caller_principal(user, is_admin)),
                 )
                 or {}
             )
@@ -1075,7 +1076,7 @@ async def _run_as_person(
         parsed = None
         builtins: dict[str, str] = {}
         if document is not None:
-            reader = RoomReader(Principal(user.id, is_admin))
+            reader = RoomReader(caller_principal(user, is_admin))
             inputs = await rooms_yaml.resolve_defaults(document, inputs, reader=reader)
             builtins = await rooms_yaml.builtins_for(
                 user_id=user.id,
@@ -1176,7 +1177,7 @@ async def room_agent_candidates(
     room = None
     if room_id is not None:
         room = await authorize_room(
-            session, room_store, room_id, Principal(user.id, is_admin), "read"
+            session, room_store, room_id, caller_principal(user, is_admin), "read"
         )
         if room.channel_type in FIXED_MEMBERSHIP:
             return RoomAgentCandidates(agent_ids=[])
@@ -1220,7 +1221,7 @@ async def export_room_yaml(
 ) -> Response:
     """Export a room to YAML in the same surface ``/rooms/from-yaml`` accepts.
     Each section can be dropped via its boolean toggle (default included)."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     room = await _require_room_released(session, room_store, room_id, principal, "read")
     yaml_text = await rooms_yaml.export(
         room_id,
@@ -1258,7 +1259,7 @@ async def get_room(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "read")
     return await _build_room_detail(
         session,
@@ -1286,7 +1287,7 @@ async def patch_room(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     # A write visibility from an older client is ignored: it grants nothing.
     changes_access = req.read_visibility is not None
     await _require_room_released(
@@ -1335,7 +1336,7 @@ async def list_room_roles(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[RoomRoleDetail]:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "read")
     return await _list_room_role_details(session, room_id, protocol)
 
@@ -1350,7 +1351,7 @@ async def create_room_role(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[RoomRoleDetail]:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "configure")
     try:
         await protocol.room_role_store.define_role(
@@ -1379,7 +1380,7 @@ async def patch_room_role(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[RoomRoleDetail]:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "configure")
     try:
         await protocol.room_role_store.edit_role(
@@ -1401,7 +1402,7 @@ async def delete_room_role(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[RoomRoleDetail]:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "configure")
     try:
         await protocol.room_role_store.delete_role(session, room_id, name)
@@ -1429,7 +1430,7 @@ async def put_room_group(
 
     Taking a room out of its group, or leaving it where it is, needs write
     access to it; putting it in another one also needs a workspace admin."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "configure")
     try:
         await room_store.set_group(
@@ -1472,7 +1473,7 @@ async def put_observe(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await _require_room_released(session, room_store, room_id, principal, "configure")
     try:
         await room_service.update_observe_config(room_id, req.observe_config)
@@ -1511,7 +1512,7 @@ async def put_auto_route(
     (`PUT /rooms/{id}/routing` sets every mode; this route is kept for a
     release). Turning it on where it cannot act (`available` false) is
     refused with 409 and the reason."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "configure")
     try:
         if "fallback_agent" in req.model_fields_set:
@@ -1550,7 +1551,7 @@ async def post_room_agents(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     # Seeing the room is enough to ask; who may actually bring an agent in is
     # the one invite rule every path shares (`room_invites`).
     target_room = await authorize_room(session, room_store, room_id, principal, "read")
@@ -1617,7 +1618,7 @@ async def patch_room_agent(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     # An agent's own owner may change its settings here, as they may remove
     # it; otherwise it takes the room's owner or an admin.
     agent = await session.get(Agent, agent_id)
@@ -1666,7 +1667,7 @@ async def delete_room_agent(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     agent = await session.get(Agent, agent_id)
     await _require_member_change(
         session,
@@ -1712,7 +1713,7 @@ async def post_room_users(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await _require_member_change(
         session, room_store, room_id, principal, "add_person", owns_target=False
     )
@@ -1754,7 +1755,7 @@ async def post_room_users_remove(
     its platform: the room's owner, a room admin or a workspace admin
     (`remove_member`). Only the owner tier may take out the owner
     (`remove_owner`)."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     to_check = await authorize_room(session, room_store, room_id, principal, "read")
     names_owner = await names_the_owner(session, to_check, req.user_names)
     await _require_member_change(
@@ -1805,7 +1806,7 @@ async def _set_archived(
     user: User,
     is_admin: bool,
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await _require_room_released(session, room_store, room_id, principal, "archive")
     try:
         await room_service.set_room_archived(room_id, archived, acting_user_id=user.id)
@@ -1838,7 +1839,7 @@ async def list_room_admins(
 ) -> list[RoomAdminEntry]:
     """The room's room admins, longest-standing first: anyone who can see
     the room."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await authorize_room(session, room_store, room_id, principal, "read")
     admins = await room_admins.list_admins(session, room_store, room_id)
     names = await UserStore().names_by_id(session, {a.user_id for a in admins})
@@ -1867,7 +1868,7 @@ async def _change_room_admin(
     user: User,
     is_admin: bool,
 ) -> RoomDetail:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "read")
     where = await room_admins.standing(session, room_store, room.id, principal.id)
     caller = RoomCaller(principal, in_room=where.in_room, room_admin=where.room_admin)
@@ -1969,7 +1970,7 @@ async def sync_room_name(
     """Name the room after its linked channel (`linked_channel_name`), as the
     bridge names its own rooms, so it follows the channel's renames from now
     on. The room's owner or an admin only."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     room = await authorize_room(session, room_store, room_id, principal, "configure")
     channel_name = (room.metadata_ or {}).get(LINKED_CHANNEL_NAME_KEY)
     bridge = await bridge_store.get(session, room.bridge_id) if room.bridge_id else None
@@ -2105,7 +2106,7 @@ async def _freeze_result(
         bridge_store,
         external_user_store,
         protocol,
-        Principal(user.id, True),
+        caller_principal(user, True),
         decisions,
     )
     return RoomFreezeResult(room=detail, notice_error=notice_error)
@@ -2184,7 +2185,7 @@ async def delete_room(
     # they keep using.
     retire_channel: Annotated[bool, Query()] = False,
 ) -> RoomDeleteResponse:
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     await _require_room_released(session, room_store, room_id, principal, "delete")
     try:
         channel = await room_service.delete_room(room_id, retire_channel=retire_channel)
@@ -2205,7 +2206,7 @@ async def bulk_delete_rooms(
     """Delete many rooms at once. Each room is authorized as the single
     delete route does it; a room the caller may not delete, or that is gone,
     is left alone and named in ``refused`` with the reason."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     deleted = 0
     channels: dict[str, RetireOutcome] = {}
     refused: list[BulkRoomRefusal] = []
@@ -2238,7 +2239,7 @@ async def bulk_archive_rooms(
     individually with the same check as the single archive endpoint; a room
     the caller may not archive, or that is gone, is left alone and named in
     ``refused`` with the reason."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     allowed: list[str] = []
     refused: list[BulkRoomRefusal] = []
     for room_id in dict.fromkeys(req.room_ids):

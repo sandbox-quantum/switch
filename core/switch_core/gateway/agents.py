@@ -56,7 +56,11 @@ from switch_core.db.stores.agent_definition_store import (
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.chats import get_chat_service
 from switch_core.gateway.dependencies import (
     get_agent_store,
@@ -169,7 +173,7 @@ async def _summaries_for_caller(
     what that depends on for every agent at once. That is a read of its own,
     so an agent deleted since `summaries` were read has no facts, and is left
     out: it is gone."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     facts = await agent_transfer_facts(
         session, require_tenant_id(), [summary.id for summary in summaries]
     )
@@ -216,7 +220,7 @@ async def _detail_for_caller(
     """`detail` with what `user` may do with the agent, and with each of its
     children, filled in; as `_summaries_for_caller`, without whatever has been
     deleted since `detail` was read."""
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     facts = await agent_transfer_facts(
         session,
         require_tenant_id(),
@@ -369,7 +373,7 @@ async def delete_agent_by_name(
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_name}")
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
@@ -404,7 +408,7 @@ async def delete_agent(
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
@@ -561,7 +565,7 @@ async def register_known_subagents(
         )
     # Not an admin: the subagents would sit under someone else's agent, in
     # its working directory, as the caller's own with keys of their own.
-    if not owns(Principal(user.id, is_admin), parent.owner_id):
+    if not owns(caller_principal(user, is_admin), parent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the parent agent's owner can register its subagents.",
@@ -671,7 +675,7 @@ async def update_agent_options(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
@@ -720,7 +724,7 @@ async def update_mid_turn_delivery(
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
@@ -766,7 +770,7 @@ async def update_agent_icon(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
@@ -823,7 +827,7 @@ async def rename_agent(
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
@@ -891,7 +895,7 @@ async def update_agent_display_name(
 
     try:
         require_manage(
-            Principal(user.id, is_admin),
+            caller_principal(user, is_admin),
             agent.owner_id,
         )
     except PermissionError:
@@ -940,7 +944,7 @@ async def update_agent_description(
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
 
     try:
-        require_manage(Principal(user.id, is_admin), agent.owner_id)
+        require_manage(caller_principal(user, is_admin), agent.owner_id)
     except PermissionError:
         raise HTTPException(
             status_code=403,
@@ -1031,7 +1035,7 @@ async def update_addressing_policy(
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
 
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     try:
         require_manage(principal, agent.owner_id)
     except PermissionError:
@@ -1128,7 +1132,7 @@ async def update_can_manage_agents(
     agent = await agent_store.get(session, agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
-    if not owns(Principal(user.id, is_admin), agent.owner_id):
+    if not owns(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the agent's owner can change whether it can manage agents.",

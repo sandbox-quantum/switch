@@ -116,7 +116,11 @@ async def test_the_owner_hands_a_reference_to_a_member_and_it_is_audited(
         await session.commit()
 
         await _transfer(
-            session, "reference", reference.id, member, Principal(owner.id, False)
+            session,
+            "reference",
+            reference.id,
+            member,
+            Principal(owner.id, is_admin=False, is_operator=False),
         )
         await session.commit()
 
@@ -149,7 +153,11 @@ async def test_a_writer_who_is_not_the_owner_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "reference", reference.id, member, Principal(member.id, False)
+                session,
+                "reference",
+                reference.id,
+                member,
+                Principal(member.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 403
         assert "owner or a workspace admin" in str(refused.value)
@@ -172,7 +180,11 @@ async def test_an_admin_may_hand_over_someone_elses_package(
         await session.commit()
 
         await _transfer(
-            session, "package", package.id, member, Principal(admin.id, True)
+            session,
+            "package",
+            package.id,
+            member,
+            Principal(admin.id, is_admin=True, is_operator=False),
         )
         await session.commit()
         assert (
@@ -194,7 +206,11 @@ async def test_someone_outside_the_workspace_cannot_receive_it(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "reference", reference.id, outsider, Principal(owner.id, False)
+                session,
+                "reference",
+                reference.id,
+                outsider,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 400
         assert "current member of this workspace" in str(refused.value)
@@ -217,7 +233,7 @@ async def test_an_agent_moves_with_a_new_key_its_new_owner_holds(
             kind="agent",
             resource_id=agent.id,
             new_owner_id=member.id,
-            caller=Principal(owner.id, False),
+            caller=Principal(owner.id, is_admin=False, is_operator=False),
             keyring=TEST_KEYRING,
         )
         await session.commit()
@@ -272,7 +288,11 @@ async def test_an_agent_using_its_owners_connections_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(owner.id, False)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 409
         assert "github" in str(refused.value)
@@ -295,7 +315,11 @@ async def test_only_its_owner_is_told_which_services_an_agent_uses(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(admin.id, True)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(admin.id, is_admin=True, is_operator=False),
             )
         assert refused.value.status == 409
         assert "service access" in str(refused.value)
@@ -313,7 +337,11 @@ async def test_an_agent_that_may_manage_agents_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "agent", agent.id, member, Principal(owner.id, False)
+                session,
+                "agent",
+                agent.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "manage its owner's agents" in str(refused.value)
 
@@ -334,7 +362,11 @@ async def test_a_template_name_the_new_owner_already_uses_is_refused(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "template", mine.id, member, Principal(owner.id, False)
+                session,
+                "template",
+                mine.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert refused.value.status == 409
         assert "already has a template named same" in str(refused.value)
@@ -370,12 +402,20 @@ async def test_a_room_document_and_a_chat_are_refused(
 
         with pytest.raises(TransferRefused) as chat_refused:
             await _transfer(
-                session, "room", chat.id, member, Principal(owner.id, False)
+                session,
+                "room",
+                chat.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "chat can't be transferred" in str(chat_refused.value)
         with pytest.raises(TransferRefused) as document_refused:
             await _transfer(
-                session, "document", document.id, member, Principal(owner.id, False)
+                session,
+                "document",
+                document.id,
+                member,
+                Principal(owner.id, is_admin=False, is_operator=False),
             )
         assert "Only library documents" in str(document_refused.value)
 
@@ -388,7 +428,7 @@ async def test_an_unknown_kind_is_refused() -> None:
             kind="workspace",
             resource_id="x",
             new_owner_id="y",
-            caller=Principal("z", True),
+            caller=Principal("z", is_admin=True, is_operator=False),
             keyring=TEST_KEYRING,
         )
     assert refused.value.status == 400
@@ -412,7 +452,11 @@ async def test_an_admin_may_not_take_someone_elses_package_for_themselves(
 
         with pytest.raises(TransferRefused) as refused:
             await _transfer(
-                session, "package", package.id, admin, Principal(admin.id, True)
+                session,
+                "package",
+                package.id,
+                admin,
+                Principal(admin.id, is_admin=True, is_operator=False),
             )
         assert "to yourself" in str(refused.value)
 
@@ -455,7 +499,13 @@ async def test_an_agents_connection_rows_go_with_its_old_key(
         )
         await session.commit()
 
-        await _transfer(session, "agent", agent.id, member, Principal(owner.id, False))
+        await _transfer(
+            session,
+            "agent",
+            agent.id,
+            member,
+            Principal(owner.id, is_admin=False, is_operator=False),
+        )
         await session.commit()
 
         assert (
@@ -547,9 +597,21 @@ async def test_two_transfers_of_one_agent_take_turns(
         owner_id, first_id, agent_id = owner.id, first.id, agent.id
 
     async with session_factory() as one, session_factory() as two:
-        await _transfer(one, "agent", agent_id, first, Principal(owner_id, False))
+        await _transfer(
+            one,
+            "agent",
+            agent_id,
+            first,
+            Principal(owner_id, is_admin=False, is_operator=False),
+        )
         racing = asyncio.create_task(
-            _transfer(two, "agent", agent_id, second, Principal(owner_id, False))
+            _transfer(
+                two,
+                "agent",
+                agent_id,
+                second,
+                Principal(owner_id, is_admin=False, is_operator=False),
+            )
         )
         await asyncio.sleep(_BLOCKED_SECONDS)
         assert not racing.done()
@@ -582,7 +644,13 @@ async def test_a_transfer_waits_for_a_removal_of_its_new_owner(
         await removal.delete(membership)
         await removal.flush()
         racing = asyncio.create_task(
-            _transfer(session, "agent", agent_id, member, Principal(owner_id, False))
+            _transfer(
+                session,
+                "agent",
+                agent_id,
+                member,
+                Principal(owner_id, is_admin=False, is_operator=False),
+            )
         )
         await asyncio.sleep(_BLOCKED_SECONDS)
         assert not racing.done()
@@ -616,7 +684,7 @@ async def test_a_removal_waits_for_a_transfer_to_the_member(
             kind="agent",
             resource_id=agent_id,
             new_owner_id=member_id,
-            caller=Principal(owner_id, False),
+            caller=Principal(owner_id, is_admin=False, is_operator=False),
             keyring=TEST_KEYRING,
         )
         token = _token(owner_id, "giver@example.invalid", TENANT_A)

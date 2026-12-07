@@ -38,7 +38,11 @@ from switch_core.db.models import MessagingInstall, Room, User, require_tenant_i
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallNotFound,
 )
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import get_install_service, get_session
 
 logger = logging.getLogger(__name__)
@@ -270,7 +274,7 @@ async def list_installs(
     # they may read: a private room's chat would otherwise name it to them.
     names = await service.install_names(session)
     rooms = await service.chat_rooms(session)
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     return InstalledApps(
         installs=[
             _installed(
@@ -380,7 +384,7 @@ async def disconnect_install(
         platform = await installs.install_platform(session, install_id=install_id)
     except MessagingInstallNotFound as missing:
         raise HTTPException(status_code=404, detail=str(missing)) from missing
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     refusal = _disconnect_refusal(
         installs,
         platform,

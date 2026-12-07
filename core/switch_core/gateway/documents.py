@@ -14,6 +14,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     ensure_room_action,
     get_current_user,
     get_tenant_is_admin,
@@ -234,7 +235,7 @@ async def list_documents(
     docs = await resource_service.list_documents_shown_to(
         session, user.id, is_admin=is_admin
     )
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     return await _enrich_summaries(
         session,
         docs,
@@ -276,7 +277,7 @@ async def create_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -304,7 +305,7 @@ async def get_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -371,7 +372,7 @@ async def patch_document(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -432,7 +433,7 @@ async def list_rooms_for_document(
         session,
         room_store,
         rooms,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         resource_owner_id=resource.owner_id,
     )
 
@@ -452,7 +453,7 @@ async def list_room_documents(
         session, room_store, room_id, user, "read", is_admin
     )
     where = await room_admins.standing(session, room_store, room.id, user.id)
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     docs = await resource_service.list_room_documents(session, room_id)
     # Attaching shares: whoever may read the room reads what is in it.
     summaries = await _enrich_summaries(
@@ -508,7 +509,7 @@ async def attach_document_to_room(
         resource_service,
         user_store,
         agent_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -529,7 +530,7 @@ async def detach_document_from_room(
     room = await require_room_access(
         session, room_store, room_id, user, "read", is_admin
     )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     scoped = await resource_service.get_room_scoped_document_or_none(
         session, room_id, document_id
     )
@@ -576,7 +577,7 @@ async def get_room_document(
         raise HTTPException(
             status_code=404, detail=f"Document {document_id} not in room {room_id}"
         )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     detail = await _enrich_detail(
         session, doc, resource_service, user_store, agent_store, principal
     )

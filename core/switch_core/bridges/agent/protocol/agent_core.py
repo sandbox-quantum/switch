@@ -3574,9 +3574,9 @@ class AgentCore:
 
         require_room_agents_fit(0, len(set(agent_names)))
         async with self.session_factory() as session:
-            agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            owner_is_admin = acting.is_admin
             # Before resolving the name: the lookup's errors would map the
             # group tree for an agent that may not file into any of it.
             if group_name is not None:
@@ -3751,9 +3751,8 @@ class AgentCore:
         """
         include_for: list[str] | None = None
         async with self.session_factory() as session:
-            caller, _owner_id, owner_is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            caller, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_is_admin = acting.is_admin
             room = await self.room_store.get(session, room_id)
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
@@ -3922,48 +3921,52 @@ class AgentCore:
 
     async def _resolve_acting_identity(
         self, session: AsyncSession, agent_id: str
-    ) -> tuple[Agent, str | None, bool]:
-        """Look up the calling agent + its owner's admin status.
+    ) -> tuple[Agent, Principal]:
+        """Look up the calling agent and who it acts as.
 
-        Returns ``(agent, owner_id, owner_is_admin)``. Used by moderation
-        methods that perform resource-access checks on the agent's behalf.
-        ``owner_id`` is who the agent acts for (`acting_owner_id`): None for
-        an agent nobody owns, and for one owned by the bootstrap account.
+        Returns ``(agent, acting)``. Used by moderation methods that perform
+        resource-access checks on the agent's behalf. ``acting.id`` is who the
+        agent acts for (`acting_owner_id`): None for an agent nobody owns, and
+        for one owned by the bootstrap account.
 
-        ``owner_is_admin`` is the owner's tenant-scoped administrative bit
+        ``acting.is_admin`` is the owner's tenant-scoped administrative bit
         (``UserStore.administers``), not the global operator flag alone: the
         agent must not gain more than its owner holds in the tenant this
         request is bound to. `session` is already scoped there by the time an
         agent-bridge request reaches this method, so the read is the owner's
         membership in the same tenant the agent itself belongs to.
+        ``acting.is_operator`` is the owner's operator bit, which the agent
+        acts with too.
         """
         agent = await self.agent_store.get(session, agent_id)
         if agent is None:
             raise ValueError(f"Unknown agent: {agent_id}")
         owner_id = await acting_owner_id(session, agent)
-        owner_is_admin = False
-        if owner_id is not None:
-            owner = await session.get(User, owner_id)
-            owner_is_admin = owner is not None and await administers_on_record(
-                session,
-                self.session_factory,
-                self.user_store,
-                owner,
-                target_type="agent",
-                target_id=agent.id,
-                details={"event": "agent_acting"},
-            )
-        return agent, owner_id, owner_is_admin
+        if owner_id is None:
+            return agent, Principal(None, is_admin=False, is_operator=False)
+        owner = await session.get(User, owner_id)
+        if owner is None:
+            return agent, Principal(owner_id, is_admin=False, is_operator=False)
+        owner_is_admin = await administers_on_record(
+            session,
+            self.session_factory,
+            self.user_store,
+            owner,
+            target_type="agent",
+            target_id=agent.id,
+            details={"event": "agent_acting"},
+        )
+        return agent, Principal(
+            owner_id, is_admin=owner_is_admin, is_operator=owner.role == "admin"
+        )
 
     async def _acting_principal(
         self, session: AsyncSession, agent_id: str
     ) -> Principal:
         """Who the calling agent acts as: its owner, with the owner's standing
         in this workspace (`_resolve_acting_identity`)."""
-        _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
-        return Principal(owner_id, owner_is_admin)
+        _agent, acting = await self._resolve_acting_identity(session, agent_id)
+        return acting
 
     async def _require_room_action(
         self,
@@ -3987,13 +3990,12 @@ class AgentCore:
         ValueError if the room is missing and `RoomPermissionError`, with the
         reason, if the owner may not.
         """
-        agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        agent, acting = await self._resolve_acting_identity(session, agent_id)
+        owner_id = acting.id
         room = await self.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
-        principal = Principal(owner_id, owner_is_admin)
+        principal = acting
         owner_rights = not await others_can_address(session, agent)
         outside = RoomCaller(principal, in_room=False, owner_rights=owner_rights)
         if room_policy.allows(outside, room, action, owns_target=owns_target):
@@ -4022,15 +4024,13 @@ class AgentCore:
         """Whether the calling agent's owner may change the room's settings
         (`room_policy`'s "configure", the owner tier), as a yes or no: the rule
         room roles follow."""
-        agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        agent, acting = await self._resolve_acting_identity(session, agent_id)
         room = await self.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         return room_policy.allows(
             RoomCaller(
-                Principal(owner_id, owner_is_admin),
+                acting,
                 in_room=False,
                 owner_rights=not await others_can_address(session, agent),
             ),
@@ -4117,9 +4117,9 @@ class AgentCore:
         context, post). Confine roster changes to the room's owner, an
         admin, or an agent that is already a member.
         """
-        _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        _agent, acting = await self._resolve_acting_identity(session, agent_id)
+        owner_id = acting.id
+        owner_is_admin = acting.is_admin
         room = await self.room_store.get(session, room_id)
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
@@ -4467,9 +4467,9 @@ class AgentCore:
         built-ins plus the public types; reading the list needs no owner.
         """
         async with self.session_factory() as session:
-            _agent, owner_id, is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            is_admin = acting.is_admin
             views = await self.resource_service.list_reference_types_for_principal(
                 session, user_id=owner_id, is_admin=is_admin
             )
@@ -4496,9 +4496,9 @@ class AgentCore:
         owner (anonymous agents cannot own resources).
         """
         async with self.session_factory() as session:
-            _agent, owner_id, is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            is_admin = acting.is_admin
             if owner_id is None:
                 raise ValueError(
                     f"Agent {agent_id} has no owner_id and cannot own a reference"
@@ -4528,9 +4528,9 @@ class AgentCore:
         room (`room_policy`).
         """
         async with self.session_factory() as session:
-            _agent, owner_id, is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            is_admin = acting.is_admin
             if owner_id is None:
                 raise ValueError(
                     f"Agent {agent_id} has no owner_id and cannot attach references"
@@ -4565,9 +4565,9 @@ class AgentCore:
         an absent key never reads as "not attached".
         """
         async with self.session_factory() as session:
-            _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            owner_is_admin = acting.is_admin
             if owner_id is None:
                 raise ValueError(
                     f"Agent {agent_id} has no owner_id and cannot list references"
@@ -4803,9 +4803,8 @@ class AgentCore:
     ) -> Agent:
         """The calling agent, once it may change the room's schedules: its owner
         may manage the room, and the agent is in it."""
-        agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        agent, acting = await self._resolve_acting_identity(session, agent_id)
+        owner_id = acting.id
         if owner_id is None:
             raise PermissionError(
                 "An agent nobody owns cannot set up schedules: a schedule "
@@ -4819,7 +4818,7 @@ class AgentCore:
         where = await room_admins.standing(session, self.room_store, room_id, owner_id)
         if not room_policy.allows(
             RoomCaller(
-                Principal(owner_id, owner_is_admin),
+                acting,
                 in_room=where.in_room,
                 owner_rights=not await others_can_address(session, agent),
                 room_admin=where.room_admin,
@@ -4916,9 +4915,9 @@ class AgentCore:
         if not 1 <= limit <= LIST_ALL_ROOMS_MAX:
             raise ValueError(f"limit must be between 1 and {LIST_ALL_ROOMS_MAX}")
         async with self.session_factory() as session:
-            _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_id = acting.id
+            owner_is_admin = acting.is_admin
             rooms = await self.room_store.page_all(
                 session,
                 include_archived=include_archived,
@@ -4939,9 +4938,9 @@ class AgentCore:
         self, session: AsyncSession, agent_id: str, *, include_archived: bool
     ) -> list[Room]:
         """The rooms the agent's owner may read, plus those the agent is in."""
-        _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        _agent, acting = await self._resolve_acting_identity(session, agent_id)
+        owner_id = acting.id
+        owner_is_admin = acting.is_admin
         return await self.room_store.list_visible_to_agent(
             session,
             reader_id=owner_id,
@@ -4954,9 +4953,9 @@ class AgentCore:
         self, session: AsyncSession, agent_id: str
     ) -> ColumnElement[bool]:
         """True for a `Room` row among `rooms_visible_to`, archived or not."""
-        _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-            session, agent_id
-        )
+        _agent, acting = await self._resolve_acting_identity(session, agent_id)
+        owner_id = acting.id
+        owner_is_admin = acting.is_admin
         return visible_to_agent(
             owner_id, reader_is_admin=owner_is_admin, agent_id=agent_id
         )
@@ -5039,9 +5038,8 @@ class AgentCore:
         and have no owner of their own.
         """
         async with self.session_factory() as session:
-            _agent, _owner_id, owner_is_admin = await self._resolve_acting_identity(
-                session, agent_id
-            )
+            _agent, acting = await self._resolve_acting_identity(session, agent_id)
+            owner_is_admin = acting.is_admin
             if not owner_is_admin:
                 raise PermissionError(
                     "Only a workspace admin's agent can create room groups."
@@ -5198,7 +5196,11 @@ class AgentCore:
             if target is None:
                 raise ValueError(f"Agent not found: {target_agent_id}")
             require_manage(
-                Principal(await acting_owner_id(session, requester), False),
+                Principal(
+                    await acting_owner_id(session, requester),
+                    is_admin=False,
+                    is_operator=False,
+                ),
                 target.owner_id,
             )
 
@@ -5516,9 +5518,9 @@ class AgentCore:
                 bridge = await self.bridge_store.get(session, bridge_id)
                 if bridge is None:
                     raise ValueError(f"Bridge not found: {bridge_id}")
-                _agent, owner_id, owner_is_admin = await self._resolve_acting_identity(
-                    session, agent_id
-                )
+                _agent, acting = await self._resolve_acting_identity(session, agent_id)
+                owner_id = acting.id
+                owner_is_admin = acting.is_admin
             await self.room_service.change_bridge(
                 room_id,
                 bridge_id=bridge_id,

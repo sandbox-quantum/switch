@@ -390,7 +390,9 @@ class TestUnresolvableSlugs:
 
         async with session_factory() as session:
             payload = await service.list_room_resources(
-                session, room_id, Principal(users["alice"], False)
+                session,
+                room_id,
+                Principal(users["alice"], is_admin=False, is_operator=False),
             )
         assert payload["reference_types"]["never_registered"]["missing"] is True
 
@@ -442,7 +444,9 @@ class TestPrivateTypeStillReachesAgents:
 
         async with session_factory() as session:
             payload = await service.list_room_resources(
-                session, room_id, Principal(users["alice"], False)
+                session,
+                room_id,
+                Principal(users["alice"], is_admin=False, is_operator=False),
             )
 
         entry = payload["reference_types"]["alice_private"]

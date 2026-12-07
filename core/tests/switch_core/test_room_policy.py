@@ -16,13 +16,27 @@ from switch_core.room_policy import (
     require,
 )
 
-OWNER = RoomCaller(Principal("u-owner", False), in_room=True)
-ADMIN = RoomCaller(Principal("u-admin", True), in_room=False)
-MEMBER = RoomCaller(Principal("u-member", False), in_room=True)
-ROOM_ADMIN = RoomCaller(Principal("u-room-admin", False), in_room=True, room_admin=True)
-UNLINKED_POSTER = RoomCaller(Principal(None, False), in_room=True)
-BYSTANDER = RoomCaller(Principal("u-bystander", False), in_room=False)
-NOBODY = RoomCaller(Principal(None, False), in_room=False)
+OWNER = RoomCaller(
+    Principal("u-owner", is_admin=False, is_operator=False), in_room=True
+)
+ADMIN = RoomCaller(
+    Principal("u-admin", is_admin=True, is_operator=False), in_room=False
+)
+MEMBER = RoomCaller(
+    Principal("u-member", is_admin=False, is_operator=False), in_room=True
+)
+ROOM_ADMIN = RoomCaller(
+    Principal("u-room-admin", is_admin=False, is_operator=False),
+    in_room=True,
+    room_admin=True,
+)
+UNLINKED_POSTER = RoomCaller(
+    Principal(None, is_admin=False, is_operator=False), in_room=True
+)
+BYSTANDER = RoomCaller(
+    Principal("u-bystander", is_admin=False, is_operator=False), in_room=False
+)
+NOBODY = RoomCaller(Principal(None, is_admin=False, is_operator=False), in_room=False)
 
 
 def _room(
@@ -171,7 +185,11 @@ class TestAgentOpenToOthers:
         assert allows(self._open(MEMBER), PUBLIC, "remove_member", owns_target=True)
 
     def test_an_admins_open_agent_sees_only_what_others_see(self) -> None:
-        open_admin = RoomCaller(Principal("u-admin", True), False, owner_rights=False)
+        open_admin = RoomCaller(
+            Principal("u-admin", is_admin=True, is_operator=False),
+            False,
+            owner_rights=False,
+        )
         assert not allows(open_admin, PRIVATE, "read")
         assert allows(open_admin, PUBLIC, "read")
 
@@ -185,7 +203,11 @@ class TestRoomAdmin:
         assert not allows(gone, PUBLIC, "configure")
 
     def test_needs_an_identity(self) -> None:
-        unlinked = RoomCaller(Principal(None, False), in_room=True, room_admin=True)
+        unlinked = RoomCaller(
+            Principal(None, is_admin=False, is_operator=False),
+            in_room=True,
+            room_admin=True,
+        )
         assert not allows(unlinked, PUBLIC, "configure")
 
     def test_changes_a_room_with_no_owner(self) -> None:

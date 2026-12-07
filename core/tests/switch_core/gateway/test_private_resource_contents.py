@@ -278,7 +278,7 @@ async def test_an_agent_is_given_a_package_by_the_same_rule(
         )
         await session.commit()
 
-        reader = Principal(w.reader.id, False)
+        reader = Principal(w.reader.id, is_admin=False, is_operator=False)
         payload = await svc.list_room_resources(session, room.id, reader)
         [kit] = payload["packages"]
         assert kit["instructions"] == SECRET
@@ -299,7 +299,10 @@ async def test_an_agent_is_given_a_package_by_the_same_rule(
             await svc.load_documents(session, room.id, [w.theirs_doc.id], reader)
         # Its owner's agent still loads it.
         owners = await svc.load_documents(
-            session, room.id, [w.theirs_doc.id], Principal(w.other.id, False)
+            session,
+            room.id,
+            [w.theirs_doc.id],
+            Principal(w.other.id, is_admin=False, is_operator=False),
         )
         assert [entry.content for entry in owners] == [SECRET]
 

@@ -32,7 +32,7 @@ any call site.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 Action = Literal["read", "write", "delete"]
@@ -48,10 +48,14 @@ class Principal:
     nothing and is limited to public access.
 
     `is_admin` is tenant-scoped, not global — see `administers_tenant`.
+    `is_operator` is the deployment operator's global bit
+    (`users.role == "admin"`); an operator is also an admin of every tenant.
     """
 
     id: str | None
+    _: KW_ONLY
     is_admin: bool
+    is_operator: bool
 
 
 # `tenant_members.role` is a checked string, not an enum type (`db/models.py`).

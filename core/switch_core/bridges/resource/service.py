@@ -398,9 +398,13 @@ class ResourceService:
         reference_type = await self._reference_types.get_for_update(session, type_)
         if reference_type is None:
             raise ValueError(f"Reference type not found: {type_}")
-        require(Principal(user_id, is_admin), "write", reference_type)
+        require(
+            Principal(user_id, is_admin=is_admin, is_operator=False),
+            "write",
+            reference_type,
+        )
         require_visibility_change(
-            Principal(user_id, is_admin),
+            Principal(user_id, is_admin=is_admin, is_operator=False),
             reference_type,
             read_visibility,
             write_visibility,
@@ -435,7 +439,11 @@ class ResourceService:
         reference_type = await self._reference_types.get(session, type_)
         if reference_type is None:
             raise ValueError(f"Reference type not found: {type_}")
-        require(Principal(user_id, is_admin), "delete", reference_type)
+        require(
+            Principal(user_id, is_admin=is_admin, is_operator=False),
+            "delete",
+            reference_type,
+        )
         if not is_builtin_type(type_):
             # A shadowed row resolves for nobody — references of the slug are
             # served by the built-in — so counting them would strand the row.
@@ -651,7 +659,7 @@ class ResourceService:
         ref = await self._references.get(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
-        require(Principal(user_id, is_admin), "read", ref)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", ref)
         return ref
 
     async def list_references_for_user(
@@ -687,7 +695,7 @@ class ResourceService:
         ref = await self._references.get(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
-        principal = Principal(user_id, is_admin)
+        principal = Principal(user_id, is_admin=is_admin, is_operator=False)
         if not (
             can(principal, "read", ref)
             or await self._references.list_rooms_for_reference(
@@ -773,9 +781,9 @@ class ResourceService:
         ref = await self._references.get_for_update(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
-        require(Principal(user_id, is_admin), "write", ref)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", ref)
         require_visibility_change(
-            Principal(user_id, is_admin),
+            Principal(user_id, is_admin=is_admin, is_operator=False),
             ref,
             read_visibility,
             write_visibility,
@@ -812,7 +820,7 @@ class ResourceService:
         ref = await self._references.get(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
-        require(Principal(user_id, is_admin), "delete", ref)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "delete", ref)
         kind, age = _reference_type(ref.type), age_days(ref.created_at)
         detached = await self._references.delete(session, reference_id)
         emit_after_commit(
@@ -835,7 +843,7 @@ class ResourceService:
         ref = await self._references.get(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
-        require(Principal(user_id, is_admin), "read", ref)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", ref)
         if await self._references.attach_to_room(session, room_id, reference_id):
             emit_after_commit(
                 session,
@@ -1058,7 +1066,7 @@ class ResourceService:
         doc = await self._documents.get(session, document_id)
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
-        require(Principal(user_id, is_admin), "read", doc)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", doc)
         return doc
 
     async def list_documents_for_user(
@@ -1084,7 +1092,7 @@ class ResourceService:
         doc = await self._documents.get(session, document_id)
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
-        principal = Principal(user_id, is_admin)
+        principal = Principal(user_id, is_admin=is_admin, is_operator=False)
         in_readable_room = doc.room_id is not None and (
             await session.scalar(
                 select(Room.id).where(
@@ -1126,9 +1134,9 @@ class ResourceService:
         doc = await self._documents.get_for_update(session, document_id)
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
-        require(Principal(user_id, is_admin), "write", doc)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", doc)
         require_visibility_change(
-            Principal(user_id, is_admin),
+            Principal(user_id, is_admin=is_admin, is_operator=False),
             doc,
             read_visibility,
             write_visibility,
@@ -1160,7 +1168,7 @@ class ResourceService:
         doc = await self._documents.get(session, document_id)
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
-        require(Principal(user_id, is_admin), "delete", doc)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "delete", doc)
         age = age_days(doc.created_at)
         detached = await self._documents.delete(session, document_id)
         emit_after_commit(
@@ -1184,7 +1192,7 @@ class ResourceService:
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
         # First, so whoever may not read it is not told what it is.
-        require(Principal(user_id, is_admin), "read", doc)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", doc)
         if doc.room_id is not None:
             raise ValueError(
                 f"Document {document_id} is room-scoped and cannot be attached "
@@ -1489,7 +1497,7 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "read", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", pkg)
         return pkg
 
     async def list_packages_for_user(
@@ -1515,7 +1523,9 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        if not await self._reaches_package(session, pkg, Principal(user_id, is_admin)):
+        if not await self._reaches_package(
+            session, pkg, Principal(user_id, is_admin=is_admin, is_operator=False)
+        ):
             raise PermissionError("Not authorized to read this resource")
         return pkg
 
@@ -1535,9 +1545,9 @@ class ResourceService:
         pkg = await self._packages.get_for_update(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "write", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", pkg)
         require_visibility_change(
-            Principal(user_id, is_admin),
+            Principal(user_id, is_admin=is_admin, is_operator=False),
             pkg,
             read_visibility,
             write_visibility,
@@ -1568,7 +1578,7 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "delete", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "delete", pkg)
         age = age_days(pkg.created_at)
         detached = await self._packages.delete(session, package_id)
         emit_after_commit(
@@ -1588,7 +1598,7 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "read", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", pkg)
         if not await self._packages.attach_to_room(session, room_id, package_id):
             return
         # What the package brought with it, which is the whole point of
@@ -1685,15 +1695,17 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "write", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", pkg)
         ref = await self._references.get(session, reference_id)
         if ref is None:
             raise ValueError(f"Reference not found: {reference_id}")
         # So did whoever adds it: a package lists its references to everyone
         # who may read it, so adding one is showing it to them.
-        require(Principal(user_id, is_admin), "read", ref)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", ref)
         # The package owner must be able to read the reference being added.
-        if not can(Principal(pkg.owner_id, False), "read", ref):
+        if not can(
+            Principal(pkg.owner_id, is_admin=False, is_operator=False), "read", ref
+        ):
             raise PermissionError(
                 f"Package owner cannot include private reference {reference_id}"
             )
@@ -1712,7 +1724,7 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "write", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", pkg)
         affected = await self._packages.list_rooms_for_packages_containing_reference(
             session, package_id, reference_id
         )
@@ -1731,18 +1743,20 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "write", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", pkg)
         doc = await self._documents.get(session, document_id)
         if doc is None:
             raise ValueError(f"Document not found: {document_id}")
         # As for a reference: adding it shows it to every reader of the package.
         # First, so whoever may not read it is not told what it is.
-        require(Principal(user_id, is_admin), "read", doc)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "read", doc)
         if doc.room_id is not None:
             raise ValueError(
                 f"Document {document_id} is room-scoped and cannot be added to a package"
             )
-        if not can(Principal(pkg.owner_id, False), "read", doc):
+        if not can(
+            Principal(pkg.owner_id, is_admin=False, is_operator=False), "read", doc
+        ):
             raise PermissionError(
                 f"Package owner cannot include private document {document_id}"
             )
@@ -1760,7 +1774,7 @@ class ResourceService:
         pkg = await self._packages.get(session, package_id)
         if pkg is None:
             raise ValueError(f"Package not found: {package_id}")
-        require(Principal(user_id, is_admin), "write", pkg)
+        require(Principal(user_id, is_admin=is_admin, is_operator=False), "write", pkg)
         affected = await self._packages.list_rooms_for_packages_containing_document(
             session, package_id, document_id
         )

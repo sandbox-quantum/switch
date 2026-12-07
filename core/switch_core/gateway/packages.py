@@ -12,6 +12,7 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_room_access,
@@ -131,7 +132,7 @@ async def list_packages(
         session, user.id, is_admin=is_admin
     )
     return await _enrich(
-        session, pkgs, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkgs, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -158,7 +159,7 @@ async def create_package(
         raise HTTPException(status_code=400, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -180,7 +181,7 @@ async def get_package(
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -212,7 +213,7 @@ async def patch_package(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -263,7 +264,7 @@ async def list_rooms_for_package(
         session,
         room_store,
         rooms,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         resource_owner_id=resource.owner_id,
     )
 
@@ -301,7 +302,7 @@ async def list_package_references(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[ReferenceDetail]:
     pkg = await _open(session, resource_service, package_id, user, is_admin)
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     refs = await resource_service.list_package_references(session, package_id)
     return await enrich_refs(
         session,
@@ -376,7 +377,7 @@ async def list_package_documents(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> list[DocumentSummary]:
     pkg = await _open(session, resource_service, package_id, user, is_admin)
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     docs = await resource_service.list_package_documents(session, package_id)
     return await enrich_doc_summaries(
         session,
@@ -457,7 +458,7 @@ async def list_room_packages(
     await require_room_access(session, room_store, room_id, user, "read", is_admin)
     pkgs = await resource_service.list_room_packages(session, room_id)
     return await _enrich(
-        session, pkgs, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkgs, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -493,7 +494,7 @@ async def attach_package_to_room(
         is_admin=is_admin,
     )
     return await _enrich_one(
-        session, pkg, resource_service, user_store, Principal(user.id, is_admin)
+        session, pkg, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -514,7 +515,8 @@ async def detach_package_from_room(
         room_id,
         user,
         is_admin,
-        owns_target=pkg is not None and owns(Principal(user.id, False), pkg.owner_id),
+        owns_target=pkg is not None
+        and owns(Principal(user.id, is_admin=False, is_operator=False), pkg.owner_id),
     )
     await resource_service.detach_package_from_room(session, room_id, package_id)
     await session.commit()

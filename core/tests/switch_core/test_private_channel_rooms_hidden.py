@@ -111,15 +111,19 @@ def test_the_policy_says_who_outside_the_room_sees_it(case: Case) -> None:
         channel_type=case.channel_type,
         external_channel_id="C-1" if case.bridged else None,
     )
-    bystander = Principal("u-bystander", False)
+    bystander = Principal("u-bystander", is_admin=False, is_operator=False)
 
     assert policy_open_to_workspace(room) is case.open
     assert visible_from_outside(bystander, room) is case.open
     assert allows(RoomCaller(bystander, in_room=False), room, "read") is case.open
     # The people in it, its owner and admins still see it.
     assert allows(RoomCaller(bystander, in_room=True), room, "read")
-    assert visible_from_outside(Principal("u-owner", False), room)
-    assert visible_from_outside(Principal("u-admin", True), room)
+    assert visible_from_outside(
+        Principal("u-owner", is_admin=False, is_operator=False), room
+    )
+    assert visible_from_outside(
+        Principal("u-admin", is_admin=True, is_operator=False), room
+    )
 
 
 async def test_the_query_and_the_policy_agree_on_every_room(
@@ -161,7 +165,7 @@ async def test_the_query_and_the_policy_agree_on_every_room(
                 include_archived=False,
             )
         }
-        principal = Principal(bystander.id, False)
+        principal = Principal(bystander.id, is_admin=False, is_operator=False)
         by_policy = {
             r.name for r in rooms.values() if visible_from_outside(principal, r)
         }

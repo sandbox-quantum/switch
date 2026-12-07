@@ -20,7 +20,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import DeploymentKind, SwitchConfig
 from switch_core.connections.broker import ServiceBroker, get_service_broker
@@ -33,7 +32,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.deeplinks import gateway_url_is_loopback, url_host_address
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
@@ -240,7 +243,7 @@ async def list_workspace_devices(
         management,
         user_store,
         require_tenant_id(),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 

@@ -693,7 +693,11 @@ class TemplateAgents:
                         f"it joins {name}, and {len(matches)} rooms have that name.",
                     )
                 )
-            elif not can(Principal(owner_id, False), "write", matches[0]):
+            elif not can(
+                Principal(owner_id, is_admin=False, is_operator=False),
+                "write",
+                matches[0],
+            ):
                 problems.append(
                     Problem(
                         plan.slot,

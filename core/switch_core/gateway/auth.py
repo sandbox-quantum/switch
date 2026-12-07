@@ -2194,6 +2194,12 @@ async def require_deployment_manager(
     return manager
 
 
+def caller_principal(user: User, is_admin: bool) -> Principal:
+    """The `Principal` a gateway request decides as: `is_admin` from
+    `get_tenant_is_admin`, and the operator bit read from `user` itself."""
+    return Principal(user.id, is_admin=is_admin, is_operator=user.role == "admin")
+
+
 async def get_tenant_is_admin(
     session: Annotated[AsyncSession, Depends(get_session)],
     user: Annotated[User, Depends(get_current_user)],
@@ -2259,7 +2265,7 @@ async def require_room_access(
         session,
         room_store,
         room_id,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         action,
         owns_target=owns_target,
     )

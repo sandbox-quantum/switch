@@ -291,7 +291,7 @@ def _svc(env) -> RoomYamlService:
 
 def _reader(env) -> RoomReader:
     """Alice, a member, running a template herself."""
-    return RoomReader(Principal(env["user_id"], False))
+    return RoomReader(Principal(env["user_id"], is_admin=False, is_operator=False))
 
 
 def test_parse_minimal(env):
@@ -3070,7 +3070,8 @@ async def test_an_admin_may_name_any_room(env):
     parsed = svc.parse_template(_entity_template("room"), inputs={"pick": "Layoffs Q1"})
 
     await svc.check_entity_params(
-        parsed, reader=RoomReader(Principal(env["user_id"], True))
+        parsed,
+        reader=RoomReader(Principal(env["user_id"], is_admin=True, is_operator=False)),
     )
 
 
@@ -3090,7 +3091,11 @@ async def test_an_agent_may_name_a_private_room_it_is_in(env):
     with pytest.raises(ValueError, match="no room named 'Ops'"):
         await svc.check_entity_params(parsed, reader=_reader(env))
     await svc.check_entity_params(
-        parsed, reader=RoomReader(Principal(env["user_id"], False), agent_id=agent.id)
+        parsed,
+        reader=RoomReader(
+            Principal(env["user_id"], is_admin=False, is_operator=False),
+            agent_id=agent.id,
+        ),
     )
 
 

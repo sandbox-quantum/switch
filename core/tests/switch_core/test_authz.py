@@ -33,9 +33,9 @@ def _resource(
     )
 
 
-ADMIN = Principal("u-admin", True)
-ALICE = Principal("u-alice", False)
-ANON = Principal(None, False)
+ADMIN = Principal("u-admin", is_admin=True, is_operator=False)
+ALICE = Principal("u-alice", is_admin=False, is_operator=False)
+ANON = Principal(None, is_admin=False, is_operator=False)
 
 
 class TestCan:
@@ -243,7 +243,7 @@ class TestRequireVisibilityChange:
         require_visibility_change(ALICE, self._open(), None, None, "reference")
 
     def test_the_owner_and_an_admin_may_change_it(self) -> None:
-        owner = Principal("u-owner", False)
+        owner = Principal("u-owner", is_admin=False, is_operator=False)
         require_visibility_change(owner, self._open(), "private", "private", "package")
         require_visibility_change(ADMIN, self._open(), "private", "private", "package")
 
@@ -351,7 +351,7 @@ class TestCanDeleteApiKey:
 
     def test_not_someone_elses_as_a_member(self) -> None:
         assert not can_delete_api_key(
-            Principal("u-bob", False),
+            Principal("u-bob", is_admin=False, is_operator=False),
             "u-alice",
             "registration",
             an_agent_holds_it=False,

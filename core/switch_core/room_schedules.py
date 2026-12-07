@@ -474,7 +474,11 @@ class RoomScheduler:
         where = await room_admins.standing(db, self._rooms, room.id, creator.id)
         return room_policy.allows(
             RoomCaller(
-                Principal(creator.id, await self._users.administers(db, creator)),
+                Principal(
+                    creator.id,
+                    is_admin=await self._users.administers(db, creator),
+                    is_operator=creator.role == "admin",
+                ),
                 in_room=where.in_room,
                 room_admin=where.room_admin,
             ),

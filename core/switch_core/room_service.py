@@ -598,7 +598,11 @@ class RoomService:
                     "acting_user_id is required to attach references or packages"
                 )
         async with self._session_factory() as session:
-            principal = Principal(config.acting_user_id, config.acting_is_admin)
+            principal = Principal(
+                config.acting_user_id,
+                is_admin=config.acting_is_admin,
+                is_operator=False,
+            )
             for ref_id in config.reference_ids or []:
                 ref = await self._resource_service._references.get(session, ref_id)
                 if ref is None:

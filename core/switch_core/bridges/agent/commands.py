@@ -2093,11 +2093,13 @@ async def _room_decision(
         )
 
     for user_id in user_ids:
-        decision = decide(Principal(user_id, False))
+        decision = decide(Principal(user_id, is_admin=False, is_operator=False))
         if decision.allowed:
             return decision
         # Whether they are a room admin is asked only when it would let them.
-        as_admin = decide(Principal(user_id, False), room_admin=True)
+        as_admin = decide(
+            Principal(user_id, is_admin=False, is_operator=False), room_admin=True
+        )
         if as_admin.allowed and await room_admins.is_room_admin(
             session, host._room_store, room_id, user_id
         ):
@@ -2113,8 +2115,12 @@ async def _room_decision(
             target_id=room_id,
             details={"event": "chat_command", "command": command},
         ):
-            return decide(Principal(user_id, True))
-    decision = decide(Principal(user_ids[0] if user_ids else None, False))
+            return decide(
+                Principal(user_id, is_admin=True, is_operator=user.role == "admin")
+            )
+    decision = decide(
+        Principal(user_ids[0] if user_ids else None, is_admin=False, is_operator=False)
+    )
     if decision.allowed or user_ids or (sender is not None and sender.kind != "user"):
         return decision
     return RoomDecision(False, f"{decision.reason} {LINK_YOUR_ACCOUNT}")

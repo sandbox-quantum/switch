@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 
@@ -82,7 +83,9 @@ def _build_service(*, bridge_found: bool = True) -> tuple[AgentCore, _FakeRoomSe
         return SimpleNamespace(room_id=room_id)
 
     async def _acting(session: Any, agent_id: str) -> Any:
-        return SimpleNamespace(id=agent_id), "owner-1", False
+        return SimpleNamespace(id=agent_id), Principal(
+            "owner-1", is_admin=False, is_operator=False
+        )
 
     svc.require_room_member = _no_member  # type: ignore[assignment]
     svc._resolve_acting_identity = _acting  # type: ignore[method-assign]

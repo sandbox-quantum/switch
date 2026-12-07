@@ -213,7 +213,11 @@ class TestRoomAuthzThroughTenantRole:
             session.add(room)
             await session.commit()
 
-            principal = Principal(admin.id, await store.administers(session, admin))
+            principal = Principal(
+                admin.id,
+                is_admin=await store.administers(session, admin),
+                is_operator=False,
+            )
             assert can(principal, "delete", room)
 
     async def test_workspace_admin_cannot_delete_the_same_room_from_another_tenant(
@@ -241,7 +245,9 @@ class TestRoomAuthzThroughTenantRole:
         with tenant_scope(tenant_b.id):
             async with session_factory() as session_b:
                 principal = Principal(
-                    admin.id, await store.administers(session_b, admin)
+                    admin.id,
+                    is_admin=await store.administers(session_b, admin),
+                    is_operator=False,
                 )
         assert not can(principal, "delete", room)
 
@@ -265,7 +271,11 @@ class TestRoomAuthzThroughTenantRole:
             session.add(room)
             await session.commit()
 
-            principal = Principal(member.id, await store.administers(session, member))
+            principal = Principal(
+                member.id,
+                is_admin=await store.administers(session, member),
+                is_operator=False,
+            )
             assert not can(principal, "delete", room)
 
 

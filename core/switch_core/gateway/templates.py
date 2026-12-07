@@ -43,7 +43,11 @@ from switch_core.db.stores.template_store import (
     TemplateStore,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
@@ -354,7 +358,7 @@ async def _load_for(
         raise HTTPException(
             status_code=404, detail=f"Template not found: {template_id}"
         )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     try:
         require(principal, "read", template)
     except PermissionError as e:
@@ -397,7 +401,7 @@ async def list_templates(
         owner_id=owner_id,
     )
     names = await _owner_names(session, user_store, {r.owner_id for r in rows})
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     # The ones that come with Switch first, as nobody's own.
     hidden = await template_store.hidden_official_slugs(session)
     shipped = (
@@ -468,7 +472,7 @@ async def create_template(
     return _detail(
         template,
         await _owner_name(session, user_store, user.id),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         None,
     )
 
@@ -532,7 +536,7 @@ async def get_template(
     return _detail(
         template,
         await _owner_name(session, user_store, template.owner_id),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         await _runs_of(session, template_store, template_id),
     )
 
@@ -624,7 +628,7 @@ async def patch_template(
     current = await _load_for(
         "write", session, template_store, template_id, user, is_admin
     )
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     changes_access = req.read_visibility is not None or req.write_visibility is not None
     if changes_access:
         # Who may see or change a template is decided by its owner or an
@@ -680,7 +684,7 @@ async def patch_template(
     return _detail(
         template,
         await _owner_name(session, user_store, template.owner_id),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         await _runs_of(session, template_store, template_id),
     )
 

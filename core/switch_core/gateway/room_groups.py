@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import room_policy
-from switch_core.authz import Principal
 from switch_core.db.models import RoomGroup, User
 from switch_core.db.stores.room_group_store import (
     RoomGroupNameTaken,
@@ -15,6 +14,7 @@ from switch_core.db.stores.room_group_store import (
 )
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_group_filing_or_403,
@@ -169,7 +169,7 @@ async def assign_rooms_to_group(
     if await room_group_store.get(session, group_id) is None:
         raise HTTPException(status_code=404, detail="Room group not found")
 
-    principal = Principal(user.id, is_admin)
+    principal = caller_principal(user, is_admin)
     forbidden: list[str] = []
     allowed: list[str] = []
     rooms = await room_store.get_many(session, req.room_ids)

@@ -19,13 +19,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.accounts.transfer import reissue_agent_key
-from switch_core.authz import Principal, can_manage
+from switch_core.authz import can_manage
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, User, require_tenant_id
 from switch_core.db.stores.agent_connection_store import AgentConnectionStore
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.dependencies import get_config, get_protocol, get_session
 from switch_core.gateway.schemas import RotateAgentKeyResponse
 
@@ -57,7 +61,7 @@ async def rotate_agent_key(
     )
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent not found: {agent_id}")
-    if not can_manage(Principal(user.id, is_admin), agent.owner_id):
+    if not can_manage(caller_principal(user, is_admin), agent.owner_id):
         raise HTTPException(
             status_code=403,
             detail="Only the agent's owner, a workspace admin or the server's "

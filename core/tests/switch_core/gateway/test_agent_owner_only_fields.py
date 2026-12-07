@@ -173,7 +173,9 @@ async def test_a_session_names_its_room_and_its_device_only_to_who_may_see_them(
         }
     )
     for viewer, device in ((member, None), (owner, "owners-laptop")):
-        shown = shown_to(Principal(viewer.id, False), on_device)
+        shown = shown_to(
+            Principal(viewer.id, is_admin=False, is_operator=False), on_device
+        )
         assert [s.controller_id for s in shown.sessions] == [device]
 
 

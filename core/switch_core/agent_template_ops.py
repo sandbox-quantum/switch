@@ -61,7 +61,7 @@ class ActingFor:
 
     @property
     def reader(self) -> Principal:
-        return Principal(self.owner.id, False)
+        return Principal(self.owner.id, is_admin=False, is_operator=False)
 
 
 def _visibility(template: Template | Any) -> str:

@@ -18,6 +18,7 @@ from switch_core.db.models import Reference, User
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import (
+    caller_principal,
     get_current_user,
     get_tenant_is_admin,
     require_room_access,
@@ -225,7 +226,7 @@ async def list_owned_reference_types(
         session, user_id=user.id, is_admin=is_admin
     )
     owners = await _owner_names(session, user_store, {e.row.owner_id for e in rows})
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     return [_type_to_detail(e, owners.get(e.row.owner_id), reader) for e in rows]
 
 
@@ -256,7 +257,7 @@ async def create_reference_type(
     return _type_to_detail(
         ReferenceTypeRow(row=row, shadowed_by_builtin=False),
         owners.get(row.owner_id),
-        Principal(user.id, False),
+        Principal(user.id, is_admin=False, is_operator=False),
     )
 
 
@@ -291,7 +292,7 @@ async def patch_reference_type(
     return _type_to_detail(
         ReferenceTypeRow(row=row, shadowed_by_builtin=is_builtin_type(row.type)),
         owners.get(row.owner_id),
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
     )
 
 
@@ -331,7 +332,7 @@ async def list_references(
     refs = await resource_service.list_references_shown_to(
         session, user.id, is_admin=is_admin
     )
-    reader = Principal(user.id, is_admin)
+    reader = caller_principal(user, is_admin)
     return await _enrich(
         session, refs, resource_service, user_store, reader, readable_to(reader)
     )
@@ -364,7 +365,7 @@ async def create_reference(
         raise HTTPException(status_code=400, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, ref, resource_service, user_store, Principal(user.id, is_admin)
+        session, ref, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -386,7 +387,7 @@ async def get_reference(
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     return await _enrich_one(
-        session, ref, resource_service, user_store, Principal(user.id, is_admin)
+        session, ref, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -419,7 +420,7 @@ async def patch_reference(
         raise HTTPException(status_code=403, detail=str(e)) from e
     await session.commit()
     return await _enrich_one(
-        session, ref, resource_service, user_store, Principal(user.id, is_admin)
+        session, ref, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -477,7 +478,7 @@ async def list_rooms_for_reference(
         session,
         room_store,
         rooms,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         resource_owner_id=resource.owner_id,
     )
 
@@ -500,7 +501,7 @@ async def list_room_references(
         refs,
         resource_service,
         user_store,
-        Principal(user.id, is_admin),
+        caller_principal(user, is_admin),
         lambda _: True,
     )
 
@@ -534,7 +535,7 @@ async def attach_reference_to_room(
         session, reference_id, user.id, is_admin=is_admin
     )
     return await _enrich_one(
-        session, ref, resource_service, user_store, Principal(user.id, is_admin)
+        session, ref, resource_service, user_store, caller_principal(user, is_admin)
     )
 
 
@@ -555,7 +556,8 @@ async def detach_reference_from_room(
         room_id,
         user,
         is_admin,
-        owns_target=ref is not None and owns(Principal(user.id, False), ref.owner_id),
+        owns_target=ref is not None
+        and owns(Principal(user.id, is_admin=False, is_operator=False), ref.owner_id),
     )
     await resource_service.detach_reference_from_room(session, room_id, reference_id)
     await session.commit()
