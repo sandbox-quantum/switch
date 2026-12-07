@@ -203,8 +203,11 @@ export function signInLabel(entry: ConnectionCatalogEntry): string {
 
 /** How long what an agent is handed lasts, for the profile's side column. */
 export function tokenLifetimeLabel(entry: ConnectionCatalogEntry): string {
-  if (entry.auth_type === 'api_key') return "The key itself, which doesn't expire";
   const seconds = entry.token_lifetime;
+  // A key entry with a lifetime hands agents a token Switch makes from the
+  // key (Marketo's), never the key itself.
+  if (entry.auth_type === 'api_key' && seconds === null)
+    return "The key itself, which doesn't expire";
   if (seconds === null) return 'Not stated';
   return lifetimeText(seconds);
 }

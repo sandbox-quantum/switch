@@ -703,8 +703,12 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ token_lifetime: 900 }))).toBe('15 minutes');
     expect(tokenLifetimeLabel(entry({ token_lifetime: 172_800 }))).toBe('2 days');
     expect(tokenLifetimeLabel(entry({ token_lifetime: null }))).toBe('Not stated');
-    expect(tokenLifetimeLabel(entry({ auth_type: 'api_key' }))).toBe(
+    expect(tokenLifetimeLabel(entry({ auth_type: 'api_key', token_lifetime: null }))).toBe(
       "The key itself, which doesn't expire"
+    );
+    // A key Switch makes short-lived tokens from (Marketo's): what agents get lasts an hour.
+    expect(tokenLifetimeLabel(entry({ auth_type: 'api_key', token_lifetime: 3600 }))).toBe(
+      '1 hour'
     );
   });
 
