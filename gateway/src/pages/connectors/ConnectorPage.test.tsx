@@ -911,12 +911,12 @@ describe("connecting from a connector's page", () => {
     expect((within(choose).getByRole("radio", { name: /Sign in directly/ }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(within(choose).getByRole("button", { name: "Sign in at Example" }));
 
-    const step = await screen.findByRole("dialog", { name: "Sign in with a manual step" });
-    expect(within(step).getByRole("link", { name: /Open Example sign-in/ }).getAttribute("href")).toBe(
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
       "https://vendor.example.test/authorize?state=flow-7",
     );
     expect(assign).not.toHaveBeenCalled();
-    fireEvent.change(within(step).getByLabelText("Paste the address here"), {
+    fireEvent.change(within(step).getByLabelText("Paste the address"), {
       target: { value: "http://127.0.0.1:39231/callback?code=abc&state=flow-7" },
     });
     fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
@@ -934,12 +934,12 @@ describe("connecting from a connector's page", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
-    await screen.findByRole("dialog", { name: "Sign in with a manual step" });
+    await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
 
     cleanup();
     renderPage();
-    const step = await screen.findByRole("dialog", { name: "Sign in with a manual step" });
-    expect(within(step).getByRole("link", { name: /Open Example sign-in/ }).getAttribute("href")).toBe(
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
       "https://vendor.example.test/authorize?state=flow-7",
     );
     fireEvent.click(within(step).getByRole("button", { name: "Cancel" }));
@@ -960,8 +960,8 @@ describe("connecting from a connector's page", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
-    const step = await screen.findByRole("dialog", { name: "Sign in with a manual step" });
-    fireEvent.change(within(step).getByLabelText("Paste the address here"), { target: { value: "127.0.0.1:39231/x?code=a" } });
+    const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
     fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
 
     expect(await within(step).findByText(/That sign-in has expired/)).toBeTruthy();

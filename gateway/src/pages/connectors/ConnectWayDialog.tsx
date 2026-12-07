@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Divider,
   FormControl,
   FormControlLabel,
   FormLabel,
@@ -19,10 +20,12 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import { ArrowLeft, ArrowUpRight, Copy, ExternalLink, FileX, RotateCw, ShieldCheck } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ApiError, finishManualSignIn, type ServiceConnection, startManualSignIn } from "../../data/api";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
+import ConnectorIcon from "./ConnectorIcon";
 import { consoleConnectorsLink, initialChoices } from "./connectorProfile";
 
 type Way = "manual" | "direct";
@@ -200,59 +203,58 @@ export default function ConnectWayDialog({
   if (step.at !== "choose") {
     const checking = step.at === "checking";
     return (
-      <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth>
-        <DialogTitle>Sign in with a manual step</DialogTitle>
+      <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth aria-labelledby="manual-title">
+        <DialogTitle id="manual-title" sx={{ display: "flex", alignItems: "center", gap: 1.5, pb: 0.5 }}>
+          <ConnectorIcon slug={connection.slug} name={name} size="md" />
+          Connect {name}
+        </DialogTitle>
         <DialogContent>
-          <Stack spacing={2.5} component="ol" sx={{ m: 0, p: 0, listStyle: "none" }}>
-            <StepItem number={1}>
-              <Stack spacing={1.25}>
-                <DialogContentText>Sign in at {vendor} and allow what Switch asks for.</DialogContentText>
-                <Button
-                  variant="contained"
-                  href={step.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  sx={{ alignSelf: "flex-start", minHeight: 44 }}
-                >
-                  Open {vendor} sign-in
-                  <Typography component="span" sx={visuallyHidden}>
-                    {" "}
-                    (opens in a new tab)
-                  </Typography>
-                </Button>
-                {consoleLink && (
-                  <Typography variant="body2" color="text.secondary">
-                    {vendor} says your admin hasn't approved Switch? <Link href={consoleLink}>Connect in Switch Console</Link>{" "}
-                    instead.
-                  </Typography>
-                )}
-              </Stack>
+          <DialogContentText sx={{ mb: 2 }}>Complete these three steps to connect your account.</DialogContentText>
+          <Stack component="ol" divider={<Divider component="li" aria-hidden="true" />} spacing={2} sx={{ m: 0, p: 0, listStyle: "none" }}>
+            <StepItem number={1} title={`Sign in to ${vendor}`} hint="Sign in and approve the requested permissions.">
+              <Button
+                variant="contained"
+                href={step.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                endIcon={<ExternalLink size="0.9em" aria-hidden="true" />}
+                sx={{ alignSelf: "flex-start" }}
+              >
+                Sign in to {vendor}
+                <Typography component="span" sx={visuallyHidden}>
+                  {" "}
+                  (opens in a new tab)
+                </Typography>
+              </Button>
             </StepItem>
-            <StepItem number={2}>
-              <Stack direction="row" spacing={2} alignItems="flex-start">
-                <DialogContentText sx={{ flex: 1 }}>
-                  Afterwards that tab shows a page that won't load, at an address starting 127.0.0.1. That's expected.
-                  Copy the whole address from the address bar.
-                </DialogContentText>
-                <PageThatWontLoad />
-              </Stack>
+            <StepItem
+              number={2}
+              title="Copy the address"
+              hint="After signing in, you'll see a page that doesn't load. This is expected. Copy the full address from your browser."
+            >
+              <BrowserExample />
             </StepItem>
-            <StepItem number={3}>
+            <StepItem number={3} title="Paste the address">
               <Stack spacing={1}>
                 <TextField
-                  label="Paste the address here"
+                  inputProps={{ "aria-label": "Paste the address" }}
+                  placeholder="http://127.0.0.1:…"
                   value={address}
                   onChange={(event) => setAddress(event.target.value)}
                   error={error !== null && !stale}
-                  helperText={
-                    error && !stale
-                      ? error
-                      : "Only paste an address from a sign-in you started here just now. Switch will never ask you to send it to anyone. It works once, for 10 minutes."
-                  }
+                  helperText={error && !stale ? error : undefined}
                   disabled={checking}
+                  size="small"
                   fullWidth
                   autoFocus
                 />
+                <Stack direction="row" spacing={0.75} alignItems="flex-start">
+                  <ShieldCheck size={16} aria-hidden="true" style={{ flex: "none", marginTop: 2 }} />
+                  <Typography variant="body2" color="text.secondary">
+                    Only paste an address from this sign-in. Never share it with anyone. Valid for one use within 10
+                    minutes.
+                  </Typography>
+                </Stack>
                 {stale && error && (
                   <Alert
                     severity="warning"
@@ -278,6 +280,18 @@ export default function ConnectWayDialog({
             {checking ? `Connecting ${name}…` : "Connect"}
           </Button>
         </DialogActions>
+        {consoleLink && (
+          <>
+            <Divider />
+            <Typography variant="body2" color="text.secondary" sx={{ textAlign: "center", py: 1.5, px: 3 }}>
+              Admin approval required?{" "}
+              <Link href={consoleLink}>
+                Connect in Switch Console instead
+                <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
+              </Link>
+            </Typography>
+          </>
+        )}
       </Dialog>
     );
   }
@@ -396,20 +410,31 @@ function optionBox(picked: boolean) {
 
 const radioInBox = { p: 0, mt: "2px", mr: 1.5 } as const;
 
-/** One numbered step of the manual sign-in. */
-function StepItem({ number, children }: { number: number; children: ReactNode }) {
+/** One numbered step of the manual sign-in: a short action, what it means,
+ * and what to do there. */
+function StepItem({
+  number,
+  title,
+  hint,
+  children,
+}: {
+  number: number;
+  title: string;
+  hint?: string;
+  children: ReactNode;
+}) {
   return (
-    <Box component="li" sx={{ display: "flex", gap: 1.75 }}>
+    <Box component="li" sx={{ display: "flex", gap: 1.5 }}>
       <Box
         aria-hidden="true"
         sx={{
           flex: "none",
-          width: 28,
-          height: 28,
+          width: 24,
+          height: 24,
           borderRadius: "50%",
-          bgcolor: "text.primary",
-          color: "background.paper",
-          fontSize: 14,
+          bgcolor: "action.hover",
+          color: "text.primary",
+          fontSize: 13,
           fontWeight: 600,
           display: "flex",
           alignItems: "center",
@@ -418,25 +443,51 @@ function StepItem({ number, children }: { number: number; children: ReactNode })
       >
         {number}
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+      <Stack spacing={1} sx={{ flex: 1, minWidth: 0 }}>
+        <Box>
+          <Typography fontWeight={600}>{title}</Typography>
+          {hint && (
+            <Typography variant="body2" color="text.secondary">
+              {hint}
+            </Typography>
+          )}
+        </Box>
+        {children}
+      </Stack>
     </Box>
   );
 }
 
-/** A small picture of the browser tab that won't load, its address bar
- * marked: what to copy from. */
-function PageThatWontLoad() {
+/** An example of the tab the vendor sends the browser to: its address bar,
+ * marked, holding the address to copy, over the error the browser shows. */
+function BrowserExample() {
   return (
-    <Box
-      aria-hidden="true"
-      sx={{ flex: "none", width: 150, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden", bgcolor: "background.paper" }}
-    >
-      <Box sx={{ height: 18, bgcolor: "action.hover", display: "flex", alignItems: "center", px: 0.75 }}>
-        <Box sx={{ flex: 1, height: 10, borderRadius: 999, border: 2, borderColor: "warning.main" }} />
-      </Box>
-      <Stack spacing={0.75} sx={{ p: 1.25 }}>
-        <Box sx={{ height: 8, width: "70%", bgcolor: "action.selected", borderRadius: 0.5 }} />
-        <Box sx={{ height: 6, width: "50%", bgcolor: "action.hover", borderRadius: 0.5 }} />
+    <Box aria-hidden="true" sx={{ border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}>
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ px: 1.25, py: 0.75, bgcolor: "action.hover" }}>
+        <ArrowLeft size={14} />
+        <RotateCw size={13} />
+        <Box
+          sx={{
+            flex: 1,
+            border: 1,
+            borderColor: "warning.main",
+            borderRadius: 1,
+            bgcolor: "background.paper",
+            px: 1,
+            py: 0.25,
+            fontSize: 13,
+            fontFamily: "monospace",
+          }}
+        >
+          http://127.0.0.1:…
+        </Box>
+        <Copy size={14} />
+      </Stack>
+      <Stack alignItems="center" spacing={0.5} sx={{ py: 1.5, color: "text.secondary" }}>
+        <FileX size={20} />
+        <Typography variant="body2" color="text.secondary">
+          This site can't be reached
+        </Typography>
       </Stack>
     </Box>
   );
