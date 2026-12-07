@@ -51,6 +51,7 @@ import {
 } from "react-router";
 import {
   type AgentListEntry,
+  ApiError,
   type RoomSummary,
   fetchAgent,
   fetchRoom,
@@ -64,6 +65,7 @@ import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../da
 import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
+import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
 import { WebBuddySetupCards } from "./WebBuddySetupCards";
@@ -432,7 +434,9 @@ function useAgentRooms(agentId: string) {
 /**
  * A room that is not one of the person's chats: named, and pointed at its
  * own page. Whoever manages a room on no messaging app may join its
- * conversation from here, as they could from Console.
+ * conversation from here, as they could from Console. A room the server
+ * answers 404 for is one they may not see at all, or one that is gone, so it
+ * is not found rather than named as someone else's.
  */
 function NotYourChat({ roomId }: { roomId: string }) {
   const host = useChatHost();
@@ -447,6 +451,16 @@ function NotYourChat({ roomId }: { roomId: string }) {
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
   const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
+  if (room.error instanceof ApiError && room.error.status === 404) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
+        <Typography sx={{ fontWeight: 600 }}>Room not found</Typography>
+        <Typography color="text.secondary" sx={{ maxWidth: 420, textAlign: "center" }}>
+          {mayBeInAnotherWorkspace(404)}
+        </Typography>
+      </Stack>
+    );
+  }
   const join = async () => {
     setJoining(true);
     setError(null);

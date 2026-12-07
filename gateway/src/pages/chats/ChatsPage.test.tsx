@@ -39,7 +39,10 @@ const api = vi.hoisted(() => ({
     ],
   },
 }));
-vi.mock("../../data/api", () => api);
+vi.mock("../../data/api", async (importOriginal) => ({
+  ...api,
+  ApiError: (await importOriginal<typeof import("../../data/api")>()).ApiError,
+}));
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
@@ -212,6 +215,7 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
+  api.fetchRoom.mockResolvedValue(null);
   api.loadAgents.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
@@ -290,6 +294,15 @@ describe("ChatsPage", () => {
     fireEvent.click(await screen.findByText("Ops room"));
     expect(screen.getByText("This room isn't one of your chats")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?room=ops");
+  });
+
+  it("says a room the server will not show them is not found, rather than someone else's", async () => {
+    const { ApiError } = await import("../../data/api");
+    api.fetchRoom.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
+    renderAt("/chats/rooms/private-room", storeWith([]));
+    expect(await screen.findByText("Room not found")).toBeTruthy();
+    expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the room's page" })).toBeNull();
   });
 
   it("starts an agent with no direct chat on an unsaved one, made only on its first message", async () => {
