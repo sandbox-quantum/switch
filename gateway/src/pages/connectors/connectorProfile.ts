@@ -15,7 +15,6 @@ import type {
 } from "../../data/api";
 import { githubThroughApp } from "../../data/api";
 import type { Capabilities } from "../../data/capabilities";
-import { consoleLink } from "../templates/templateRows";
 
 /** Connected in any state: a connection that needs a fresh sign-in is still theirs. */
 export function isConnected(connection: Pick<ServiceConnection, "status">): boolean {
@@ -131,7 +130,8 @@ export const CONSOLE_SIGN_IN_NOTE =
 /** A Switch Console link to its Connectors, in the workspace the dashboard
  * is showing, on the Switch the dashboard belongs to. */
 export function consoleConnectorsLink(workspaceId: string, origin: string): string {
-  return consoleLink("connections", workspaceId, origin, {});
+  const query = new URLSearchParams({ server: origin, workspace: workspaceId });
+  return `switchdash://open/connections?${query.toString()}`;
 }
 
 /** On the card of a connector whose sign-in can only finish in Switch Console. */

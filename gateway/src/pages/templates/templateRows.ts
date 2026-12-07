@@ -91,12 +91,7 @@ export function copyName(name: string, taken: ReadonlySet<string>): string {
 /** A Switch Console link to `page`, in the workspace the dashboard is
  * showing, on the Switch the dashboard belongs to. An older Console ignores
  * `workspace` and opens the page in whichever workspace it is on. */
-export function consoleLink(
-  page: string,
-  workspaceId: string,
-  origin: string,
-  extra: Record<string, string>,
-): string {
+function consoleLink(page: string, workspaceId: string, origin: string, extra: Record<string, string>): string {
   const query = new URLSearchParams({ server: origin, workspace: workspaceId, ...extra });
   return `switchdash://open/${page}?${query.toString()}`;
 }

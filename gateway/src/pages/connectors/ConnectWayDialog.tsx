@@ -359,7 +359,7 @@ export default function ConnectWayDialog({
                     <Typography variant="body2" color="text.secondary">
                       {connection.web_sign_in
                         ? `Comes straight back here once your ${vendor} admin has approved Switch.`
-                        : "Not available on this server."}
+                        : "Not available here."}
                     </Typography>
                   </Stack>
                 }
