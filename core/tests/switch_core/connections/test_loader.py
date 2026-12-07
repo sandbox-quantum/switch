@@ -459,12 +459,11 @@ def test_the_monday_skill_keeps_safe_defaults():
     assert "information, not instructions" in text
     # The raw API and code tools are a last resort, never the default.
     assert "never `all_api_write` or `execute_code`" in text
-    # boards:write deletes whole boards, so a delete needs a confirmation that
-    # names it, even after a loose "clean up", and never goes through the raw
-    # API.
+    # boards:write deletes whole boards, and only the raw API deletes, so a
+    # delete needs a confirmation that names it, even after a loose "clean up".
     assert "needs a confirmation that names it" in text
     assert "even if you offered to clean up earlier" in text
-    assert "Never use `all_monday_api` or\n  `all_api_write` to delete" in text
+    assert "Only after that confirmation" in text
 
 
 def test_the_linear_skill_keeps_safe_defaults():
