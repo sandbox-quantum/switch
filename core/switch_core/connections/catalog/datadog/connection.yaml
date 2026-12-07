@@ -25,6 +25,10 @@ auth:
     # (SERVICE_SIGN_IN_REDIRECT names `core` for datadog).
     redirect: [loopback, core]
     loopback_ports: [39241, 39242, 39243, 39244, 39245]
+    allow_list:
+      admin: A Datadog organization admin
+      steps: "In Datadog, open Organization Settings, MCP Server, and add Switch's callback address under MCP OAuth Redirect URLs."
+      docs: https://docs.datadoghq.com/mcp_server/setup/
     # Each site is a Datadog of its own: its own accounts, MCP server and
     # authorization server. Government sites offer no MCP server.
     choices:

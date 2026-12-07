@@ -32,6 +32,12 @@ auth:
     # both is accepted (measured 2026-12-07).
     redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # A first sign-in to an address not yet approved files a request, and
+    # Pendo emails the organization's admins about it.
+    allow_list:
+      admin: A Pendo organization admin
+      steps: "In Pendo, open Settings, Organization settings, OAuth approvals, and approve Switch's address. Trying to connect once files the request, and Pendo emails your admins."
+      docs: https://support.pendo.io/hc/en-us/articles/50935642142875-Authorize-OAuth-domain-access
     # Each region is a Pendo of its own: its own subscriptions, MCP server and
     # authorization server. A sign-in reaches every subscription the person
     # belongs to in the region picked, and a token from one region is refused

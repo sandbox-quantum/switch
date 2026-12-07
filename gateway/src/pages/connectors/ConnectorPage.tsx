@@ -41,6 +41,7 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
+import AllowListDialog, { AllowListAfterFailure } from "./AllowListSteps";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
@@ -214,6 +215,7 @@ export default function ConnectorPage() {
   const { session, capabilities } = useAuth();
   const meId = session?.user.id ?? "";
   const workspaceName = session?.tenant?.name ?? "this workspace";
+  const workspaceId = session?.tenant?.id ?? null;
   const admin = capabilities.administersWorkspace;
 
   const [connection, setConnection] = useState<ServiceConnection | null>(null);
@@ -235,6 +237,8 @@ export default function ConnectorPage() {
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
   const [askingChoices, setAskingChoices] = useState(false);
+  // Before leaving for a vendor whose admin must allow Switch's address.
+  const [askingAllowList, setAskingAllowList] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -348,6 +352,14 @@ export default function ConnectorPage() {
 
   const connect = () => {
     setSignInError(null);
+    if (connection?.web_allow_list) {
+      setAskingAllowList(true);
+      return;
+    }
+    signIn();
+  };
+
+  const signIn = () => {
     if (connection?.sign_in_choices?.length) {
       setAskingChoices(true);
       return;
@@ -567,6 +579,9 @@ export default function ConnectorPage() {
         </Alert>
       )}
       {signInError && dismissable("destructive", signInError, () => setSignInError(null))}
+      {signInError && connection.web_allow_list && (
+        <AllowListAfterFailure name={connection.name} allowList={connection.web_allow_list} workspaceId={workspaceId} />
+      )}
       {notice && dismissable("info", <LinkedText text={notice} />, () => setNotice(null))}
 
       {choosing && (
@@ -673,6 +688,18 @@ export default function ConnectorPage() {
           onSaved={(warning) => {
             setKeyDialog(null);
             changed(keyDialog === "replace" ? "Keys replaced." : `Connected ${connection.name}.`, warning);
+          }}
+        />
+      )}
+      {askingAllowList && connection.web_allow_list && (
+        <AllowListDialog
+          name={connection.name}
+          allowList={connection.web_allow_list}
+          workspaceId={workspaceId}
+          onClose={() => setAskingAllowList(false)}
+          onContinue={() => {
+            setAskingAllowList(false);
+            signIn();
           }}
         />
       )}

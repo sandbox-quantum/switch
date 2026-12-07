@@ -46,6 +46,7 @@ from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
 )
+from switch_core.gateway.service_connections import web_allow_list
 from switch_core.gateway.service_flows import router as service_flows_router
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import (
@@ -91,6 +92,14 @@ class World:
         self.vendor = vendor
         self.flows = flows
         self.broker = broker
+
+
+ALLOW_LIST = (
+    "    allow_list:\n"
+    "      admin: An Example admin\n"
+    '      steps: "In Example, open Settings and add Switch\'s address."\n'
+    "      docs: https://docs.example.test/allow\n"
+)
 
 
 def _world(
@@ -1550,6 +1559,33 @@ class TestWeb:
         by_slug = {c["slug"]: c for c in listed.json()["connections"]}
         for slug in ("atlassian", "datadog", "monday", "github", "google-workspace"):
             assert by_slug[slug]["web_sign_in"] is False, slug
+
+    async def test_the_list_names_what_the_vendors_admin_must_allow(
+        self, session_factory, tmp_path
+    ) -> None:
+        """An entry whose vendor's admin must allow Core's callback says who
+        allows it, where, and this server's callback to add; a server with no
+        public URL has no callback to allow."""
+        allowing = OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n" + ALLOW_LIST,
+        )
+        for public_url in (PUBLIC, None):
+            root = tmp_path / f"catalog-{public_url is None}"
+            world = _world(session_factory, root, entry=allowing, public_url=public_url)
+            definition = load_catalog(root)["example"].definition
+            said = web_allow_list(definition, world.flows)
+            if public_url is None:
+                assert said is None
+            else:
+                assert said == {
+                    "admin": "An Example admin",
+                    "steps": "In Example, open Settings and add Switch's address.",
+                    "docs": "https://docs.example.test/allow",
+                    "callback_url": (
+                        f"{PUBLIC}/gateway/service-connections/example/flows/callback"
+                    ),
+                }
 
     async def test_both_ways_back_connect_on_the_web_whichever_way_the_server_names(
         self, session_factory, tmp_path

@@ -23,6 +23,12 @@ auth:
     # names `core` for atlassian).
     redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # Where the organization's admin allows Core's callback, for sign-ins
+    # started on the web. Atlassian's own message names the admin's step.
+    allow_list:
+      admin: An Atlassian organization admin
+      steps: "In Atlassian Administration, open the Atlassian MCP server settings (under Rovo or Connectors), then Domain settings, and add Switch's callback address to the allowed domains."
+      docs: https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-mcp-server-settings/
     # Without it, consenting to the Jira scopes alone fails after Accept.
     prompt: consent
     revocation_discovered: true

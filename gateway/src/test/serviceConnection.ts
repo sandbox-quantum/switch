@@ -33,6 +33,7 @@ export function serviceConnection(overrides: Partial<ServiceConnection> = {}): S
     organization_locked: false,
     decided_by: "workspace",
     web_sign_in: false,
+    web_allow_list: null,
     sign_in_choices: null,
     paste: [],
     reconnect_code: null,

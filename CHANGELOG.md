@@ -70,6 +70,13 @@ version of their own to them without also giving them a release of their own.
   On a server with `GATEWAY_PUBLIC_URL`, Switch registers a new client with
   each of these vendors at the next connect, so existing connections to them
   read as needing to reconnect, once.
+- **The dashboard says what a vendor's admin must allow before connecting.**
+  Connect on Atlassian, Bitbucket, Pendo or Datadog first shows who must allow
+  Switch's address at the vendor, where they do it, a link to the vendor's
+  instructions, and the server's callback to copy, with "Continue to <name>".
+  A sign-in that fails or doesn't come back shows the same steps. Both offer
+  connecting from Switch Console instead, which needs no admin step, with a
+  link that opens Console's Connectors.
 - **Invite people from anywhere in the dashboard, in a directory-linked
   organization too.** A person-plus button above Settings on the rail opens the
   invitation dialog, next to the workspace menu's "Invite people" and Workspace

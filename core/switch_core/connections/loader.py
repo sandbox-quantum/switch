@@ -176,6 +176,22 @@ class ApiKeyField(BaseModel):
         return self
 
 
+class AllowList(BaseModel):
+    """What a vendor's admin does before it accepts Core's callback, for a
+    vendor that refuses a web sign-in to an address its admin has not
+    allowed. The dashboard shows it, with this server's callback, before the
+    browser leaves for the vendor and again if the sign-in fails.
+
+    `admin`: who allows it ("An Atlassian organization admin"). `steps`:
+    where they do it, as one or two sentences. `docs`: the vendor's page on
+    it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    admin: str = Field(min_length=1, max_length=120, pattern=r"^[^\n]+$")
+    steps: str = Field(min_length=1, max_length=400, pattern=r"^[^\n]+$")
+    docs: str = Field(pattern=HTTPS_URL_PATTERN)
+
+
 class OAuthClient(BaseModel):
     """How Core has its OAuth client at the vendor, and where a sign-in returns.
 
@@ -251,6 +267,10 @@ class OAuthClient(BaseModel):
     granted less than Switch asks for (a box the vendor does not always
     tick), said after "Connect again and" in place of "allow what it asks
     for.".
+
+    `allow_list`: what the vendor's admin does before a sign-in started on
+    the web can come back to Core's callback (`AllowList`); only for an entry
+    that lists `core`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -284,9 +304,12 @@ class OAuthClient(BaseModel):
         default=None, min_length=1, max_length=400, pattern=r"^[^\n]+$"
     )
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
+    allow_list: AllowList | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
+        if self.allow_list is not None and "core" not in self.redirect:
+            raise ValueError("allow_list is for an entry that lists core")
         names = [field.name for field in self.choices]
         if len(set(names)) != len(names):
             raise ValueError("two choices share a name")

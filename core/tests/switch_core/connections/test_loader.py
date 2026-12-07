@@ -1732,6 +1732,14 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
             "    redirect: [loopback, core]\n    unchecked: Publish it.\n",
             "unchecked is for a static client",
         ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: Allow it.\n"
+            "      docs: https://docs.example.test/allow\n",
+            "allow_list is for an entry that lists core",
+        ),
     ],
 )
 def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
@@ -1741,6 +1749,35 @@ def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
     _write_example(catalog_copy, OAUTH_ENTRY.replace(old, new))
     with pytest.raises(CatalogError, match=f"(?s)example is invalid.*{message}"):
         load_catalog(catalog_copy)
+
+
+def test_an_oauth_entry_may_say_what_its_vendors_admin_allows(catalog_copy):
+    _write_example(
+        catalog_copy,
+        OAUTH_ENTRY.replace(
+            "    redirect: [loopback, core]\n",
+            "    redirect: [loopback, core]\n    allow_list:\n"
+            "      admin: An Example admin\n"
+            "      steps: In Example, open Settings and add Switch's address.\n"
+            "      docs: https://docs.example.test/allow\n",
+        ),
+    )
+    oauth = load_catalog(catalog_copy)["example"].definition.auth.oauth
+    assert oauth is not None and oauth.allow_list is not None
+    assert oauth.allow_list.admin == "An Example admin"
+    assert oauth.allow_list.docs == "https://docs.example.test/allow"
+
+
+def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
+    """Atlassian, Bitbucket, Pendo and Datadog refuse a web sign-in until an
+    admin allows Core's callback; the others need nothing."""
+    allowing = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.allow_list is not None
+    }
+    assert allowing == {"atlassian", "bitbucket", "pendo", "datadog"}
 
 
 GET_IDENTITY = (

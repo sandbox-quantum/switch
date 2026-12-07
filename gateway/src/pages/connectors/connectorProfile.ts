@@ -127,6 +127,13 @@ export const CONNECT_CHOICES: Record<string, { signIn: ConnectChoice; token: Con
 export const CONSOLE_SIGN_IN_NOTE =
   "To sign in with your account instead, connect it from Switch Console on your computer.";
 
+/** A Switch Console link to its Connectors, in the workspace the dashboard
+ * is showing, on the Switch the dashboard belongs to. */
+export function consoleConnectorsLink(workspaceId: string, origin: string): string {
+  const query = new URLSearchParams({ server: origin, workspace: workspaceId });
+  return `switchdash://open/connections?${query.toString()}`;
+}
+
 /** On the card of a connector whose sign-in can only finish in Switch Console. */
 export const CONSOLE_CONNECT_CARD = "Connect in Switch Console.";
 

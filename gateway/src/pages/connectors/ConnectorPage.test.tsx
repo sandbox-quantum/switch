@@ -867,6 +867,47 @@ describe("connecting from a connector's page", () => {
     expect(await screen.findByText(/already linked to another Switch user/)).toBeTruthy();
   });
 
+  const allowList = {
+    admin: "An Example admin",
+    steps: "In Example, open Settings and add Switch's address.",
+    docs: "https://docs.example.test/allow",
+    callback_url: "https://switch.example.test/gateway/service-connections/example/flows/callback",
+  };
+
+  it("says what the vendor's admin must allow before leaving, and the way through Switch Console", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, web_allow_list: allowList }), [], null, {
+      "POST /service-connections/example/flows/web": { id: "flow-1", url: "https://switch.example.test/authorize?state=flow-1" },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
+    const dialog = await screen.findByRole("dialog", { name: "Before you connect Example" });
+    expect(within(dialog).getByText(/An Example admin must allow Switch's address/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("Switch's address") as HTMLInputElement).value).toBe(allowList.callback_url);
+    expect(within(dialog).getByRole("link", { name: "Example's instructions" }).getAttribute("href")).toBe(allowList.docs);
+    expect(within(dialog).getByRole("link", { name: "Open Switch Console" }).getAttribute("href")).toMatch(
+      /^switchdash:\/\/open\/connections\?server=.*&workspace=t1$/,
+    );
+    expect(assign).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Example" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
+  });
+
+  it("says again what the vendor's admin must allow when a sign-in fails", async () => {
+    signedIn();
+    server(serviceConnection({ web_sign_in: true, web_allow_list: allowList }), [], null, {
+      "GET /service-connections/example/flows/flow-1": { status: "pending", account: null, error: null, warning: null },
+      "DELETE /service-connections/example/flows/flow-1": {},
+    });
+    renderPage("example", null, "?sign_in=flow-1");
+
+    expect(await screen.findByText("The Example sign-in didn't finish. Connect again.")).toBeTruthy();
+    expect(screen.getByText(/An Example admin must allow Switch's address/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Switch Console" })).toBeTruthy();
+  });
+
   it("says a sign-in that never came back didn't finish, and one that expired has", async () => {
     signedIn();
     server(serviceConnection({ web_sign_in: true }), [], null, {
