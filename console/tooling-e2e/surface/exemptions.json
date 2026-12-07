@@ -318,6 +318,7 @@
     "POST /gateway/connector-apps/{service}/check",
     "POST /gateway/connector-apps/{service}/import",
     "POST /gateway/hosted-machines/ensure",
+    "POST /gateway/hosted-machines/wake",
     "POST /gateway/hosted-machines/{machine_id}/lifecycle",
     "POST /gateway/invitations/mine/accept",
     "POST /gateway/joinable-tenants/{tenant_id}/join",

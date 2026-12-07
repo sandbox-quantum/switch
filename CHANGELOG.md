@@ -53,6 +53,16 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **A sleeping cloud box wakes when its owner comes back.** Opening the
+  dashboard, coming back to its tab, or clicking or typing in it wakes the
+  person's Switch Cloud box in that workspace if it slept after its idle
+  time, and keeps an awake one from sleeping, at most once a minute
+  (`POST /gateway/hosted-machines/wake`). A page left open with nobody at it
+  does neither. Before, only a message to one of its agents woke it. A box
+  its owner stopped, or one paused, turned off, retained or being deleted,
+  is left as it is. AI providers says "Asleep" or "Waking up" for it, not
+  "Offline". A Start sent from a page that still showed the box asleep is
+  taken once the box was woken, where it was refused as a revision mismatch.
 - **Connectors that signed in only through Switch Console connect from the
   dashboard too.** Atlassian, Bitbucket, Cloudflare, Datadog, Notion, Pendo,
   Sentry, Supabase and Trello now connect from Connectors in the browser on a
@@ -6250,6 +6260,15 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+
+- **Switch Cloud wakes when you come back, and says when it sleeps.**
+  Opening Switch Console, bringing its window back, or clicking or typing in
+  it wakes your sleeping Switch Cloud box (at most once a minute), whichever
+  sidebar tab or view is showing. While it sleeps or wakes, the
+  sidebar says "Switch Cloud is asleep" or "Switch Cloud is waking up" above
+  your agents, and its agents show a moon instead of a red cloud, so they
+  don't read as broken. Before, a sleeping box showed its agents offline
+  until one of them was sent a message.
 
 - **Sign a machine's provider in with a browser.** Giving a machine (a Switch
   Cloud machine included) a provider login now offers "Sign in with browser"

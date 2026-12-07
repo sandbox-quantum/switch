@@ -1489,6 +1489,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/hosted-machines/wake",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/hosted-machines/{machine_id}/lifecycle",
       "auth": "session",
       "flags": []
