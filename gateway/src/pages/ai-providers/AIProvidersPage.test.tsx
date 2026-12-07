@@ -356,6 +356,9 @@ describe("cloudRestLabel", () => {
     state: "stopped",
     desired_state: "stopped",
     sleeping: true,
+    stopped_by_admin: false,
+    error_code: null,
+    retain_until: null,
     backend: "box",
     start: null,
   } as unknown as CloudMachine;
@@ -376,6 +379,8 @@ describe("cloudRestLabel", () => {
     expect(cloudRestLabel({ ...starting, start: noRoom } as CloudMachine)).toBeNull();
     expect(cloudRestLabel({ ...starting, backend: "vm" } as CloudMachine)).toBeNull();
     expect(cloudRestLabel({ ...asleep, state: "error" } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, stopped_by_admin: true } as CloudMachine)).toBeNull();
+    expect(cloudRestLabel({ ...asleep, desired_state: "deleted" } as CloudMachine)).toBeNull();
     expect(cloudRestLabel({ ...starting, state: "ready" } as CloudMachine)).toBeNull();
     expect(cloudRestLabel(undefined)).toBeNull();
   });

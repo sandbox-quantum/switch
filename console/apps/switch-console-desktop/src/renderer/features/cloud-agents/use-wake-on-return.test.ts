@@ -8,6 +8,8 @@ const rpc = vi.hoisted(() => ({
   switchServers: { wakeCloudMachine: vi.fn() },
 }));
 vi.mock('@renderer/lib/ipc', () => ({ rpc }));
+const log = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('@renderer/utils/logger', () => ({ log }));
 vi.mock('./use-cloud-agents', () => ({ CLOUD_MACHINES_KEY: 'cloud-machines' }));
 
 const { WAKE_EVERY_MS, WAKE_RETRY_MS } = await import('./cloud-rest');
@@ -82,9 +84,12 @@ describe('useWakeOnReturn', () => {
   });
 
   it('tries again soon after a wake that failed', async () => {
-    wake.mockRejectedValueOnce(new Error('offline'));
+    const offline = new Error('offline');
+    wake.mockRejectedValueOnce(offline);
     await open('fails');
     expect(wake).toHaveBeenCalledTimes(1);
+    // Said in the log, so a wake that keeps failing can be found.
+    expect(log.warn).toHaveBeenCalledWith('Switch Cloud could not be woken:', offline);
 
     vi.setSystemTime(START + WAKE_RETRY_MS);
     await sign(window, 'keydown');

@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { rpc } from '@renderer/lib/ipc';
+import { log } from '@renderer/utils/logger';
 import { wakeDue, wakeEnded, wakeKey } from './cloud-rest';
 import { CLOUD_MACHINES_KEY } from './use-cloud-agents';
 
@@ -34,10 +35,11 @@ export function useWakeOnReturn(serverId: string | null, workspaceId: string | n
           if (machine === null) wakeEnded(key, now, 'none');
           return queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY, serverId] });
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           // Things are as they were; the next sign of the person tries again
           // soon, and a message still wakes the machine.
           wakeEnded(key, now, 'failed');
+          log.warn('Switch Cloud could not be woken:', error);
         });
     };
     wake();

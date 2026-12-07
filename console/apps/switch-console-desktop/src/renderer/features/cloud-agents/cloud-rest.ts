@@ -1,29 +1,5 @@
-import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { isBoxGettingReady, isMachineAsleep } from './cloud-machine-state';
-
-/**
- * Switch Cloud at rest, as the sidebar tells it: `asleep` after its idle time,
- * `waking` once it was asked to start again and until it is ready, null
- * otherwise (awake, stopped by its owner, in error, or no machine). A first
- * start, and a box waiting for room in Switch Cloud, are not a wake: they
- * take minutes, not the half minute a wake does, and the machine's own card
- * says how they stand.
- */
-export type CloudRest = 'asleep' | 'waking' | null;
-
-export function cloudRest(machine: CloudMachine | undefined, now: number): CloudRest {
-  if (machine === undefined) return null;
-  if (isMachineAsleep(machine, now)) return 'asleep';
-  // `start` is said only once the box is on its way up; before that, a box
-  // asked to run again has no start to describe, and is a wake all the same.
-  if (
-    isBoxGettingReady(machine, now) &&
-    machine.start?.kind !== 'first' &&
-    !machine.start?.waiting_for_room
-  )
-    return 'waking';
-  return null;
-}
+// Asleep or waking is told by one rule, shared with the dashboard.
+export { type CloudRest, cloudRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 
 /** What the sidebar says about Switch Cloud at rest, and over its agents. */
 export const CLOUD_REST_TEXT: Record<'asleep' | 'waking', { title: string; detail: string }> = {

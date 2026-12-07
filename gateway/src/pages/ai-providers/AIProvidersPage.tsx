@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Card, CircularProgress, Stack, Typography } from "@mui/material";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Link as RouterLink } from "react-router";
+import { cloudRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
 import { type CloudMachine, fetchProviders, providerLabel } from "../../data/management";
@@ -19,20 +20,10 @@ const STATE: Record<string, string> = {
  * and the person being here wakes it (`CloudWarmUp`). Null when it is neither.
  */
 export function cloudRestLabel(machine: CloudMachine | undefined): string | null {
-  // In error it is neither: the device's own state says so, and nothing here wakes it.
-  if (machine === undefined || machine.state === "error") return null;
-  if (machine.sleeping) return "Asleep · it wakes as soon as you are back";
-  // A box's wake only: a first start, one waiting for room, and a v1
-  // machine's boot all take minutes. `start` is said only once the box is on
-  // its way up, so none said is still a wake.
-  if (
-    machine.backend === "box" &&
-    machine.desired_state === "running" &&
-    machine.state !== "ready" &&
-    machine.start?.kind !== "first" &&
-    !machine.start?.waiting_for_room
-  )
-    return "Waking up · back in about half a minute";
+  // The same rule as Switch Console's sidebar (`cloudRest`).
+  const rest = cloudRest(machine, Date.now());
+  if (rest === "asleep") return "Asleep · it wakes as soon as you are back";
+  if (rest === "waking") return "Waking up · back in about half a minute";
   return null;
 }
 
