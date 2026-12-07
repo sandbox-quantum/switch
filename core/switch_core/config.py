@@ -591,11 +591,11 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says

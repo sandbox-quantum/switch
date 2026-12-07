@@ -53,6 +53,23 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Connectors that signed in only through Switch Console connect from the
+  dashboard too.** Atlassian, Bitbucket, Cloudflare, Datadog, Notion, Pendo,
+  Sentry, Supabase and Trello now connect from Connectors in the browser on a
+  server with `GATEWAY_PUBLIC_URL`, and still connect from Switch Console as
+  before. A sign-in started in the browser comes back to the server's callback,
+  `<GATEWAY_PUBLIC_URL>/gateway/service-connections/<service>/flows/callback`;
+  one started in Console comes back to Console unless
+  `SERVICE_SIGN_IN_REDIRECT` names `core` for the service. Atlassian,
+  Bitbucket and Trello take the server's callback only once an admin of the
+  person's Atlassian organization allows the server's domain for the
+  Atlassian MCP server, Pendo once an organization admin approves the
+  server's host under OAuth approvals, and Datadog once an organization admin
+  adds the callback to the MCP OAuth redirect URLs; until then the browser
+  sign-in stops at the vendor's own error page, and Console's keeps working.
+  On a server with `GATEWAY_PUBLIC_URL`, Switch registers a new client with
+  each of these vendors at the next connect, so existing connections to them
+  read as needing to reconnect, once.
 - **Invite people from anywhere in the dashboard, in a directory-linked
   organization too.** A person-plus button above Settings on the rail opens the
   invitation dialog, next to the workspace menu's "Invite people" and Workspace
