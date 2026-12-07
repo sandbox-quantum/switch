@@ -25,10 +25,13 @@ auth:
     # registration answers with a public client (`token_endpoint_auth_method:
     # none`), measured.
     registration: dynamic
-    # Sign-ins come back to Switch Console's listener. Cloudflare takes a
+    # Console's sign-ins come back to its listener. Cloudflare takes a
     # loopback redirect on any port (RFC 8252), so no ports are fixed, and it
     # works on a server without GATEWAY_PUBLIC_URL (measured on five ports).
-    redirect: [loopback]
+    # Sign-ins started on the web come back to Core's callback, which
+    # Cloudflare takes from any client registered with it, with no admin step
+    # (measured 2026-12-07: its consent page names the callback).
+    redirect: [loopback, core]
     # Cloudflare advertises RFC 7009 revocation at its token endpoint.
     # Revoking ends the whole grant: within 5 s the access token answers 401
     # at the MCP server and the refresh token invalid_grant "Grant not

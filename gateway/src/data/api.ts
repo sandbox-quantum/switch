@@ -4118,6 +4118,15 @@ export function githubThroughApp(service: Pick<ServiceConnection, "slug" | "pass
   return service.slug === "github" && !service.pass_through;
 }
 
+/** Who allows Switch's address at the vendor, where, the vendor's page on it,
+ * and the address itself. */
+export interface WebAllowList {
+  admin: string;
+  steps: string;
+  docs: string;
+  callback_url: string;
+}
+
 export interface ServiceConnection {
   slug: string;
   name: string;
@@ -4172,6 +4181,12 @@ export interface ServiceConnection {
   /** Whether a sign-in can start and finish here in the browser; false where
    * it returns only to Switch Console, and for a key. */
   web_sign_in: boolean;
+  /** What the vendor's admin must allow before a web sign-in comes back
+   * here, with this server's address to allow; null where nothing is. */
+  web_allow_list: WebAllowList | null;
+  /** Whether the dashboard can also sign in with a manual step (paste the
+   * address back), which needs no admin approval at the vendor. */
+  manual_sign_in: boolean;
   /** What a person picks before signing in or pasting (a vendor's site),
    * each from its fixed list; null where nothing is asked. */
   sign_in_choices: ServiceKeyField[] | null;
@@ -4727,6 +4742,20 @@ export async function startWebSignIn(
   choices: Record<string, string>,
 ): Promise<{ id: string; url: string }> {
   return jsonRequest(`${signInFlows(service)}/web`, "POST", { choices });
+}
+
+/** Begin a manual-step sign-in: the vendor's page to open, which comes back
+ * to an address on this computer that the person pastes back. */
+export async function startManualSignIn(
+  service: string,
+  choices: Record<string, string>,
+): Promise<{ id: string; url: string }> {
+  return jsonRequest(`${signInFlows(service)}/paste`, "POST", { choices });
+}
+
+/** Finish a manual-step sign-in with the address the browser landed on. */
+export async function finishManualSignIn(service: string, id: string, address: string): Promise<unknown> {
+  return jsonRequest(`${signInFlows(service)}/${encodeURIComponent(id)}/paste`, "POST", { address });
 }
 
 /** How a sign-in ended, as the connector's page reads it on the way back:

@@ -285,6 +285,7 @@ def create_gateway_app(
         config.gateway_public_url,
         config.service_sign_in_redirect,
         app.state.sign_in_flows,
+        config.service_manual_sign_in,
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
