@@ -1290,8 +1290,9 @@ ui-avatars.com is not accepted.
   send e-mail; without one, it makes a shareable link, good for `uses` people
   (default 1). Either way you get the `link` back: `email_delivery` says
   whether the e-mail went out (`sent`) or the link has to be passed on
-  (`not_configured`, `failed`, or `not_requested` for a link). It lasts
-  `expires_in_days` (default 7). It is the same invitation Switch Console's
+  (`not_configured`, `failed`, or `not_requested` for a link). The invitation
+  (not the membership it grants) stays open `expires_in_days` (default 7):
+  say so when you pass it on. It is the same invitation Switch Console's
   Invite people makes, listed and revoked there. The link is a way into the
   workspace: give it to your owner in a private chat, never in a shared
   channel. Only for an owner who is a workspace admin

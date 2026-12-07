@@ -110,6 +110,10 @@ instead (above).
 - **A link** when they ask for one, or for several people at once: leave out `email` and
   set `uses` to how many people it's for. Say how many people it works for and when it
   expires.
+- **It's the invitation that expires, not the person.** Say "the invite works until
+  Dec 14" or "the link expires in a week"; never "they join for a week" or anything that
+  sounds like their account or membership ends. Once someone joins they stay a member
+  until an admin removes them.
 - **Only in a private chat with your owner.** The link lets anyone who has it into the
   workspace: never post it in a shared channel or a room with other people in it. If you
   are in one, offer to send it in their direct chat with you, or invite by e-mail.

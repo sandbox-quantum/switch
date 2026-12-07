@@ -109,7 +109,8 @@ async def invite_to_workspace(
     Args:
         email: The address to invite, or omit for a shareable link.
         expires_in_days: How long the invitation stays open, 1 to 365.
-            Default 7.
+            Default 7. The invitation expires, not the membership: whoever
+            joins stays until an admin removes them.
         uses: How many people may join with a shareable link, from 1 up to
             the server's limit. Default 1. Must be 1 for an `email`
             invitation.
