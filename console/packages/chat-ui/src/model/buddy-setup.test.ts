@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buddySetupLines,
   buddySetupStages,
+  buddySignInTurn,
   browserSignInAccount,
   providerChoices,
   sealedLoginNote,
@@ -101,7 +102,8 @@ describe('what buddy says', () => {
       done: false,
       deviceName: 'Switch Cloud',
       providerName: 'Claude Code',
-      signingIn: false,
+      account: 'Claude',
+      signIn: null,
       waitingToStart: false,
       takingLong: false,
     };
@@ -113,8 +115,14 @@ describe('what buddy says', () => {
       'Waiting for Switch Cloud to start… I’ll open the sign-in here once it’s up.',
       'Still on it: the first setup can take a few minutes.',
     ]);
-    expect(buddySetupLines({ ...base, signingIn: true })[1]).toBe(
-      'I need my own Claude Code sign-in. Open the page and sign in for me:'
+    expect(buddySetupLines({ ...base, signIn: 'starting' })[1]).toBe(
+      'I need my own Claude Code sign-in. Getting it ready…'
+    );
+    expect(buddySetupLines({ ...base, signIn: 'sign-in' })[1]).toBe(
+      'Your turn: sign in with your Claude account.'
+    );
+    expect(buddySetupLines({ ...base, account: 'ChatGPT', signIn: 'copy-code' })[1]).toBe(
+      'Your turn: copy the code, then sign in with your ChatGPT account.'
     );
     expect(buddySetupLines({ ...base, done: true })).toEqual([
       'Everything is set up, let’s start!',
@@ -133,5 +141,37 @@ describe('what buddy says', () => {
       { label: 'Connecting Codex', state: 'current' },
       { label: 'Finalizing your buddy', state: 'next' },
     ]);
+  });
+
+  it('says the sign-in is the person’s turn while its page waits on them', () => {
+    expect(
+      buddySetupStages({
+        deviceLabel: 'Getting Switch Cloud ready',
+        providerName: 'Codex',
+        stage: 1,
+        yourTurn: true,
+      })[1]
+    ).toEqual({ label: 'Sign in to Codex', state: 'yours' });
+    // Past signing in, it is Switch's turn again.
+    expect(
+      buddySetupStages({
+        deviceLabel: 'Getting Switch Cloud ready',
+        providerName: 'Codex',
+        stage: 2,
+        yourTurn: true,
+      })[1]
+    ).toEqual({ label: 'Connecting Codex', state: 'done' });
+  });
+
+  it('reads whose turn a browser sign-in is from its state', () => {
+    expect(buddySignInTurn(null)).toBeNull();
+    expect(buddySignInTurn({ state: 'starting' })).toBe('starting');
+    expect(
+      buddySignInTurn({ state: 'open', url: 'https://x', userCode: 'AB-12', needsCode: false })
+    ).toBe('copy-code');
+    expect(
+      buddySignInTurn({ state: 'open', url: 'https://x', userCode: null, needsCode: true })
+    ).toBe('sign-in');
+    expect(buddySignInTurn({ state: 'succeeded' })).toBeNull();
   });
 });

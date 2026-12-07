@@ -20,6 +20,7 @@ import { SegmentedControl } from '../primitives/segmented-control';
 import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
+import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 
 /** Where an operation sent to a machine stands: still being worked on, done, or why not. */
 export type OperationOutcome =
@@ -229,9 +230,13 @@ export function GiveMachineLogin({
           {browserNote}
         </p>
       )}
-      <p className="text-xs text-foreground-muted">
-        {loginHint(provider, name, kind, vertexSource)}
-      </p>
+      {isOpenCodeKey(provider, kind) ? (
+        <OpenCodeKeySteps />
+      ) : (
+        <p className="text-xs text-foreground-muted">
+          {loginHint(provider, name, kind, vertexSource)}
+        </p>
+      )}
       {kind === 'browser' && alternative && !succeeded && (
         <p className="text-xs text-foreground-muted">
           {alternative.question}{' '}

@@ -1,4 +1,5 @@
 import type { SetupStageState } from '../components/setup-checklist';
+import type { BrowserSignInState } from '../contracts/machine-logins';
 import type { LoginKindOption, MachineProviderOption } from './provider-catalogue';
 
 /**
@@ -139,14 +140,35 @@ export function buddySetupStages(input: {
   deviceLabel: string;
   providerName: string;
   stage: BuddySetupStage;
+  /** The provider's sign-in page is open and waits on the person, not on Switch. */
+  yourTurn?: boolean;
 }): { label: string; state: SetupStageState }[] {
   const stateOf = (index: number): SetupStageState =>
     index < input.stage ? 'done' : index === input.stage ? 'current' : 'next';
+  const yours = input.yourTurn === true && input.stage === 1;
   return [
     { label: input.deviceLabel, state: stateOf(0) },
-    { label: `Connecting ${input.providerName}`, state: stateOf(1) },
+    yours
+      ? { label: `Sign in to ${input.providerName}`, state: 'yours' }
+      : { label: `Connecting ${input.providerName}`, state: stateOf(1) },
     { label: 'Finalizing your buddy', state: stateOf(2) },
   ];
+}
+
+/**
+ * Where a browser sign-in for buddy's provider stands, as buddy talks about
+ * it: the machine is still opening it (`starting`); its page waits on the
+ * person, with a code to copy there first (`copy-code`) or without
+ * (`sign-in`); or there is nothing to say (none running, or it ended).
+ */
+export type BuddySignInTurn = 'starting' | 'copy-code' | 'sign-in' | null;
+
+/** The turn a browser sign-in's state gives buddy to talk about (`BuddySignInTurn`). */
+export function buddySignInTurn(state: BrowserSignInState | null): BuddySignInTurn {
+  if (state === null) return null;
+  if (state.state === 'starting') return 'starting';
+  if (state.state === 'open') return state.userCode ? 'copy-code' : 'sign-in';
+  return null;
 }
 
 /**
@@ -159,19 +181,24 @@ export function buddySetupLines(input: {
   done: boolean;
   deviceName: string;
   providerName: string;
-  /** A browser sign-in for buddy's provider is open on the machine. */
-  signingIn: boolean;
+  /** Whose account the sign-in is with (`browserSignInAccount`), such as "ChatGPT". */
+  account: string;
+  /** Where a browser sign-in for buddy's provider stands (`buddySignInTurn`). */
+  signIn: BuddySignInTurn;
   /** A browser sign-in waits for the machine to start. */
   waitingToStart: boolean;
   takingLong: boolean;
 }): string[] {
-  const { deviceName, providerName } = input;
+  const { deviceName, providerName, account } = input;
   if (input.done) return ['Everything is set up, let’s start!'];
+  const signIn = {
+    starting: `I need my own ${providerName} sign-in. Getting it ready…`,
+    'copy-code': `Your turn: copy the code, then sign in with your ${account} account.`,
+    'sign-in': `Your turn: sign in with your ${account} account.`,
+  };
   return [
     `Great choice! I’m setting myself up on ${deviceName} with ${providerName}.`,
-    ...(input.signingIn
-      ? [`I need my own ${providerName} sign-in. Open the page and sign in for me:`]
-      : []),
+    ...(input.signIn ? [signIn[input.signIn]] : []),
     ...(input.waitingToStart
       ? [`Waiting for ${deviceName} to start… I’ll open the sign-in here once it’s up.`]
       : []),
