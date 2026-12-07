@@ -12,6 +12,7 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    ConnectionDefinition,
     choice_key,
     load_catalog,
     url_placements,
@@ -29,7 +30,6 @@ PLACEHOLDERS = {
     "hubspot",
     "intercom",
     "launchdarkly",
-    "marketo",
     "microsoft-365",
     "miro",
     "monday",
@@ -63,6 +63,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "pendo",
         "sentry",
         "linear",
+        "marketo",
         "salesforce",
         "supabase",
         "trello",
@@ -80,6 +81,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "marketo",
         "notion",
         "pendo",
         "salesforce",
@@ -2785,8 +2787,8 @@ def test_loads_an_api_key_entry_whose_tool_is_a_cli(catalog_copy):
         ("  refresh: none\n", "  refresh: rotating\n", "refresh is none"),
         (
             "token: { kind: pass_through, max_lifetime: null }",
-            "token: { kind: pass_through, max_lifetime: 3600 }",
-            "never handed to an agent",
+            "token: { kind: pass_through, max_lifetime: 7200 }",
+            "a key is handed out as it is",
         ),
         (
             "tools: { mode: pass_through }",
@@ -2964,3 +2966,49 @@ def test_skill_frontmatter_accepts_windows_line_endings(catalog_copy):
     raw = path.read_bytes().replace(b"\r\n", b"\n")
     path.write_bytes(raw.replace(b"\n", b"\r\n"))
     assert load_catalog(catalog_copy)["github"].skill_files["SKILL.md"] == raw.decode()
+
+
+def _marketo_identity(**changes: object) -> dict:
+    definition = CATALOG["marketo"].definition.model_dump(
+        mode="json", exclude_none=True
+    )
+    definition["auth"]["api_key"]["identity"].update(changes)
+    return definition
+
+
+def test_marketo_checks_its_keys_with_a_form_and_hands_them_out_for_the_hour():
+    definition = CATALOG["marketo"].definition
+    identity = definition.auth.api_key.identity
+    assert (identity.method, identity.headers) == ("POST", {})
+    assert identity.form == {
+        "grant_type": "client_credentials",
+        "client_id": "{client_id}",
+        "client_secret": "{client_secret}",
+    }
+    assert definition.token.max_lifetime == 3600
+    [server] = definition.mcp.servers
+    assert set(server.headers) == {
+        "X-Marketo-Client-Id",
+        "X-Marketo-Client-Secret",
+        "X-Marketo-Munchkin-Id",
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"method": "GET"}, "a POST identity call sends a body"),
+        ({"body": {"a": 1}}, "a JSON body or a form, not both"),
+        ({"form": None}, "a POST identity call sends a body"),
+        ({"form": {"client_secret": "{nope}"}}, "unknown field 'nope'"),
+    ],
+)
+def test_rejects_an_inconsistent_identity_form(changes, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))
+
+
+def test_rejects_an_identity_call_that_sends_the_key_nowhere():
+    changes = {"method": "GET", "form": None, "headers": {}}
+    with pytest.raises(ValueError, match="sends the key in headers or a form"):
+        ConnectionDefinition.model_validate(_marketo_identity(**changes))

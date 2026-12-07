@@ -501,10 +501,14 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
-def _issued_to_agents(entry: Connection) -> bool:
-    """Whether `entry`'s credential expires, so it may be handed to an agent."""
+def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
+    """Whether `entry`'s credential may be handed to an agent: one that
+    expires, or an api_key entry's key, which never does, where its entry
+    gives it a lifetime and the server allows such keys."""
     token = entry.definition.token
-    return token is not None and token.issued_to_agents
+    if token is None or not token.issued_to_agents:
+        return False
+    return entry.definition.adapter != "api_key" or allow_non_expiring_keys
 
 
 def _server_url(
@@ -942,7 +946,7 @@ class ServiceBroker:
         entry = self._entry(service)
         await self.require_workspace_enabled(session, service)
         name = entry.definition.name
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
             raise ServiceError(403, FORBIDDEN, _never_expires(name), retryable=False)
         tenant_id = require_tenant_id()
         agent = await session.scalar(
@@ -1517,6 +1521,9 @@ class ServiceBroker:
                         retryable=False,
                     )
                 await session.commit()
+                # A pasted key has no expiry: only its vendor ends it.
+                if definition.adapter == "api_key":
+                    return AccessToken(token, None)
                 return AccessToken(token, _expiry(secret))
             try:
                 renewed = await adapter.refresh(secret)
@@ -1879,7 +1886,7 @@ class ServiceBroker:
             connectable=(
                 entry is not None
                 and entry.definition.enabled
-                and _issued_to_agents(entry)
+                and _issued_to_agents(entry, self._allow_non_expiring_keys)
                 and service not in self._disabled
                 and choice.adapter is not None
             ),
@@ -2045,7 +2052,7 @@ class ServiceBroker:
         reason = self._disabled.get(service)
         if reason is not None:
             return Unavailable("switched_off", reason)
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
             return Unavailable("key_never_expires", _never_expires(name))
         oauth = entry.definition.auth.oauth
         if (
@@ -2527,7 +2534,7 @@ class ServiceBroker:
         name = entry.definition.name
         try:
             self._require_switched_on(service)
-            if not _issued_to_agents(entry):
+            if not _issued_to_agents(entry, self._allow_non_expiring_keys):
                 raise ServiceError(
                     403, FORBIDDEN, _never_expires(name), retryable=False
                 )
@@ -2796,7 +2803,7 @@ class ServiceBroker:
                 f"{definition.name} is not connected with a key.",
                 retryable=False,
             )
-        if not _issued_to_agents(entry):
+        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
             raise ServiceError(
                 403, FORBIDDEN, _never_expires(definition.name), retryable=False
             )

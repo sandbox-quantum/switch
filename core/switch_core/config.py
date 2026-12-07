@@ -605,8 +605,10 @@ class SwitchConfig(BaseSettings):
     # way; a pasted credential its vendor ends (`expires: vendor`, a token
     # made with an end date) is offered either way. A never-expiring key can
     # only be revoked at the vendor: disconnecting or removing a grant
-    # forgets it in Switch but leaves it working. An `api_key` catalog entry
-    # stays refused either way.
+    # forgets it in Switch but leaves it working. The same goes for an
+    # `api_key` catalog entry whose key its entry lets agents be handed (its
+    # token names a max_lifetime, as Marketo's does): off, it cannot be
+    # connected or granted.
     allow_non_expiring_keys: bool = False
     # Sets the Secure flag on the gateway's cookies (the switch_auth session
     # and the OIDC sign-in cookie), so they are never sent over plain HTTP.

@@ -1,7 +1,66 @@
 slug: marketo
 name: Marketo
 category: Marketing
-description: Read Marketo leads, programs and campaigns.
-enabled: false
+description: Read and update Marketo leads, programs and campaigns.
+enabled: true
+publisher: Adobe
+links:
+  documentation: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/mcp-server
+  support: https://experienceleague.adobe.com/en/docs/marketo/using/home
+  privacy: https://www.adobe.com/privacy/policy.html
+# Marketo has no sign-in for a person. Adobe's MCP server takes, on every
+# request, the client ID and secret of a LaunchPoint custom service, which
+# belongs to an API-only user the Marketo admin makes, and the instance's
+# Munchkin ID, each in a header of its own. That credential does not expire
+# and only Marketo can revoke it, so a server offers Marketo only where it
+# allows such keys (ALLOW_NON_EXPIRING_KEYS). There, Core hands the three
+# values to the session host of each granted agent, which adds the headers to
+# each MCP request and hides the values from the agent.
+#
+# Agents act as the API-only user, not as the person, and reach what that
+# user's role allows: Switch cannot narrow it.
+adapter: api_key
 auth:
-  type: oauth
+  type: api_key
+  refresh: none
+  api_key:
+    fields:
+      - name: munchkin_id
+        label: Munchkin ID
+        secret: false
+        pattern: "[0-9]{3}-[A-Z]{3}-[0-9]{3}"
+        help: Find it in Marketo under Admin > Integration > Munchkin (looks like 123-ABC-456).
+      - name: client_id
+        label: Client ID
+        secret: true
+        help: Find it in Marketo under Admin > Integration > LaunchPoint > View Details.
+      - name: client_secret
+        label: Client secret
+        secret: true
+    # The keys are checked at the instance's identity endpoint, which answers
+    # a client credential with an access token, dropped here, and the API-only
+    # user's email as its scope. Adobe documents it as a GET with the
+    # credential in the query; a POST of the same form keeps the secret out of
+    # URLs.
+    identity:
+      method: POST
+      url: "https://{munchkin_id}.mktorest.com/identity/oauth/token"
+      form:
+        grant_type: client_credentials
+        client_id: "{client_id}"
+        client_secret: "{client_secret}"
+      account_id: scope
+      label: scope
+    help_url: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/custom-services
+# The session host asks for the keys again within the hour, and stops using
+# them once the grant is gone.
+token: { kind: pass_through, max_lifetime: 3600 }
+mcp:
+  servers:
+    - name: marketo
+      url: https://marketo-mcp.adobe.io/mcp
+      headers:
+        X-Marketo-Client-Id: "{client_id}"
+        X-Marketo-Client-Secret: "{client_secret}"
+        X-Marketo-Munchkin-Id: "{munchkin_id}"
+tools: { mode: pass_through }

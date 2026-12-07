@@ -459,26 +459,42 @@ class ConnectionIdentity(BaseModel):
 
 class ApiKeyIdentity(BaseModel):
     """The call that checks a pasted key and says whose it is: `method` to
-    `url`, with `headers` (and a JSON `body`, for a POST), each a template of
-    the fields. `account_id` and `label` are dotted paths in its JSON answer;
-    without `account_id` the account is the key itself (its SHA-256), and
-    without `label` the connection is named by the service and its choices."""
+    `url`, with `headers`, each a template of the fields, and for a POST a
+    JSON `body` or a `form`, whose values are templates of the fields too (a
+    client credential exchanged for a token, which the check then drops).
+    The key goes in the headers or the form, never the URL. `account_id` and
+    `label` are dotted paths in its JSON answer; without `account_id` the
+    account is the key itself (its SHA-256), and without `label` the
+    connection is named by the service and its choices."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     method: Literal["GET", "POST"]
     url: str = Field(pattern=HTTPS_URL_PATTERN)
     headers: dict[Annotated[str, Field(pattern=HEADER_NAME_PATTERN)], str] = Field(
-        min_length=1
+        default_factory=dict
     )
     body: dict[str, object] | None = None
+    form: (
+        dict[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")], str]
+        | None
+    ) = Field(default=None, min_length=1, max_length=8)
     account_id: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
     label: str | None = Field(default=None, pattern=JSON_PATH_PATTERN)
 
     @model_validator(mode="after")
     def _body_for_post(self) -> "ApiKeyIdentity":
-        if (self.body is not None) != (self.method == "POST"):
+        if self.body is not None and self.form is not None:
+            raise ValueError("an identity call sends a JSON body or a form, not both")
+        sends = self.body is not None or self.form is not None
+        if sends != (self.method == "POST"):
             raise ValueError("a POST identity call sends a body, and only one does")
+        if not self.headers and self.form is None:
+            raise ValueError("an identity call sends the key in headers or a form")
         return self
+
+    def templates(self) -> list[str]:
+        """The header and form values, which name the fields."""
+        return [*self.headers.values(), *(self.form or {}).values()]
 
 
 class ApiKeySignIn(BaseModel):
@@ -502,7 +518,7 @@ class ApiKeySignIn(BaseModel):
             choices=self.choice_names(),
             patterns=self.pattern_names(),
             urls=[self.identity.url],
-            values=list(self.identity.headers.values()),
+            values=self.identity.templates(),
             where="the identity call",
         )
         return self
@@ -1141,12 +1157,22 @@ class ConnectionDefinition(BaseModel):
             )
         if self.enabled and (self.auth.api_key is None or not (self.mcp or self.cli)):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
+        # A key does not expire. With no lifetime it is never handed to an
+        # agent; with one, it is handed out only where the server allows keys
+        # that never expire (ALLOW_NON_EXPIRING_KEYS), and the session host
+        # asks again within that lifetime.
         if self.token is not None and (
-            self.token.kind != "pass_through" or self.token.max_lifetime is not None
+            self.token.kind != "pass_through"
+            or (
+                self.token.max_lifetime is not None
+                and self.token.max_lifetime > MINTED_MAX_LIFETIME
+            )
         ):
             raise ValueError(
-                "a key does not expire, so it is never handed to an agent: "
-                "token is { kind: pass_through, max_lifetime: null }"
+                "a key is handed out as it is, if at all: token is "
+                "{ kind: pass_through, max_lifetime: null }, or a lifetime of "
+                f"at most {MINTED_MAX_LIFETIME} seconds where a server allows "
+                "keys that never expire"
             )
         if self.access is not None:
             raise ValueError("a key reaches whatever its vendor let it: no access")
