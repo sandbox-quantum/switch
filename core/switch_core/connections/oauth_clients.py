@@ -137,23 +137,22 @@ def sign_in_redirect_warnings(
 def redirect_uris(
     service: str,
     modes: list[RedirectMode],
-    named: RedirectMode | None,
     public_url: str | None,
     loopback_ports: list[int] | None,
 ) -> list[str]:
     """Every redirect a client lists for `service` on this server: Switch
     Console's listener where the entry lists loopback, one per loopback port
     where the vendor matches the port too, or one with no port, which RFC 8252
-    lets a native client use on any; and Core's callback only where sign-ins
-    come back through it. A vendor whose admin must allow-list the callback
-    is never sent it until the server names `core`."""
+    lets a native client use on any; and Core's callback where the entry lists
+    core and the server has a public URL, whichever way Console's sign-ins
+    come back, since sign-ins started on the web always come back there."""
     uris = []
     if "loopback" in modes:
         if loopback_ports is None:
             uris.append(LOOPBACK_REDIRECT_URI)
         else:
             uris.extend(loopback_redirect(port) for port in loopback_ports)
-    if public_url is not None and sign_in_mode(modes, named, public_url) == "core":
+    if public_url is not None and "core" in modes:
         uris.append(core_callback(public_url, service))
     return uris
 

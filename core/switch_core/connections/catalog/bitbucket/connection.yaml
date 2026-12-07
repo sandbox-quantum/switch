@@ -19,13 +19,20 @@ auth:
     # carries it, with the same sign-in as the atlassian entry. Atlassian
     # offers no client to configure: Core registers one itself.
     registration: dynamic
-    # As for atlassian: Console's listener by default, on a port registered
-    # with the client (Atlassian matches the port exactly), or Core's own
-    # callback where the server names it and the site's admin has allow-listed
-    # it. A client is registered per redirect, so changing it reconnects every
-    # Bitbucket connection on that server once.
+    # As for atlassian: Console's sign-ins come back to its listener by
+    # default, on a port registered with the client (Atlassian matches the
+    # port exactly), and the web's to Core's own callback, which works once
+    # the organization's admin has allowed the server's domain.
     redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
+    # As for atlassian: the same organization setting allows both.
+    allow_list:
+      admin: An Atlassian organization admin
+      steps: "In Atlassian Administration, open the Atlassian MCP server settings (under Rovo or Connectors), then Domain settings, and add Switch's callback address to the allowed domains."
+      docs: https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-mcp-server-settings/
+    # The dashboard may sign in through the loopback address too, which
+    # needs no admin: the person pastes back the address it lands on.
+    manual_sign_in: true
     # Without it, consenting to a product's scopes alone fails after Accept.
     prompt: consent
     revocation_discovered: true

@@ -40,6 +40,7 @@ from switch_core.connections.loader import (
     PasteMethod,
     PasteMethodName,
 )
+from switch_core.connections.oauth_clients import core_callback
 from switch_core.db.models import (
     Agent,
     ServiceConnection,
@@ -138,6 +139,11 @@ async def list_service_connections(
             if connection is None
             else broker.reconnect_reason(standing, connection)
         )
+        web_sign_in = (
+            standing.connectable
+            and standing.sign_in_unavailable is None
+            and flows.web_ready(definition)
+        )
         entries.append(
             {
                 "slug": definition.slug,
@@ -217,9 +223,19 @@ async def list_service_connections(
                 # the gateway: false where it can't be connected here at all,
                 # where it returns only to Switch Console's listener, and for
                 # a key.
-                "web_sign_in": standing.connectable
+                "web_sign_in": web_sign_in,
+                # What the vendor's admin must allow before a web sign-in can
+                # come back here, with this server's callback to allow; null
+                # where the vendor needs nothing, or the web can't sign in.
+                "web_allow_list": web_allow_list(definition, flows)
+                if web_sign_in
+                else None,
+                # Whether the dashboard can also sign in with a manual step:
+                # back to the loopback address, which the person pastes
+                # back, with no admin approval at the vendor.
+                "manual_sign_in": standing.connectable
                 and standing.sign_in_unavailable is None
-                and flows.web_ready(definition),
+                and flows.offers_manual(definition),
                 # The ports Switch Console's listener may take a sign-in back
                 # on, for a vendor that matches them; null for any port.
                 "loopback_ports": (
@@ -465,6 +481,27 @@ def _field(field: ApiKeyField) -> dict[str, Any]:
         "secret": field.secret,
         "help": field.help,
         "choices": field.choices,
+    }
+
+
+def web_allow_list(
+    definition: ConnectionDefinition, flows: ServiceFlows
+) -> dict[str, str] | None:
+    """What the vendor's admin allows before a web sign-in comes back to
+    Core's callback, which is named whole for them to copy."""
+    oauth = definition.auth.oauth
+    if (
+        oauth is None
+        or oauth.allow_list is None
+        or flows.public_url is None
+        or flows.on_loopback
+    ):
+        return None
+    return {
+        "admin": oauth.allow_list.admin,
+        "steps": oauth.allow_list.steps,
+        "docs": oauth.allow_list.docs,
+        "callback_url": core_callback(flows.public_url, definition.slug),
     }
 
 
