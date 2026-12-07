@@ -15,7 +15,7 @@ import {
 } from '@switch-console/chat-ui/primitives/select';
 import { CircleCheck, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import { describeFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { openExternalUrl } from '@renderer/lib/open-external';
 import type {
@@ -173,7 +173,11 @@ export function ServiceKeyStep({
       setChangingKey(false);
       onConnected?.(result.warning);
     } catch (cause) {
-      setError(failureText(cause, `Could not connect ${name}.`));
+      // A sentence the server wrote about the keys is the whole answer: its
+      // HTTP status would only add noise.
+      const fallback = `Could not connect ${name}.`;
+      const { headline } = describeFailure(cause, fallback);
+      setError(headline === fallback ? failureText(cause, fallback) : headline);
     } finally {
       setBusy(false);
     }
