@@ -635,13 +635,6 @@ class TestWhyTheAgentWasGivenIt:
 
         assert (await room.payloads(told))["helper"].follow_up is None
 
-    async def test_a_file_in_the_agents_thread(self, room: Journey) -> None:
-        answer = await room.post("helper", "Which log?", at=0)
-
-        told = await room.send_file("alice", "app.log", at=10, thread=answer)
-
-        assert (await room.payloads(told))["helper"].follow_up == "thread_follow_up"
-
 
 class TestAttachments:
     """A post with files follows the conversation as a text message does
@@ -684,6 +677,7 @@ class TestAttachments:
         assert await room.reached(told) == {"helper"}
         payload = (await room.payloads(told))["helper"]
         assert payload.thread_id == answer
+        assert payload.follow_up == "thread_follow_up"
 
     async def test_a_file_that_mentions_someone_else_follows_nothing(
         self, room: Journey

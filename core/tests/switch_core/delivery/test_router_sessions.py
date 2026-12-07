@@ -136,20 +136,9 @@ class TestWritingAMessage:
 
         assert (scope.taken, scope.peak) == (1, 1)
         assert len(await own_events(session_factory, agents["member"][0].id)) == 1
-        assert len(posted) == 1
-
-    async def test_no_session_is_open_while_the_auto_reply_is_posted(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        posted: list[int],
-    ) -> None:
-        # Posting is an unbounded wait as far as the pool is concerned; doing
-        # it inside a transaction is how a slot ends up idle in it for seconds.
-        process, room, louisa, _ = await _seed(session_factory, names=["member"])
-
-        await process.say(room, "@member you there?", sender=louisa)
-        await process.idle()
-
+        # One notice, posted with no session open: posting is an unbounded
+        # wait as far as the pool is concerned, and doing it inside a
+        # transaction is how a slot ends up idle in it for seconds.
         assert posted == [0]
 
     async def test_a_restricted_agent_refusing_a_sender_costs_the_write_alone(

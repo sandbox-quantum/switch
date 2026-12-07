@@ -11,6 +11,7 @@ tests kill as a parity failure.
 from __future__ import annotations
 
 import ast
+import csv
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ TOOLS_DIR = REPO_ROOT / "scripts" / "test_suite"
 sys.path.insert(0, str(TOOLS_DIR))
 
 import inventory  # noqa: E402
+import mutation_parity  # noqa: E402
 from mutants import apply_mutant, enumerate_mutants  # noqa: E402
 
 
@@ -122,6 +124,12 @@ def _small_project(root: Path) -> None:
 
 
 def _parity(project: Path, old: str, new: str, out: Path) -> tuple[int, dict]:
+    return _run_tool(
+        project, out, "--old", str(project / old), "--new", str(project / new)
+    )
+
+
+def _run_tool(project: Path, out: Path, *selection: str) -> tuple[int, dict]:
     env = {
         k: v
         for k, v in os.environ.items()
@@ -130,10 +138,8 @@ def _parity(project: Path, old: str, new: str, out: Path) -> tuple[int, dict]:
     result = subprocess.run(
         [
             sys.executable, str(TOOLS_DIR / "mutation_parity.py"), "--python", sys.executable,
-            "--module", str(project / "pkg" / "age.py"),
-            "--old", str(project / old), "--new", str(project / new),
-            "--old-project", str(project), "--new-project", str(project),
-            "--workers", "0", "--jobs", "2", "--out", str(out),
+            "--module", str(project / "pkg" / "age.py"), *selection,
+            "--old-project", str(project), "--workers", "0", "--jobs", "2", "--out", str(out),
         ],
         cwd=project, env=env, capture_output=True, text=True, timeout=300,
     )  # fmt: skip
@@ -178,6 +184,169 @@ def test_a_mutant_only_the_old_tests_kill_is_a_parity_failure(tmp_path: Path) ->
         report["scores"]["new"]["killed"]
         == report["scores"]["new"]["total"] - report["scores"]["new"]["no_tests"]
     )
+
+
+def test_dropping_the_boundary_test_is_the_same_parity_failure(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _small_project(project)
+
+    code, report = _run_tool(
+        project, tmp_path / "drop",
+        "--old", str(project / "tests"), "--drop", str(project / "tests" / "test_boundary.py"),
+        "--skip-unaffected",
+    )  # fmt: skip
+    assert code == 1, report
+    assert [f["description"] for f in report["parity_failures"]] == ["18 -> 19"]
+    # The unused function's mutants are run by no test in either selection, so
+    # nothing about them differs and they are not run.
+    unused = [r for r in report["mutants"] if r["line"] == 6]
+    assert {r["new"]["status"] for r in unused} == {"unaffected"}
+
+
+def test_the_matrix_names_the_test_only_it_kills_with(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _small_project(project)
+
+    code, report = _run_tool(
+        project, tmp_path / "matrix", "--old", str(project / "tests"), "--matrix"
+    )
+    assert code == 0, report
+    killers = {
+        r["description"]: r["old"]["killers"]
+        for r in report["mutants"]
+        if r["line"] == 2
+    }
+    assert killers["18 -> 19"] == ["tests/test_boundary.py::test_boundary"]
+    assert killers["return age >= 18 -> return None"] == [
+        "tests/test_boundary.py::test_boundary",
+        "tests/test_far_from_boundary.py::test_far",
+    ]
+    rows = {
+        row["test"]: row
+        for row in csv.DictReader((tmp_path / "matrix" / "tests.csv").open())
+    }
+    assert rows["tests/test_boundary.py::test_boundary"]["needed"] == "True"
+    assert rows["tests/test_far_from_boundary.py::test_far"]["needed"] == "False"
+
+
+def _counting_project(root: Path) -> None:
+    (root / "pkg").mkdir()
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "count.py").write_text(
+        "def count_down(n):\n    steps = 0\n    while n > 0:\n        n -= 1\n        steps += 1\n    return steps\n"
+    )
+    (root / "tests").mkdir()
+    (root / "tests" / "test_count.py").write_text(
+        "from pkg.count import count_down\n\ndef test_count():\n    assert count_down(3) == 3\n"
+    )
+
+
+def _count_tool(project: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("PYTEST_", "COV_CORE_", "COVERAGE_"))
+    }
+    return subprocess.run(
+        [
+            sys.executable, str(TOOLS_DIR / "mutation_parity.py"), "--python", sys.executable,
+            "--module", str(project / "pkg" / "count.py"), "--old", str(project / "tests"),
+            "--old-project", str(project), "--workers", "0", "--jobs", "2",
+            "--operator", "arithmetic", "--out", str(out), *extra,
+        ],
+        cwd=project, env=env, capture_output=True, text=True, timeout=300,
+    )  # fmt: skip
+
+
+def test_a_mutant_that_hangs_a_test_is_killed_by_either_timeout(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _counting_project(project)
+
+    # `n -= 1` becoming `n += 1` never ends. With a cap per test, that test
+    # fails, which is a kill; without one, the run's own deadline stops it.
+    _count_tool(project, tmp_path / "per-test", "--test-timeout", "2", "--lines", "4")
+    [row] = json.loads((tmp_path / "per-test" / "report.json").read_text())["mutants"]
+    assert row["old"]["status"] == "killed"
+
+    _count_tool(
+        project,
+        tmp_path / "per-run",
+        "--test-timeout",
+        "0",
+        "--timeout",
+        "3",
+        "--lines",
+        "4",
+    )
+    [row] = json.loads((tmp_path / "per-run" / "report.json").read_text())["mutants"]
+    assert row["old"]["status"] == "timeout"
+
+
+def test_a_mutant_that_breaks_a_conftest_import_is_killed(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _counting_project(project)
+    (project / "tests" / "conftest.py").write_text(
+        "from pkg.count import count_down\n\nassert count_down(2) == 2\n"
+    )
+
+    # `steps += 1` becoming `steps -= 1` fails the conftest's own check, so
+    # pytest stops before any test runs.
+    _count_tool(project, tmp_path / "out", "--lines", "5")
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    [row] = report["mutants"]
+    assert row["old"]["status"] == "killed"
+    assert report["errors"] == []
+
+
+def test_a_resumed_run_keeps_what_was_judged(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _counting_project(project)
+    out = tmp_path / "out"
+
+    _count_tool(project, out, "--lines", "5")
+    first = json.loads((out / "report.json").read_text())["mutants"]
+    assert len((out / "rows.jsonl").read_text().splitlines()) == len(first) == 1
+
+    resumed = _count_tool(project, out, "--resume", "--test-timeout", "2")
+    assert "resuming: 1 mutants already judged" in resumed.stderr
+    second = json.loads((out / "report.json").read_text())["mutants"]
+    assert [r for r in second if r["line"] == 5] == first
+    assert len(second) == 2
+
+
+def test_failed_tests_reads_node_ids_from_the_short_summary() -> None:
+    output = "\n".join(
+        [
+            "F.E",
+            "FAILED tests/test_a.py::test_one - AssertionError: assert 1 == 2",
+            "FAILED tests/test_a.py::test_two[a - b] - assert False",
+            "ERROR tests/test_b.py::test_setup - RuntimeError",
+            "FAILED tests/test_c.py::TestX::test_plain",
+            "1 failed, 2 passed",
+        ]
+    )
+    assert mutation_parity.failed_tests(output) == {
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::test_two[a - b]",
+        "tests/test_b.py::test_setup",
+        "tests/test_c.py::TestX::test_plain",
+    }
+
+
+def test_greedy_cover_keeps_a_test_for_every_killed_mutant() -> None:
+    kills = {
+        "broad": {"m1", "m2", "m3"},
+        "narrow": {"m1"},
+        "only_m4": {"m4"},
+        "subset": {"m2", "m3"},
+    }
+    assert mutation_parity.greedy_cover(kills) == ["broad", "only_m4"]
+    assert mutation_parity.greedy_cover({}) == []
 
 
 @pytest.mark.parametrize(

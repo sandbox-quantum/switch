@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built; phase 1 has not started.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phase 1 is done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -96,7 +96,9 @@ A test is deleted only when all of these hold. Each cleanup PR reports them.
    killed. Where one is not, the PR either keeps a test for it or says why the
    mutant does not matter, for example because it is equivalent to the
    original code. Mutation runs are slow, so they run locally for each cleanup
-   PR, not in CI.
+   PR, not in CI. They are a tool for deciding what a cleanup may delete, not
+   part of the test suite: nothing runs them on a change, and their result is
+   only recorded in the cleanup PR.
 2. **Deterministic kills only.** A machine at the `ci` profile draws only a few
    random examples, so it may catch a mutant in one run and miss it in the
    next, where a unit test always fails. For parity, machines run
@@ -144,8 +146,9 @@ goes to `build/test-suite/`.
     6).
 
   The areas follow the phase table below (`CORE_AREAS` in the script).
-- **`just mutation-parity`** (`mutation_parity.py`) mutates the given product
-  modules and runs each mutant against two selections, `--old` and `--new`:
+- **`just mutation-parity`** (`mutation_parity.py`) mutates product modules
+  and runs each mutant against two selections: `--old`, and either `--new`
+  or the old one minus `--drop`:
   - It exits 1 on any mutant that the old selection kills and the new one
     does not.
   - Each mutant runs only the tests that coverage shows reach its lines.
@@ -155,6 +158,21 @@ goes to `build/test-suite/`.
     `--seeds` (gate 2).
   - The operators are in `mutants.py`. They leave alone what is not behaviour:
     annotations, logging calls, docstrings and `@dataclass` arguments.
+  - `--coverage build/test-suite/core.coverage` reuses the baseline's
+    coverage in place of a run per selection. With `--drop` and no
+    `--module`, the modules are every product file a dropped test reaches.
+    `--skip-unaffected` does not run mutants whose covering tests are the
+    same in both selections, so only mutants on lines a dropped test reaches
+    run.
+  - A test that runs longer than `--test-timeout` (60 seconds) under a mutant
+    fails, which counts as a kill. A whole run past `--timeout` is
+    interrupted as a process group, so pytest tears down the database
+    container it started.
+  - Results are saved as each mutant finishes (`rows.jsonl`), and `--resume`
+    carries on from them.
+  - `--matrix` records which test kills which mutant, for the old selection,
+    and reports the tests that a greedy cover of every killed mutant does not
+    need.
 
   The tool was checked by planting bugs in the runner. One counted a survivor
   as killed, another skipped the check for mutants no test runs. Each made
@@ -166,6 +184,18 @@ so a parity run for one module can take up to an hour.
 
 Mutation scores are measured when an area's phase starts, not for the whole
 suite up front: that would mean running every mutant of every module.
+
+A parity run can take hours. Run it under `caffeinate -i` on a Mac: one left
+to idle sleep overnight got almost nothing done.
+
+**The kill matrix does not pay for a whole area.** It runs every covering
+test for each mutant, without stopping at the first failure. For
+delivery-bus that came to 2,410 mutants and about 161,000 test runs. On one
+laptop it would have taken about a day, so it was stopped. Use the matrix
+for one module at a time, if at all. The way to choose deletions is
+targeted parity: read the tests for repeated claims, then check the chosen
+set with `--drop --coverage --skip-unaffected`. That runs only the mutants
+the deletion could change, and stops at the first failing test.
 
 ## Phases
 
@@ -184,6 +214,45 @@ Each phase is one PR or more, one per sub-area if it is large.
 | 8 | `visibility`, `telemetry`, `observability`, `session_activity`, `accounts`, `retention`, and the rest | Case by case. New catalog entries where there is a real promise to check, the erasure machine for retention | |
 | 9 | Top-level files, including `test_config_*` | Merged into table-driven or `@given` tests | |
 
+## Phase 1: delivery and the bus (done)
+
+The property checkers this phase was meant to lean on (the delivery machine
+and the Quint delivery model) are not merged yet, so phase 1 removed only
+tests that the remaining unit and journey tests already cover. The delivery
+machine's share comes later, as a follow-up.
+
+- **How the tests were chosen.** Three reviewers read the area's tests for
+  claims made twice, and proposed 34 deletions and a few merges. One proposal
+  was dropped on review: the two tests looked alike but reach the gate by
+  different code paths. Where a dropped test made one assertion the kept test
+  lacked, the assertion was moved into the kept test first.
+- **What went.** Most of the deletions are of three kinds:
+  - A second block of tests in `transport/test_content.py` that repeated
+    earlier ones with weaker substring checks.
+  - Store tests in `db/stores/test_message_store.py` repeated by the
+    transport.
+  - Rule-level tests in `delivery/test_conversation.py` whose scenario a
+    journey test runs end to end without checking a reason string.
+
+  Four greeting tests and four "nothing stored" arrival tests became two
+  parametrized tests.
+- **The parity check.** It ran over the whole core suite with the 33
+  deletions dropped, and the modules picked from what the dropped tests
+  reach: 80 modules and 8,641 mutants. 3,226 of those mutants are on lines a
+  dropped test runs, and the dropped tests kill 1,050 of them. The remaining
+  tests kill all 1,050, so there were no parity failures.
+- **What it bought.** 35 fewer tests (899 to 864) and 398 fewer lines in the
+  area. The dropped tests took 2.9 seconds of the area's 129, so CI time
+  barely moves.
+
+The area was already in good shape. Its tests are mostly organised one claim
+to a file, written against real Postgres through the routing harness. Most
+files with no unique coverage turned out to be focused checks of one claim
+each (exact wording, failure isolation, a structural invariant), not
+repeats. Expect the larger gains in phases where tests repeat one another
+across files, and where the time is: the gateway, and the collaboration
+bridges' per-platform files.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -191,7 +260,10 @@ Each phase is one PR or more, one per sub-area if it is large.
    fast-lane scenario, or "stays a unit test".
 3. Write the missing checkers first. Prove each one by planting the bug it is
    meant to catch (the `testing` skill, section 5).
-4. Run mutation parity and the coverage check (gates 1, 2 and 4).
+4. Run mutation parity on the chosen deletions, from the whole suite:
+   `just mutation-parity --coverage build/test-suite/core.coverage
+   --skip-unaffected --old core/tests --drop <tests>`. A parity failure puts
+   the test it names back, or gets a written reason (gates 1, 2 and 4).
 5. Delete or merge the old tests.
 6. In the PR, report lines and runtime before and after, mutation score
    before and after, any mutants accepted and why, and the plants table.
@@ -209,7 +281,7 @@ measured when a phase starts.
 
 | Area | Lines before | Lines after | Seconds before | Seconds after | Mutation score before | Mutation score after |
 | --- | --- | --- | --- | --- | --- | --- |
-| delivery-bus | 20,726 | | 129 | | | |
+| delivery-bus | 20,726 | 20,328 | 129 | about 126 (129 less the dropped tests) | not measured: the kill matrix was stopped | parity: 0 failures over the 1,050 mutants the dropped tests killed |
 | hosted | 43,553 | | 247 | | | |
 | ownership | 5,512 | | 67 | | | |
 | bridges/collaboration | 100,033 | | 241 | | | |

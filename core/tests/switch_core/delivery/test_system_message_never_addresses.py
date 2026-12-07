@@ -122,13 +122,6 @@ async def test_a_notice_naming_the_agents_present_does_not_tag_them() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_person_tagging_the_agent_in_a_channel_still_addresses_it() -> None:
-    tagged = _event("@flintai-sdk.ts can you look at this")
-
-    assert await _addressed(_client(), tagged, _meta("channel_public")) is True
-
-
-@pytest.mark.asyncio
 async def test_the_marker_alone_is_enough_whatever_type_it_carries() -> None:
     # The type is for per-platform rendering; presence is what means "system".
     from switch_core.clients.admin_messages import AdminMessageType

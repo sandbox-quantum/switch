@@ -28,14 +28,6 @@ def _handle(event: InboundMessage) -> str:
     return AgentRecipient._sender_handle(ns, event)  # type: ignore[arg-type]
 
 
-def test_reply_handle_is_the_person_behind_a_platform_message() -> None:
-    content = {
-        "sender_name": "admin",
-        PLATFORM_MARKER: {"on_behalf_of": {"user_id": "u9", "name": "dantas.abel"}},
-    }
-    assert _handle(_event(content)) == "dantas.abel"
-
-
 def test_reply_handle_stays_the_sender_for_a_bare_platform_message() -> None:
     assert _handle(_event({"sender_name": "admin", PLATFORM_MARKER: {}})) == "admin"
 
