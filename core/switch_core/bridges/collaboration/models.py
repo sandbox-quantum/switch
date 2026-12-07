@@ -242,7 +242,7 @@ class InboundMessage(BaseModel):
     # Files the post carries that the bridge downloads after admitting it.
     pending_files: list[PendingFile] = []
     # The bridge's own bot handle when this message @-mentions the bridge bot
-    # itself (e.g. Slack's "Agent Switch" app). None when the bot was not
+    # itself (e.g. Slack's "Switch" app). None when the bot was not
     # tagged. Lets the bridge guide users who tag the app instead of an agent.
     self_mention_token: str | None = None
     # The platform reported this post as coming from an app rather than a

@@ -36,12 +36,12 @@ You need one Slack app for the whole bridge. There are two ways to create it —
    and event setup entirely.
 
 <details>
-<summary><strong>Agent Switch app manifest</strong> (paste this)</summary>
+<summary><strong>Switch app manifest</strong> (paste this)</summary>
 
 ```json
 {
     "display_information": {
-        "name": "Agent Switch"
+        "name": "Switch"
     },
     "features": {
         "app_home": {
@@ -50,7 +50,7 @@ You need one Slack app for the whole bridge. There are two ways to create it —
             "messages_tab_read_only_enabled": true
         },
         "bot_user": {
-            "display_name": "Agent Switch",
+            "display_name": "Switch",
             "always_online": false
         },
         "agent_view": {
@@ -163,7 +163,7 @@ linking still works with the code Switch Console shows.
 
 ### Alternative: from scratch (manual)
 
-1. **Create New App → From scratch**, name it (e.g. "Agent Switch"), and pick the
+1. **Create New App → From scratch**, name it (e.g. "Switch"), and pick the
    workspace.
 2. Configure the **bot token scopes**, **event subscriptions**, **slash
    commands**, and enable **Socket Mode** + **interactivity** by hand — see the
@@ -182,7 +182,7 @@ Regardless of how you created the app:
    (`xoxb-…`) — this is the `bot_token`.
 3. **Workspace id.** Note the workspace/team id (`T…`) — this is `workspace_id`
    (Workspace → Settings, or from any message link).
-4. **Invite the app** to the channels you want bridged (`/invite @Agent Switch`).
+4. **Invite the app** to the channels you want bridged (`/invite @Switch`).
    The bridge provisions a Switch room when the app joins a channel.
 
 ## 3. Onboard the bridge in Switch

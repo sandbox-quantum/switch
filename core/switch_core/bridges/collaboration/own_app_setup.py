@@ -28,7 +28,7 @@ SLACK_API = "https://slack.com/api"
 SLACK_CREATE_APP = "https://api.slack.com/apps"
 
 #: What the app is called in Slack; Slack allows 35 characters.
-SLACK_APP_NAME = "Agent Switch"
+SLACK_APP_NAME = "Switch"
 
 #: The events Switch reads: messages, with their edits and deletions, in every
 #: kind of conversation the bot is in, a channel being deleted or archived, and
