@@ -355,6 +355,10 @@ catalog allows that it can:
   flow's code once; a page is shown only when the return cannot be verified
   or the consent was cancelled.
 
+A sign-in the gateway starts (`POST …/flows/web`) always comes back to Core's
+callback, so an entry signs in on the web wherever it lists `core` and the
+server has `GATEWAY_PUBLIC_URL`. The way back below is Console's.
+
 A deployment names the way back per service in `SERVICE_SIGN_IN_REDIRECT`, JSON
 such as `{"atlassian":"core"}`; a service it does not name comes back the first
 way its entry lists, which for an entry listing both is loopback. A slug not in
@@ -375,10 +379,15 @@ the MCP OAuth redirect URLs in Organization Settings), so that comes first; unti
 own error page, which never reaches Switch, and the start answers the callback
 (`callback_url`) for Console's Connect dialog to show under its spinner with
 the line "If <Service> shows an error, an admin must allow-list this URL at
-<Service>." Core's callback is registered only where sign-ins use it, so naming
-`core` for a service whose client Core registers, or no longer naming it,
+<Service>." Core's callback is registered wherever the entry lists it and the
+server has a public URL, beside Console's listener where the entry lists
+loopback, whichever way the server names: every vendor measured registers
+both (Atlassian, Bitbucket, Trello, Pendo, Datadog, Cloudflare, Notion, Sentry
+and Supabase, 2026-12-07), and those with an allow-list check it at sign-in,
+not at registration. Setting or removing `GATEWAY_PUBLIC_URL` therefore
 registers a new client at the next connect, and every connection to that
-service on the server reads as needing to reconnect, once. For a client the
+service on the server reads as needing to reconnect, once; naming a way back
+no longer does. For a client the
 operator registers, Connector apps lists the same addresses.
 
 Console's listener brings Console to the front as the code arrives, and

@@ -574,6 +574,22 @@ ROUTES: dict[str, Case] = {
         org_admin(ok=409),
         why="Its admin's; an organization kept here has no directory invitations.",
     ),
+    "GET /gateway/organizations/current/invitation-links": get(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "POST /gateway/organizations/current/invitation-links": post(
+        f"{G}/organizations/current/invitation-links",
+        org_admin(ok=409),
+        json={},
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
+    "DELETE /gateway/organizations/current/invitation-links/{invitation_id}": delete(
+        f"{G}/organizations/current/invitation-links/invitation_matrix",
+        org_admin(ok=409),
+        why="Its admin's; an organization kept here makes invite links from a workspace's users instead, and says so.",
+    ),
     "GET /gateway/organizations/current/services": get(
         f"{G}/organizations/current/services", org_admin()
     ),
@@ -1418,6 +1434,19 @@ ROUTES: dict[str, Case] = {
         f"{G}/service-connections/atlassian/flows/web",
         anyone(ok=503),
         why="Your own sign-in, from the dashboard; this server has no Atlassian app to sign in through.",
+    ),
+    "POST /gateway/service-connections/{service}/flows/paste": post(
+        f"{G}/service-connections/atlassian/flows/paste",
+        anyone(ok=503),
+        why="Your own manual-step sign-in; this server has no Atlassian app to sign in through.",
+    ),
+    "POST /gateway/service-connections/{service}/flows/{flow_id}/paste": post(
+        f"{G}/service-connections/atlassian/flows/{{service_flow}}/paste",
+        owner(ok=503, refused=410),
+        json={
+            "address": "http://127.0.0.1:39235/switch-services/callback?code=m&state=m"
+        },
+        why="Its owner's; refused then, this server having no Atlassian app.",
     ),
     "GET /gateway/service-connections/{service}/flows/{flow_id}": get(
         f"{G}/service-connections/atlassian/flows/{{service_flow}}",
