@@ -6,6 +6,7 @@ import {
   buddyResumeBridges,
   buddySetupCardsEnabled,
   buddySetupStep,
+  buddyTiles,
 } from '@switch-console/chat-ui/model/buddy-setup-step';
 import { describe, expect, it } from 'vitest';
 import type { LinkedIdentity, RemoteBridge } from '@shared/core/switch-servers/switch-servers';
@@ -38,6 +39,7 @@ const base = {
   resumes: {},
   chosenBridgeId: null,
   failed: false,
+  canConnect: true,
 };
 
 describe('buddySetupCardsEnabled', () => {
@@ -107,6 +109,23 @@ describe('buddySetupStep', () => {
 
   it('asks for a choice when none was made and nothing is connected', () => {
     expect(buddySetupStep({ ...base, platform: null })).toEqual({ kind: 'choose' });
+  });
+
+  it('never asks someone who may not connect an app to connect one: they choose again', () => {
+    const member = { ...base, canConnect: false };
+    expect(buddySetupStep(member)).toEqual({ kind: 'choose' });
+    expect(buddySetupStep({ ...member, bridges: [{ ...slack, status: 'error' }] })).toEqual({
+      kind: 'choose',
+    });
+    expect(buddySetupStep({ ...member, platform: 'teams', bridges: [slack] })).toEqual({
+      kind: 'choose',
+    });
+    expect(buddySetupStep({ ...member, bridges: [slack] })).toEqual({
+      kind: 'link',
+      bridge: slack,
+    });
+    expect(buddySetupStep({ ...member, bridges: null })).toEqual({ kind: 'loading' });
+    expect(buddySetupStep({ ...member, bridges: null, failed: true })).toEqual({ kind: 'unknown' });
   });
 
   it('walks Teams through connect and link to guidance, never a Slack hand-off', () => {
@@ -248,11 +267,66 @@ describe('buddyResumeBridges', () => {
 
 describe('buddyPlatform', () => {
   it('is the one picked, else the first app already connected', () => {
-    expect(buddyPlatform('teams', [slack])).toBe('teams');
-    expect(buddyPlatform(null, null)).toBe(null);
-    expect(buddyPlatform(null, [])).toBe(null);
-    expect(buddyPlatform(null, [telegram, teams])).toBe('teams');
-    expect(buddyPlatform(null, [{ ...slack, status: 'error' }, telegram])).toBe('telegram');
+    expect(buddyPlatform('teams', [slack], true)).toBe('teams');
+    expect(buddyPlatform(null, null, true)).toBe(null);
+    expect(buddyPlatform(null, [], true)).toBe(null);
+    expect(buddyPlatform(null, [telegram, teams], true)).toBe('teams');
+    expect(buddyPlatform(null, [{ ...slack, status: 'error' }, telegram], true)).toBe('telegram');
+  });
+
+  it('holds a pick of an app not connected only for someone who may connect it', () => {
+    expect(buddyPlatform('teams', [slack], false)).toBe('slack');
+    expect(buddyPlatform('teams', [], false)).toBe(null);
+    expect(buddyPlatform('teams', null, false)).toBe(null);
+    expect(buddyPlatform('slack', [{ ...slack, status: 'error' }], false)).toBe(null);
+    expect(buddyPlatform('discord', [slack, discord], false)).toBe('discord');
+  });
+});
+
+describe('buddyTiles', () => {
+  const errored = { ...slack, status: 'error' } as RemoteBridge;
+
+  it('offers an admin with apps connected those first, then every other app to connect', () => {
+    expect(buddyTiles([discord, telegram], true)).toEqual({
+      connected: ['discord', 'telegram'],
+      toConnect: ['slack', 'teams'],
+      inactive: [],
+    });
+  });
+
+  it('offers an admin with nothing connected every app to connect', () => {
+    expect(buddyTiles([], true)).toEqual({
+      connected: [],
+      toConnect: ['slack', 'teams', 'discord', 'telegram'],
+      inactive: [],
+    });
+  });
+
+  it('offers anyone else only the apps connected, nothing to connect', () => {
+    expect(buddyTiles([slack, slack2, telegram], false)).toEqual({
+      connected: ['slack', 'telegram'],
+      toConnect: [],
+      inactive: [],
+    });
+  });
+
+  it('offers anyone else nothing when nothing is connected', () => {
+    expect(buddyTiles([], false)).toEqual({ connected: [], toConnect: [], inactive: [] });
+  });
+
+  it('counts an app as connected only by an active connection, naming the stopped ones', () => {
+    expect(buddyTiles([errored], false)).toEqual({
+      connected: [],
+      toConnect: [],
+      inactive: ['slack'],
+    });
+    expect(buddyTiles([errored], true)).toEqual({
+      connected: [],
+      toConnect: ['slack', 'teams', 'discord', 'telegram'],
+      inactive: ['slack'],
+    });
+    expect(buddyTiles([errored, slack2], false).connected).toEqual(['slack']);
+    expect(buddyTiles([errored, slack2], false).inactive).toEqual([]);
   });
 });
 

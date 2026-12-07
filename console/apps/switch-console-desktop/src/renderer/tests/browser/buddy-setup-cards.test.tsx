@@ -5,6 +5,7 @@
  * `build/acceptance/buddy-onboarding/`.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { observable, runInAction } from 'mobx';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +34,7 @@ const shown = vi.hoisted(
 const listBridgeTypes = vi.hoisted(() => vi.fn());
 const listMessagingApps = vi.hoisted(() => vi.fn());
 const administersWorkspaceInScope = vi.hoisted(() => vi.fn());
+const administersWorkspaceById = vi.hoisted(() => vi.fn());
 const timeline = vi.hoisted(() => ({
   messages: [] as { sender: { kind: string }; body: string }[],
   pending: [] as { body: string }[],
@@ -93,6 +95,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
   administersWorkspaceInScope,
+  administersWorkspaceById,
 }));
 
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
@@ -195,6 +198,7 @@ beforeEach(async () => {
     ]);
   listMessagingApps.mockReset().mockResolvedValue({ installable: ['slack'], claimable: [] });
   administersWorkspaceInScope.mockReset().mockReturnValue(true);
+  administersWorkspaceById.mockReset().mockReturnValue(true);
   shown.length = 0;
   timeline.messages = [];
   timeline.pending = [];
@@ -231,6 +235,15 @@ async function render(width = 720): Promise<HTMLElement> {
   );
   await settle();
   return container;
+}
+
+/** The tiles on each row of the cards, by name, the Switch Console tile included. */
+function tileRows(el: HTMLElement): string[][] {
+  return [...el.querySelectorAll('[data-testid="buddy-setup-cards"] .grid')].map((grid) =>
+    [...grid.querySelectorAll<HTMLButtonElement>(':scope > button')].map(
+      (tile) => tile.querySelector('.font-semibold')?.textContent ?? ''
+    )
+  );
 }
 
 async function settle(): Promise<void> {
@@ -1073,5 +1086,130 @@ describe('switch-buddy setup cards', () => {
     expect(handoffCalls()).toHaveLength(1);
     expect(handoffCalls()[0]).toMatchObject({ bridgeId: 'b-1', requestId: restartId });
     expect(el.textContent).toContain('#buddy-ada ready');
+  });
+});
+
+describe('switch-buddy setup cards for who may connect an app', () => {
+  it('(t) an admin with apps connected: those beside Switch Console, the rest on a row to connect', async () => {
+    listBridges.mockResolvedValue([discord, telegram]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Discord', 'Telegram', 'Switch Console'],
+      ['Slack', 'Microsoft Teams'],
+    ]);
+    expect(el.textContent).toContain('Or connect another app');
+    await shot(el, 't-admin-some-connected');
+
+    await click(el, 'Channels & DMs');
+    expect(findButton(el, 'Connect Slack')).toBeDefined();
+  });
+
+  it('(t) an admin with nothing connected: one row, as before', async () => {
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Slack', 'Microsoft Teams', 'Discord', 'Telegram', 'Switch Console'],
+    ]);
+    expect(el.textContent).not.toContain('Or connect another app');
+    expect(el.textContent).toContain('Connect an app later');
+  });
+
+  it('(t) a member with apps connected: only those, and nothing to connect', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    listBridges.mockResolvedValue([discord, telegram]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Discord', 'Telegram', 'Switch Console']]);
+    expect(el.textContent).not.toContain('Or connect another app');
+    expect(el.textContent).not.toContain('Connect an app later');
+    expect(el.textContent).toContain('Use an app later');
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-some-connected');
+  });
+
+  it('(t) a member with nothing connected: Switch Console, and who to ask', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.'
+    );
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-none-connected');
+  });
+
+  it('(t) a member whose only app is not working: says so, rather than nothing connected', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    listBridges.mockResolvedValue([{ ...acme, status: 'error' }]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Slack is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.'
+    );
+    expect(el.textContent).not.toContain('No messaging app is connected');
+  });
+
+  it('(t) a member whose apps could not be read: says so, never that nothing is connected', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    listBridges.mockReset().mockRejectedValue(new Error('down'));
+    const el = await render();
+
+    expect(el.textContent).toContain('Couldn’t check your messaging apps');
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+  });
+
+  it('(t) an admin made a member mid-setup: the Connect card goes, and the apps to connect with it', async () => {
+    // The workspaces store is observed, so a role it changes draws the cards again.
+    const admin = observable.box(true);
+    administersWorkspaceById.mockImplementation(() => admin.get());
+    listBridges.mockResolvedValue([discord]);
+    const el = await render();
+    await click(el, 'Teams & chats');
+    expect(findButton(el, 'Connect Microsoft Teams')).toBeDefined();
+
+    await act(async () => runInAction(() => admin.set(false)));
+    await settle();
+
+    expect(findButton(el, 'Connect Microsoft Teams')).toBeUndefined();
+    expect(tileRows(el)).toEqual([['Discord', 'Switch Console']]);
+    expect(button(el, 'Servers & channels').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('(t) a member set up in Slack with no other app connected: no way to another app', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    listBridges.mockResolvedValue([acme]);
+    listMyIdentities.mockResolvedValue([linked('b-1')]);
+    made.add('b-1');
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'room-b-1', roomName: '#buddy-ada', archived: false, answeredHere: true },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Slack is set up.'));
+    expect(findButton(el, 'Connect another app')).toBeUndefined();
+    expect(findButton(el, 'Use another app')).toBeUndefined();
+  });
+
+  it('(t) a member set up in Slack with Discord connected too: Use another app reopens the cards', async () => {
+    administersWorkspaceById.mockReturnValue(false);
+    listBridges.mockResolvedValue([acme, discord]);
+    listMyIdentities.mockResolvedValue([linked('b-1')]);
+    made.add('b-1');
+    listAgentRooms.mockResolvedValue([
+      { roomId: 'room-b-1', roomName: '#buddy-ada', archived: false, answeredHere: true },
+    ]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Slack is set up.'));
+    expect(findButton(el, 'Connect another app')).toBeUndefined();
+    await shot(el, 't-member-settled-use-another');
+    await click(el, 'Use another app');
+
+    expect(tileRows(el)).toEqual([['Slack', 'Discord', 'Switch Console']]);
   });
 });

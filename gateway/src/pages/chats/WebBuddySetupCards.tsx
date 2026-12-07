@@ -57,7 +57,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   agentId: string;
   agentName: string;
 }) {
-  const { user, session } = useAuth();
+  const { user, session, canAdminTenant } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
   const scope = session?.tenant?.id ?? "none";
@@ -104,6 +104,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
 
   const services: BuddySetupServices = {
     scope,
+    canConnect: canAdminTenant,
     useBridges: () => ({
       data:
         bridgesQuery.data?.map((bridge) => ({
