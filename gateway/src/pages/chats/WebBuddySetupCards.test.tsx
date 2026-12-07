@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatRequestError } from "./webChatClient";
 import { WEB_BUDDY_STAY_MESSAGE, WebBuddySetupCards } from "./WebBuddySetupCards";
@@ -49,7 +49,12 @@ function slack(status = "active") {
   };
 }
 
-function renderCards() {
+function Address() {
+  const location = useLocation();
+  return <output data-testid="address">{location.pathname + location.search}</output>;
+}
+
+function renderCards(address = "/chats/agents/a1?chat=r1") {
   const chats = {
     userId: "me",
     timelines: { get: () => timeline },
@@ -58,7 +63,8 @@ function renderCards() {
   return render(
     withChatHost(
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[address]}>
+          <Address />
           <WebBuddySetupCards
             serverId="web"
             roomId="r1"
@@ -117,11 +123,29 @@ describe("WebBuddySetupCards", () => {
           bridgeId: "b1",
           requestId: "buddy-handoff:a1:b1",
           resumeOnly: false,
+          announceRoomId: "r1",
         }),
       ),
     );
     const made = client.createChat.mock.lastCall![0] as { greeting: string };
     expect(made.greeting).toContain("Slack is connected");
+  });
+
+  it("opens the walk-through on the channel step coming back from linking in the app", async () => {
+    api.fetchBridges.mockResolvedValue([slack()]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
+    renderCards("/chats/agents/a1?chat=r1&linked=b1");
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("Continue in a private Slack channel"));
+    expect(screen.getByTestId("address").textContent).toBe("/chats/agents/a1?chat=r1");
+  });
+
+  it("leaves the walk-through closed without the mark of a link just made", async () => {
+    api.fetchBridges.mockResolvedValue([slack()]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b1", external_user_id: "U1" }]);
+    renderCards();
+    expect(await screen.findByRole("button", { name: /Create channel and continue/ })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("says in the chat that the person stays here", async () => {

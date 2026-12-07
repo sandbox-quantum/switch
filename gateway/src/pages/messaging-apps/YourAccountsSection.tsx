@@ -18,7 +18,7 @@ import {
   unavailableReason,
 } from "./chatAccounts";
 import LinkAccountDialog, { type LinkDialogOpen, type LinkOutcome } from "./LinkAccountDialog";
-import { LINKED_PARAM, takeLinkStart } from "./linkReturn";
+import { LINKED_PARAM, takeLinkStart, withLinkedMarker } from "./linkReturn";
 import type { MyAccounts } from "./useMyAccounts";
 
 /** Beside a link made before links had to be confirmed. */
@@ -98,7 +98,7 @@ export default function YourAccountsSection({
     if (linkedIn === null) return;
     const startedFrom = takeLinkStart(linkedIn);
     if (startedFrom !== null && !startedFrom.startsWith(window.location.pathname)) {
-      window.location.replace(startedFrom);
+      window.location.replace(withLinkedMarker(startedFrom, linkedIn));
       return;
     }
     if (apps === null || linked === null) return;
