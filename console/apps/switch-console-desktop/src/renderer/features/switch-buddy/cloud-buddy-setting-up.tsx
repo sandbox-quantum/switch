@@ -5,7 +5,12 @@ import {
   SettingUpScreen,
   SettingUpSignIn,
 } from '@switch-console/chat-ui/components/get-started';
-import { buddySetupLines, buddySetupStages } from '@switch-console/chat-ui/model/buddy-setup';
+import {
+  browserSignInAccount,
+  buddySetupLines,
+  buddySetupStages,
+  buddySignInTurn,
+} from '@switch-console/chat-ui/model/buddy-setup';
 import { type BuddySetupStep, useBuddySetup } from '@switch-console/chat-ui/model/use-buddy-setup';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -185,11 +190,13 @@ export function CloudBuddySettingUp({
   const retryable = state.kind === 'failed' && state.retryable;
   const waitingToStart = !deviceError && !setup.error && login === 'browser' && !up;
   const takingLong = !deviceError && !setup.error && !waitingToStart && setup.long;
+  const signInTurn = buddySignInTurn(setup.signIn?.state ?? null);
   const lines = buddySetupLines({
     done: setup.done,
     deviceName: place,
     providerName,
-    signingIn: setup.signIn !== null,
+    account: browserSignInAccount(provider, providerName),
+    signIn: signInTurn,
     waitingToStart,
     takingLong,
   });
@@ -204,6 +211,7 @@ export function CloudBuddySettingUp({
         deviceLabel: `Getting ${place} ready`,
         providerName,
         stage: setup.stage,
+        yourTurn: signInTurn === 'copy-code' || signInTurn === 'sign-in',
       })}
       note={state.kind === 'starting' ? state.line : null}
       actions={
@@ -239,6 +247,7 @@ export function CloudBuddySettingUp({
       {setup.signIn !== null && machine !== null && (
         <SettingUpSignIn>
           <BrowserSignInPanel
+            key={setup.signIn.id}
             machineName={place}
             provider={provider}
             providerName={providerName}

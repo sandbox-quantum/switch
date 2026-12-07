@@ -115,7 +115,8 @@ export function LocalBuddySettingUp({
         done: setup.done,
         deviceName: DEVICE,
         providerName,
-        signingIn: false,
+        account: providerName,
+        signIn: null,
         waitingToStart: false,
         takingLong,
       })}
