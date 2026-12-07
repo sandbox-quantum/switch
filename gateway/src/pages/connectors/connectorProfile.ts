@@ -234,8 +234,11 @@ function plural(count: number, unit: string): string {
 export function accessLastsLabel(
   connection: Pick<ServiceConnection, "auth_type" | "token_lifetime">,
 ): string {
-  if (connection.auth_type === "api_key") return "The key itself, which doesn't expire";
   const seconds = connection.token_lifetime;
+  // A key entry with a lifetime hands agents a token Switch makes from the
+  // key (Marketo's), never the key itself.
+  if (connection.auth_type === "api_key" && seconds === null)
+    return "The key itself, which doesn't expire";
   if (seconds === null) return "Not stated";
   if (seconds < 3600) return plural(Math.round(seconds / 60), "minute");
   if (seconds < 86_400) return plural(Math.round(seconds / 3600), "hour");

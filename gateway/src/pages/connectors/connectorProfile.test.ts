@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prefilledAccess } from "./connectorProfile";
+import { accessLastsLabel, prefilledAccess } from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -14,5 +14,15 @@ describe("prefilledAccess", () => {
     expect(prefilledAccess("https://github.com/settings/personal-access-tokens/new?expires_in=none&some_thing=admin")).toEqual([
       "some thing: admin",
     ]);
+  });
+});
+
+describe("accessLastsLabel", () => {
+  it("says a key that is handed out as it is never expires", () => {
+    expect(accessLastsLabel({ auth_type: "api_key", token_lifetime: null })).toBe("The key itself, which doesn't expire");
+  });
+
+  it("gives the lifetime of a token Switch makes from a key", () => {
+    expect(accessLastsLabel({ auth_type: "api_key", token_lifetime: 3600 })).toBe("1 hour");
   });
 });
