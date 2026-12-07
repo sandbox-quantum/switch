@@ -243,6 +243,7 @@ describe('BuddyPresetMessage', () => {
           activities={[]}
           onReply={() => {}}
           entrance={NO_ENTRANCE}
+          direct={false}
         />
       </ChatHostProvider>
     );
