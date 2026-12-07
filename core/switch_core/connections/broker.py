@@ -2730,7 +2730,9 @@ class ServiceBroker:
                     f"{name} could not revoke the old sign-in. Revoke it in your "
                     f"{name} settings."
                 )
-        withdrawn = await self.revoke_withdrawn(session, issued_on_it, ended=ended)
+        withdrawn = await self.revoke_withdrawn(
+            session, issued_on_it, ended=ended | self._minting()
+        )
         if withdrawn is not None:
             warnings.append(withdrawn)
         warnings.extend(to_do)
@@ -3226,11 +3228,19 @@ class ServiceBroker:
                         [service for service, _ in removed]
                     ),
                 ),
-                ended=frozenset(ended),
+                ended=frozenset(ended) | self._minting(),
             )
             if withdrawn is not None:
                 warnings.append(withdrawn)
         return " ".join([*warnings, *to_do]) or None
+
+    def _minting(self) -> frozenset[str]:
+        """The entries that mint from a pasted credential. Connecting or
+        disconnecting one leaves their tokens out of the withdrawn warning:
+        its disconnect note already says they outlive it."""
+        return frozenset(
+            slug for slug, entry in self._catalog.items() if _mints_from_pasted(entry)
+        )
 
     # ── Revocation and retention ─────────────────────────────────────────────
 

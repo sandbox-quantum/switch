@@ -337,3 +337,27 @@ async def test_disconnecting_says_only_marketo_can_revoke_the_credential(
 
     assert response.status_code == 200, response.text
     assert "can't revoke them" in response.json()["warning"]
+
+
+async def test_disconnecting_and_connecting_again_warn_only_once(service) -> None:
+    harness, _ = service
+    owner = await add_member(harness.session_factory, "ada")
+    agent_id, key = await agent_with_key(harness.session_factory, owner, "ops")
+    assert (await _connect(harness, owner, FIELDS)).status_code == 200
+    assert (await _grant(harness, owner, agent_id)).status_code == 200
+    async with harness.client() as client:
+        token = await client.post(
+            f"/agents/{agent_id}/service-tokens/marketo", headers=bearer(key)
+        )
+        assert token.status_code == 200, token.text
+        removed = await client.delete(
+            "/gateway/service-connections/marketo", cookies=cookies_for(owner)
+        )
+
+    assert removed.status_code == 200, removed.text
+    warning = removed.json()["warning"]
+    assert "can't revoke them" in warning
+    assert "remains valid" not in warning
+    connected = await _connect(harness, owner, FIELDS)
+    assert connected.status_code == 200, connected.text
+    assert connected.json()["warning"] is None
