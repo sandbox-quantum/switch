@@ -283,9 +283,7 @@ class TestSendingAPrompt:
         assert prompt.labels[-1] == NOT_ME_LABEL
         assert str(code.prompt.number) in prompt.labels[:-1]
         assert len(set(prompt.labels)) == len(prompt.labels)
-        # Says who is asking, so someone who did not start it knows to decline.
-        assert world.ada.name in prompt.text
-        assert world.ada.email in prompt.text
+        assert prompt.text.startswith("Someone is linking this ")
 
     async def test_a_claim_that_does_not_ask_sends_nothing(self, world: _World) -> None:
         adapter = _Adapter()
@@ -321,17 +319,18 @@ class TestSendingAPrompt:
         assert "link-account" in answered.value.detail
         assert adapter.sent == []
 
-    async def test_who_is_asking_goes_through_the_platforms_escape(
-        self, world: _World
-    ) -> None:
-        # The requester sets their own name; the bot's message must not carry
-        # a link or a mention written into it.
+    async def test_the_account_is_not_told_who_is_asking(self, world: _World) -> None:
+        # The account may be someone else's, picked by mistake: a stranger must
+        # not learn the requester's name or email from it.
         adapter = _Adapter()
 
         await _claim(world, adapter)
+        await _issue(world, adapter)
 
-        [(_to, prompt)] = adapter.sent
-        assert f"**<{world.ada.name}>** (<{world.ada.email}>)" in prompt.text
+        assert len(adapter.sent) == 2
+        for _to, prompt in adapter.sent:
+            assert world.ada.name not in prompt.text
+            assert world.ada.email not in prompt.text
 
     async def test_a_platform_that_can_never_send_one_spends_no_allowance(
         self, world: _World
