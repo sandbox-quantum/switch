@@ -140,7 +140,8 @@ describe('AddressingPolicySetting', () => {
     render(
       <AddressingPolicySetting
         saved={ownerAndMyAgentsPolicy()}
-        host={hostWith(vi.fn())}
+        // A save still in flight keeps the chosen mode on screen to read its words.
+        host={hostWith(vi.fn(() => new Promise<void>(() => {})))}
         readOnly={false}
         ownedByViewer={false}
       />
