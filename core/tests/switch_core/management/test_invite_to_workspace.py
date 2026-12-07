@@ -186,6 +186,7 @@ async def test_a_link_for_anyone_who_has_it(
     assert result["role"] == "member"
     assert result["uses_remaining"] == 5
     [invitation] = await _invitations(harness)
+    assert result["id"] == invitation.id
     assert invitation.created_by == ada.id
     assert invitation.role == "member"
     assert invitation.uses_remaining == 5

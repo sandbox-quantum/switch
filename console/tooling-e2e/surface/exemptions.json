@@ -236,7 +236,6 @@
     "DELETE /gateway/service-connections/{service}",
     "DELETE /gateway/service-connections/{service}/flows/{flow_id}",
     "DELETE /gateway/tenants/{tenant_id}/budgets/{budget_id}",
-    "DELETE /gateway/tenants/{tenant_id}/invitations/{invitation_id}",
     "DELETE /gateway/tenants/{tenant_id}/join-domains/{domain}",
     "DELETE /gateway/trust-settings",
     "GET /gateway/agent-sessions/approvals",

@@ -91,8 +91,8 @@ async def invite_to_workspace(
             invitation.
 
     Returns:
-        {link, email, email_delivery, role, expires_at, uses_remaining,
-        workspace}. `email_delivery` is "sent" (Switch e-mailed it),
+        {id, link, email, email_delivery, role, expires_at, uses_remaining,
+        workspace}. `id` is the invitation's, as Invite people lists it. `email_delivery` is "sent" (Switch e-mailed it),
         "not_configured" (this server sends no e-mail: pass the link on),
         "failed" (the e-mail did not go out: pass the link on) or
         "not_requested" (a shareable link). `role` is always "member".
@@ -190,6 +190,7 @@ async def invite_to_workspace(
             raise PermissionError(str(error.detail)) from error
 
     return {
+        "id": created.id,
         "link": invite_link(dashboard, created.token),
         "email": created.email,
         "email_delivery": created.email_delivery,
