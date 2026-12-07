@@ -1,10 +1,11 @@
 import { format, isToday, isYesterday } from 'date-fns';
 import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
 import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
 import {
+  awaitingAgentStart,
   chatAgentNaming,
   isSessionStartingNotice,
   liveSessionStartingNotices,
@@ -204,6 +205,8 @@ type Props = {
   entrance: ChatEntrance;
   /** When true, interactive prompt buttons follow the composer's disabled state. */
   disabled?: boolean;
+  /** A direct chat with its agent, where every message is for it. */
+  direct: boolean;
 };
 
 /**
@@ -220,6 +223,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   onReply,
   entrance,
   disabled = false,
+  direct,
 }: Props) {
   const { chats, isOwnBuddy, sent } = useChatHost();
   const held = useEntranceHeld();
@@ -337,6 +341,20 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     ])
   );
   const liveNotices = liveSessionStartingNotices(timeline.messages, turnAgents);
+  const awaiting =
+    liveNotices.size === 0
+      ? awaitingAgentStart({
+          messages: timeline.messages,
+          pending: timeline.pending,
+          agents,
+          direct,
+          turnAgents,
+          workingAgents: new Set(
+            activities.filter((activity) => activity.working).map((activity) => activity.agentId)
+          ),
+          now: Date.now(),
+        })
+      : null;
   // A kickoff's one-line headline ("Kickoff from …") says what its request
   // row already shows, so the request alone stands for both.
   const kickoffHeadlines = new Set(
@@ -464,24 +482,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           <Fragment key={message.messageId}>
             {separator}
             {notice ? (
-              <AgentRow
+              <SessionStartingRow
                 id={messageAnchorId(message.messageId)}
                 className={spacing(head)}
                 agent={agentLabel}
                 serverId={serverId}
                 head={head}
-                role="status"
-              >
-                <WorkLogRow
-                  icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
-                  label={
-                    agents.length > 1
-                      ? `${agentLabel.name} is starting a session…`
-                      : 'Starting a session…'
-                  }
-                  active
-                />
-              </AgentRow>
+                named={agents.length > 1}
+              />
             ) : ended ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
@@ -683,9 +691,69 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           </Entrance>
         )
       )}
+      {awaiting &&
+        !held &&
+        (() => {
+          const agent = agentOf(awaiting.agentId);
+          const head = startsBlock(awaiting.agentId);
+          return (
+            <Until at={awaiting.expiresAt}>
+              <SessionStartingRow
+                className={spacing(head)}
+                agent={rowAgent(
+                  agent,
+                  awaiting.agentId,
+                  agent?.name ?? awaiting.agentId,
+                  serverId,
+                  isOwnBuddy
+                )}
+                serverId={serverId}
+                head={head}
+                named={false}
+              />
+            </Until>
+          );
+        })()}
     </div>
   );
 });
+
+function SessionStartingRow({
+  agent,
+  named,
+  ...props
+}: {
+  id?: string;
+  className: string;
+  agent: RowAgent;
+  serverId: string;
+  head: boolean;
+  /** Whether to say which agent, in a chat with several. */
+  named: boolean;
+}) {
+  return (
+    <AgentRow {...props} agent={agent} role="status">
+      <WorkLogRow
+        icon={<Loader2 aria-hidden className="size-3.5 animate-spin" />}
+        label={named ? `${agent.name} is starting a session…` : 'Starting a session…'}
+        active
+      />
+    </AgentRow>
+  );
+}
+
+/** `children` until the time `at`, in epoch milliseconds. */
+function Until({ at, children }: { at: number; children: ReactNode }) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setOver(true), Math.max(0, at - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      setOver(false);
+    };
+  }, [at]);
+  return over ? null : children;
+}
 
 const PendingBubble = observer(function PendingBubble({
   timeline,
