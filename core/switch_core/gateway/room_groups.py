@@ -160,9 +160,10 @@ async def assign_rooms_to_group(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomGroupAssignResponse:
     """Bulk-assign rooms into a group. Requires a workspace admin (see
-    `require_group_filing`) who may read each room: filing someone's room
-    takes access to it, so a private room the admin is not in is refused.
-    Unknown room ids are skipped."""
+    `require_group_filing`), who files only the rooms they may read: filing
+    someone's room takes access to it. A room they may not read is skipped,
+    as an unknown id is, so the answer does not say that a private room
+    exists; `assigned` counts what was filed."""
     # Before the lookup: whether a group exists is not for someone who may
     # not file into it.
     require_group_filing_or_403(is_admin)
@@ -170,26 +171,20 @@ async def assign_rooms_to_group(
         raise HTTPException(status_code=404, detail="Room group not found")
 
     principal = caller_principal(user, is_admin)
-    forbidden: list[str] = []
     allowed: list[str] = []
     rooms = await room_store.get_many(session, req.room_ids)
     for room_id in dict.fromkeys(req.room_ids):
         room = rooms.get(room_id)
-        if room is None:
-            continue  # skip unknown ids rather than failing the whole batch
-        decision = await decide_room_action(
-            session, room_store, room, principal, "read"
-        )
-        if not decision.allowed:
-            forbidden.append(room_id)
+        # An unknown id and a room they may not read are skipped alike, rather
+        # than failing the whole batch.
+        if (
+            room is None
+            or not (
+                await decide_room_action(session, room_store, room, principal, "read")
+            ).allowed
+        ):
             continue
         allowed.append(room_id)
-
-    if forbidden:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Not rooms you can see: {', '.join(forbidden)}",
-        )
 
     assigned = await room_store.set_group_bulk(
         session, allowed, group_id, acting_is_admin=is_admin

@@ -212,10 +212,12 @@ class TestRoomGroups:
                 persona, "PUT", f"/room-groups/{group}/rooms", {"room_ids": [open_room]}
             )
             assert filed.status_code == 200, filed.text
-            refused = await asker.ask(
+            # Skipped as an unknown id is, so it isn't told the room exists.
+            skipped = await asker.ask(
                 persona, "PUT", f"/room-groups/{group}/rooms", {"room_ids": [private]}
             )
-            assert refused.status_code == 403, refused.text
+            assert skipped.status_code == 200, skipped.text
+            assert skipped.json() == {"assigned": 0}
 
 
 class TestAChat:

@@ -338,19 +338,26 @@ class TestFilingRooms:
     async def test_an_admin_cannot_file_a_private_room_they_cannot_see(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """Nor tell it from one that does not exist: in bulk it is skipped as
+        an unknown id is, and on its own it is not found."""
         async with session_factory() as session:
-            _member, admin, private, group_id = await self._setup(session)
+            member, admin, private, group_id = await self._setup(session)
+            visible = await _add_room(
+                session, name="open", owner_id=member.id, read_visibility="public"
+            )
+            await session.commit()
 
-            with pytest.raises(HTTPException) as bulk:
-                await assign_rooms_to_group(
-                    group_id,
-                    RoomGroupAssignRequest(room_ids=[private.id]),
-                    session,
-                    _GROUPS,
-                    _ROOMS,
-                    admin,
-                    await _is_admin(session, admin),
-                )
+            bulk = await assign_rooms_to_group(
+                group_id,
+                RoomGroupAssignRequest(
+                    room_ids=[private.id, visible.id, "no-such-room"]
+                ),
+                session,
+                _GROUPS,
+                _ROOMS,
+                admin,
+                await _is_admin(session, admin),
+            )
             with pytest.raises(HTTPException) as single:
                 await put_room_group(
                     private.id,
@@ -365,9 +372,10 @@ class TestFilingRooms:
                     await _is_admin(session, admin),
                 )
 
-            assert bulk.value.status_code == 403
+            assert bulk.assigned == 1
             assert single.value.status_code == 404
             assert (await _ROOMS.get(session, private.id)).group_id is None  # type: ignore[union-attr]
+            assert (await _ROOMS.get(session, visible.id)).group_id == group_id  # type: ignore[union-attr]
 
 
 class TestRoomCounts:

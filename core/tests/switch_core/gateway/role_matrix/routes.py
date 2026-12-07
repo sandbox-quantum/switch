@@ -988,9 +988,13 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/room-groups/{group_id}/rooms": put(
         f"{G}/room-groups/{{room_group}}/rooms",
-        operator(),
+        admins(),
         json={"room_ids": ["{room}"]},
-        why="As filing one room: an admin, and only for rooms they can see.",
+        why=(
+            "An admin's. A room they can't see is skipped as an unknown one "
+            "is, so the admins are answered with nothing filed rather than "
+            "told it exists."
+        ),
     ),
     # ── References, documents, packages ──────────────────────────────────
     "GET /gateway/references": get(f"{G}/references", anyone()),
