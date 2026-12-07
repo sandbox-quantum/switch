@@ -307,7 +307,9 @@ class WorkOSDirectory:
             raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
         return answered
 
-    async def _list(self, path: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    async def _list(
+        self, path: str, params: Mapping[str, str | list[str]]
+    ) -> list[dict[str, Any]]:
         """Every item of a paginated list, page by page."""
         found: list[dict[str, Any]] = []
         after: str | None = None
@@ -671,7 +673,14 @@ class WorkOSDirectory:
             item.get("status")
             for item in await self._list(
                 "/user_management/organization_memberships",
-                {"user_id": subject, "organization_id": workos_organization_id},
+                {
+                    "user_id": subject,
+                    "organization_id": workos_organization_id,
+                    # WorkOS lists only active memberships unless asked for
+                    # others, and an inactive one unseen here would be
+                    # reactivated by the create below.
+                    "statuses": ["active", "inactive", "pending"],
+                },
             )
         }
         if "active" in statuses:

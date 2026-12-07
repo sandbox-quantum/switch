@@ -87,7 +87,9 @@ class _WorkOS:
             return httpx.Response(201, json={"id": "om_new", **body})
         subject = request.url.params["user_id"]
         organization = request.url.params.get("organization_id")
-        statuses = request.url.params.get("statuses")
+        # As WorkOS lists them: active ones only, unless `statuses` (which
+        # may repeat) asks for others.
+        statuses = request.url.params.get_list("statuses") or ["active"]
         return httpx.Response(
             200,
             json={
@@ -102,7 +104,7 @@ class _WorkOS:
                     for (who, where), (status, role) in self.memberships.items()
                     if who == subject
                     and organization in (None, where)
-                    and statuses in (None, status)
+                    and status in statuses
                 ],
                 "list_metadata": {"after": None},
             },
