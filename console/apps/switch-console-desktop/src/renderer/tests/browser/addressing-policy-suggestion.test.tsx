@@ -1,0 +1,211 @@
+/**
+ * A rule an `agent-rule` link suggested, as the agent's settings in Switch
+ * Console show it: a draft on top of the saved policy until Save or Discard,
+ * gone once the settings close without either, and refused where the server
+ * says the person looking may not let more in.
+ */
+import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, StrictMode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { AgentAddressing } from '@shared/core/switch-servers/switch-servers';
+
+const workspaces = vi.hoisted(() => ({
+  getAddressingPolicy: vi.fn(),
+  updateAddressingPolicy: vi.fn(),
+  listRooms: vi.fn(),
+  listRoomGroups: vi.fn(),
+  listExternalUsers: vi.fn(),
+  listAgents: vi.fn(),
+  listBridges: vi.fn(),
+}));
+
+vi.hoisted(() => {
+  window.electronAPI ??= {
+    invoke: () => Promise.resolve(undefined),
+    eventOn: () => () => {},
+    eventSend: () => {},
+  } as unknown as typeof window.electronAPI;
+});
+
+vi.mock('@renderer/lib/ipc', () => ({ rpc: { workspaces } }));
+vi.mock('@renderer/features/switch-servers/use-my-identities', () => ({
+  useMyIdentities: () => ({ identities: [] }),
+}));
+vi.mock('@renderer/lib/layout/navigation-provider', () => ({
+  useNavigate: () => ({ navigate: () => {} }),
+}));
+
+import { AddressingPolicyRow } from '@renderer/features/locations/components/settings-view/sections/addressing-policy-settings-section';
+import { suggestRule, takeSuggestedRule } from '@renderer/features/managed-agents/rule-suggestions';
+
+const SAVED = ownerOnlyPolicy();
+const SUGGESTION = { users: [], usernames: ['alice'], agents: [], rooms: [] };
+
+let host: HTMLDivElement;
+let root: Root;
+let client: QueryClient;
+
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  answer({ policy: SAVED, canWiden: true });
+  workspaces.updateAddressingPolicy.mockResolvedValue(undefined);
+  workspaces.listRooms.mockResolvedValue([]);
+  workspaces.listRoomGroups.mockResolvedValue([]);
+  workspaces.listExternalUsers.mockResolvedValue([{ id: 'ext-1', username: 'alice' }]);
+  workspaces.listAgents.mockResolvedValue([{ id: 'agent-1', name: 'reviewer' }]);
+  workspaces.listBridges.mockResolvedValue([]);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  takeSuggestedRule('srv-1', 'agent-1');
+  vi.clearAllMocks();
+});
+
+function answer(addressing: AgentAddressing) {
+  workspaces.getAddressingPolicy.mockResolvedValue(addressing);
+}
+
+async function settle() {
+  for (let i = 0; i < 3; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+const row = (
+  <AddressingPolicyRow
+    workspaceId="ws-1"
+    serverId="srv-1"
+    agentId="agent-1"
+    agentName="reviewer"
+    showName={false}
+  />
+);
+
+function withQueries(node: React.ReactNode) {
+  return <QueryClientProvider client={client}>{node}</QueryClientProvider>;
+}
+
+async function show(tree: React.ReactNode) {
+  await act(async () => root.render(tree));
+  await settle();
+}
+
+const open = () => show(withQueries(row));
+const close = () => show(withQueries(null));
+
+function draft(): HTMLElement | null {
+  return host.querySelector('[role="region"][aria-label="Suggested rule"]');
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = [...(draft()?.querySelectorAll('button') ?? [])].find(
+    (b) => b.textContent?.trim() === label
+  );
+  expect(found, `no ${label} button on the draft`).toBeDefined();
+  return found as HTMLButtonElement;
+}
+
+it('shows the rule a link suggested as a draft on the saved policy', async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+
+  expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');
+  expect(workspaces.updateAddressingPolicy).not.toHaveBeenCalled();
+});
+
+it('shows it under StrictMode, which mounts the settings twice', async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  // At the root: React mounts twice only what is placed inside StrictMode, so
+  // one nested under a provider placed outside it would change nothing.
+  await show(<StrictMode>{withQueries(row)}</StrictMode>);
+
+  expect(draft()).not.toBeNull();
+});
+
+it('shows a rule a link suggests while the settings are already open', async () => {
+  await open();
+  expect(draft()).toBeNull();
+
+  await act(async () => suggestRule('srv-1', 'agent-1', SUGGESTION));
+  await settle();
+
+  expect(draft()).not.toBeNull();
+});
+
+it('saves the saved policy with the rule added, and the draft is gone for good', async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+
+  await act(async () => button('Save').click());
+  await settle();
+
+  expect(workspaces.updateAddressingPolicy).toHaveBeenCalledWith({
+    workspaceId: 'ws-1',
+    agentId: 'agent-1',
+    policy: {
+      rules: [
+        ...SAVED.rules,
+        {
+          rooms: '*',
+          room_groups: '*',
+          users: ['ext-1'],
+          agents: [],
+          owner: false,
+          owner_agents: false,
+        },
+      ],
+    },
+  });
+  expect(draft()).toBeNull();
+
+  await close();
+  await open();
+  expect(draft()).toBeNull();
+});
+
+it('discards the draft without saving, and it does not come back', async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+
+  await act(async () => button('Discard').click());
+  await settle();
+
+  expect(draft()).toBeNull();
+  expect(workspaces.updateAddressingPolicy).not.toHaveBeenCalled();
+
+  await close();
+  await open();
+  expect(draft()).toBeNull();
+});
+
+it('does not bring the draft back after leaving the settings without saving or discarding', async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+  expect(draft()).not.toBeNull();
+
+  await close();
+  await open();
+
+  expect(draft()).toBeNull();
+  expect(workspaces.updateAddressingPolicy).not.toHaveBeenCalled();
+});
+
+it('refuses the rule where the server says the person looking may not let more in', async () => {
+  answer({ policy: SAVED, canWiden: false });
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+
+  expect(draft()).toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'Only its owner can let more people or agents talk to this agent.'
+  );
+});

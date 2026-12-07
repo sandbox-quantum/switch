@@ -4,10 +4,7 @@ import {
   AddressingPolicySetting,
 } from '@switch-console/chat-ui/components/addressing-policy-setting';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  clearSuggestedRule,
-  useSuggestedRule,
-} from '@renderer/features/managed-agents/rule-suggestions';
+import { useSuggestedRule } from '@renderer/features/managed-agents/rule-suggestions';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -73,7 +70,7 @@ export function AddressingPolicyRow({
   const { navigate } = useNavigate();
   const { identities } = useMyIdentities(workspaceId);
 
-  const suggestion = useSuggestedRule(serverId, agentId);
+  const { suggestion, done: suggestionDone } = useSuggestedRule(serverId, agentId);
 
   const policyKey = ['agent-addressing-policy', workspaceId, agentId];
   const savedPolicy = useQuery({
@@ -164,7 +161,7 @@ export function AddressingPolicyRow({
         host={host}
         readOnly={false}
         suggestion={suggestion}
-        onSuggestionDone={() => clearSuggestedRule(serverId, agentId)}
+        onSuggestionDone={suggestionDone}
       />
       {savedPolicy.error && (
         <span role="alert" className="text-xs text-destructive">
