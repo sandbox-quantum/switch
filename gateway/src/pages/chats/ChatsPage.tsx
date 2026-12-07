@@ -36,6 +36,7 @@ import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
+import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery } from "@tanstack/react-query";
 import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
@@ -442,7 +443,12 @@ function NotYourChat({ roomId }: { roomId: string }) {
   const host = useChatHost();
   const { chats } = host;
   const userId = useAuth().user?.id ?? null;
-  const room = useQuery({ queryKey: ["chat-room", roomId], queryFn: () => fetchRoom(roomId) });
+  const room = useQuery({
+    queryKey: ["chat-room", roomId],
+    queryFn: () => fetchRoom(roomId),
+    // A room that isn't there, or isn't one to see, stays that way: asking again only delays saying so.
+    retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
+  });
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const joinable =
@@ -451,6 +457,14 @@ function NotYourChat({ roomId }: { roomId: string }) {
   const app = room.data?.bridge_id ? host.bridgePlatformLabel(room.data.bridge_type ?? null) : null;
   const channelUrl = room.data?.external_channel_url ?? null;
   const channelLinks = channelUrl ? webPageChannelLinks(channelUrl) : null;
+  // Until the server answers, it isn't known whether the room is someone else's or not there at all.
+  if (room.isPending) {
+    return (
+      <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", p: 4 }}>
+        <Spinner className="size-5" aria-label="Loading the room" />
+      </Stack>
+    );
+  }
   if (room.error instanceof ApiError && room.error.status === 404) {
     return (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>

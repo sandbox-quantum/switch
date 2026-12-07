@@ -292,7 +292,7 @@ describe("ChatsPage", () => {
   it("says a room the person is not in is not one of their chats", async () => {
     renderAt("/chats/agents/a1", storeWith([chat("c1", "a1")]));
     fireEvent.click(await screen.findByText("Ops room"));
-    expect(screen.getByText("This room isn't one of your chats")).toBeTruthy();
+    expect(await screen.findByText("This room isn't one of your chats")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a1?room=ops");
   });
 
@@ -300,9 +300,12 @@ describe("ChatsPage", () => {
     const { ApiError } = await import("../../data/api");
     api.fetchRoom.mockRejectedValue(new ApiError(404, { detail: "Room not found" }, "Room not found"));
     renderAt("/chats/rooms/private-room", storeWith([]));
+    expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(await screen.findByText("Room not found")).toBeTruthy();
     expect(screen.queryByText("This room isn't one of your chats")).toBeNull();
     expect(screen.queryByRole("link", { name: "Open the room's page" })).toBeNull();
+    // Not asked again: a room that isn't there stays that way.
+    expect(api.fetchRoom).toHaveBeenCalledTimes(1);
   });
 
   it("starts an agent with no direct chat on an unsaved one, made only on its first message", async () => {
