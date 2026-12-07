@@ -210,7 +210,8 @@ export function AgentSettingsView({
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
   managedAgent: ManagedAgentView | null;
-  /** Someone else's agent Switch runs, as the platform operator sees it; null otherwise. */
+  /** Someone else's agent Switch runs, as the platform operator or a workspace
+   * admin sees it among the workspace's managed agents; null otherwise. */
   runForOwner: WorkspaceManagedAgent | null;
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */

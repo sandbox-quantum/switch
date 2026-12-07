@@ -398,6 +398,18 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
     expect(agentsClient.getManagedAgent).not.toHaveBeenCalled();
   });
 
+  it("offers a workspace admin deleting someone else's managed agent, read-only otherwise", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail({ ...theirs, can_manage: false, can_delete: true }), null, null, runForBob);
+    expect(await screen.findByText(/only its owner can change it/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
+    expect(screen.queryByText("Directory")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete agent…" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteAgent).toHaveBeenCalledWith("agent-1"));
+  });
+
   it("names Switch rather than a device for a managed agent placed on none", async () => {
     renderSettings(detail(theirs), null, null, { ...runForBob, controller_id: null, controller_name: null });
     expect(

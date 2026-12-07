@@ -542,9 +542,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const agentRooms = useAgentRooms(agentId);
   const own = agent.owner_id === userId;
   const managedAgent = useManagedAgent(own ? agentId : null);
-  // Only the platform operator may manage someone else's agent, and only they see the workspace's managed agents.
+  // Someone else's agent Switch runs, for whoever may manage it (the platform
+  // operator) or delete it (a workspace admin too): both see the workspace's
+  // managed agents, and an admin is offered deleting it and nothing else.
   const runForOwner = useWorkspaceManagedAgent(
-    !own && agent.can_manage && capabilities.features.agent_management ? agentId : null,
+    !own && (agent.can_manage || agent.can_delete) && capabilities.features.agent_management
+      ? agentId
+      : null,
   );
   const managementError = managedAgent.error ?? runForOwner.error;
   const [updating, setUpdating] = useState(false);

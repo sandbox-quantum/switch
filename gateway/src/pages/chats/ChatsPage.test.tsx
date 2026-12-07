@@ -656,8 +656,17 @@ describe("ChatsPage", () => {
     describe("on someone else's agent", () => {
       const runForBob = { ...managedA1, agent_id: "a3", owner_id: "u2", owner_name: "Bob", can_edit: false, can_delete: true };
 
-      function theirAgent(canManage: boolean, device: AgentListEntry["device"]) {
-        const a3 = { ...agent("a3", "someone-elses", "u2"), can_manage: canManage, device };
+      function theirAgent(
+        canManage: boolean,
+        device: AgentListEntry["device"],
+        canDelete: boolean = canManage,
+      ) {
+        const a3 = {
+          ...agent("a3", "someone-elses", "u2"),
+          can_manage: canManage,
+          can_delete: canDelete,
+          device,
+        };
         api.loadAgents.mockResolvedValue([a3]);
         api.fetchAgent.mockResolvedValue({ ...a3, rooms: [] });
         features.value = { agent_management: true };
@@ -679,6 +688,16 @@ describe("ChatsPage", () => {
         expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();
         expect(screen.getByText("Owned by Bob")).toBeTruthy();
         expect(screen.queryByText("Your agent")).toBeNull();
+        expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
+        expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
+      });
+
+      it("finds a workspace admin the managed agent they may delete, and nothing more", async () => {
+        theirAgent(false, { id: "m2", name: "bob-laptop", owner_name: "Bob", removed: false }, true);
+        renderAt("/chats/agents/a3?section=settings", storeWith([]));
+        expect(await screen.findByText("Agent Settings run for Bob")).toBeTruthy();
+        expect(fetch).toHaveBeenCalledWith("/gateway/management/workspace", expect.anything());
         expect(fetch).not.toHaveBeenCalledWith("/gateway/management/agents", expect.anything());
         expect(screen.queryByRole("button", { name: /Turn (on|off) agent/ })).toBeNull();
         expect(screen.queryByRole("button", { name: "Move to another device…" })).toBeNull();
