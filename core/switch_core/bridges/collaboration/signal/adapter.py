@@ -58,7 +58,11 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
 )
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import (
+    OutboundPolicy,
+    OutboundURLRefused,
+    guarded_async_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +138,16 @@ class SignalConnectionConfig(BridgeConnectionConfig):
             raise ValueError(
                 "write the address as http://host:port, e.g. http://localhost:8080"
             )
-        if parts.path or parts.query:
+        if parts.path or parts.query or parts.fragment:
             raise ValueError(
                 "give only the daemon's address, without /api/v1/... after it"
             )
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("daemon_url must not carry a username or password")
+        try:
+            parts.port
+        except ValueError as exc:
+            raise ValueError(f"daemon_url has an invalid port: {exc}") from exc
         return value
 
     @field_validator("account")
@@ -298,9 +308,6 @@ class SignalAdapter(PlatformAdapter):
     # The account reacts 👀 to the message being worked on; every agent shares it.
     supports_activity_reactions: ClassVar[bool] = True
 
-    #: Swapped for an `httpx.MockTransport` in tests.
-    _transport: ClassVar[httpx.AsyncBaseTransport | None] = None
-
     def __init__(self, *, config: SignalConnectionConfig) -> None:
         super().__init__()
         self.config = config
@@ -314,10 +321,14 @@ class SignalAdapter(PlatformAdapter):
 
     @classmethod
     def _client(
-        cls, config: SignalConnectionConfig, *, timeout: float | None = 30.0
+        cls,
+        config: SignalConnectionConfig,
+        outbound_policy: OutboundPolicy,
+        *,
+        timeout: float | None = 30.0,
     ) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=config.daemon_url, timeout=timeout, transport=cls._transport
+        return guarded_async_client(
+            outbound_policy, base_url=config.daemon_url, timeout=timeout
         )
 
     @classmethod
@@ -327,6 +338,8 @@ class SignalAdapter(PlatformAdapter):
         method: str,
         params: dict[str, Any],
         call_id: int = 1,
+        *,
+        outbound_policy: OutboundPolicy,
     ) -> Any:
         body = {
             "jsonrpc": "2.0",
@@ -334,29 +347,41 @@ class SignalAdapter(PlatformAdapter):
             "id": call_id,
             "params": {"account": config.account, **params},
         }
-        async with cls._client(config) as client:
+        async with cls._client(config, outbound_policy) as client:
             response = await client.post("/api/v1/rpc", json=body)
         if response.status_code >= 400:
             raise BridgeOperationError(
-                f"signal-cli refused {method} ({response.status_code}): {response.text[:200]}"
+                f"signal-cli refused {method} ({response.status_code})"
             )
         try:
             answer = response.json()
         except ValueError as exc:
             raise BridgeOperationError(
-                f"signal-cli answered {method} with something that is not JSON: "
-                f"{response.text[:200]}"
+                f"signal-cli answered {method} ({response.status_code}) with something "
+                "that is not JSON"
             ) from exc
+        if not isinstance(answer, dict):
+            raise BridgeOperationError(
+                f"signal-cli answered {method} with something that is not a JSON object"
+            )
         if answer.get("error"):
             error = answer["error"]
-            raise SignalRpcError(
-                int(error.get("code", 0)), str(error.get("message", ""))
-            )
+            if isinstance(error, dict):
+                raise SignalRpcError(
+                    int(error.get("code", 0)), str(error.get("message", ""))
+                )
+            raise SignalRpcError(0, str(error))
         return answer.get("result")
 
     async def _rpc(self, method: str, params: dict[str, Any]) -> Any:
         try:
-            return await self._rpc_with(self.config, method, params, next(self._ids))
+            return await self._rpc_with(
+                self.config,
+                method,
+                params,
+                next(self._ids),
+                outbound_policy=self.outbound_policy,
+            )
         except SignalRpcError as exc:
             raise BridgeOperationError(
                 f"Signal refused {method}: {exc.message}"
@@ -371,8 +396,12 @@ class SignalAdapter(PlatformAdapter):
     ) -> None:
         config = SignalConnectionConfig.model_validate(connection_config)
         try:
-            async with cls._client(config, timeout=10.0) as client:
+            async with cls._client(config, outbound_policy, timeout=10.0) as client:
                 check = await client.get("/api/v1/check")
+        except OutboundURLRefused as exc:
+            raise BridgeCredentialError(
+                f"Switch may not connect to the signal-cli daemon at {config.daemon_url}: {exc}"
+            ) from exc
         except httpx.TransportError as exc:
             raise BridgeCredentialError(
                 f"No signal-cli daemon answers at {config.daemon_url}. Start it with "
@@ -384,7 +413,13 @@ class SignalAdapter(PlatformAdapter):
                 "daemon started with --http?"
             )
         try:
-            accounts = await cls._rpc_with(config, "listAccounts", {})
+            accounts = await cls._rpc_with(
+                config, "listAccounts", {}, outbound_policy=outbound_policy
+            )
+        except OutboundURLRefused as exc:
+            raise BridgeCredentialError(
+                f"Switch may not connect to the signal-cli daemon at {config.daemon_url}: {exc}"
+            ) from exc
         except SignalRpcError as exc:
             raise BridgeCredentialError(
                 "The daemon would not list its accounts. Start it without -a "
@@ -480,7 +515,9 @@ class SignalAdapter(PlatformAdapter):
         headers = {"Accept": "text/event-stream"}
         if self._last_event_id:
             headers["Last-Event-ID"] = self._last_event_id
-        async with self._client(self.config, timeout=None) as client:
+        async with self._client(
+            self.config, self.outbound_policy, timeout=None
+        ) as client:
             async with client.stream(
                 "GET",
                 "/api/v1/events",
@@ -669,7 +706,12 @@ class SignalAdapter(PlatformAdapter):
                         "signal-cli returned no data for the attachment"
                     )
                 data = base64.b64decode(encoded, validate=True)
-            except (BridgeOperationError, binascii.Error, httpx.TransportError) as exc:
+            except (
+                BridgeOperationError,
+                OutboundURLRefused,
+                binascii.Error,
+                httpx.TransportError,
+            ) as exc:
                 logger.warning("Could not download Signal attachment %s: %s", name, exc)
                 failures.append(AttachmentFailure.not_downloaded(name, "Signal"))
                 continue
