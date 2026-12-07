@@ -28,7 +28,13 @@ const shown = vi.hoisted(
   () =>
     [] as {
       id: string;
-      args: { onClosed?: () => void; bridgeId?: string; confirm?: { identityId: string } };
+      args: {
+        onClosed?: () => void;
+        bridgeId?: string;
+        confirm?: { identityId: string };
+        workspaceId?: string;
+        platform?: string;
+      };
     }[]
 );
 const listBridgeTypes = vi.hoisted(() => vi.fn());
@@ -859,8 +865,30 @@ describe('switch-buddy setup cards', () => {
     await vi.waitFor(() => expect(el.textContent).toContain('Connect a Telegram group'));
     expect(el.textContent).not.toContain('Say hello to the');
     await click(el, 'Connect a group');
-    expect(shown.at(-1)).toMatchObject({ id: 'connectMessagingAppModal' });
+    expect(shown.at(-1)).toMatchObject({
+      id: 'connectChatModal',
+      args: { workspaceId: 'ws-1', platform: 'telegram' },
+    });
     await shot(el, 'n-telegram-shared-group-first');
+  });
+
+  it('(n) shared Switch Telegram app, as a member: Connect a group opens the claim a member may make', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    const shared = {
+      ...telegram,
+      channelIdsRefused: 'Chats connect with a link or code.',
+    } as RemoteBridge;
+    listBridges.mockResolvedValue([shared]);
+    const el = await render();
+
+    await vi.waitFor(() => expect(el.textContent).toContain('Connect a Telegram group'));
+    await click(el, 'Connect a group');
+    expect(shown.at(-1)).toMatchObject({
+      id: 'connectChatModal',
+      args: { workspaceId: 'ws-1', platform: 'telegram' },
+    });
+    expect(shown.some((each) => each.id === 'connectMessagingAppModal')).toBe(false);
+    expect(shown.at(-1)!.args.onClosed).toBeTypeOf('function');
   });
 
   it('(n) shared Switch Telegram app: with a group connected, linking is next', async () => {

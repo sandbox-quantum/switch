@@ -146,7 +146,6 @@ const Cards = observer(function Cards({
     ),
     checklist: (bridge, label) => (
       <ChatAppChecklist
-        serverId={serverId}
         workspaceId={workspaceId}
         bridge={bridge}
         label={label}
