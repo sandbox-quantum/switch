@@ -482,8 +482,8 @@ export function BuddySetupCards<B extends RemoteBridge>({
       )}
       {tiles !== null && !services.canConnect && tiles.connected.length === 0 && (
         <p className="text-sm text-foreground-muted">
-          {tiles.inactive[0]
-            ? `${PLATFORM_NAMES[tiles.inactive[0]]} is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.`
+          {tiles.inactive.length > 0
+            ? notWorking(tiles.inactive)
             : 'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.'}
         </p>
       )}
@@ -809,6 +809,16 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   discord: 'Discord',
   telegram: 'Telegram',
 };
+
+/** Says the apps connected to the workspace are not working, naming each one. */
+function notWorking(apps: readonly BuddyPlatform[]): string {
+  const names = apps.map((app) => PLATFORM_NAMES[app]);
+  const last = names[names.length - 1];
+  if (names.length === 1) {
+    return `${last} is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.`;
+  }
+  return `${names.slice(0, -1).join(', ')} and ${last} are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.`;
+}
 
 const TILE_CLASS =
   'flex flex-col items-start gap-3 rounded-lg border bg-background p-3 text-left transition-colors hover:bg-background-1 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';

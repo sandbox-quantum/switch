@@ -1150,6 +1150,20 @@ describe('switch-buddy setup cards for who may connect an app', () => {
     expect(el.textContent).not.toContain('No messaging app is connected');
   });
 
+  it('(t) a member none of whose apps is working: names every one of them', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([
+      { ...acme, status: 'error' },
+      { ...discord, status: 'stopped' },
+    ]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Slack and Discord are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.'
+    );
+  });
+
   it('(t) a member whose apps could not be read: says so, never that nothing is connected', async () => {
     mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockReset().mockRejectedValue(new Error('down'));
