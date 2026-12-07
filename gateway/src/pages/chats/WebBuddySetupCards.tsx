@@ -39,6 +39,15 @@ function failureText(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
+/** The workspace's messaging-app connections, as the setup cards and the banner above New Room read them. */
+export function useWorkspaceBridges() {
+  const { session } = useAuth();
+  return useQuery({
+    queryKey: ["workspace-bridges", session?.tenant?.id ?? "none"],
+    queryFn: async () => (await fetchBridges()) ?? [],
+  });
+}
+
 /**
  * Console's chat-app tiles under switch-buddy's Welcome chat, on the web:
  * one dialog walks the person from connecting an app, through linking their
@@ -63,10 +72,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
-  const bridgesQuery = useQuery({
-    queryKey: ["buddy-setup-bridges", scope],
-    queryFn: async () => (await fetchBridges()) ?? [],
-  });
+  const bridgesQuery = useWorkspaceBridges();
   const identitiesQuery = useQuery({
     queryKey: ["buddy-setup-identities", scope],
     queryFn: fetchMyIdentities,

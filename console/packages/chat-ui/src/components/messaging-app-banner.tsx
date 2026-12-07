@@ -7,18 +7,25 @@ const STACKED = ['slack', 'discord'];
 /**
  * A small banner above New Room leading to the Messaging apps page, since a
  * chats sidebar lists no rooms on messaging apps (see `inAppRooms`). There
- * someone who may connect an app (`canConnect`) connects one; anyone else
- * links their account on one already connected.
+ * someone who may connect an app (`canConnect`) connects one. Anyone else can
+ * only link their account on an app already connected, so for them it shows
+ * only once `connections` are read and one of them is active.
  */
 export function MessagingAppBanner({
   canConnect,
+  connections,
   onOpen,
 }: {
   canConnect: boolean;
+  /** The workspace's messaging-app connections: null until read, and when they could not be. */
+  connections: readonly { status: string }[] | null;
   onOpen: () => void;
 }) {
   const title = useId();
   const line = useId();
+  if (!canConnect && !connections?.some((connection) => connection.status === 'active')) {
+    return null;
+  }
   return (
     <button
       type="button"

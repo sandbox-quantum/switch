@@ -10,6 +10,7 @@ import {
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { SidebarMenuRow } from '@switch-console/chat-ui/primitives/sidebar';
+import { useQuery } from '@tanstack/react-query';
 import { MessageCircle, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useRef, useState } from 'react';
@@ -25,6 +26,7 @@ import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/u
 import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
+import { rpc } from '@renderer/lib/ipc';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
@@ -173,6 +175,11 @@ function useHeldPlace(openId: string | null): {
 const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRoomSummary[] }) {
   const showCreateRoomModal = useShowModal('createRoomModal');
   const workspaceId = workspacesStore.idOnServerInScope(switchServersStore.activeServerId);
+  const bridges = useQuery({
+    queryKey: ['remote-bridges', workspaceId],
+    queryFn: () => rpc.workspaces.listBridges(workspaceId as string),
+    enabled: workspaceId !== null,
+  });
   const ordered = sidebarOrder(listed);
   const openId = ordered.find((room) => isRoomViewActive(room.id))?.id ?? null;
   const { place, remember } = useHeldPlace(openId);
@@ -182,6 +189,7 @@ const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRo
     <div className="flex flex-col gap-[2px]" aria-label="Rooms">
       <MessagingAppBanner
         canConnect={workspaceId !== null && mayConnectMessagingApp(workspaceId)}
+        connections={bridges.data ?? null}
         onOpen={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
       />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />
