@@ -20,7 +20,8 @@ export default function AgentAddressingSetting({
 }) {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { loadErrors, ...choices } = useAddressingChoices(agent.owner_id !== null && agent.owner_id === user?.id);
+  const ownedByViewer = agent.owner_id !== null && agent.owner_id === user?.id;
+  const { loadErrors, ...choices } = useAddressingChoices(ownedByViewer);
   // What was just written, shown until the agent is read again.
   const [written, setWritten] = useState<{ policy: AddressingPolicy | null; over: AgentDetail } | null>(null);
   const saved = written?.over === agent ? written.policy : agent.addressing_policy;
@@ -30,6 +31,7 @@ export default function AgentAddressingSetting({
       <AddressingPolicySetting
         saved={saved}
         readOnly={!canEdit}
+        ownedByViewer={ownedByViewer}
         host={{
           ...choices,
           onOpenMessagingApps: () => navigate("/settings/messaging-apps"),

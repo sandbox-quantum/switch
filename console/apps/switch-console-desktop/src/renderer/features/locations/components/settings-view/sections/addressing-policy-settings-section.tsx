@@ -131,7 +131,8 @@ export function AddressingPolicyRow({
   return (
     <div className="flex flex-col gap-2">
       {showName && <span className="text-sm font-medium">{displayName}</span>}
-      <AddressingPolicySetting saved={saved ?? null} host={host} readOnly={false} />
+      {/* Console's agents are the signed-in person's own. */}
+      <AddressingPolicySetting saved={saved ?? null} host={host} readOnly={false} ownedByViewer />
     </div>
   );
 }

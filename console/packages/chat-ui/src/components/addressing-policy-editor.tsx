@@ -47,8 +47,17 @@ const EMPTY_RULE: AddressingRule = {
 const ME = '@me';
 const MY_AGENTS = '@my-agents';
 
-const ME_OPTION: OptionItem = { id: ME, label: 'Me (the agent’s owner)' };
-const MY_AGENTS_OPTION: OptionItem = { id: MY_AGENTS, label: 'My agents (anyone I own)' };
+// In the owner's words, and in words about the owner for anyone else.
+const SYMBOLIC_OPTIONS: Record<'owner' | 'other', { me: OptionItem; myAgents: OptionItem }> = {
+  owner: {
+    me: { id: ME, label: 'Me (the agent’s owner)' },
+    myAgents: { id: MY_AGENTS, label: 'My agents (anyone I own)' },
+  },
+  other: {
+    me: { id: ME, label: 'Its owner' },
+    myAgents: { id: MY_AGENTS, label: 'Its owner’s agents (any they own)' },
+  },
+};
 
 /** The Users dimension as the picker sees it: the owner reads as one more
  * entry in the list. `Any` already includes them, so it stays `*`. */
@@ -125,6 +134,7 @@ export function AddressingPolicyEditor({
   roomGroups,
   users,
   agents,
+  ownedByViewer,
   disabled = false,
 }: {
   value: AddressingPolicy;
@@ -133,9 +143,13 @@ export function AddressingPolicyEditor({
   roomGroups: OptionItem[];
   users: OptionItem[];
   agents: OptionItem[];
+  /** The signed-in person owns the agent: the owner entries read "Me" and "My
+   * agents" rather than "Its owner" and "Its owner's agents". */
+  ownedByViewer: boolean;
   disabled?: boolean;
 }) {
   const rules = value.rules;
+  const symbolic = SYMBOLIC_OPTIONS[ownedByViewer ? 'owner' : 'other'];
   // Which rule (by index) is currently open for editing. Loaded rules start
   // collapsed (shown as a read-only summary); a freshly added rule opens for
   // editing. Only one rule is edited at a time.
@@ -146,8 +160,8 @@ export function AddressingPolicyEditor({
     if (key === 'room_groups') return roomGroups;
     // The symbolic entry leads its list: it is the one most rules want, and it
     // is the only entry that stays correct as people and agents come and go.
-    if (key === 'users') return [ME_OPTION, ...users];
-    return [MY_AGENTS_OPTION, ...agents];
+    if (key === 'users') return [symbolic.me, ...users];
+    return [symbolic.myAgents, ...agents];
   };
 
   const setRules = (next: AddressingRule[]) => onChange({ rules: next });
@@ -260,8 +274,8 @@ export function AddressingPolicyEditor({
             rule={rule}
             rooms={rooms}
             roomGroups={roomGroups}
-            users={users}
-            agents={agents}
+            users={optionsFor('users')}
+            agents={optionsFor('agents')}
             disabled={disabled}
             onEdit={() => setEditingIndex(index)}
             onRemove={() => removeRule(index)}
@@ -303,7 +317,9 @@ function RuleSummary({
   rule: AddressingRule;
   rooms: OptionItem[];
   roomGroups: OptionItem[];
+  /** With the owner's own entry first, as the picker offers it. */
   users: OptionItem[];
+  /** With the owner's agents entry first, as the picker offers it. */
   agents: OptionItem[];
   disabled: boolean;
   onEdit: () => void;
@@ -323,12 +339,10 @@ function RuleSummary({
             {dimLabel(rule.room_groups, roomGroups)}
           </span>
           <span>
-            <span className="font-medium">Users:</span>{' '}
-            {dimLabel(usersOf(rule), [ME_OPTION, ...users])}
+            <span className="font-medium">Users:</span> {dimLabel(usersOf(rule), users)}
           </span>
           <span>
-            <span className="font-medium">Agents:</span>{' '}
-            {dimLabel(agentsOf(rule), [MY_AGENTS_OPTION, ...agents])}
+            <span className="font-medium">Agents:</span> {dimLabel(agentsOf(rule), agents)}
           </span>
           {rule.platform === true && (
             <span>

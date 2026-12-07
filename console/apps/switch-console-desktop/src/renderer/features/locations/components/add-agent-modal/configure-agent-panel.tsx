@@ -124,6 +124,7 @@ export const AgentSettingsSection = observer(function AgentSettingsSection({
         <AddressingPolicyControl
           value={form.addressingPolicy}
           onChange={form.setAddressingPolicy}
+          ownedByViewer
           rooms={roomOptions}
           roomGroups={groupOptions}
           users={userOptions}

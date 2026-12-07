@@ -32,7 +32,7 @@ vi.mock("../../data/useManagedAgent", () => ({ agentsClient }));
 
 const features = vi.hoisted(() => ({ value: { agent_management: true } as Record<string, boolean> }));
 vi.mock("../../data/AuthContext", () => ({
-  useAuth: () => ({ capabilities: { features: features.value } }),
+  useAuth: () => ({ user: { id: "me" }, capabilities: { features: features.value } }),
 }));
 
 vi.mock("../agents/AgentAddressingSetting", () => ({
@@ -52,6 +52,8 @@ function detail(overrides: Partial<AgentDetail> = {}): AgentDetail {
     display_name: null,
     icon_url: null,
     description: "Writes PRDs",
+    owner_id: "me",
+    owner_name: "Me",
     can_manage: true,
     can_widen_addressing: true,
     can_change_manage_agents: true,
@@ -189,6 +191,7 @@ describe("AgentSettingsView", () => {
     for (const row of ["Auto mode", "Bypass permissions", "Can manage agents", "Who can talk to your agent", "Directory", "Run in its own process"])
       expect(screen.getAllByText(row).length).toBeGreaterThan(0);
     expect(screen.getByText("Runs on laptop.")).toBeTruthy();
+    expect(screen.getByText("Let this agent create agents on your devices.")).toBeTruthy();
     expect(await screen.findByText("Claude Code")).toBeTruthy();
     expect((screen.getByRole("button", { name: /^Advanced configuration/ })).textContent).toContain("opus · high");
     expect(screen.getByRole("heading", { level: 2, name: "Danger zone" })).toBeTruthy();
@@ -402,6 +405,8 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
     const user = userEvent.setup();
     renderSettings(detail({ ...theirs, can_manage: false, can_delete: true }), null, null, runForBob);
     expect(await screen.findByText(/only its owner can change it/)).toBeTruthy();
+    expect(screen.getByText("Let this agent create agents on its owner's devices.")).toBeTruthy();
+    expect(screen.queryByText(/your devices/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
     expect(screen.queryByText("Directory")).toBeNull();

@@ -263,7 +263,7 @@ function AgentSettings({
   onMove: (() => void) | null;
 }) {
   const navigate = useNavigate();
-  const { capabilities } = useAuth();
+  const { capabilities, user } = useAuth();
   const canEdit = agent.can_manage;
   const providerId = managed?.definition.provider ?? runForOwner?.provider ?? null;
   const providers = useQuery({ queryKey: ["ai-providers", "list"], queryFn: fetchProviders, enabled: providerId !== null });
@@ -454,6 +454,7 @@ function AgentSettings({
               <CanManageAgentsSetting
                 agentName={null}
                 machineWord="device"
+                ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
                 checked={agent.can_manage_agents}
                 disabled={!agent.can_change_manage_agents || canManageAgents.pending}
                 onChange={(checked) =>

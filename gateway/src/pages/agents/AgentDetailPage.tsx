@@ -31,6 +31,7 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import ChatWithAgentButton from "../chats/ChatWithAgentButton";
+import { useAuth } from "../../data/AuthContext";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
 import { extractDefaults, renderOptionFields } from "./optionFields";
@@ -77,6 +78,7 @@ export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
+  const { user } = useAuth();
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
@@ -194,6 +196,7 @@ export default function AgentDetailPage() {
         />
         <AgentManagementSection
           agent={agent}
+          ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
           canEdit={agent.can_change_manage_agents}
           onUpdated={refetch}
         />
