@@ -16,11 +16,11 @@ const STATE: Record<string, string> = {
 
 /**
  * Switch Cloud asleep or waking, said instead of Offline: it is not broken,
- * and opening this page wakes it. Null when it is neither.
+ * and the person being here wakes it (`CloudWarmUp`). Null when it is neither.
  */
 export function cloudRestLabel(machine: CloudMachine | undefined): string | null {
   if (machine === undefined) return null;
-  if (machine.sleeping) return "Asleep · waking up now that you're here";
+  if (machine.sleeping) return "Asleep · it wakes as soon as you are back";
   if (machine.desired_state === "running" && machine.state !== "ready" && machine.state !== "error")
     return "Waking up · back in about half a minute";
   return null;

@@ -156,23 +156,29 @@ export default function CloudWarmUp() {
     })();
   }, [on, userId, tenantId]);
 
-  // Each time the person comes back to the page, their sleeping device wakes,
-  // at most once a minute: a sleeping one shows its agents offline otherwise.
+  // At each sign of the person (the page opened, its tab came back, a click
+  // or a key), their sleeping device wakes and an awake one is kept from
+  // sleeping, at most once a minute: a sleeping one shows its agents offline
+  // otherwise. A page left open with nobody at it gives none of these, so it
+  // never keeps a device awake.
   useEffect(() => {
     if (!on || userId === null || tenantId === null) return;
-    let last = 0;
+    let due = 0;
     const wake = () => {
-      if (document.visibilityState === "hidden" || Date.now() - last < WAKE_EVERY_MS) return;
-      last = Date.now();
-      void wakeOnReturn().catch((caught: unknown) =>
-        console.warn("Your cloud device could not be woken:", caught),
-      );
+      const now = Date.now();
+      if (document.visibilityState === "hidden" || now < due) return;
+      due = now + WAKE_EVERY_MS;
+      void wakeOnReturn().catch((caught: unknown) => {
+        // The next sign of the person tries again soon.
+        due = now + WAKE_RETRY_MS;
+        console.warn("Your cloud device could not be woken:", caught);
+      });
     };
     wake();
-    window.addEventListener("focus", wake);
+    for (const sign of SIGNS_OF_THE_PERSON) window.addEventListener(sign, wake, { capture: true, passive: true });
     document.addEventListener("visibilitychange", wake);
     return () => {
-      window.removeEventListener("focus", wake);
+      for (const sign of SIGNS_OF_THE_PERSON) window.removeEventListener(sign, wake, { capture: true });
       document.removeEventListener("visibilitychange", wake);
     };
   }, [on, userId, tenantId]);
@@ -180,5 +186,10 @@ export default function CloudWarmUp() {
   return null;
 }
 
-/** At most one wake a minute: focus comes and goes often. */
+/** At most one wake a minute: focus, clicks and keys come often. */
 const WAKE_EVERY_MS = 60_000;
+
+/** After a wake that failed, how soon the next sign of the person tries again. */
+const WAKE_RETRY_MS = 15_000;
+
+const SIGNS_OF_THE_PERSON = ["focus", "pointerdown", "keydown"] as const;

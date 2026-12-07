@@ -639,8 +639,14 @@ async def lifecycle(
         # was started over already, so there is nothing more to do.
         await session.commit()
         return {"machine": await machine_summary(session, machine, workspace)}
+    # One revision on from what the caller saw is taken in two cases: the
+    # sweep put it to sleep since, or (for Start) something started it since,
+    # as its owner coming back does (`wake`). That Start then has nothing left
+    # to do and says so, where a refusal would read as the box not starting.
+    one_on = machine.revision == body.revision + 1
+    started_since = body.action == "start" and machine.desired_state == "running"
     if machine.revision != body.revision and not (
-        idle_sleeping(machine) and machine.revision == body.revision + 1
+        one_on and (idle_sleeping(machine) or started_since)
     ):
         raise refusal(route, "revision_mismatch", 409, "revision mismatch")
     retrying_retire = (

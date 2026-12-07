@@ -154,6 +154,39 @@ describe("CloudWarmUp", () => {
     }
   });
 
+  it("wakes the device for someone who never left the page, at a click or a key", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.pointerDown(document.body);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 60_000);
+      fireEvent.keyDown(document.body);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tries again soon after a wake that failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      onboarding.wakeOnReturn.mockRejectedValueOnce(new Error("offline"));
+      await renderWarmUp();
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(warned).toHaveBeenCalled());
+      vi.setSystemTime(Date.now() + 15_000);
+      fireEvent.focus(window);
+      expect(onboarding.wakeOnReturn).toHaveBeenCalledTimes(2);
+    } finally {
+      warned.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("starts a cloud device for someone who has none", async () => {
     await renderWarmUp();
     await waitFor(() => expect(onboarding.ensureCloudMachine).toHaveBeenCalledTimes(1));

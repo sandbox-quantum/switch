@@ -54,12 +54,15 @@ version of their own to them without also giving them a release of their own.
 
 #### Added
 - **A sleeping cloud box wakes when its owner comes back.** Opening the
-  dashboard, or coming back to its tab, wakes the person's Switch Cloud box
-  in that workspace if it slept after its idle time, and keeps an awake one
-  from sleeping, at most once a minute (`POST /gateway/hosted-machines/wake`).
-  Before, only a message to one of its agents woke it. A box its owner
-  stopped, or one paused, turned off, retained or being deleted, is left as
-  it is. AI providers says "Asleep" or "Waking up" for it, not "Offline".
+  dashboard, coming back to its tab, or clicking or typing in it wakes the
+  person's Switch Cloud box in that workspace if it slept after its idle
+  time, and keeps an awake one from sleeping, at most once a minute
+  (`POST /gateway/hosted-machines/wake`). A page left open with nobody at it
+  does neither. Before, only a message to one of its agents woke it. A box
+  its owner stopped, or one paused, turned off, retained or being deleted,
+  is left as it is. AI providers says "Asleep" or "Waking up" for it, not
+  "Offline". A Start sent from a page that still showed the box asleep is
+  taken once the box was woken, where it was refused as a revision mismatch.
 - **Invite links for organizations whose members come from WorkOS.** An org
   admin can make one link for several people: Invite users › Get a shareable
   link, in an organization kept in WorkOS, makes a link that adds whoever
@@ -6229,8 +6232,9 @@ version of their own to them without also giving them a release of their own.
 #### Added
 
 - **Switch Cloud wakes when you come back, and says when it sleeps.**
-  Opening Switch Console, or bringing its window back, wakes your sleeping
-  Switch Cloud box (at most once a minute). While it sleeps or wakes, the
+  Opening Switch Console, bringing its window back, or clicking or typing in
+  it wakes your sleeping Switch Cloud box (at most once a minute), whichever
+  sidebar tab or view is showing. While it sleeps or wakes, the
   sidebar says "Switch Cloud is asleep" or "Switch Cloud is waking up" above
   your agents, and its agents show a moon instead of a red cloud, so they
   don't read as broken. Before, a sleeping box showed its agents offline

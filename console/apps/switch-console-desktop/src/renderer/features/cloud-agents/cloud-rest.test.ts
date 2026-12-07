@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { cloudRest, WAKE_EVERY_MS, wakeDue } from './cloud-rest';
+import {
+  cloudRest,
+  WAKE_EVERY_MS,
+  WAKE_NONE_MS,
+  WAKE_RETRY_MS,
+  wakeDue,
+  wakeEnded,
+} from './cloud-rest';
 
 const asleep: CloudMachine = {
   machine_id: '3f1c2b4a-0000-4000-8000-000000000001',
@@ -46,5 +53,21 @@ describe('wakeDue', () => {
     expect(wakeDue('a', NOW + 1_000, last)).toBe(false);
     expect(wakeDue('b', NOW + 1_000, last)).toBe(true);
     expect(wakeDue('a', NOW + WAKE_EVERY_MS, last)).toBe(true);
+  });
+
+  it('tries again sooner after a wake that failed', () => {
+    const next = new Map<string, number>();
+    expect(wakeDue('a', NOW, next)).toBe(true);
+    wakeEnded('a', NOW, 'failed', next);
+    expect(wakeDue('a', NOW + WAKE_RETRY_MS - 1, next)).toBe(false);
+    expect(wakeDue('a', NOW + WAKE_RETRY_MS, next)).toBe(true);
+  });
+
+  it('asks less often where there is no machine to wake', () => {
+    const next = new Map<string, number>();
+    expect(wakeDue('a', NOW, next)).toBe(true);
+    wakeEnded('a', NOW, 'none', next);
+    expect(wakeDue('a', NOW + WAKE_EVERY_MS, next)).toBe(false);
+    expect(wakeDue('a', NOW + WAKE_NONE_MS, next)).toBe(true);
   });
 });

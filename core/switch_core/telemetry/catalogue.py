@@ -669,7 +669,8 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # A person's starts and stops apart from Switch's own, so the two can be
     # told apart by name: Switch waking a machine it put to sleep because its
     # agent was addressed or placed, and putting it to sleep when idle, are
-    # not anyone using it.
+    # not anyone using it. `returned` is Switch waking it because its owner
+    # came back to an app.
     "cloud_machine_woken": {"trigger": one_of("message", "agent_placed", "returned")},
     "cloud_machine_idle_stopped": {},
     "cloud_machine_started": {"stopped_by": one_of("idle", "owner", "unknown")},

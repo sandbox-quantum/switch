@@ -4892,7 +4892,8 @@ export async function listCloudMachines(server: SwitchServer): Promise<CloudMach
  * Tell the server its person is back (a window took focus, the app opened):
  * their sleeping cloud machine in the workspace wakes, and an awake one is
  * kept from sleeping. Answers the machine as it now stands, or null when they
- * have none there, or the server is from before it took this (404).
+ * have none there, or the server is from before it took this: 405 there, where
+ * the path reads as a machine's id and only a GET is known, or 404.
  */
 export async function wakeCloudMachine(server: SwitchServer): Promise<CloudMachine | null> {
   let response: Response;
@@ -4902,7 +4903,12 @@ export async function wakeCloudMachine(server: SwitchServer): Promise<CloudMachi
       method: 'POST',
     });
   } catch (error) {
-    if (error instanceof GatewayError && error.kind === 'http' && error.status === 404) return null;
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      (error.status === 404 || error.status === 405)
+    )
+      return null;
     throw error;
   }
   return z.object({ machine: cloudMachineSchema.nullable() }).parse(await response.json()).machine;

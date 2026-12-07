@@ -13,7 +13,6 @@ import {
   cloudRest,
 } from '@renderer/features/cloud-agents/cloud-rest';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
-import { useWakeOnReturn } from '@renderer/features/cloud-agents/use-wake-on-return';
 import { isFrozenServer } from '@renderer/features/switch-servers/managed-server-state';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -38,7 +37,6 @@ import { useManagedAgents, useRunsOnThisComputer } from './use-managed-agents';
 export const ManagedAgentList = observer(function ManagedAgentList() {
   const serverId = switchServersStore.activeServerId;
   const agents = useManagedAgents(serverId);
-  useWakeOnReturn(serverId);
   const cloud = useCloudMachines(serverId);
   if (serverId === null) return null;
   // A frozen workspace's banner already says why nothing can be listed.
@@ -53,7 +51,8 @@ export const ManagedAgentList = observer(function ManagedAgentList() {
   const now = Date.now();
   const machines = Array.isArray(cloud.data) ? cloud.data : [];
   const restOf = (agent: ManagedAgentView): CloudRest => cloudRest(machineOf(machines, agent), now);
-  const rest = machines.map((machine) => cloudRest(machine, now)).find((r) => r !== null) ?? null;
+  // Said once above the list, and only for a machine one of these agents runs on.
+  const rest = agents.data.map(restOf).find((r) => r !== null) ?? null;
   // The chats store follows one server, and only while agent_chats is on there.
   const chats =
     chatsStore.serverId === serverId && chatsStore.userId !== null

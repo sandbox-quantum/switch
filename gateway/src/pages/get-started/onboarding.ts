@@ -73,12 +73,14 @@ export function fetchHostedMachines(): Promise<{
  * Tells the server the person is back (the page opened, or its tab came back
  * into view): their sleeping cloud device in this workspace wakes, and an
  * awake one is kept from sleeping. A server from before it took this answers
+ * 405 (the path reads as a machine's id there, and only a GET is known) or
  * 404, which leaves things as they were.
  */
 export async function wakeOnReturn(): Promise<void> {
   await call<{ machine: CloudMachine | null }>("/hosted-machines/wake", { method: "POST" }).catch(
     (caught: unknown) => {
-      if (!(caught instanceof ManagementApiError && caught.status === 404)) throw caught;
+      if (!(caught instanceof ManagementApiError && (caught.status === 404 || caught.status === 405)))
+        throw caught;
     },
   );
 }

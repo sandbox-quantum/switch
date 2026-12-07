@@ -1,34 +1,52 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { rpc } from '@renderer/lib/ipc';
-import { wakeDue } from './cloud-rest';
+import { wakeDue, wakeEnded } from './cloud-rest';
 import { CLOUD_MACHINES_KEY } from './use-cloud-agents';
 
 /**
- * Tell the server the person is back, when the app opens on `serverId` and
- * each time its window takes focus or comes into view: their sleeping cloud
- * machine wakes, and an awake one is kept from sleeping. The machine list is
- * read again at once, so the sidebar says it is waking without waiting for
- * its next poll.
+ * The signs that the person is at the app: its window took focus or came into
+ * view, or they clicked or typed in it. A window left open with nobody at it
+ * gives none, so it never keeps a machine awake.
+ */
+const SIGNS_OF_THE_PERSON = ['focus', 'pointerdown', 'keydown'] as const;
+
+/**
+ * Tell the server the person is here, when the app opens on `serverId` and
+ * at each sign of them after that, at most once a minute: their sleeping
+ * cloud machine wakes, and an awake one is kept from sleeping. The machine
+ * list is read again at once, so the sidebar says it is waking without
+ * waiting for its next poll. Mounted for the whole workspace, so it holds
+ * whichever sidebar tab or view is showing.
  */
 export function useWakeOnReturn(serverId: string | null) {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (serverId === null) return;
     const wake = () => {
-      if (document.visibilityState === 'hidden' || !wakeDue(serverId, Date.now())) return;
+      const now = Date.now();
+      if (document.visibilityState === 'hidden' || !wakeDue(serverId, now)) return;
       void rpc.switchServers
         .wakeCloudMachine(serverId)
-        .then(() => queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY, serverId] }))
+        .then((machine) => {
+          if (machine === null) wakeEnded(serverId, now, 'none');
+          return queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY, serverId] });
+        })
         .catch(() => {
-          // A failed wake leaves things as they were; a message still wakes the machine.
+          // Things are as they were; the next sign of the person tries again
+          // soon, and a message still wakes the machine.
+          wakeEnded(serverId, now, 'failed');
         });
     };
     wake();
-    window.addEventListener('focus', wake);
+    for (const sign of SIGNS_OF_THE_PERSON) {
+      window.addEventListener(sign, wake, { capture: true, passive: true });
+    }
     document.addEventListener('visibilitychange', wake);
     return () => {
-      window.removeEventListener('focus', wake);
+      for (const sign of SIGNS_OF_THE_PERSON) {
+        window.removeEventListener(sign, wake, { capture: true });
+      }
       document.removeEventListener('visibilitychange', wake);
     };
   }, [serverId, queryClient]);
