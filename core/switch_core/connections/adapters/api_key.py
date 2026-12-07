@@ -283,6 +283,10 @@ class ApiKeyAdapter:
         )
 
     async def revoke_connection(self, secret: ConnectionSecret, method: str) -> bool:
+        if self._sign_in.revoke is not None:
+            raise ConnectionNotRevocable(
+                f"Switch removed the stored credentials. {self._sign_in.revoke}"
+            )
         raise ConnectionNotRevocable(
             f"Switch has forgotten the {self._name} key but cannot revoke it. "
             f"Revoke it in {self._name} if it should stop working."

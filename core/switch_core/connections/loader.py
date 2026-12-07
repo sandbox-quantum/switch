@@ -499,12 +499,17 @@ class ApiKeyIdentity(BaseModel):
 
 class ApiKeySignIn(BaseModel):
     """How a person connects with a key: the fields they paste or pick, the
-    call that checks them, and where they make the key (`help_url`)."""
+    call that checks them, and where they make the key (`help_url`).
+    `revoke` is the sentence a disconnect ends with, on how to end the key at
+    the vendor, where the vendor's way is more than revoking a key."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     fields: list[ApiKeyField] = Field(min_length=1, max_length=4)
     identity: ApiKeyIdentity
     help_url: str | None = Field(default=None, pattern=HTTPS_URL_PATTERN)
+    revoke: str | None = Field(
+        default=None, min_length=1, max_length=200, pattern=r"^[^\n]+$"
+    )
 
     @model_validator(mode="after")
     def _fields_used_well(self) -> "ApiKeySignIn":

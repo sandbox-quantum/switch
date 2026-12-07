@@ -308,4 +308,7 @@ class TestUse:
             )
 
         assert removed.status_code == 200, removed.text
-        assert "Revoke it in Marketo" in removed.json()["warning"]
+        assert removed.json()["warning"] == (
+            "Switch removed the stored credentials. To invalidate them "
+            "completely, reset the client secret in Marketo."
+        )

@@ -14,6 +14,7 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 import { type ServiceConnection, connectServiceWithKey } from "../../data/api";
+import { sharesIntegrationIdentity } from "../agents/ServiceAccessSection";
 
 /**
  * Pasting a key-based connector's key: each field the catalog asks for, a
@@ -70,6 +71,9 @@ export default function KeyDialog({
               </>
             )}
           </DialogContentText>
+          {sharesIntegrationIdentity(connection) && (
+            <Alert severity="info">{handedKeysNote(connection.name)}</Alert>
+          )}
           {form.fields.map((field) =>
             field.choices ? (
               <TextField
@@ -116,4 +120,9 @@ export default function KeyDialog({
       </DialogActions>
     </Dialog>
   );
+}
+
+/** What connecting keys that are handed to agents' machines means. */
+export function handedKeysNote(name: string): string {
+  return `${name} credentials do not expire. Switch passes them to the machine running each granted agent, hidden from the agent. You can revoke them in ${name}.`;
 }

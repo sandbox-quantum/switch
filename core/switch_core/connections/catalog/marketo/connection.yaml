@@ -52,6 +52,7 @@ auth:
       account_id: scope
       label: scope
     help_url: https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/custom-services
+    revoke: To invalidate them completely, reset the client secret in Marketo.
 # The session host asks for the keys again within the hour, and stops using
 # them once the grant is gone.
 token: { kind: pass_through, max_lifetime: 3600 }
