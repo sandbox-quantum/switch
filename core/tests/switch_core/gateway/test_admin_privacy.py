@@ -169,6 +169,55 @@ class TestAPrivateRoom:
             ).status_code == 200
 
 
+class TestFreezing:
+    async def test_an_admin_freezes_a_private_room_without_being_shown_it(
+        self, asker: Asker
+    ) -> None:
+        room = await asker.world.room()
+        for persona in ADMINS:
+            frozen = await asker.ask(
+                persona, "POST", f"/rooms/{room}/freeze", {"reason": "incident"}
+            )
+            assert frozen.status_code == 200, frozen.text
+            assert frozen.json()["room"] is None
+            unfrozen = await asker.ask(persona, "POST", f"/rooms/{room}/unfreeze")
+            assert unfrozen.status_code == 200, unfrozen.text
+            assert unfrozen.json()["room"] is None
+
+    async def test_the_operator_is_shown_the_room_they_froze(
+        self, asker: Asker
+    ) -> None:
+        room = await asker.world.room()
+        frozen = await asker.ask(
+            Persona.OPERATOR, "POST", f"/rooms/{room}/freeze", {"reason": "incident"}
+        )
+        assert frozen.status_code == 200, frozen.text
+        assert frozen.json()["room"]["id"] == room
+        assert frozen.json()["room"]["freeze"]["reason"] == "incident"
+
+
+class TestRoomGroups:
+    async def test_an_admin_files_rooms_they_can_see_and_no_private_one(
+        self, asker: Asker
+    ) -> None:
+        open_room = await asker.world.readable_room()
+        private = await asker.world.room()
+        for persona in ADMINS:
+            created = await asker.ask(
+                persona, "POST", "/room-groups", {"name": f"group-{persona.value}"}
+            )
+            assert created.status_code == 201, created.text
+            group = created.json()["id"]
+            filed = await asker.ask(
+                persona, "PUT", f"/room-groups/{group}/rooms", {"room_ids": [open_room]}
+            )
+            assert filed.status_code == 200, filed.text
+            refused = await asker.ask(
+                persona, "PUT", f"/room-groups/{group}/rooms", {"room_ids": [private]}
+            )
+            assert refused.status_code == 403, refused.text
+
+
 class TestAChat:
     async def test_admins_can_neither_read_nor_join_it(self, asker: Asker) -> None:
         chat = await asker.world.chat()
