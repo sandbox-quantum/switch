@@ -1419,6 +1419,19 @@ ROUTES: dict[str, Case] = {
         anyone(ok=503),
         why="Your own sign-in, from the dashboard; this server has no Atlassian app to sign in through.",
     ),
+    "POST /gateway/service-connections/{service}/flows/paste": post(
+        f"{G}/service-connections/atlassian/flows/paste",
+        anyone(ok=503),
+        why="Your own manual-step sign-in; this server has no Atlassian app to sign in through.",
+    ),
+    "POST /gateway/service-connections/{service}/flows/{flow_id}/paste": post(
+        f"{G}/service-connections/atlassian/flows/{{service_flow}}/paste",
+        owner(ok=503, refused=410),
+        json={
+            "address": "http://127.0.0.1:39235/switch-services/callback?code=m&state=m"
+        },
+        why="Its owner's; refused then, this server having no Atlassian app.",
+    ),
     "GET /gateway/service-connections/{service}/flows/{flow_id}": get(
         f"{G}/service-connections/atlassian/flows/{{service_flow}}",
         owner(refused=410),

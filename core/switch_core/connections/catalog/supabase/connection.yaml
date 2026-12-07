@@ -22,9 +22,12 @@ auth:
     # expire (client_secret_expires_at is 0).
     registration: dynamic
     # Supabase matches a loopback redirect exactly, port included (measured:
-    # a redirect without the registered port is refused), so sign-ins come
-    # back to Switch Console on a port registered with the client.
-    redirect: [loopback]
+    # a redirect without the registered port is refused), so Console's
+    # sign-ins come back to it on a port registered with the client. Sign-ins
+    # started on the web come back to Core's callback, which Supabase takes
+    # from any client registered with it, with no admin step (measured
+    # 2026-12-07).
+    redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Supabase advertises no revocation endpoint.
     remove_access: >-
