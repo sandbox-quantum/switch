@@ -1076,6 +1076,15 @@ class Invitation(TenantScoped, Base):
     (`db/stores/invitation_store.py`) is the decrement that cannot lose that
     race; the constraint is what makes any other decrement fail loudly instead
     of over-granting membership.
+
+    `organization_link` marks a link made for an organization whose members
+    its directory keeps (WorkOS): redeeming it adds the person to the
+    directory's organization as a Member, the one way into such an
+    organization other than its own e-mailed invitation. It is always a link
+    for a Member, which a check holds. `allowed_domains`, when set, are the
+    email domains (lowercase) it is good for; null is any verified address.
+    A link without the mark is a workspace's, which a linked organization
+    refuses, including one made before the organization was linked.
     """
 
     __tablename__ = "invitations"
@@ -1084,6 +1093,10 @@ class Invitation(TenantScoped, Base):
         CheckConstraint("role IN ('admin', 'member')", name="ck_invitations_role"),
         CheckConstraint(
             "uses_remaining >= 0", name="ck_invitations_uses_remaining_not_negative"
+        ),
+        CheckConstraint(
+            "NOT organization_link OR (email IS NULL AND role = 'member')",
+            name="ck_invitations_organization_link_is_member_link",
         ),
     )
 
@@ -1106,6 +1119,12 @@ class Invitation(TenantScoped, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    organization_link: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    allowed_domains: Mapped[list[str] | None] = mapped_column(
+        ARRAY(Text), nullable=True
     )
 
 

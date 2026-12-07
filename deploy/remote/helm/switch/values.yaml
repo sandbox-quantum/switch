@@ -1250,7 +1250,7 @@ decision:
         file: Qwen3.5-4B-Q4_K_M.gguf
         # Hex SHA-256 of the file. Empty skips the check (not recommended).
         sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
-        downloaderImage: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+        downloaderImage: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
       # llama.cpp's /health is 503 until the model is loaded (seconds).
       startupProbe:
         periodSeconds: 5

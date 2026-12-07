@@ -45,9 +45,19 @@ describe('pathScope', () => {
     symlinkSync(home, join(work, 'up'));
     symlinkSync(join(home, 'not-yet.txt'), join(work, 'dangling.txt'));
     symlinkSync(join(work, 'src'), join(work, 'source'));
+    symlinkSync(join(home, 'projects'), join(work, 'src', 'link'));
+    symlinkSync(join(home, 'missing-dir'), join(work, 'src', 'dangling-dir'));
     expect(scopeIn(work, 'up/.zshrc')).toBe('outside');
     expect(scopeIn(work, 'dangling.txt')).toBe('outside');
     expect(scopeIn(work, 'source/a.ts')).toBe('workspace');
+    expect(pathScope('src/link/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
+    expect(pathScope('src/dangling-dir/../.zshrc', { cwd: work, env: { HOME: home } })).toEqual({
+      scope: 'outside',
+      real: join(home, '.zshrc'),
+    });
   });
 
   it('places a file with another hard link outside, wherever the other is', () => {
@@ -62,8 +72,11 @@ describe('pathScope', () => {
 
   it("protects git's own directory inside the workspace", () => {
     expect(scopeIn(work, '.git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.Git/hooks/pre-commit')).toBe('protected');
+    expect(scopeIn(work, '.GIT/config')).toBe('protected');
     expect(scopeIn(work, '.git/config')).toBe('protected');
     expect(scopeIn(work, 'vendor/lib/.git/hooks/post-checkout')).toBe('protected');
+    expect(scopeIn(work, 'vendor/lib/.Git/hooks/post-checkout')).toBe('protected');
   });
 
   it("protects the home directory's dot entries and Switch's state when the workspace is home", () => {

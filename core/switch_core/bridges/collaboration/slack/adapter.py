@@ -92,6 +92,10 @@ from switch_core.bridges.collaboration.session.renderers.slack import (
 from switch_core.bridges.collaboration.slack.agent_groups import (
     SlackAgentGroupDirectory,
 )
+from switch_core.bridges.collaboration.slack.app_home import (
+    HOME_VIEW_VERSION,
+    home_view,
+)
 from switch_core.bridges.collaboration.slack.avatar import (
     on_slack_background,
     slack_icon_argument,
@@ -4685,6 +4689,8 @@ class SlackAdapter(PlatformAdapter):
             await self._handle_subteam_updated(event.get("subteam") or {})
         elif event_type in ("reaction_added", "reaction_removed"):
             await self._handle_reaction(event, added=event_type == "reaction_added")
+        elif event_type == "app_home_opened":
+            await self._handle_app_home_opened(event)
 
     async def _handle_interactive(self, payload: dict[str, Any]) -> None:
         """Someone operated a Block Kit control on one of our messages.
@@ -4705,6 +4711,9 @@ class SlackAdapter(PlatformAdapter):
         list, and a press this bridge did not put there is somebody else's.
         """
         if payload.get("type") != "block_actions":
+            return
+        if (payload.get("view") or {}).get("type") == "home":
+            # The Home tab holds only link buttons, which Slack opens itself.
             return
         if self._on_interaction is None:
             return
@@ -4916,6 +4925,40 @@ class SlackAdapter(PlatformAdapter):
             custom=False,
             added=added,
         )
+
+    async def _handle_app_home_opened(self, event: dict[str, object]) -> None:
+        """Someone opened the app in Slack. Publish the Home tab for them
+        unless the view they already have is the current one; Slack sends that
+        view with the event, and none until one has been published."""
+        if event.get("tab") != "home":
+            return
+        user_id = str(event.get("user") or "")
+        if not user_id:
+            return
+        shown = event.get("view")
+        if (
+            isinstance(shown, dict)
+            and shown.get("private_metadata") == HOME_VIEW_VERSION
+        ):
+            return
+        if self._web_client is None or not self._bot_user_id:
+            logger.error(
+                "Cannot publish the Slack Home tab for %s: the Slack client is "
+                "not connected",
+                user_id,
+            )
+            return
+        try:
+            await self._web_client.views_publish(
+                user_id=user_id, view=home_view(self._bot_user_id)
+            )
+        except SlackApiError as exc:
+            logger.error(
+                "Could not publish the Slack Home tab for %s in workspace %s: %s",
+                user_id,
+                self._config.workspace_id,
+                _slack_response_field(exc, "error") or exc,
+            )
 
     def _is_own_post(self, message: dict[str, object]) -> bool:
         """Whether the bridge's own bot wrote `message` (loop prevention).
@@ -5430,6 +5473,7 @@ class SlackAdapter(PlatformAdapter):
             or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
             or parts.scheme != "https"
             or port not in (None, 443)
+            or "@" in parts.netloc
             or parts.username
             or parts.password
             or not _SLACK_FILE_HOST_RE.fullmatch(host)
@@ -5440,7 +5484,7 @@ class SlackAdapter(PlatformAdapter):
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (
-            httpx.AsyncClient() as client,
+            httpx.AsyncClient(follow_redirects=False) as client,
             client.stream(
                 "GET",
                 url,

@@ -146,7 +146,10 @@ from switch_core.gateway.workspace_creation import (
     lock_workspace_allowance,
     refuse_a_workspace_name_taken,
 )
-from switch_core.invitation_revocation import revoke_invitations_made_by
+from switch_core.invitation_revocation import (
+    revoke_invitations_made_by,
+    revoke_organization_links_made_by,
+)
 from switch_core.organization_access import (
     AccessRevocation,
     end_access_through_organization,
@@ -1352,6 +1355,15 @@ async def _end_access_through_organization(
                 reason="organization_admin_access_ended",
             ):
                 await bound.commit()
+    # Skipped above where they are the workspace's admin too, which leaves
+    # alone what they made as one; the organization's links go regardless.
+    await revoke_organization_links_made_by(
+        session_factory,
+        organization_id=organization_id,
+        user_id=user_id,
+        actor_id=actor_id,
+        reason="organization_admin_access_ended",
+    )
     return warning
 
 
@@ -1759,6 +1771,7 @@ def _invitation_response(
         state=invitation.state,
         created_at=invitation.created_at,
         expires_at=invitation.expires_at,
+        accept_url=invitation.accept_url,
     )
 
 

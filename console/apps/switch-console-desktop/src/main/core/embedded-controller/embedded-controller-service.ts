@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import {
   allowInPolicy,
   type DeviceConsentNeed,
@@ -156,6 +157,14 @@ export function unsupportedPlatformReason(platform: NodeJS.Platform): string | n
 
 type Runner = { supervisor: ControllerSupervisor; phase: EmbeddedControllerPhase };
 
+/**
+ * Whether two directories are the same folder once resolved, the way the
+ * device policy keeps them: `/srv/repo` is `C:\srv\repo` on Windows.
+ */
+function sameDirectory(a: string, b: string): boolean {
+  return resolve(a) === resolve(b);
+}
+
 /** The parts of `need` the person has not said no to; null when nothing is left to ask. */
 function stillAsked(
   serverId: string,
@@ -169,7 +178,7 @@ function stillAsked(
         denial.agentId === part.agentId &&
         denial.ask === part.ask &&
         (part.ask !== 'directory' ||
-          (denial.ask === 'directory' && denial.directory === part.directory))
+          (denial.ask === 'directory' && sameDirectory(denial.directory, part.directory)))
     );
   const bypass = need.bypass && !denied({ serverId, agentId: need.agentId, ask: 'bypass' });
   const directory =

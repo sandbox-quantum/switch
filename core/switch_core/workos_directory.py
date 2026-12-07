@@ -92,6 +92,22 @@ NOT_FROM_SWITCH_YET = (
 ACCEPT_THE_ORGANIZATION_INVITATION = (
     "Accept the email invitation to this organization first."
 )
+# Redeeming an organization invite link (`gateway/organization_invite_links.py`).
+LINK_MAKER_GONE = (
+    "This invite link no longer works: whoever made it is no longer an admin "
+    "of this organization. Ask an admin for a new one."
+)
+REMOVED_FROM_ORGANIZATION = (
+    "You were removed from this organization. Ask an admin to invite you again."
+)
+INVITATION_PENDING = (
+    "You already have an invitation to this organization: accept the one in "
+    "your email instead."
+)
+NO_IDENTITY_TO_ADD = (
+    "Your account isn't signed in through your organization's account, so it "
+    "can't be added to it. Sign in through it, then open the link again."
+)
 NOT_IN_THE_ACCOUNT = (
     "They are not a member of your organization's account; add them there first."
 )
@@ -250,7 +266,50 @@ class WorkOSDirectory:
             raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
         return body
 
-    async def _list(self, path: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    async def _post(self, path: str, body: Mapping[str, str]) -> dict[str, Any]:
+        """`_get`'s POST: the same refusals, for a create WorkOS answers 200
+        or 201."""
+        try:
+            response = await self._http.post(
+                f"{self._api_url}{path}",
+                json=dict(body),
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                timeout=WORKOS_TIMEOUT_SECONDS,
+            )
+        except httpx.HTTPError as error:
+            raise DirectoryUnavailable(
+                f"WorkOS could not be reached ({type(error).__name__})."
+            ) from error
+        except OutboundHostUnresolved as error:
+            logger.error("WorkOS's host does not resolve: %s", error)
+            raise DirectoryUnavailable(
+                "WorkOS could not be reached (its host does not resolve)."
+            ) from error
+        except OutboundURLRefused as error:
+            logger.error("WorkOS is refused as a destination: %s", error)
+            raise DirectoryUnavailable(
+                "WorkOS could not be reached (its address is refused)."
+            ) from error
+        if response.status_code not in (200, 201):
+            detail = _refusal_detail(response)
+            raise WorkOSRefused(
+                f"WorkOS answered {response.status_code} for {path}: {detail}",
+                response.status_code,
+                detail,
+            )
+        try:
+            answered = response.json()
+        except ValueError as error:
+            raise DirectoryUnavailable(
+                f"WorkOS answered {path} with no JSON."
+            ) from error
+        if not isinstance(answered, dict):
+            raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
+        return answered
+
+    async def _list(
+        self, path: str, params: Mapping[str, str | list[str]]
+    ) -> list[dict[str, Any]]:
         """Every item of a paginated list, page by page."""
         found: list[dict[str, Any]] = []
         after: str | None = None
@@ -570,6 +629,80 @@ class WorkOSDirectory:
         if organization.workos_organization_id is None:
             return None
         raise DirectoryRefusal(ACCEPT_THE_ORGANIZATION_INVITATION)
+
+    async def administers(
+        self, organization: Organization, subject: str | None
+    ) -> bool:
+        """From WorkOS's own membership, with the API key: what Switch's rows
+        say can lag the mirror by up to its poll."""
+        workos_organization_id = organization.workos_organization_id
+        if workos_organization_id is None:
+            return True
+        if subject is None:
+            return False
+        role = await self.membership_role(subject, workos_organization_id)
+        return role == ORGANIZATION_ADMIN_ROLE
+
+    async def join_by_link(
+        self,
+        organization: Organization,
+        subject: str | None,
+        maker_subject: str | None,
+    ) -> None:
+        """With the API key, since nobody who administers the organization is
+        signed in to send it through the members service: the maker's role is
+        read again, then the person's memberships of the organization in any
+        state, and a Member (`viewer`) membership created only where they hold
+        none. WorkOS's create reactivates an inactive membership, which would
+        undo an admin's removal, so one is refused; a pending one is left to
+        the invitation it belongs to; an active one needs nothing.
+
+        Called before the join commits. Should the commit fail after WorkOS
+        has made the membership, the person is in the directory's organization
+        without a use spent, and the mirror (`workos_mirror.py`) brings them
+        into Switch's on their next sign-in, as for any membership made in
+        WorkOS."""
+        workos_organization_id = organization.workos_organization_id
+        if workos_organization_id is None:
+            return None
+        if not await self.administers(organization, maker_subject):
+            raise DirectoryRefusal(LINK_MAKER_GONE)
+        if subject is None:
+            raise DirectoryRefusal(NO_IDENTITY_TO_ADD)
+        statuses = {
+            item.get("status")
+            for item in await self._list(
+                "/user_management/organization_memberships",
+                {
+                    "user_id": subject,
+                    "organization_id": workos_organization_id,
+                    # WorkOS lists only active memberships unless asked for
+                    # others, and an inactive one unseen here would be
+                    # reactivated by the create below.
+                    "statuses": ["active", "inactive", "pending"],
+                },
+            )
+        }
+        if "active" in statuses:
+            return None
+        if "inactive" in statuses:
+            raise DirectoryRefusal(REMOVED_FROM_ORGANIZATION)
+        if "pending" in statuses:
+            raise DirectoryRefusal(INVITATION_PENDING)
+        await self._post(
+            "/user_management/organization_memberships",
+            {
+                "user_id": subject,
+                "organization_id": workos_organization_id,
+                "role_slug": MEMBER_ROLE_IN_WORKOS,
+            },
+        )
+        logger.info(
+            "WorkOS user %s made a Member of WorkOS organization %s by an "
+            "organization invite link",
+            subject,
+            workos_organization_id,
+        )
 
     async def set_role(
         self,

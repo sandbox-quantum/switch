@@ -46,7 +46,11 @@ describe('escapeCmdExeCommand', () => {
   });
 
   it('refuses a program path with percent expansion', () => {
-    for (const command of ['C:\\%USERNAME%\\npm.cmd', 'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd'])
+    for (const command of [
+      'C:\\%USERNAME%\\npm.cmd',
+      'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd',
+      '%=C:%\\npm.cmd',
+    ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
 });
@@ -72,6 +76,9 @@ describe('escapeCmdExeArgument', () => {
       '%PATH:~0,5%',
       '%PATH:a=b%',
       'x%_x%y',
+      '%=C:%',
+      '%=C:%\\..\\..\\windows\\system32\\calc.exe',
+      '%=ExitCode%',
     ])
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
   });
@@ -80,9 +87,11 @@ describe('escapeCmdExeArgument', () => {
     for (const argument of [
       '50%',
       'https://host/pkg%20name.tgz',
+      'https://host/a%20b%20c',
       '--format=%s',
       '% up 10%',
       '%1',
+      '%1%',
       '%*',
       '%~dp0',
     ])
@@ -108,12 +117,52 @@ describe('resolveWindowsCommandPath', () => {
     expect(resolved).toBe('C:\\Program Files\\nodejs\\npm.CMD');
   });
 
-  it('does not search the working directory unless one is given', () => {
-    const fileExists = existsIn(['C:\\repo\\npm.cmd']);
-    expect(resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists })).toBeNull();
+  it('does not search the working directory for bare command names', () => {
+    const repoOnly = existsIn(['C:\\repo\\npm.cmd']);
     expect(
-      resolveWindowsCommandPath({ command: 'npm', cwd: 'C:\\repo', env: WINDOWS_ENV, fileExists })
+      resolveWindowsCommandPath({ command: 'npm', env: WINDOWS_ENV, fileExists: repoOnly })
+    ).toBeNull();
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: repoOnly,
+      })
+    ).toBeNull();
+
+    const repoAndPath = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists: repoAndPath,
+      })
+    ).toBe('C:\\Program Files\\nodejs\\npm.CMD');
+  });
+
+  it('resolves relative command paths with a separator against cwd when given', () => {
+    const fileExists = existsIn(['C:\\repo\\npm.cmd', 'C:\\repo\\scripts\\build.cmd']);
+    expect(
+      resolveWindowsCommandPath({ command: '.\\npm', env: WINDOWS_ENV, fileExists })
+    ).toBeNull();
+    expect(
+      resolveWindowsCommandPath({
+        command: '.\\npm',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists,
+      })
     ).toBe('C:\\repo\\npm.CMD');
+    expect(
+      resolveWindowsCommandPath({
+        command: 'scripts\\build',
+        cwd: 'C:\\repo',
+        env: WINDOWS_ENV,
+        fileExists,
+      })
+    ).toBe('C:\\repo\\scripts\\build.CMD');
   });
 
   it('returns null when the command already has an extension', () => {
@@ -204,7 +253,7 @@ describe('resolveExecFileSpawn', () => {
   });
 
   it('refuses to build a batch command line that could trigger percent expansion', () => {
-    for (const args of [['%PATH%'], ['%FOO:~0,5%']]) {
+    for (const args of [['%PATH%'], ['%FOO:~0,5%'], ['%=C:%']]) {
       expect(() =>
         resolveExecFileSpawn({
           command: 'npm',
