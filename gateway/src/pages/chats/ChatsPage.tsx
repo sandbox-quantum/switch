@@ -349,7 +349,9 @@ const RoomList = observer(function RoomList({
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
       <MessagingAppBanner
         canConnect={canAdminTenant}
-        connections={bridges.data ?? null}
+        connections={
+          bridges.data?.map((bridge) => ({ type: bridge.bridge_type, status: bridge.status })) ?? null
+        }
         onOpen={() => navigate("/settings/messaging-apps")}
       />
       <NewRoomRow onCreate={() => setCreating(true)} />

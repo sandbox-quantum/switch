@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry } from "../../data/api";
 import { chatsScope, rememberChatsLocation, rememberedChatsLocation } from "../../data/chatsLanding";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
+import { platformLabel } from "../../theme/format";
 import ChatsPage from "./ChatsPage";
 import type { WebChats } from "./webChats";
 import { WEB_SERVER_ID } from "./webServer";
@@ -208,7 +209,11 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
           <Where />
         </MemoryRouter>
       </QueryClientProvider>,
-      { chats: store, unsavedChat: (roomId) => directChats.unsavedChat(roomId) },
+      {
+        chats: store,
+        unsavedChat: (roomId) => directChats.unsavedChat(roomId),
+        bridgePlatformLabel: (type) => (type ? platformLabel(type) : "messaging app"),
+      },
     ),
   );
 }
@@ -383,7 +388,7 @@ describe("ChatsPage", () => {
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
     const banner = await within(list).findByRole("button", {
-      name: "Use your agents in Slack or Discord",
+      name: "Use your agents in Slack",
     });
     expect(within(list).queryByRole("button", { name: "Connect a messaging app" })).toBeNull();
     expect(banner.getAttribute("aria-describedby")).not.toBeNull();
@@ -392,6 +397,21 @@ describe("ChatsPage", () => {
     );
     fireEvent.click(banner);
     expect(screen.getByTestId("where").textContent).toBe("/settings/messaging-apps");
+  });
+
+  it("names for a member the apps connected and working, whichever they are", async () => {
+    api.fetchBridges.mockResolvedValue([
+      { bridge_id: "b1", bridge_type: "teams", display_name: "Acme Teams", status: "active" },
+      { bridge_id: "b2", bridge_type: "slack", display_name: "Acme Slack", status: "error" },
+      { bridge_id: "b3", bridge_type: "telegram", display_name: "example_bot", status: "active" },
+    ] as never);
+    renderAt("/chats?tab=rooms", storeWith([]));
+    const list = await screen.findByLabelText("Your rooms");
+    expect(
+      await within(list).findByRole("button", {
+        name: "Use your agents in Microsoft Teams or Telegram",
+      }),
+    ).toBeTruthy();
   });
 
   it("shows a member no banner while no messaging app is connected", async () => {

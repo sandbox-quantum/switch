@@ -4,13 +4,27 @@ import { ChatHostProvider } from '../host';
 import { stubChatHost } from '../testing';
 import { MessagingAppBanner } from './messaging-app-banner';
 
-const ACTIVE = { status: 'active' };
-const STOPPED = { status: 'error' };
+const LABELS: Record<string, string> = {
+  slack: 'Slack',
+  discord: 'Discord',
+  teams: 'Microsoft Teams',
+  telegram: 'Telegram',
+  mattermost: 'Mattermost',
+};
 
-function banner(canConnect: boolean, connections: readonly { status: string }[] | null) {
+const ACTIVE = { type: 'slack', status: 'active' };
+const STOPPED = { type: 'discord', status: 'error' };
+const active = (type: string) => ({ type, status: 'active' });
+
+function banner(
+  canConnect: boolean,
+  connections: readonly { type: string; status: string }[] | null
+) {
   const onOpen = vi.fn();
   const { container } = render(
-    <ChatHostProvider host={stubChatHost()}>
+    <ChatHostProvider
+      host={stubChatHost({ bridgePlatformLabel: (type) => LABELS[type ?? ''] ?? 'messaging app' })}
+    >
       <MessagingAppBanner canConnect={canConnect} connections={connections} onOpen={onOpen} />
     </ChatHostProvider>
   );
@@ -45,10 +59,50 @@ describe('MessagingAppBanner', () => {
   it('asks someone who cannot connect an app to link their account instead, on the same page, once one is connected', () => {
     const { onOpen } = banner(false, [STOPPED, ACTIVE]);
     expect(screen.queryByRole('button', { name: 'Connect a messaging app' })).toBeNull();
-    const button = screen.getByRole('button', { name: 'Use your agents in Slack or Discord' });
+    const button = screen.getByRole('button', { name: 'Use your agents in Slack' });
     expect(button).toHaveAccessibleDescription('Link your account');
     fireEvent.click(button);
     expect(onOpen).toHaveBeenCalledOnce();
+  });
+
+  it('names for someone who cannot connect an app only the apps connected and working, each once, with their icons', () => {
+    const { container } = banner(false, [active('teams')]);
+    expect(screen.getByRole('button', { name: 'Use your agents in Microsoft Teams' })).toBeTruthy();
+    expect(
+      [...container.querySelectorAll('[data-bridge-icon]')].map((icon) =>
+        icon.getAttribute('data-bridge-icon')
+      )
+    ).toEqual(['teams']);
+    cleanup();
+
+    banner(false, [active('slack'), STOPPED, active('telegram'), active('slack')]);
+    expect(
+      screen.getByRole('button', { name: 'Use your agents in Slack or Telegram' })
+    ).toBeTruthy();
+    cleanup();
+
+    banner(false, [active('mattermost')]);
+    expect(screen.getByRole('button', { name: 'Use your agents in Mattermost' })).toBeTruthy();
+    cleanup();
+
+    const many = banner(false, [
+      active('slack'),
+      active('teams'),
+      active('discord'),
+      active('telegram'),
+    ]);
+    expect(
+      screen.getByRole('button', {
+        name: 'Use your agents in Slack, Microsoft Teams, Discord or Telegram',
+      })
+    ).toBeTruthy();
+    expect(many.container.querySelectorAll('[data-bridge-icon]')).toHaveLength(3);
+  });
+
+  it('keeps the same words for an admin whatever is connected', () => {
+    banner(true, [active('teams')]);
+    const button = screen.getByRole('button', { name: 'Connect a messaging app' });
+    expect(button).toHaveAccessibleDescription('Bring your agents to Slack or Discord');
   });
 
   it('is not there for someone who cannot connect an app while none is connected and working', () => {

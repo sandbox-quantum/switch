@@ -74,6 +74,7 @@ import type { ChatsStore } from '@switch-console/chat-ui/stores/chats-store';
 import { stubChatHost } from '@switch-console/chat-ui/testing';
 import { SidebarMainSection } from '@renderer/features/sidebar/main-section';
 import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
+import { bridgePlatformLabel } from '@renderer/lib/components/bridge-platform';
 
 const SHOTS = '../../../../build/acceptance/rooms-sidebar';
 
@@ -111,6 +112,7 @@ async function mountRoomsTab(): Promise<HTMLElement> {
             chats: { unread: () => 0 } as unknown as ChatsStore,
             BridgeIcon,
             hasBridgeIcon,
+            bridgePlatformLabel,
           })}
         >
           <SidebarMainSection />
@@ -180,13 +182,32 @@ it('asks a member, who cannot connect an app, to link their account there once o
   const el = await mountRoomsTab();
   await page.viewport(400, 400);
   const list = page.elementLocator(el.querySelector<HTMLElement>('div[aria-label="Rooms"]')!);
-  const banner = list.getByRole('button', { name: 'Use your agents in Slack or Discord' });
+  const banner = list.getByRole('button', { name: 'Use your agents in Slack' });
   await expect.element(banner).toHaveAccessibleDescription('Link your account');
   expect(mayConnectMessagingApp).toHaveBeenCalledWith('ws');
   expect(listBridges).toHaveBeenCalledWith('ws');
   await page.screenshot({ path: `${SHOTS}/messaging-banner-member.png`, element: el });
   await banner.click();
   expect(navigate).toHaveBeenCalledWith('settings', { tab: 'messaging-apps' });
+});
+
+it('names for a member the apps connected, whichever they are', async () => {
+  mayConnectMessagingApp.mockReturnValue(false);
+  listBridges.mockResolvedValue([
+    { id: 'b-1', type: 'teams', displayName: 'Acme Teams', status: 'active' },
+    { id: 'b-2', type: 'slack', displayName: 'Acme Slack', status: 'error' },
+    { id: 'b-3', type: 'telegram', displayName: 'example_bot', status: 'active' },
+  ]);
+  const el = await mountRoomsTab();
+  await page.viewport(400, 400);
+  const list = page.elementLocator(el.querySelector<HTMLElement>('div[aria-label="Rooms"]')!);
+  await expect
+    .element(list.getByRole('button', { name: 'Use your agents in Microsoft Teams or Telegram' }))
+    .toHaveAccessibleDescription('Link your account');
+  await page.screenshot({
+    path: `${SHOTS}/messaging-banner-member-teams-telegram.png`,
+    element: el,
+  });
 });
 
 it('shows a member no banner while no messaging app is connected', async () => {
