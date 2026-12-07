@@ -398,9 +398,11 @@ version of their own to them without also giving them a release of their own.
   would refuse; with none connected, they are told to ask a workspace admin,
   and "Use another app" replaces "Connect another app" once set up. Admins
   see the connected apps first and the rest under "Or connect another app".
-  The banner above New Room asks them to link their account instead of
-  connecting an app, and only once an app is connected and working: until
-  then they see no banner.
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -6391,11 +6393,17 @@ version of their own to them without also giving them a release of their own.
   would refuse; with none connected, they are told to ask a workspace admin,
   and "Use another app" replaces "Connect another app" once set up. Admins
   see the connected apps first and the rest under "Or connect another app".
-  The banner above New Room asks them to link their account instead of
-  connecting an app, and only once an app is connected and working: until
-  then they see no banner. An Org Admin of the workspace's organization
-  counts as an admin here, in the Connect a messaging app dialog and on the
-  Messaging apps page, as the server already counts them.
+  Where the only app connected has no card (Mattermost), the cards say it is
+  connected and name the apps the setup covers, to admins too. The banner
+  above New Room asks them to link their account on the apps connected,
+  naming those, instead of connecting an app, and only once an app is
+  connected and working: until then they see no banner. On the Switch
+  Telegram app, Connect a group in the setup checklist shows the group link
+  and code straight away, which a member may use too, where it opened the
+  Connect a messaging app dialog that refused them. An Org Admin of the
+  workspace's organization counts as an admin here, in the Connect a
+  messaging app dialog and on the Messaging apps page, as the server already
+  counts them.
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a
   check mark and "Linked @handle to your Switch account" until Done (Continue
