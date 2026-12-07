@@ -724,37 +724,8 @@ class TestOneConnection:
         assert copy is not None and not copy.active
         assert platform.listening == [held.adapter]
 
-    async def test_a_reply_is_posted_once(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[_Process],
-        platform: _Platform,
-        bridge: _Bridge,
-    ) -> None:
-        await _boot_two(postgres_url, session_factory, processes)
-
-        await _say(session_factory, bridge, "hello channel")
-
-        assert await _posted(platform, 1) == ["hello channel"]
-
 
 class TestHandingOver:
-    async def test_the_channel_is_told_once_that_it_is_connected(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[_Process],
-        platform: _Platform,
-        bridge: _Bridge,
-    ) -> None:
-        await _boot_two(postgres_url, session_factory, processes)
-        await _eventually(lambda: len(platform.connection_notices) >= 1)
-        # Long enough for the quiet copy to have said it too, had it.
-        await asyncio.sleep(0.3)
-
-        assert platform.connection_notices == [CHANNEL]
-
     async def test_the_next_holder_resumes_with_no_repeat_and_no_gap(
         self,
         postgres_url: str,
@@ -917,47 +888,13 @@ class TestHandingOver:
         processes: list[_Process],
         platform: _Platform,
         bridge: _Bridge,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """On a platform that sends nothing again to a connection that was
         not open, the next holder reads back from shortly before the last
         one let go: what was said in between reaches the room, and what the
-        last holder had heard is not stored twice."""
-        await _reading(session_factory, bridge)
-        holder, other = _holder(
-            await _boot_two(postgres_url, session_factory, processes),
-            bridge.bridge_id,
-        )
-        await platform.say(user_id="U1", text="heard", ref="m1")
-        await holder.stop()
-        platform.say_unheard(user_id="U1", text="missed", ref="m2")
-        await other.ownership.balance()
-        taken = other.bridges.get(bridge.bridge_id)
-        assert taken is not None
-        await _eventually(lambda: _read_back_by(platform, taken.adapter) is not None)
-        await platform.say(user_id="U1", text="heard after", ref="m3")
-
-        since = _read_back_by(platform, taken.adapter)
-        assert since is not None and since < platform.history[0][0]
-        person = await _person(session_factory, bridge)
-        assert await _room_bodies(session_factory, bridge.room_id, person) == [
-            "heard",
-            "missed",
-            "heard after",
-        ]
-
-    async def test_a_post_read_back_after_it_was_handled_is_not_handled_again(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[_Process],
-        platform: _Platform,
-        bridge: _Bridge,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The read-back hands on again what the last holder heard just
-        before it let go. Its rows are written once, and what handling a post
-        does besides (a card answer, a Switch Trust check and its notice, an
-        upload) does not run again either."""
+        last holder had heard is neither stored nor handled twice (a card
+        answer, a Switch Trust check and its notice, an upload)."""
         handled: list[str] = []
         handle = CollaborationCore._handle_inbound_message
 
@@ -978,12 +915,16 @@ class TestHandingOver:
         taken = other.bridges.get(bridge.bridge_id)
         assert taken is not None
         await _eventually(lambda: _read_back_by(platform, taken.adapter) is not None)
-
         assert handled == ["m1", "m2"]
+        await platform.say(user_id="U1", text="heard after", ref="m3")
+
+        since = _read_back_by(platform, taken.adapter)
+        assert since is not None and since < platform.history[0][0]
         person = await _person(session_factory, bridge)
         assert await _room_bodies(session_factory, bridge.room_id, person) == [
             "heard",
             "missed",
+            "heard after",
         ]
 
     async def test_a_bridge_turned_back_on_reads_nothing_back(
@@ -1058,32 +999,6 @@ class TestHandingOver:
             "heard",
             "said as it opened",
         ]
-
-    async def test_the_read_back_waits_until_the_platforms_events_arrive(
-        self,
-        postgres_url: str,
-        session_factory: async_sessionmaker[AsyncSession],
-        processes: list[_Process],
-        platform: _Platform,
-        bridge: _Bridge,
-    ) -> None:
-        """Read before then, what was said between the read and the events
-        arriving would be in neither."""
-        await _reading(session_factory, bridge)
-        holder, other = _holder(
-            await _boot_two(postgres_url, session_factory, processes),
-            bridge.bridge_id,
-        )
-        await holder.stop()
-        platform.live = False
-        await other.ownership.balance()
-        taken = other.bridges.get(bridge.bridge_id)
-        assert taken is not None
-        await asyncio.sleep(1.0)
-        assert _read_back_by(platform, taken.adapter) is None
-
-        platform.live = True
-        await _eventually(lambda: _read_back_by(platform, taken.adapter) is not None)
 
     async def test_a_connection_up_before_the_bridge_starts_reads_its_channels(
         self,

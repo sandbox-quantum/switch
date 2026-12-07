@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 and 2 are done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 3 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -307,6 +307,38 @@ tests and the box controller's own suite
   seconds of the area's 247. Two cases of the route walk, the slowest file
   here, account for most of that.
 
+## Phase 3: ownership, leases and presence (done)
+
+Again without the property checkers. The area is small: 10 files and 5,512
+lines, almost all of them race and hand-over tests that run two processes
+against real Postgres.
+
+- **How the tests were chosen.** One reviewer proposed 7 deletions and 2
+  folds:
+  - two copies of reply tests in `TestV1Machines`;
+  - "posted, answered or told once" checks that a longer hand-over test
+    already makes with both processes up;
+  - a hash-split check and a lease-lapse take-over that a neighbouring test
+    already holds.
+- **The parity check.** 12,568 mutants. The dropped tests kill 871, and the
+  remaining tests kill 868. The three missed mutants are all at one step: a
+  post the read-back hands on again is marked handled. They were the
+  planned fold. The handled-once count moved into the kept read-back test,
+  and a targeted run shows that test kills all three. The run took about 4
+  hours, longer than phase 2's: every mutant a dropped test kills reruns
+  the remaining tests that reach it, and here each one starts two
+  processes.
+- **A test that could not fail.**
+  `test_an_unbound_agent_is_the_registrys_as_before` checked an empty
+  registry, so it held whatever the registry did with an unbound agent. It
+  now opens a direct connection and checks that the agent reads as live and
+  counted while unbound. A targeted run shows it kills the mutants on that
+  path.
+- **What it bought.** 9 fewer tests and 153 fewer lines. The removed tests
+  took about 7 seconds of the area's 67. Most of the area's cost is
+  multi-process boots and fixed sleeps, which this kind of cleanup does not
+  touch.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -337,7 +369,7 @@ measured when a phase starts.
 | --- | --- | --- | --- | --- | --- | --- |
 | delivery-bus | 20,726 | 20,328 | 129 | about 126 (129 less the dropped tests) | not measured: the kill matrix was stopped | parity: 0 failures over the 1,050 mutants the dropped tests killed |
 | hosted | 43,553 | 43,083 | 247 | about 241 (247 less the dropped tests) | not measured | parity: 4 of the 1,609 mutants the dropped tests killed were missed, and the 4 tests that caught them stay; 17 tests that could not fail now run the sweep |
-| ownership | 5,512 | | 67 | | | |
+| ownership | 5,512 | 5,359 | 67 | about 60 (67 less the dropped tests) | not measured | parity: 3 of the 871 mutants the dropped tests killed were missed, all caught again by a fold; 1 test that could not fail fixed |
 | bridges/collaboration | 100,033 | | 241 | | | |
 | bridges/agent | 38,783 | | 151 | | | |
 | gateway | 80,143 | | 1,777 | | | |
