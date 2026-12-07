@@ -892,12 +892,12 @@ ROUTES: dict[str, Case] = {
     ),
     "PUT /gateway/rooms/{room_id}/group": put(
         f"{G}/rooms/{{room}}/group",
-        operator(),
+        {**operator(refused=404), Persona.OWNER: 403},
         json={"group_id": "{room_group}"},
         why=(
             "Filing a room in a group is an admin's, as groups feed addressing "
-            "policies, and also takes changing the room: its owner is no admin "
-            "and the admins are not in it, which leaves the operator."
+            "policies, and only for a room they can see: the admins can't see "
+            "this private one, and its owner sees it but is no admin."
         ),
     ),
     "POST /gateway/rooms/bulk-delete": post(
@@ -974,7 +974,7 @@ ROUTES: dict[str, Case] = {
         f"{G}/room-groups/{{room_group}}/rooms",
         operator(),
         json={"room_ids": ["{room}"]},
-        why="As filing one room: an admin who may also change each room.",
+        why="As filing one room: an admin, and only for rooms they can see.",
     ),
     # ── References, documents, packages ──────────────────────────────────
     "GET /gateway/references": get(f"{G}/references", anyone()),

@@ -1432,10 +1432,15 @@ async def put_room_group(
 ) -> RoomDetail:
     """Assign the room to a group, or make it standalone (`group_id=null`).
 
-    Taking a room out of its group, or leaving it where it is, needs write
-    access to it; putting it in another one also needs a workspace admin."""
+    Taking a room out of its group, or leaving it where it is, needs the
+    right to change it, or a workspace admin who may read it; putting it in
+    another group needs a workspace admin who may read it. Groups are the
+    admins' to keep, and filing someone's room takes access to it, so an
+    admin files any room they can see and no private room they are not in."""
     principal = caller_principal(user, is_admin)
-    await authorize_room(session, room_store, room_id, principal, "configure")
+    readable = await authorize_room(session, room_store, room_id, principal, "read")
+    if not is_admin:
+        await ensure_room_action(session, room_store, readable, principal, "configure")
     try:
         await room_store.set_group(
             session, room_id, req.group_id, acting_is_admin=is_admin

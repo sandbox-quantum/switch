@@ -160,8 +160,9 @@ async def assign_rooms_to_group(
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> RoomGroupAssignResponse:
     """Bulk-assign rooms into a group. Requires a workspace admin (see
-    `require_group_filing`) who may also change each room's settings
-    (`room_policy`'s "configure"); unknown room ids are skipped."""
+    `require_group_filing`) who may read each room: filing someone's room
+    takes access to it, so a private room the admin is not in is refused.
+    Unknown room ids are skipped."""
     # Before the lookup: whether a group exists is not for someone who may
     # not file into it.
     require_group_filing_or_403(is_admin)
@@ -177,7 +178,7 @@ async def assign_rooms_to_group(
         if room is None:
             continue  # skip unknown ids rather than failing the whole batch
         decision = await decide_room_action(
-            session, room_store, room, principal, "configure"
+            session, room_store, room, principal, "read"
         )
         if not decision.allowed:
             forbidden.append(room_id)
@@ -187,7 +188,7 @@ async def assign_rooms_to_group(
     if forbidden:
         raise HTTPException(
             status_code=403,
-            detail=f"No write access to rooms: {', '.join(forbidden)}",
+            detail=f"Not rooms you can see: {', '.join(forbidden)}",
         )
 
     assigned = await room_store.set_group_bulk(
