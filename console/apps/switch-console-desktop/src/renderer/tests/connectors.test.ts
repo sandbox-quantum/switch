@@ -57,6 +57,7 @@ import {
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
+  addAgentIntro,
   addableAgents,
   agentsSummary,
   agentsUnlistedText,
@@ -710,6 +711,15 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ auth_type: 'api_key', token_lifetime: 3600 }))).toBe(
       '1 hour'
     );
+  });
+
+  it('says an agent added to a minting key service acts as its API user', () => {
+    expect(addAgentIntro(entry({ name: 'Linear' }))).toBe(
+      'An agent you add acts as you at Linear, with what your connection allows.'
+    );
+    expect(
+      addAgentIntro(entry({ name: 'Marketo', auth_type: 'api_key', token_lifetime: 3600 }))
+    ).toBe("An agent you add acts as the Marketo API user, with that user's permissions.");
   });
 
   it('offers connecting, signing in again, or replacing a key', () => {

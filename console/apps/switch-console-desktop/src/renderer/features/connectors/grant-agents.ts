@@ -18,6 +18,9 @@ export function offersAddAgent(entry: ConnectionCatalogEntry): boolean {
 
 /** What the Add agent search says an added agent gets, for a service with no choice to make. */
 export function addAgentIntro(entry: ConnectionCatalogEntry): string {
+  // Keys Switch mints tokens from (Marketo's) belong to an API user, not the person.
+  if (entry.auth_type === 'api_key' && entry.token_lifetime !== null)
+    return `An agent you add acts as the ${entry.name} API user, with that user's permissions.`;
   return `An agent you add acts as you at ${entry.name}, with what your connection allows.`;
 }
 

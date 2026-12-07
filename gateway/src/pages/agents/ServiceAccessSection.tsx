@@ -305,10 +305,12 @@ export default function ServiceAccessSection({
  */
 export function onOffGrantNote(
   agentName: string,
-  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key">,
+  service: Pick<ServiceConnection, "name" | "token_lifetime" | "key" | "auth_type">,
 ): string {
   const { name } = service;
   const off = `Turning it off stops its sessions using ${name} within a minute.`;
+  if (service.auth_type === "api_key" && service.token_lifetime !== null)
+    return `On, ${agentName} acts as the ${name} API user, with that user's permissions. ${off} A token already handed out keeps working at ${name} until it expires, within the hour.`;
   if (service.key)
     return `On, ${agentName} uses ${name} with your key, as far as the key allows. ${off}`;
   const note = `On, ${agentName} acts as you at ${name}, with everything your ${name} connector allows. ${off}`;

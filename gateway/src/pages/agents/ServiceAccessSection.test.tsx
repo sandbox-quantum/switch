@@ -199,6 +199,13 @@ describe("ServiceAccessSection", () => {
   ): ServiceConnection => serviceConnection({ status, ...overrides });
   const NONE: ServiceGrants = { grants: [], addressing_open: false };
 
+  it("says an agent granted a minting key service acts as its API user", async () => {
+    mockServer(NONE, [onOff("active", { auth_type: "api_key", token_lifetime: 3600, name: "Marketo", slug: "marketo" })]);
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    expect(await screen.findByText(/helper acts as the Marketo API user, with that user's permissions/)).toBeTruthy();
+    expect(screen.queryByText(/acts as you/)).toBeNull();
+  });
+
   it("turns a connected on/off service on with no level to choose", async () => {
     const calls = mockServer(NONE, [onOff("active")]);
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);

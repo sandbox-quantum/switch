@@ -306,7 +306,9 @@ export default function ConnectorAgents({
             {chosen?.addressing_open && <Alert severity="warning">{openAgentNote(null)}</Alert>}
             {!isGitHub && (
               <Typography variant="body2" color="text.secondary">
-                It acts as you at {connection.name}, with what you allowed when you connected it.
+                {connection.auth_type === "api_key" && connection.token_lifetime !== null
+                  ? `It acts as the ${connection.name} API user, with that user's permissions.`
+                  : `It acts as you at ${connection.name}, with what you allowed when you connected it.`}
               </Typography>
             )}
             {isGitHub && chosen && (
