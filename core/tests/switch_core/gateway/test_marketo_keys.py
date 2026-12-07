@@ -267,12 +267,17 @@ class TestUse:
         agent_id, key = await agent_with_key(session_factory, ada, "marketer")
         assert (await _connect(harness, ada, KEYS)).status_code == 200
         await _grant(harness, ada, agent_id)
+        assert (await _token(harness, agent_id, key)).status_code == 200
         async with harness.client() as client:
             removed = await client.delete(
                 f"/gateway/agents/{agent_id}/service-grants/marketo",
                 cookies=cookies_for(ada),
             )
         assert removed.status_code == 200, removed.text
+        assert removed.json()["warning"] == (
+            "Agents no longer have access. Your Marketo credentials stay valid in "
+            "Marketo, but Switch will no longer use them."
+        )
 
         refused = await _token(harness, agent_id, key)
 
@@ -300,7 +305,10 @@ class TestUse:
     ) -> None:
         harness = _harness(session_factory, marketo, allow_non_expiring_keys=True)
         ada = await add_member(session_factory, "ada")
+        agent_id, key = await agent_with_key(session_factory, ada, "marketer")
         assert (await _connect(harness, ada, KEYS)).status_code == 200
+        await _grant(harness, ada, agent_id)
+        assert (await _token(harness, agent_id, key)).status_code == 200
 
         async with harness.client() as client:
             removed = await client.delete(
@@ -309,6 +317,49 @@ class TestUse:
 
         assert removed.status_code == 200, removed.text
         assert removed.json()["warning"] == (
+            "Switch removed the stored credentials. To invalidate them "
+            "completely, reset the client secret in Marketo."
+        )
+
+    async def test_connecting_again_does_not_warn_about_keys_handed_out_before(
+        self, session_factory, marketo: FakeMarketo
+    ) -> None:
+        harness = _harness(session_factory, marketo, allow_non_expiring_keys=True)
+        ada = await add_member(session_factory, "ada")
+        agent_id, key = await agent_with_key(session_factory, ada, "marketer")
+        assert (await _connect(harness, ada, KEYS)).status_code == 200
+        await _grant(harness, ada, agent_id)
+        assert (await _token(harness, agent_id, key)).status_code == 200
+        async with harness.client() as client:
+            removed = await client.delete(
+                "/gateway/service-connections/marketo", cookies=cookies_for(ada)
+            )
+        assert removed.status_code == 200, removed.text
+
+        again = await _connect(harness, ada, KEYS)
+
+        assert again.status_code == 200, again.text
+        assert again.json()["warning"] is None
+
+    async def test_replacing_the_keys_says_the_old_ones_stay_valid_once(
+        self, session_factory, marketo: FakeMarketo
+    ) -> None:
+        marketo.clients["other-client"] = "other-secret"
+        harness = _harness(session_factory, marketo, allow_non_expiring_keys=True)
+        ada = await add_member(session_factory, "ada")
+        agent_id, key = await agent_with_key(session_factory, ada, "marketer")
+        assert (await _connect(harness, ada, KEYS)).status_code == 200
+        await _grant(harness, ada, agent_id)
+        assert (await _token(harness, agent_id, key)).status_code == 200
+
+        replaced = await _connect(
+            harness,
+            ada,
+            {**KEYS, "client_id": "other-client", "client_secret": "other-secret"},
+        )
+
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["warning"] == (
             "Switch removed the stored credentials. To invalidate them "
             "completely, reset the client secret in Marketo."
         )

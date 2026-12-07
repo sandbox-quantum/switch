@@ -501,6 +501,17 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
+def _hands_out_keys(entry: Connection) -> bool:
+    """Whether `entry` hands agents' session hosts its owner's key, which
+    never expires (Marketo's)."""
+    token = entry.definition.token
+    return (
+        entry.definition.adapter == "api_key"
+        and token is not None
+        and token.issued_to_agents
+    )
+
+
 def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
     """Whether `entry`'s credential may be handed to an agent: one that
     expires, or an api_key entry's key, which never does, where its entry
@@ -2657,7 +2668,14 @@ class ServiceBroker:
         # Where to end a sign-in Switch cannot revoke: said last.
         to_do: list[str] = []
         # Whether revoking the old sign-in also ended the tokens agents hold.
-        ended: frozenset[str] = frozenset()
+        # Keys handed out (Marketo's) are left out: they stay valid at the
+        # vendor whatever Switch does, which the old keys' note or the last
+        # disconnect already said.
+        ended: frozenset[str] = (
+            frozenset({service})
+            if _hands_out_keys(self._entry(service))
+            else frozenset()
+        )
         if (
             replaced is not None
             and replaced.secret.access_token != secret.access_token
@@ -3165,6 +3183,9 @@ class ServiceBroker:
                     ended.add(service)
             except ConnectionNotRevocable as error:
                 to_do.append(str(error))
+                if _hands_out_keys(self._entry(service)):
+                    # Its note already says the keys stay valid at the vendor.
+                    ended.add(service)
             except Exception as error:
                 logger.error(
                     "%s sign-in revocation failed: error_type=%s",
@@ -3235,15 +3256,28 @@ class ServiceBroker:
             )
             warnings.append(UNREVOCABLE_UNKNOWN)
             return " ".join(warnings)
-        if withdrawn:
+        keys = {
+            slug: until
+            for slug, until in withdrawn.items()
+            if _hands_out_keys(self._catalog[slug])
+        }
+        tokens = {slug: until for slug, until in withdrawn.items() if slug not in keys}
+        if tokens:
             names = " and ".join(
-                self._catalog[slug].definition.name for slug in sorted(withdrawn)
+                self._catalog[slug].definition.name for slug in sorted(tokens)
             )
-            until = max(withdrawn.values()).astimezone(UTC)
+            until = max(tokens.values()).astimezone(UTC)
             warnings.append(
                 f"Agents no longer have access. Your {names} token remains valid "
                 f"until {until:%b} {until.day}, {until:%H:%M} UTC, but Switch "
                 "will no longer use it."
+            )
+        for slug in sorted(keys):
+            # A key handed out never expires: no date would be true.
+            name = self._catalog[slug].definition.name
+            warnings.append(
+                f"Agents no longer have access. Your {name} credentials stay "
+                f"valid in {name}, but Switch will no longer use them."
             )
         return " ".join(warnings) or None
 
