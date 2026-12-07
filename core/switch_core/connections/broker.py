@@ -687,7 +687,7 @@ class ServiceBroker:
         workspace_services: WorkspaceServiceStore,
         workspace_gate: bool,
         public_url: str | None,
-        allow_non_expiring_keys: bool,
+        allow_non_expiring_keys: bool | frozenset[str],
     ) -> None:
         unknown = sorted(set(adapters) - set(catalog))
         if unknown:
@@ -726,8 +726,17 @@ class ServiceBroker:
         self._workspace_gate = workspace_gate
         # `GATEWAY_PUBLIC_URL`, which decides whether GitHub's App can work here.
         self._public_url = public_url
-        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential pasted in place of
-        # a sign-in that never expires (`expires: never`) is taken here.
+        # `ALLOW_NON_EXPIRING_KEYS`: whether a credential that never expires
+        # (pasted in place of a sign-in with `expires: never`, or an api_key
+        # entry's key handed to agents) is taken here: for every connector, or
+        # only for those named.
+        if isinstance(allow_non_expiring_keys, frozenset):
+            unknown = sorted(allow_non_expiring_keys - set(catalog))
+            if unknown:
+                raise ValueError(
+                    "ALLOW_NON_EXPIRING_KEYS names connectors the catalog does "
+                    f"not have: {', '.join(unknown)}"
+                )
         self._allow_non_expiring_keys = allow_non_expiring_keys
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
@@ -887,6 +896,11 @@ class ServiceBroker:
             )
         return choice.adapter
 
+    def _keys_allowed(self, service: str) -> bool:
+        """Whether `service`'s credentials that never expire are taken here."""
+        allowed = self._allow_non_expiring_keys
+        return allowed if isinstance(allowed, bool) else service in allowed
+
     def paste_methods(self, service: str) -> list[PasteMethod]:
         """The credentials `service` takes pasted in place of a sign-in on
         this server: every one its entry lists, but one that never expires
@@ -897,7 +911,7 @@ class ServiceBroker:
         return [
             method
             for method in entry.definition.auth.paste
-            if method.expires == "vendor" or self._allow_non_expiring_keys
+            if method.expires == "vendor" or self._keys_allowed(service)
         ]
 
     def _method_refusal(
@@ -915,7 +929,7 @@ class ServiceBroker:
         if (
             paste is not None
             and paste.expires == "never"
-            and not self._allow_non_expiring_keys
+            and not self._keys_allowed(definition.slug)
         ):
             return _pasted_never_expires(definition.name, paste.name)
         return None
@@ -946,7 +960,7 @@ class ServiceBroker:
         entry = self._entry(service)
         await self.require_workspace_enabled(session, service)
         name = entry.definition.name
-        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(403, FORBIDDEN, _never_expires(name), retryable=False)
         tenant_id = require_tenant_id()
         agent = await session.scalar(
@@ -1619,7 +1633,7 @@ class ServiceBroker:
             raise _MustReconnect(str(error)) from None
         except ServiceAdapterError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=False) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             # Pasted while the server allowed such tokens: its owner must
             # paste one with an expiration date.
             await self._store.mark_needs_reauthorization(
@@ -1886,7 +1900,7 @@ class ServiceBroker:
             connectable=(
                 entry is not None
                 and entry.definition.enabled
-                and _issued_to_agents(entry, self._allow_non_expiring_keys)
+                and _issued_to_agents(entry, self._keys_allowed(entry.definition.slug))
                 and service not in self._disabled
                 and choice.adapter is not None
             ),
@@ -2052,7 +2066,7 @@ class ServiceBroker:
         reason = self._disabled.get(service)
         if reason is not None:
             return Unavailable("switched_off", reason)
-        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             return Unavailable("key_never_expires", _never_expires(name))
         oauth = entry.definition.auth.oauth
         if (
@@ -2534,7 +2548,7 @@ class ServiceBroker:
         name = entry.definition.name
         try:
             self._require_switched_on(service)
-            if not _issued_to_agents(entry, self._allow_non_expiring_keys):
+            if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
                     403, FORBIDDEN, _never_expires(name), retryable=False
                 )
@@ -2803,7 +2817,7 @@ class ServiceBroker:
                 f"{definition.name} is not connected with a key.",
                 retryable=False,
             )
-        if not _issued_to_agents(entry, self._allow_non_expiring_keys):
+        if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
             raise ServiceError(
                 403, FORBIDDEN, _never_expires(definition.name), retryable=False
             )
@@ -2917,7 +2931,7 @@ class ServiceBroker:
             raise ServiceError(
                 422, VALIDATION_ERROR, str(error), retryable=False
             ) from None
-        if ends == "never" and not self._allow_non_expiring_keys:
+        if ends == "never" and not self._keys_allowed(service):
             logger.warning(
                 "%s paste refused: method=%s reason=never_expires", service, method
             )
