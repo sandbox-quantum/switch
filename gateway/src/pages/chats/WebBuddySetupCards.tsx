@@ -16,12 +16,13 @@ import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links
 import { useQuery } from "@tanstack/react-query";
 import { observer } from "mobx-react-lite";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { type BridgeDetail, fetchBridges, fetchMyIdentities, fetchRoom } from "../../data/api";
 import { openChannelLink } from "../../data/channelLinks";
 import { ConnectMessagingAppContent } from "../collaborations/RegisterMessagingAppDialog";
 import { LinkAccountPanel } from "../messaging-apps/LinkAccountDialog";
+import { LINKED_PARAM } from "../messaging-apps/linkReturn";
 import { isListed } from "../../telemetry/events";
 import { report } from "../../telemetry/report";
 import { ChatRequestError, webChatsClient } from "./webChatClient";
@@ -60,6 +61,22 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
   const { user, session } = useAuth();
   const host = useChatHost();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  // Back here from linking an account in a messaging app (`?linked=<app>`,
+  // `linkReturn.ts`): the walk-through opens on that app again. Taken from
+  // the address, so a refresh or Back does not open it again.
+  const [openOnBridgeId] = useState(() => params.get(LINKED_PARAM));
+  useEffect(() => {
+    if (!params.has(LINKED_PARAM)) return;
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete(LINKED_PARAM);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [params, setParams]);
   const scope = session?.tenant?.id ?? "none";
   const firstName = user?.name?.split(/\s+/)[0] || null;
 
@@ -87,6 +104,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         requestId,
         greeting: buddyChannelOpener(firstName, host.bridgePlatformLabel(bridge.type)),
         resumeOnly,
+        announceRoomId: roomId,
       })
       .then((chat: ChatSummary) => {
         host.chats.add(serverId, chat);
@@ -229,7 +247,14 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
       }),
   };
 
-  return <BuddySetupCards services={services} agentId={agentId} agentName={agentName} />;
+  return (
+    <BuddySetupCards
+      services={services}
+      agentId={agentId}
+      agentName={agentName}
+      openOnBridgeId={openOnBridgeId}
+    />
+  );
 });
 
 /**

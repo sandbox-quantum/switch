@@ -167,7 +167,14 @@ const Cards = observer(function Cards({
       <CreatedSince workspaceId={workspaceId} buddyId={agentId} since={since} />
     ),
   };
-  return <SharedBuddySetupCards services={services} agentId={agentId} agentName={agentName} />;
+  return (
+    <SharedBuddySetupCards
+      services={services}
+      agentId={agentId}
+      agentName={agentName}
+      openOnBridgeId={null}
+    />
+  );
 });
 
 /**
