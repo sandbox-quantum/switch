@@ -12,7 +12,7 @@
 #   --description <text>           What the machine is for, shown on the Devices page.
 #   --data-dir <dir>               Keep the controller's state here rather than in the default folder.
 #   --no-service                   Enroll, but do not install the service.
-#   --version <x.y.z>              Install this release rather than the newest.
+#   --version <x.y.z[-pre]>        Install this signed release (including a prerelease) rather than the newest stable.
 #
 # It installs only a release signed with one of the release signing keys
 # below, and runs no npm install scripts.
@@ -89,7 +89,7 @@ while [ $# -gt 0 ]; do
     --description) [ $# -ge 2 ] || fail "--description needs a text."; DESCRIPTION="$2"; shift 2 ;;
     --data-dir) [ $# -ge 2 ] || fail "--data-dir needs a folder."; DATA_DIR="$2"; shift 2 ;;
     --no-service) SERVICE=0; shift ;;
-    --version) [ $# -ge 2 ] || fail "--version needs x.y.z."; VERSION="$2"; shift 2 ;;
+    --version) [ $# -ge 2 ] || fail "--version needs x.y.z or x.y.z-<prerelease>."; VERSION="$2"; shift 2 ;;
     *) fail "Unknown option '$1'." ;;
   esac
 done
@@ -109,34 +109,49 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.ex
   fail "This installer trusts no release signing key yet, so it installs no release: it could not tell a signed release from any other package."
 
 if [ -n "$VERSION" ]; then
-  case "$VERSION" in
-    *[!0-9.]* | "") fail "--version must be x.y.z." ;;
-  esac
+  VERSION="$VERSION" node -e '
+    const v = process.env.VERSION || "";
+    const ok = /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z-]+)*)?$/.test(v);
+    process.exit(ok ? 0 : 1);
+  ' || fail "--version must be x.y.z or x.y.z-<prerelease>."
   URL="https://github.com/$REPO/releases/download/$TAG_PREFIX$VERSION/switch-agent-controller-$VERSION.tgz"
 else
-  # The repository also releases Switch and Switch Console: take the highest
-  # controller release that carries its package, leaving out drafts and prereleases.
-  FOUND="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases?per_page=100" |
-    TAG_PREFIX="$TAG_PREFIX" node -e '
-      let input = "";
-      process.stdin.on("data", (chunk) => (input += chunk));
-      process.stdin.on("end", () => {
-        const prefix = process.env.TAG_PREFIX;
-        const parse = (v) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
-        let best = null;
-        for (const release of JSON.parse(input)) {
+  # The repository also releases Switch, Switch Console, and frequent controller
+  # prereleases: page through releases until we find the highest non-draft,
+  # non-prerelease controller release that carries both its package and .sig.
+  FOUND="$(REPO="$REPO" TAG_PREFIX="$TAG_PREFIX" node -e '
+    (async () => {
+      const repo = process.env.REPO;
+      const prefix = process.env.TAG_PREFIX;
+      const parse = (v) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
+      const order = (x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+      let url = `https://api.github.com/repos/${repo}/releases?per_page=100`;
+      let best = null;
+      for (let page = 0; page < 10 && url; page++) {
+        const res = await fetch(url, {
+          headers: { Accept: "application/vnd.github+json", "User-Agent": "switch-agent-controller-install" },
+        });
+        if (!res.ok) process.exit(1);
+        const releases = await res.json();
+        if (!Array.isArray(releases) || releases.length === 0) break;
+        for (const release of releases) {
           if (release.draft || release.prerelease || !release.tag_name.startsWith(prefix)) continue;
           const version = release.tag_name.slice(prefix.length);
           const parts = parse(version);
-          const asset = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz`);
-          if (!parts || !asset) continue;
-          const order = (x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
-          if (!best || order(parts, best.parts) > 0) best = { parts, url: asset.browser_download_url };
+          const pkg = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz`);
+          const sig = release.assets.find((a) => a.name === `switch-agent-controller-${version}.tgz.sig`);
+          if (!parts || !pkg || !sig) continue;
+          if (!best || order(parts, best.parts) > 0) best = { parts, url: pkg.browser_download_url };
         }
-        if (best) process.stdout.write(`${best.parts.join(".")} ${best.url}`);
-      });
-    ')" || fail "Could not list the releases of $REPO."
-  [ -n "$FOUND" ] || fail "$REPO has no switch-agent-controller release yet."
+        if (best) break;
+        const link = res.headers.get("link") || "";
+        const next = link.match(/<([^>]+)>;\s*rel="next"/);
+        url = next ? next[1] : null;
+      }
+      if (best) process.stdout.write(`${best.parts.join(".")} ${best.url}`);
+    })().catch(() => process.exit(1));
+  ')" || fail "Could not list the releases of $REPO."
+  [ -n "$FOUND" ] || fail "$REPO has no signed stable switch-agent-controller release yet (pass --version <x.y.z-rc.N> for a signed prerelease)."
   VERSION="${FOUND%% *}"
   URL="${FOUND#* }"
 fi
