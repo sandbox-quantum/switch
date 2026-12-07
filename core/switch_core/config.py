@@ -591,12 +591,21 @@ class SwitchConfig(BaseSettings):
     # lists. A slug not in the catalog, or a way its entry does not list, stops
     # the server; `core` without GATEWAY_PUBLIC_URL is a warning at startup,
     # and that service signs in through loopback where its entry lists it.
-    # Core's callback is registered with a vendor only where sign-ins use it,
-    # so naming `core` for a service whose client Core registers itself, or no
-    # longer naming it, registers a new client, and every connection to that
-    # service on this server must be reconnected once. Set the same value on
-    # every replica: they share one registered client per service.
+    # This names the way back for Switch Console's sign-ins only: one started
+    # in the gateway always comes back to Core's callback, which is registered
+    # wherever the entry lists `core` and GATEWAY_PUBLIC_URL is set. Set the
+    # same value on every replica: they share one registered client per
+    # service.
     service_sign_in_redirect: dict[str, _RedirectMode] = Field(default_factory=dict)
+    # Where the dashboard offers to sign in to a connector whose vendor
+    # admits this server's callback only once its admin approves it (Atlassian,
+    # Datadog) with a manual step: the vendor sends the browser to a loopback
+    # address, which the person pastes back. `auto` offers it except on a
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
+    service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says
     # `expires: never`, such as API and application keys), and hands it to

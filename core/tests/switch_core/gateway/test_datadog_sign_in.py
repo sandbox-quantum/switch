@@ -93,7 +93,6 @@ def _world(
             keyring=TEST_KEYRING,
             public_url=public_url,
             server_name="switch.local",
-            redirects=redirects,
         ),
     )
     assert isinstance(adapter, OAuthAdapter)
@@ -114,7 +113,7 @@ def _world(
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        public_url, redirects, SignInFlows(session_factory, TEST_KEYRING)
+        public_url, redirects, SignInFlows(session_factory, TEST_KEYRING), "auto"
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
