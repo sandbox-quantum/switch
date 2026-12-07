@@ -251,3 +251,34 @@ async def test_changing_a_room_leaves_its_write_visibility_private(
         assert (room.read_visibility, room.write_visibility) == ("private", "private")
         with pytest.raises(ValueError, match="read_visibility"):
             await svc.update_room(created.room.id, read_visibility="nobody")
+
+
+@pytest.mark.parametrize(
+    "channel_type", ["channel_private", "group", "direct", "lobby"]
+)
+async def test_a_private_channel_room_cannot_be_updated_to_public(
+    world: Any, channel_type: str
+) -> None:
+    make, bridge = world
+    room = await make(
+        existing_type=channel_type,
+        bridge_id=bridge,
+        external_channel_id=f"chan-{channel_type}",
+        acting_is_admin=True,
+    )
+    with tenant_scope(room.tenant_id):
+        with pytest.raises(ValueError, match="cannot be public"):
+            await make.svc.update_room(room.id, read_visibility="public")
+
+
+async def test_a_public_channel_room_can_be_updated_between_private_and_public(
+    world: Any,
+) -> None:
+    make, bridge = world
+    room = await make(
+        bridge_id=bridge, channel_type="channel_public", read_visibility="private"
+    )
+    assert room.read_visibility == "private"
+    with tenant_scope(room.tenant_id):
+        await make.svc.update_room(room.id, read_visibility="public")
+        await make.svc.update_room(room.id, read_visibility="private")
