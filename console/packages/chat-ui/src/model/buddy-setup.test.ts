@@ -124,6 +124,11 @@ describe('what buddy says', () => {
     expect(buddySetupLines({ ...base, account: 'ChatGPT', signIn: 'copy-code' })[1]).toBe(
       'Your turn: copy the code, then sign in with your ChatGPT account.'
     );
+    // A long wait on the person's own sign-in is not a slow setup.
+    expect(buddySetupLines({ ...base, signIn: 'copy-code', takingLong: true })).toHaveLength(2);
+    expect(buddySetupLines({ ...base, signIn: 'starting', takingLong: true })[2]).toBe(
+      'Still on it: the first setup can take a few minutes.'
+    );
     expect(buddySetupLines({ ...base, done: true })).toEqual([
       'Everything is set up, let’s start!',
     ]);

@@ -83,18 +83,20 @@ export function BrowserSignInPanel({
   const waitingForCode = state.needsCode && !sending.isSuccess;
   const userCode = state.userCode;
   const url = state.url;
-  const copyCode = () =>
-    void navigator.clipboard.writeText(userCode!).then(
+  // No clipboard (a page not served over HTTPS) leaves the code to be copied by hand.
+  const copyCode = (): Promise<void> =>
+    (navigator.clipboard?.writeText(userCode!) ?? Promise.reject(new Error('no clipboard'))).then(
       () => setCopied(true),
       () => {}
     );
-  // In a browser the link opens its own tab; Console opens the page itself.
+  // In a browser the link opens its own tab; Console opens the page itself,
+  // once the code is copied, as the page taking focus could refuse the copy.
   const visit = (event: MouseEvent<HTMLAnchorElement>, copyFirst: boolean) => {
-    if (copyFirst) copyCode();
     setVisited(true);
+    const copying = copyFirst ? copyCode() : Promise.resolve();
     if (openPage) {
       event.preventDefault();
-      openPage(url);
+      void copying.finally(() => openPage(url));
     }
   };
   const pageLink = (copyFirst: boolean) => (
@@ -128,7 +130,12 @@ export function BrowserSignInPanel({
                 <code className="rounded border bg-background-1 px-2.5 py-1 font-mono text-base font-semibold tracking-widest">
                   {userCode}
                 </code>
-                <Button variant="outline" size="sm" aria-label="Copy the code" onClick={copyCode}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="Copy the code"
+                  onClick={() => void copyCode()}
+                >
                   {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                   {copied ? 'Copied' : 'Copy'}
                 </Button>

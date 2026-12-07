@@ -532,15 +532,50 @@ describe('GiveMachineLogin', () => {
 
       await userEvent.click(both);
       expect(writeText).toHaveBeenCalledWith('ABCD-12345');
-      expect(openPage).toHaveBeenCalledExactlyOnceWith(device);
+      await waitFor(() => expect(openPage).toHaveBeenCalledExactlyOnceWith(device));
       expect(await screen.findByText('Code copied')).toBeInTheDocument();
       expect(screen.getByText('Paste it on the sign-in page in your browser')).toBeInTheDocument();
       expect(screen.getByText('Waiting for you to finish signing in…')).toBeInTheDocument();
 
       // Opening it again does not copy again.
       await userEvent.click(screen.getByRole('link', { name: /Open the page again/ }));
-      expect(openPage).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(openPage).toHaveBeenCalledTimes(2));
       expect(writeText).toHaveBeenCalledTimes(1);
+    });
+
+    it('still opens the page where there is no clipboard to copy the code to', async () => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      const openPage = vi.fn();
+      const device = 'https://auth.openai.com/codex/device';
+      const browser = {
+        start: vi.fn(async () => 'op-codex'),
+        read: vi.fn(async (): Promise<BrowserSignInState> => ({
+          state: 'open',
+          url: device,
+          userCode: 'ABCD-12345',
+          needsCode: false,
+        })),
+        sendCode: vi.fn(async () => {}),
+        openPage,
+      };
+      renderWith(
+        <GiveMachineLogin
+          {...form({
+            provider: 'codex',
+            providerName: 'Codex',
+            kinds: [{ value: 'browser', label: 'Sign in with browser' }],
+            browser,
+          })}
+        />
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Start sign-in' }));
+      await userEvent.click(
+        await screen.findByRole('link', { name: /Copy code & open sign-in page/ })
+      );
+      await waitFor(() => expect(openPage).toHaveBeenCalledExactlyOnceWith(device));
+      // Nothing was copied, so it does not say so: the code stays on screen to type.
+      expect(screen.queryByText('Code copied')).toBeNull();
+      expect(screen.getByText('ABCD-12345')).toBeInTheDocument();
     });
 
     it('points a Claude sign-in to Vertex AI, one click away, where the machine takes it', async () => {

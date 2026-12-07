@@ -202,7 +202,10 @@ export function buddySetupLines(input: {
     ...(input.waitingToStart
       ? [`Waiting for ${deviceName} to start… I’ll open the sign-in here once it’s up.`]
       : []),
-    ...(input.takingLong ? ['Still on it: the first setup can take a few minutes.'] : []),
+    // Not while it waits on the person: it is their sign-in that takes the time then.
+    ...(input.takingLong && input.signIn !== 'copy-code' && input.signIn !== 'sign-in'
+      ? ['Still on it: the first setup can take a few minutes.']
+      : []),
   ];
 }
 

@@ -1291,7 +1291,7 @@ function LoginForm({
           type="password"
           aria-label={shown.label}
           autoFocus
-          placeholder={shown.label}
+          placeholder={isOpenCodeKey(provider, shown.value) ? "oc_sk_…" : shown.label}
           autoComplete="off"
           className={INPUT_CLASS}
           value={credential}
@@ -1679,6 +1679,7 @@ function SettingUpPage({
             <div className="border-t border-black/10 pt-5 dark:border-white/10">
               <QueryClientProvider client={providersQueryClient}>
                 <BrowserSignInPanel
+                  key={signInId}
                   machineName={deviceName}
                   provider={provider}
                   providerName={name}

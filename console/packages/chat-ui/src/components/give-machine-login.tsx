@@ -371,6 +371,7 @@ export function GiveMachineLogin({
             type="password"
             autoComplete="off"
             aria-label={kind === 'setup-token' ? 'Setup token' : 'API key'}
+            placeholder={isOpenCodeKey(provider, kind) ? 'oc_sk_…' : undefined}
             value={credential}
             onChange={(event) => setCredential(event.target.value)}
             disabled={waiting}

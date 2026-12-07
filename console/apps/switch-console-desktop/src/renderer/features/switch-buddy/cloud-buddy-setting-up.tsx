@@ -247,6 +247,7 @@ export function CloudBuddySettingUp({
       {setup.signIn !== null && machine !== null && (
         <SettingUpSignIn>
           <BrowserSignInPanel
+            key={setup.signIn.id}
             machineName={place}
             provider={provider}
             providerName={providerName}
