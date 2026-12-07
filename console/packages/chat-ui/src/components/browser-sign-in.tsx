@@ -127,7 +127,7 @@ export function BrowserSignInPanel({
           <>
             <SignInStep number={1} done={copied} label={copied ? 'Code copied' : 'Copy this code'}>
               <div className="flex items-center gap-2">
-                <code className="rounded border bg-background-1 px-2.5 py-1 font-mono text-base font-semibold tracking-widest">
+                <code className="rounded border bg-background-1 px-2.5 py-1 font-mono text-base font-semibold tracking-widest select-all">
                   {userCode}
                 </code>
                 <Button
@@ -145,9 +145,12 @@ export function BrowserSignInPanel({
               number={2}
               done={false}
               label={
-                visited
-                  ? 'Paste it on the sign-in page in your browser'
-                  : `Sign in with ${account} and enter the code`
+                // Pasting is promised only once the code was copied; a copy that failed leaves it to type.
+                !visited
+                  ? `Sign in with ${account} and enter the code`
+                  : copied
+                    ? 'Paste it on the sign-in page in your browser'
+                    : 'Enter the code above on the sign-in page in your browser'
               }
             >
               {pageLink(true)}

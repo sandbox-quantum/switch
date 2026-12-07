@@ -586,6 +586,10 @@ describe('GiveMachineLogin', () => {
       await waitFor(() => expect(openPage).toHaveBeenCalledExactlyOnceWith(device));
       // Nothing was copied, so it does not say so: the code stays on screen to type.
       expect(screen.queryByText('Code copied')).toBeNull();
+      expect(
+        screen.getByText('Enter the code above on the sign-in page in your browser')
+      ).toBeInTheDocument();
+      expect(screen.getByText('ABCD-12345')).toHaveClass('select-all');
       expect(screen.getByText('ABCD-12345')).toBeInTheDocument();
     });
 
