@@ -193,8 +193,9 @@ async def list_service_connections(
                 else switches[definition.slug].decided_by,
                 # A grant hands the agent the owner's own token: it is on or
                 # off, at the connection's level, and lasts the token's life.
-                # So does one on a credential the person pasted for a service
-                # that otherwise mints its tokens (a GitHub token).
+                # So does one on a credential the person pasted: a GitHub
+                # token, or the client credential Core mints Marketo's tokens
+                # from, which are made for the connection, not the grant.
                 "pass_through": (
                     definition.token is not None
                     and definition.token.kind == "pass_through"

@@ -44,6 +44,9 @@ class FakeMarketo:
     error_in_body: bool = False
     # A status the identity endpoint answers every mint with, in place of a token.
     identity_status: int | None = None
+    # How the identity endpoint refuses an unknown client: 401, or an OAuth
+    # error answer with 400 and invalid_client.
+    refuses_with_400: bool = False
     requests: list[httpx.Request] = field(default_factory=list)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -63,6 +66,8 @@ class FakeMarketo:
         if form.get("grant_type") != "client_credentials":
             return httpx.Response(400, json={"error": "unsupported_grant_type"})
         if self.clients.get(form.get("client_id", "")) != form.get("client_secret"):
+            if self.refuses_with_400:
+                return httpx.Response(400, json={"error": "invalid_client"})
             return httpx.Response(
                 401,
                 json={"error": "unauthorized", "error_description": "Bad client"},

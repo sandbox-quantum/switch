@@ -99,6 +99,12 @@ def test_loads_an_entry_that_mints(catalog_copy):  # noqa: F811
             "token: { kind: minted, max_lifetime: 7200 }",
             "a minted token lives at most 3600 seconds",
         ),
+        # A secret never goes in the MCP server's URL either.
+        (
+            'url: "https://mcp.example.test/mcp"',
+            'url: "https://mcp.example.test/{client_secret}/mcp"',
+            "client_secret",
+        ),
         # The tenant picks the vendor's host only as a whole label.
         (
             "https://{tenant}.example.test/identity",
@@ -231,3 +237,12 @@ def test_the_marketo_skill_says_who_the_agent_acts_as_and_keeps_safe_defaults():
         "Never print, log or store a credential",
     ):
         assert rule in " ".join(skill.split()), rule
+
+
+def test_refuses_a_disabled_entry_that_mints_with_no_token(catalog_copy):  # noqa: F811
+    entry = MINT_ENTRY.replace("enabled: true", "enabled: false").replace(
+        "token: { kind: minted, max_lifetime: 3600 }\n", ""
+    )
+    _write_example(catalog_copy, entry)
+    with pytest.raises(CatalogError, match="hands out only what it mints"):
+        load_catalog(catalog_copy)

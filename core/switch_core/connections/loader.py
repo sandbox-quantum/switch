@@ -1207,7 +1207,7 @@ class ConnectionDefinition(BaseModel):
             raise ValueError("an api_key entry needs auth.api_key, and mcp or cli")
         mints = self.auth.api_key is not None and self.auth.api_key.mint is not None
         if mints:
-            if self.token is not None and self.token.kind != "minted":
+            if self.token is None or self.token.kind != "minted":
                 raise ValueError(
                     "an api_key entry that mints hands out only what it mints: "
                     "token is { kind: minted, max_lifetime: 3600 or less }"

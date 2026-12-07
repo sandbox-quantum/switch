@@ -14,7 +14,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.connections.adapters import ConnectionSecret
+from switch_core.connections.adapters import (
+    ConnectionSecret,
+    ReauthorizationRequiredError,
+)
 from switch_core.connections.adapters import github as github_adapter
 from switch_core.connections.adapters.github import GitHubAdapter
 from switch_core.connections.broker import (
@@ -341,6 +344,24 @@ class TestIssue:
         assert connection is not None
         assert connection.error_code == "token_refused"
         assert await connection_status(broker, connection) == "needs_reauthorization"
+
+    async def test_a_token_refused_while_issuing_must_be_pasted_again(
+        self, broker, session_factory, monkeypatch
+    ) -> None:
+        owner, agent = await _connected(broker, session_factory)
+        await _grant(broker, session_factory, owner, agent)
+        monkeypatch.setattr(
+            GitHubAdapter,
+            "issue",
+            AsyncMock(side_effect=ReauthorizationRequiredError("refused")),
+        )
+
+        await _refused(broker, session_factory, agent.id)
+
+        async with session_factory() as session:
+            connection = await STORE.get_connection(session, owner.id, "github")
+        assert connection is not None
+        assert connection.error_code == "token_refused"
 
     async def test_a_non_expiring_token_is_not_handed_out_once_disallowed(
         self, session_factory, app, fake

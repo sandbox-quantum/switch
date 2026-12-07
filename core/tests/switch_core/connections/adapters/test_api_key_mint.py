@@ -18,7 +18,11 @@ from switch_core.connections.adapters import (
     ServiceAdapterError,
     ServiceUnavailableError,
 )
-from switch_core.connections.adapters.api_key import ApiKeyAdapter, InvalidKeyError
+from switch_core.connections.adapters.api_key import (
+    MIN_MINTED_LIFETIME,
+    ApiKeyAdapter,
+    InvalidKeyError,
+)
 from switch_core.connections.loader import CATALOG_ROOT, load_catalog
 from tests.switch_core.connections.fake_marketo import (
     API_USER,
@@ -56,6 +60,39 @@ def _stored(adapter: ApiKeyAdapter) -> AccessToken:
 
 def test_an_entry_that_mints_can_be_issued_and_a_key_cannot() -> None:
     assert _adapter(FakeMarketo()).can_issue is True
+    marketo = CATALOG["marketo"].definition
+    assert marketo.auth.api_key is not None
+    key_entry = marketo.model_copy(
+        update={
+            "auth": marketo.auth.model_copy(
+                update={
+                    "api_key": marketo.auth.api_key.model_copy(update={"mint": None})
+                }
+            )
+        }
+    )
+    adapter = ApiKeyAdapter(key_entry, httpx.AsyncClient())
+    assert adapter.can_issue is False
+
+
+class Clock:
+    """`datetime` for the adapter module, with a `now` the test moves."""
+
+    def __init__(self) -> None:
+        self.at = datetime.now(UTC)
+
+    def now(self, tz=None) -> datetime:
+        return self.at
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    moved = Clock()
+    monkeypatch.setattr(
+        "switch_core.connections.adapters.api_key.datetime",
+        type("MovedDatetime", (datetime,), {"now": staticmethod(moved.now)}),
+    )
+    return moved
 
 
 class TestConnect:
@@ -102,6 +139,20 @@ class TestConnect:
             "Munchkin ID."
         )
         assert len(vendor.requests) == 1
+
+    async def test_an_invalid_client_answer_is_a_refusal(self) -> None:
+        vendor = FakeMarketo(refuses_with_400=True, clients={})
+
+        with pytest.raises(InvalidKeyError, match="rejected the Client ID"):
+            await _adapter(vendor).identify(FIELDS)
+
+    async def test_another_400_does_not_blame_the_credential(self) -> None:
+        vendor = FakeMarketo(identity_status=400)
+
+        with pytest.raises(ServiceAdapterError) as failed:
+            await _adapter(vendor).identify(FIELDS)
+        assert not isinstance(failed.value, InvalidKeyError)
+        assert str(failed.value) == "Marketo couldn't create an access token."
 
     async def test_an_instance_without_mcp_is_named_as_the_cause(self) -> None:
         vendor = FakeMarketo(mcp_enabled=set())
@@ -260,8 +311,105 @@ class TestIssue:
             CATALOG["marketo"].definition,
             httpx.AsyncClient(transport=httpx.MockTransport(no_lifetime)),
         )
-        with pytest.raises(Exception, match="unexpected response"):
+        with pytest.raises(ServiceAdapterError, match="unexpected response") as failed:
             await adapter.issue(_stored(adapter), REQUEST)
+        assert not isinstance(failed.value, ReauthorizationRequiredError)
+
+    async def test_the_held_token_is_handed_out_until_it_expires(
+        self, clock: Clock
+    ) -> None:
+        vendor = FakeMarketo()
+        adapter = _adapter(vendor)
+
+        first = await adapter.issue(_stored(adapter), REQUEST)
+        clock.at += timedelta(minutes=50)
+        again = await adapter.issue(_stored(adapter), REQUEST)
+
+        assert vendor.minted == 1
+        assert again.token == first.token
+        assert again.expires_at == first.expires_at
+
+    async def test_the_last_minutes_of_a_held_token_ask_marketo_nothing(
+        self, clock: Clock
+    ) -> None:
+        vendor = FakeMarketo()
+        adapter = _adapter(vendor)
+        await adapter.issue(_stored(adapter), REQUEST)
+
+        clock.at += timedelta(seconds=3599) - MIN_MINTED_LIFETIME + timedelta(seconds=1)
+        for _ in range(3):
+            with pytest.raises(ServiceUnavailableError):
+                await adapter.issue(_stored(adapter), REQUEST)
+        assert vendor.minted == 1
+
+    async def test_a_new_token_is_minted_once_the_held_one_expires(
+        self, clock: Clock
+    ) -> None:
+        vendor = FakeMarketo()
+        adapter = _adapter(vendor)
+        await adapter.issue(_stored(adapter), REQUEST)
+
+        clock.at += timedelta(seconds=3600)
+        vendor.token = "minted-token-1:ab"
+        issued = await adapter.issue(_stored(adapter), REQUEST)
+
+        assert vendor.minted == 2
+        assert json.loads(issued.token)["secret"]["access_token"] == vendor.token
+
+    async def test_a_replaced_credential_is_not_handed_the_old_token(self) -> None:
+        vendor = FakeMarketo(clients={CLIENT_ID: CLIENT_SECRET, "other-id": "other"})
+        adapter = _adapter(vendor)
+        await adapter.issue(_stored(adapter), REQUEST)
+
+        replaced = adapter.secret(
+            {**FIELDS, "client_id": "other-id", "client_secret": "other"}
+        )
+        assert replaced.access_token is not None
+        await adapter.issue(
+            AccessToken(replaced.access_token, datetime.fromtimestamp(0, UTC)), REQUEST
+        )
+
+        assert vendor.minted == 2
+
+    @pytest.mark.parametrize(("expires_in", "handed_out"), [(120, True), (119, False)])
+    async def test_a_token_needs_two_minutes_left(
+        self, clock: Clock, expires_in: int, handed_out: bool
+    ) -> None:
+        adapter = _adapter(FakeMarketo(expires_in=expires_in))
+        if handed_out:
+            await adapter.issue(_stored(adapter), REQUEST)
+        else:
+            with pytest.raises(ServiceUnavailableError):
+                await adapter.issue(_stored(adapter), REQUEST)
+
+    async def test_an_invalid_client_answer_asks_for_the_credential_again(
+        self,
+    ) -> None:
+        vendor = FakeMarketo(refuses_with_400=True)
+        adapter = _adapter(vendor)
+        stored = _stored(adapter)
+        vendor.clients = {}
+
+        with pytest.raises(ReauthorizationRequiredError, match="rejected"):
+            await adapter.issue(stored, REQUEST)
+
+    async def test_a_stored_munchkin_id_is_checked_again_before_minting(
+        self,
+    ) -> None:
+        vendor = FakeMarketo()
+        adapter = _adapter(vendor)
+        token = json.dumps(
+            {
+                "secret": {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET},
+                "public": {"munchkin_id": "evil.example.test/x"},
+            }
+        )
+
+        with pytest.raises(ReauthorizationRequiredError):
+            await adapter.issue(
+                AccessToken(token, datetime.fromtimestamp(0, UTC)), REQUEST
+            )
+        assert vendor.requests == []
 
 
 async def test_disconnecting_says_only_marketo_can_revoke_the_credential() -> None:

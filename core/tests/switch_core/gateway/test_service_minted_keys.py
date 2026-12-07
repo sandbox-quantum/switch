@@ -257,6 +257,50 @@ async def test_a_credential_revoked_at_marketo_asks_the_owner_to_paste_again(
     assert token.status_code == 200, token.text
 
 
+@pytest.mark.parametrize("identity_status", [400, 404, 429, 503])
+async def test_a_failed_mint_that_is_no_refusal_keeps_the_connection(
+    service, vendor: FakeMarketo, identity_status: int
+) -> None:
+    harness, _ = service
+    owner = await add_member(harness.session_factory, "ada")
+    agent_id, key = await agent_with_key(harness.session_factory, owner, "ops")
+    assert (await _connect(harness, owner, FIELDS)).status_code == 200
+    assert (await _grant(harness, owner, agent_id)).status_code == 200
+    vendor.identity_status = identity_status
+
+    async with harness.client() as client:
+        token = await client.post(
+            f"/agents/{agent_id}/service-tokens/marketo", headers=bearer(key)
+        )
+
+    assert token.status_code != 200, token.text
+    async with harness.session_factory() as session:
+        [connection] = list(await session.scalars(select(ServiceConnection)))
+    assert (connection.status, connection.error_code) == ("active", None)
+
+
+async def test_a_token_too_close_to_expiry_keeps_the_connection(
+    service, vendor: FakeMarketo
+) -> None:
+    harness, _ = service
+    owner = await add_member(harness.session_factory, "ada")
+    agent_id, key = await agent_with_key(harness.session_factory, owner, "ops")
+    assert (await _connect(harness, owner, FIELDS)).status_code == 200
+    assert (await _grant(harness, owner, agent_id)).status_code == 200
+    vendor.expires_in = 90
+
+    async with harness.client() as client:
+        token = await client.post(
+            f"/agents/{agent_id}/service-tokens/marketo", headers=bearer(key)
+        )
+
+    assert token.status_code == 503, token.text
+    assert token.json()["error"]["retryable"] is True
+    async with harness.session_factory() as session:
+        [connection] = list(await session.scalars(select(ServiceConnection)))
+    assert (connection.status, connection.error_code) == ("active", None)
+
+
 async def test_disconnecting_says_only_marketo_can_revoke_the_credential(
     service,
 ) -> None:

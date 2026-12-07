@@ -61,7 +61,9 @@ FIELD_VALUE_RE = re.compile(r"^[\x21-\x7e]{1,1024}$")
 MAX_IDENTITY_BYTES = 256 * 1024
 # A vendor that hands back the token it already minted (Marketo does, with
 # what is left of its hour) may have little of it left. Less than this is not
-# handed out: the agent asks again once the vendor mints a new one.
+# handed out: the agent asks again once the vendor mints a new one. A session
+# host keeps using the token it holds while more than a minute is left, so an
+# agent goes without for about the last minute of each token's life.
 MIN_MINTED_LIFETIME = timedelta(minutes=2)
 
 
@@ -80,6 +82,15 @@ class Minted:
     token: str
     expires_in: int
     answer: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class HeldToken:
+    """A token minted for a connection, held until it expires, because the
+    vendor hands back the same one until then."""
+
+    token: str
+    expires_at: datetime
 
 
 @dataclass(frozen=True)
@@ -215,6 +226,8 @@ class ApiKeyAdapter:
         # Only what is minted is handed to an agent; a key never is.
         self.can_issue = sign_in.mint is not None
         self._mcp_server = None if definition.mcp is None else definition.mcp.servers[0]
+        # By a digest of the stored fields, so a replaced credential mints anew.
+        self._held: dict[str, HeldToken] = {}
         # Where each pattern field lands in the entry's URLs.
         self._placements: dict[str, set[str]] = {}
         urls = [
@@ -488,7 +501,10 @@ class ApiKeyAdapter:
             or not all(isinstance(value, str) for value in values.values())
         ):
             raise ReauthorizationRequiredError(f"Reconnect {self._name}.")
-        return values
+        try:
+            return self.checked_fields(values)
+        except InvalidKeyError:
+            raise ReauthorizationRequiredError(f"Reconnect {self._name}.") from None
 
     def secret(self, values: dict[str, str]) -> ConnectionSecret:
         """What the connection stores: the token a session host is handed."""
@@ -524,20 +540,37 @@ class ApiKeyAdapter:
                 "agent."
             )
         values = self._stored(access.token)
+        held = await self._held_token(mint, values)
+        if held.expires_at - datetime.now(UTC) < MIN_MINTED_LIFETIME:
+            raise ServiceUnavailableError("Try again in a few minutes.")
+        return IssuedToken(
+            token=credential_token({MINTED_FIELD: held.token}, self.choices(values)),
+            expires_at=held.expires_at,
+            resources={},
+            revocable=False,
+        )
+
+    async def _held_token(
+        self, mint: ApiKeyMint, values: Mapping[str, str]
+    ) -> HeldToken:
+        """The token minted for these fields, minted again only once the one
+        held has expired: until then the vendor would hand back the same one,
+        and every call counts against its API limit. A credential revoked at
+        the vendor is found once the held token expires."""
+        now = datetime.now(UTC)
+        for stale in [d for d, h in self._held.items() if h.expires_at <= now]:
+            del self._held[stale]
+        digest = secret_digest([f"{name}={values[name]}" for name in sorted(values)])
+        held = self._held.get(digest)
+        if held is not None:
+            return held
         try:
             minted = await self._mint(mint, values)
         except MintRefusedError as error:
             raise ReauthorizationRequiredError(str(error)) from None
-        lifetime = timedelta(seconds=minted.expires_in)
-        if lifetime < MIN_MINTED_LIFETIME:
-            raise ServiceUnavailableError("Try again in a few minutes.")
-        public = self.choices(values)
-        return IssuedToken(
-            token=credential_token({MINTED_FIELD: minted.token}, public),
-            expires_at=datetime.now(UTC) + lifetime,
-            resources={},
-            revocable=False,
-        )
+        held = HeldToken(minted.token, now + timedelta(seconds=minted.expires_in))
+        self._held[digest] = held
+        return held
 
     async def revoke_issued(self, token: str) -> None:
         raise ServiceAdapterError(
