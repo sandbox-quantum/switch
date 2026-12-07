@@ -128,7 +128,8 @@ You need one Slack app for the whole bridge. There are two ways to create it —
                 "group_deleted",
                 "group_archive",
                 "reaction_added",
-                "reaction_removed"
+                "reaction_removed",
+                "app_home_opened"
             ]
         },
         "interactivity": {
