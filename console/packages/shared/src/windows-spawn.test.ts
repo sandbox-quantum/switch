@@ -46,7 +46,11 @@ describe('escapeCmdExeCommand', () => {
   });
 
   it('refuses a program path with percent expansion', () => {
-    for (const command of ['C:\\%USERNAME%\\npm.cmd', 'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd'])
+    for (const command of [
+      'C:\\%USERNAME%\\npm.cmd',
+      'C:\\%LOCALAPPDATA:~0,2%\\npm.cmd',
+      'C:\\%1\\npm.cmd',
+    ])
       expect(() => escapeCmdExeCommand(command)).toThrow(CmdExePercentExpansionError);
   });
 });
@@ -63,7 +67,7 @@ describe('escapeCmdExeArgument', () => {
       expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExeLineBreakError);
   });
 
-  it('refuses an argument with a percent variable reference', () => {
+  it('refuses an argument with percent variable or parameter expansion', () => {
     for (const argument of [
       '%FOO%',
       '"%FOO%"',
@@ -72,20 +76,18 @@ describe('escapeCmdExeArgument', () => {
       '%PATH:~0,5%',
       '%PATH:a=b%',
       'x%_x%y',
-    ])
-      expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
-  });
-
-  it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
-    for (const argument of [
-      '50%',
-      'https://host/pkg%20name.tgz',
-      '--format=%s',
+      '%=ExitCode%',
+      '%1%',
       '% up 10%',
       '%1',
       '%*',
       '%~dp0',
     ])
+      expect(() => escapeCmdExeArgument(argument)).toThrow(CmdExePercentExpansionError);
+  });
+
+  it('accepts a lone percent sign, which cmd.exe does not expand on a command line', () => {
+    for (const argument of ['50%', '--format=%s'])
       expect(() => escapeCmdExeArgument(argument)).not.toThrow();
   });
 
@@ -204,7 +206,18 @@ describe('resolveExecFileSpawn', () => {
   });
 
   it('refuses to build a batch command line that could trigger percent expansion', () => {
-    for (const args of [['%PATH%'], ['%FOO:~0,5%']]) {
+    for (const args of [
+      ['%PATH%'],
+      ['%FOO:~0,5%'],
+      ['%=ExitCode%'],
+      ['%1%'],
+      ['%1'],
+      ['%*'],
+      ['%~dp0'],
+      ['%PATH:~0,1', '%'],
+      ['%COMSPEC', '~0,1%'],
+      ['100%', '200%'],
+    ]) {
       expect(() =>
         resolveExecFileSpawn({
           command: 'npm',
@@ -217,16 +230,18 @@ describe('resolveExecFileSpawn', () => {
     }
   });
 
-  it('runs a batch file with a percent sign in separate arguments', () => {
-    expect(() =>
-      resolveExecFileSpawn({
-        command: 'npm',
-        args: ['50%', 'up 10%', '--format=%s'],
-        platform: 'win32',
-        env: WINDOWS_ENV,
-        fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
-      })
-    ).not.toThrow();
+  it('runs a batch file with a lone percent sign in an argument', () => {
+    for (const args of [['50%', '--format=json'], ['--format=%s']]) {
+      expect(() =>
+        resolveExecFileSpawn({
+          command: 'npm',
+          args,
+          platform: 'win32',
+          env: WINDOWS_ENV,
+          fileExists: existsIn(['C:\\Program Files\\nodejs\\npm.cmd']),
+        })
+      ).not.toThrow();
+    }
   });
 
   it('passes a line break through untouched where no cmd.exe is involved', () => {
