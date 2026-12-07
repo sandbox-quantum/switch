@@ -479,9 +479,7 @@ describe('room settings for someone who may only read the room', () => {
       canManage: false,
     };
     const el = await renderPanel();
-    expect(el.textContent).toContain(
-      'Only Ada or a room admin can change this room’s settings.'
-    );
+    expect(el.textContent).toContain('Only Ada or a room admin can change this room’s settings.');
     expect(el.querySelector('[aria-label="Access"]')).toBeNull();
     expect(button(el, /^Add agent$/)).toBeUndefined();
     expect(button(el, /^Archive$/)).toBeUndefined();
