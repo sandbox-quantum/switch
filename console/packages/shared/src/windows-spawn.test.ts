@@ -118,12 +118,20 @@ describe('resolveWindowsCommandPath', () => {
     ).toBe('C:\\repo\\npm.CMD');
   });
 
-  it('returns null when the command already has an extension', () => {
+  it('resolves a command that already carries an extension on PATH without walking PATHEXT', () => {
+    const fileExists = existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']);
     expect(
       resolveWindowsCommandPath({
         command: 'npm.cmd',
         env: WINDOWS_ENV,
-        fileExists: () => true,
+        fileExists,
+      })
+    ).toBe('C:\\Program Files\\nodejs\\npm.cmd');
+    expect(
+      resolveWindowsCommandPath({
+        command: 'npm.cmd',
+        env: WINDOWS_ENV,
+        fileExists: existsIn(['C:\\repo\\npm.cmd']),
       })
     ).toBeNull();
   });
@@ -162,6 +170,41 @@ describe('resolveExecFileSpawn', () => {
       '"C:\\Program^ Files\\nodejs\\npm.CMD ^^^"root^^^" ^^^"-g^^^""',
     ]);
     expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
+
+  it('resolves a bare .cmd command on PATH so cmd.exe cannot pick up one in cwd', () => {
+    const spawn = resolveExecFileSpawn({
+      command: 'npm.cmd',
+      args: ['--version'],
+      platform: 'win32',
+      env: WINDOWS_ENV,
+      fileExists: existsIn(['C:\\repo\\npm.cmd', 'C:\\Program Files\\nodejs\\npm.cmd']),
+    });
+
+    expect(spawn.command).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(spawn.args).toEqual([
+      '/d',
+      '/s',
+      '/c',
+      '"C:\\Program^ Files\\nodejs\\npm.cmd ^^^"--version^^^""',
+    ]);
+    expect(spawn.windowsVerbatimArguments).toBe(true);
+  });
+
+  it('does not route an unresolved bare .cmd command through cmd.exe', () => {
+    const spawn = resolveExecFileSpawn({
+      command: 'npm.cmd',
+      args: ['--version'],
+      platform: 'win32',
+      env: WINDOWS_ENV,
+      fileExists: existsIn(['C:\\repo\\npm.cmd']),
+    });
+
+    expect(spawn).toEqual({
+      command: 'npm.cmd',
+      args: ['--version'],
+      windowsVerbatimArguments: false,
+    });
   });
 
   it('spawns a resolved .exe directly', () => {

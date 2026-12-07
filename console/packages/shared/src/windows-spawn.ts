@@ -122,9 +122,9 @@ function hasWindowsPathSeparator(command: string): boolean {
 }
 
 /**
- * Resolves a bare command name to a concrete file by walking PATHEXT, the way
- * cmd.exe would. Returns null when the command already carries an extension or
- * no candidate exists.
+ * Resolves a command name to a concrete file on PATH (and `cwd` when supplied),
+ * walking PATHEXT when the command has no extension. Returns null when no
+ * candidate exists.
  *
  * `cwd` is only searched when supplied — cmd.exe searches the current directory
  * first, but an exec call resolving a bare name must not pick up a binary
@@ -143,10 +143,6 @@ export function resolveWindowsCommandPath({
   fileExists: FileExists;
   powershell?: boolean;
 }): string | null {
-  if (path.win32.extname(command)) {
-    return null;
-  }
-
   let baseCandidates: string[];
   if (path.win32.isAbsolute(command)) {
     baseCandidates = [command];
@@ -159,8 +155,10 @@ export function resolveWindowsCommandPath({
     ];
   }
 
+  const exts = path.win32.extname(command) ? [''] : getWindowsPathExts(env, { powershell });
+
   for (const base of baseCandidates) {
-    for (const ext of getWindowsPathExts(env, { powershell })) {
+    for (const ext of exts) {
       const candidate = `${base}${ext}`;
       if (fileExists(candidate)) return candidate;
     }
@@ -212,7 +210,12 @@ export function resolveExecFileSpawn({
     return { command, args, windowsVerbatimArguments: false };
   }
 
-  const resolved = resolveWindowsCommandPath({ command, cwd, env, fileExists }) ?? command;
+  const resolved =
+    resolveWindowsCommandPath({ command, cwd, env, fileExists }) ??
+    (path.win32.isAbsolute(command) ? command : null);
+  if (!resolved) {
+    return { command, args, windowsVerbatimArguments: false };
+  }
   const ext = path.win32.extname(resolved).toLowerCase();
 
   if (ext !== '.cmd' && ext !== '.bat') {
