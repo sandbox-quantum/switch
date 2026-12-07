@@ -53,6 +53,26 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Invite links for organizations whose members come from WorkOS.** An org
+  admin can make one link for several people: Invite users › Get a shareable
+  link, in an organization kept in WorkOS, makes a link that adds whoever
+  opens it to the organization as a Member, for up to 30 days and 50 uses,
+  optionally only for addresses at the email domains given (never a public
+  provider's). It needs a confirmed email address, refuses someone the
+  organization removed, and is refused once its maker is no longer an org
+  admin there. Every org admin is emailed when someone joins with one. The
+  links are listed in Organization settings › Users with their uses left,
+  and can be revoked there. Each link made, revoked or used is recorded in
+  the organization's audit log. Before, such an organization took people
+  only by email invitation, one address at a time.
+- **Share an organization invitation's link yourself.** Where an
+  organization's members come from a directory that emails its invitations,
+  the invite dialog now shows each address's invitation link after sending,
+  with Copy link (Copy all for several), and Organization settings › Users
+  offers "Copy invite link" on each pending invitation. Emails can be slow or
+  land in spam; the link is the same one the email carries. Where the
+  directory gives no link, the dialog shows the confirmation alone, as
+  before.
 - **The Slack app has a Home tab.** Opening the app in Slack shows how to add
   it to a channel, bring in an agent and address one, the commands people use
   most, and links to the docs, instead of Slack's "still a work in progress"

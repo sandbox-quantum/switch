@@ -34,6 +34,7 @@ import OrganizationUsersNotices from "../OrganizationUsersNotices";
 import { DIRECTORY_ROLE_LABELS } from "./directoryRoles";
 import InviteWorkspacePicker from "./InviteWorkspacePicker";
 import OrganizationInvitations from "./OrganizationInvitations";
+import OrganizationInviteLinks from "./OrganizationInviteLinks";
 import RemoveFromWorkspaceDialog from "./RemoveFromWorkspaceDialog";
 import WorkspaceRoleDialog from "./WorkspaceRoleDialog";
 
@@ -570,6 +571,9 @@ export default function OrganizationUsersSettings({
             organizationId={organization.id}
             selfId={selfId}
           />
+          <Box sx={{ mt: 4 }}>
+            <OrganizationInviteLinks version={invitationsRead} />
+          </Box>
         </Box>
       )}
       {invitingToOrganization && (

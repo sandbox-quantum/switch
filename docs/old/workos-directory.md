@@ -369,24 +369,53 @@ Accepting signs the person in. Switch brings in their membership at sign-in,
 as for anyone the organization has in WorkOS, and they join each of its open
 workspaces as every member does.
 
-Invitations to one of a workspace's own links, which Switch sends itself,
-still can't add someone new to a linked organization: accepting one is
-refused with "Accept the email invitation to this organization first."
+A workspace's own invitations and links, which Switch makes itself, still
+can't add someone new to a linked organization: accepting one is refused,
+including a link made before the organization was linked.
+
+### Invite links
+
+An Org Admin can also make an **organization invite link**: one link, good
+for several people, that adds whoever opens it to the organization as a
+Member. `POST /organizations/current/invitation-links` with
+`expires_in_hours` (at most 30 days), `uses_remaining` (at most 50) and,
+optionally, `allowed_domains`, the email domains it is good for (never a
+public provider's) answers with its token, once. `GET` lists them and
+`DELETE …/{id}` revokes one. Before making one, Switch asks WorkOS, with
+its API key, whether the maker is still the organization's `org_admin`.
+
+The link is an invitation of the organization's one workspace, redeemed
+like any other at `/invite`. Redeeming it needs a confirmed email address,
+in one of the link's domains when it names any. Before the join commits,
+Switch reads with its API key whether the maker is still `org_admin` in
+WorkOS and which memberships of the organization the person holds, in any
+state, then creates a `viewer` membership for them with the API key. It
+refuses someone with an inactive membership, whom the organization removed,
+because WorkOS's create would quietly reactivate it. It refuses someone with
+a pending one, who has an invitation to accept instead. Refused, or with
+WorkOS out of reach, nothing is joined and no use is spent. Every
+`org_admin` of the organization is e-mailed about each join, and the
+organization's audit log records the link being made, revoked and used
+(`organization.invite_link_created`, `…_revoked`,
+`organization.member_joined_by_link`). A link is revoked with everything
+else its maker made when they stop administering the workspace.
 
 In the dashboard, Organization settings › Users invites through the
 organization's account settings wherever they take changes: Invite users
 opens the same email dialog as a workspace's, asking for one or more email
 addresses and a role (Viewer or Org Admin; Org Admin warns that the person
-also becomes Org Admin in Switch Trust, with billing permissions), with no
-shareable link, as an invitation there is for one address. The invitations
+also becomes Org Admin in Switch Trust, with billing permissions). The invitations
 are listed below the users, pending ones and those that expired in the last
 30 days (the rest under "Show ended"): a pending one can be resent or
 revoked, and an expired one is resent as a new invitation to the same
 address and role. What the service refuses is shown in its words. An admin
 whose sign-in to the organization has to be done again is sent to do it,
 and the invitations still to send, the resend or the revoke are made on
-coming back, as a member change is. An organization whose members are
-Switch's own keeps its workspace invite links.
+coming back, as a member change is. The dialog's "Get a shareable link"
+makes an organization invite link (above) for Members, and the links are
+listed under the invitations, with how many uses each has left and a
+Revoke action. An organization whose members are Switch's own keeps its
+workspace invite links.
 
 ## Creating an organization
 

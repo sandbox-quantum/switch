@@ -463,8 +463,8 @@ describe("OrganizationUsersSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
       expect(screen.queryByRole("combobox", { name: "Workspace" })).toBeNull();
-      // An invitation there is for one address: no shareable link.
-      expect(within(dialog).queryByRole("button", { name: "Get a shareable link" })).toBeNull();
+      // A link there is the organization's own, for Members.
+      expect(within(dialog).getByRole("button", { name: "Get a shareable link" })).toBeTruthy();
     });
 
     it("says a removal also removes the person from Switch Trust", async () => {
@@ -563,9 +563,141 @@ describe("OrganizationUsersSettings", () => {
         { email: "pat@example.com", role: "member" },
         { email: "sam@example.com", role: "member" },
       ]);
-      // No link to pass on: the person has it in their inbox.
+      // No link to pass on where the account settings give none.
       expect(within(dialog).queryByDisplayValue(/invite/)).toBeNull();
       expect(await screen.findByTestId("row-invitation_1")).toBeTruthy();
+    });
+
+    it("shows each address's invite link to send too, in case the email lands in spam", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const link = (n: number) => `https://app.example.test/invite?invitation_token=tok${n}`;
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [200, []],
+        "POST /organizations/current/invitations": [
+          [201, { ...PENDING, accept_url: link(1) }],
+          [201, { ...PENDING, id: "invitation_3", email: "sam@example.com", accept_url: link(2) }],
+        ],
+      });
+      renderPage(LINKED);
+      await screen.findByTestId("row-me");
+
+      fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
+      const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
+      typeEmails(dialog, "pat@example.com, sam@example.com");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send invites" }));
+
+      expect(await within(dialog).findByText(/Invites emailed to 2 people/)).toBeTruthy();
+      expect(within(dialog).getByDisplayValue(link(1))).toBeTruthy();
+      expect(within(dialog).getByDisplayValue(link(2))).toBeTruthy();
+      expect(within(dialog).getByText(/You can also send each person their link yourself/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Copy all" }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          `pat@example.com - ${link(1)}\nsam@example.com - ${link(2)}`,
+        ),
+      );
+    });
+
+    it("makes an invite link for Members, limited to the domains given", async () => {
+      const ACTIVE_LINK = {
+        id: "link_1",
+        uses_remaining: 10,
+        allowed_domains: ["acme.com"],
+        created_by: "me",
+        created_by_name: "Me",
+        created_at: "2026-12-01T00:00:00Z",
+        expires_at: "2999-12-08T00:00:00Z",
+        revoked_at: null,
+      };
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [200, []],
+        "GET /organizations/current/invitation-links": [[200, []], [200, [ACTIVE_LINK]]],
+        "POST /organizations/current/invitation-links": [201, { ...ACTIVE_LINK, token: "tok_link" }],
+      });
+      renderPage(LINKED);
+      await screen.findByTestId("row-me");
+      expect(await screen.findByText("No active invite links")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
+      const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Get a shareable link" }));
+      expect(within(dialog).getByText(/joins Acme as a Member/)).toBeTruthy();
+      expect(within(dialog).queryByRole("combobox", { name: "Role" })).toBeNull();
+      fireEvent.mouseDown(within(dialog).getByRole("combobox", { name: "Link expires after" }));
+      const expiries = within(screen.getByRole("listbox"))
+        .getAllByRole("option")
+        .map((o) => o.textContent);
+      expect(expiries).toEqual(["1 day", "7 days", "30 days"]);
+      fireEvent.click(within(screen.getByRole("listbox")).getByText("7 days"));
+
+      fireEvent.change(within(dialog).getByLabelText("Uses"), { target: { value: "51" } });
+      expect(within(dialog).getByText("From 1 to 50")).toBeTruthy();
+      expect(
+        (within(dialog).getByRole("button", { name: "Create link" }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      fireEvent.change(within(dialog).getByLabelText("Uses"), { target: { value: "10" } });
+
+      const domains = within(dialog).getByRole("combobox", { name: "Only for emails at" });
+      fireEvent.change(domains, { target: { value: "not a domain" } });
+      fireEvent.blur(domains);
+      expect(within(dialog).getByText(/Not an email domain/)).toBeTruthy();
+      fireEvent.click(within(dialog).getAllByTestId("CancelIcon")[0]);
+      fireEvent.click(within(dialog).getAllByTestId("CancelIcon")[0]);
+      fireEvent.click(within(dialog).getAllByTestId("CancelIcon")[0]);
+      fireEvent.change(domains, { target: { value: "acme.com" } });
+      fireEvent.blur(domains);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Create link" }));
+
+      expect(await within(dialog).findByDisplayValue(/\/invite#token=tok_link$/)).toBeTruthy();
+      expect(within(dialog).getByText(/Joins as Member · .* · 10 uses · Only for acme\.com/)).toBeTruthy();
+      expect(
+        calls.filter((c) => c.method === "POST").map((c) => c.body),
+      ).toEqual([{ expires_in_hours: 168, uses_remaining: 10, allowed_domains: ["acme.com"] }]);
+      // The list is read again with the new link in it.
+      expect(await screen.findByTestId("row-link_1")).toBeTruthy();
+    });
+
+    it("lists invite links with what is left of each, and revokes one once confirmed", async () => {
+      const LINK = {
+        id: "link_1",
+        uses_remaining: 3,
+        allowed_domains: null,
+        created_by: "me",
+        created_by_name: "Me",
+        created_at: "2026-12-01T00:00:00Z",
+        expires_at: "2999-12-08T00:00:00Z",
+        revoked_at: null,
+      };
+      const calls = answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [200, []],
+        "GET /organizations/current/invitation-links": [
+          [200, [LINK]],
+          [200, [{ ...LINK, revoked_at: "2026-12-02T00:00:00Z" }]],
+        ],
+        "DELETE /organizations/current/invitation-links/link_1": [204, null],
+      });
+      renderPage(LINKED);
+
+      const row = await screen.findByTestId("row-link_1");
+      expect(within(row).getByText("Any email")).toBeTruthy();
+      expect(within(row).getByText("3")).toBeTruthy();
+      expect(within(row).getByText("Active")).toBeTruthy();
+      fireEvent.click(within(row).getByRole("button", { name: "Actions for the invite link" }));
+      fireEvent.click(screen.getByText("Revoke link"));
+      const confirm = await screen.findByRole("dialog", { name: "Revoke this invite link?" });
+      fireEvent.click(within(confirm).getByRole("button", { name: "Revoke" }));
+
+      expect(await screen.findByText(/Invite link revoked/)).toBeTruthy();
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([
+        "/organizations/current/invitation-links/link_1",
+      ]);
     });
 
     it("stays on the form with what the account settings refuse, in their words", async () => {
@@ -630,6 +762,34 @@ describe("OrganizationUsersSettings", () => {
         "POST /organizations/current/invitations/invitation_1/resend",
         "DELETE /organizations/current/invitations/invitation_1",
       ]);
+    });
+
+    it("copies a pending invitation's link from the list, where the account settings give one", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const link = "https://app.example.test/invite?invitation_token=tok1";
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [
+          200,
+          [{ ...PENDING, accept_url: link }, { ...PENDING, id: "invitation_4", email: "no@example.com" }],
+        ],
+      });
+      renderPage(LINKED);
+
+      const row = await screen.findByTestId("row-invitation_1");
+      fireEvent.click(within(row).getByRole("button", { name: "Actions for the invite for pat@example.com" }));
+      fireEvent.click(screen.getByText("Copy invite link"));
+      expect(await screen.findByText("Invite link for pat@example.com copied.")).toBeTruthy();
+      expect(writeText).toHaveBeenCalledWith(link);
+
+      // None given, none offered.
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      const other = screen.getByTestId("row-invitation_4");
+      fireEvent.click(within(other).getByRole("button", { name: "Actions for the invite for no@example.com" }));
+      expect(await screen.findByText("Resend invite")).toBeTruthy();
+      expect(screen.queryByText("Copy invite link")).toBeNull();
     });
 
     it("keeps recently expired invitations in view, resending one as a new invitation", async () => {

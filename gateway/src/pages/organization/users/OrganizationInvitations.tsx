@@ -1,4 +1,4 @@
-import { Send, Unlink } from "lucide-react";
+import { Copy, Send, Unlink } from "lucide-react";
 import {
   Alert,
   Button,
@@ -192,6 +192,20 @@ export default function OrganizationInvitations({
     [reload, signInFor],
   );
 
+  /** The link the invitation's email carries, for the admin to send
+   * themselves when the email is slow or lands in spam. */
+  const copyLink = useCallback(async (invitation: OrganizationInvitation) => {
+    if (!invitation.accept_url) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await navigator.clipboard.writeText(invitation.accept_url);
+      setNotice(`Invite link for ${invitation.email} copied.`);
+    } catch {
+      setError({ message: "Couldn't copy the link. Try again." });
+    }
+  }, []);
+
   /** Resend from the list: the account settings resend only a pending
    * invitation; a lapsed one is invited again, to the same address and role. */
   const resendRow = useCallback(
@@ -306,6 +320,15 @@ export default function OrganizationInvitations({
                       },
                     ]
                   : []),
+                ...(status === "Active" && row.accept_url
+                  ? [
+                      {
+                        label: "Copy invite link",
+                        icon: <Copy size={18} />,
+                        onClick: () => void copyLink(row),
+                      },
+                    ]
+                  : []),
                 ...(status === "Active"
                   ? [
                       {
@@ -323,7 +346,7 @@ export default function OrganizationInvitations({
         },
       },
     ],
-    [now, busy, resendRow],
+    [now, busy, resendRow, copyLink],
   );
 
   const shown = error ?? loadError;
