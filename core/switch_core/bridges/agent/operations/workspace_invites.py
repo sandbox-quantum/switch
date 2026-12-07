@@ -27,6 +27,9 @@ import ipaddress
 from typing import Any
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException
+from pydantic import TypeAdapter, ValidationError
+
 from switch_core.agent_exposure import others_can_address
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
@@ -35,6 +38,13 @@ from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.db.models import Organization, Tenant, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
+from switch_core.gateway.invite_mail import invite_link
+from switch_core.gateway.schemas import (
+    MAX_INVITATION_USES,
+    Email,
+    InvitationCreateRequest,
+)
+from switch_core.gateway.tenants import mint_invitation
 from switch_core.platform_access import administers_on_record
 
 #: The longest an agent-made invitation may stay open, in days: the same
@@ -88,19 +98,6 @@ async def invite_to_workspace(
         "not_requested" (a shareable link). `role` is always "member".
         `workspace` is the workspace's name.
     """
-    # Late: the gateway's modules import the agent protocol, which imports
-    # this package.
-    from fastapi import HTTPException
-    from pydantic import TypeAdapter, ValidationError
-
-    from switch_core.gateway.invite_mail import invite_link
-    from switch_core.gateway.schemas import (
-        MAX_INVITATION_USES,
-        Email,
-        InvitationCreateRequest,
-    )
-    from switch_core.gateway.tenants import mint_invitation
-
     if email is not None:
         try:
             email = TypeAdapter(Email).validate_python(email)
@@ -117,12 +114,12 @@ async def invite_to_workspace(
         raise ValueError(f"`uses` must be from 1 to {MAX_INVITATION_USES}.")
 
     protocol = get_protocol()
-    dashboard = getattr(protocol.config, "dashboard_base_url", None)
+    dashboard = protocol.config.dashboard_base_url
     # Switch Console running the server on the person's own computer: the
     # link names that computer, which nobody else can open. Anyone else's
     # server on a loopback address is a developer's, trying it themselves.
     on_their_computer = (
-        getattr(protocol.config, "deployment_kind", None) == "managed_by_console"
+        protocol.config.deployment_kind == "managed_by_console"
         and dashboard is not None
         and _only_here(dashboard)
     )
@@ -182,7 +179,7 @@ async def invite_to_workspace(
                 session,
                 _INVITATIONS,
                 protocol.config,
-                getattr(protocol, "invite_mailer", None),
+                protocol.invite_mailer,
                 tenant_id,
                 request,
                 actor=owner,
@@ -209,7 +206,7 @@ async def _refuse_in_directory_organization(
     """Refuse where the workspace's organization keeps its members in its
     directory, saying, as Switch Console's Invite people does, what the
     owner can do instead."""
-    directory = getattr(protocol, "organization_directory", None)
+    directory = protocol.organization_directory
     if directory is None or tenant.organization_id is None:
         return
     organization = await session.get(Organization, tenant.organization_id)
