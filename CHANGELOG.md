@@ -911,13 +911,15 @@ version of their own to them without also giving them a release of their own.
   agents' tools as much as from the dashboard. Binding a private channel
   takes being in it, for admins as for everyone; on platforms other than
   Slack and Teams, where Switch can't check who is in a channel, only the
-  platform operator can. What admins keep is administering: members, groups,
-  settings, connectors, keys for adding agents, suspensions, freezing rooms,
-  seeing and removing devices and managed agents, deleting agents (agents
-  now report `can_delete` for it), and ending a chat's messaging-app
-  install. Freezing a room and taking someone out of every room still name
-  only the rooms the admin may see: the freeze answers `room: null`, and a
-  removal's `rooms` give a hidden room's id with `name: null`. The platform
+  platform operator can. What admins keep is administering: members, groups
+  (filing any room they can see into one), settings, connectors, keys for
+  adding agents, suspensions, freezing rooms, seeing and removing devices and
+  managed agents, deleting agents (agents now report `can_delete` for it),
+  and ending a chat's messaging-app install. Freezing a room, taking someone
+  out of every room and the messaging-app installs list still name only the
+  rooms the admin may see: the freeze answers `room: null`, a removal's
+  `rooms` give a hidden room's id with `name: null`, and a chat whose room
+  they can't see is listed with `name: null`. The platform
   operator (`users.role = admin`) is the one standing that still reaches
   everything, so the server can be supported. A schedule an admin set up in
   a room they neither own nor administer pauses at its next run, saying why.

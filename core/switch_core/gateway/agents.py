@@ -656,7 +656,7 @@ async def update_agent_options(
     `KnownAgent.build_profile` and persisted alongside the options — keeping
     the two in sync the same way `/agents/register` does.
 
-    Only the agent's owner (or an admin) can update its options. Agents that
+    Only the agent's owner (or the operator) can update its options. Agents that
     were not registered via a known-agent type (e.g. `register-other`) have
     no editable options and return 400.
     """
@@ -708,7 +708,7 @@ async def update_mid_turn_delivery(
     """Choose what a message sent while the agent is working does: steer into
     the running turn where its sender may, or always queue behind it.
 
-    Only the agent's owner (or an admin) can change it. It is sent with every
+    Only the agent's owner (or the operator) can change it. It is sent with every
     message, so the next one follows it without restarting the agent.
     """
     agent = await agent_store.get(session, agent_id)
@@ -743,7 +743,7 @@ async def update_agent_icon(
     """Set, change, or clear an agent's icon (CHOO-2171).
 
     ``icon_url: null`` clears it, leaving the agent with no icon so the caller
-    renders its own fallback. Only the agent's owner (or an admin) may change
+    renders its own fallback. Only the agent's owner (or the operator) may change
     it. Unlike options, this applies to every agent regardless of how it was
     registered.
 
@@ -808,7 +808,7 @@ async def rename_agent(
     """Rename an agent: change the identifier people type and mention, and
     its display name with it.
 
-    Only its owner (or an admin) may. Refused with 400 for a malformed or
+    Only its owner (or the operator) may. Refused with 400 for a malformed or
     reserved name, or a clash with an alias, a role, or a handle on a chat
     platform; 409 when another agent has the name. A chat platform that could
     not be updated afterwards is listed in `bridge_failures`; the rename
@@ -873,7 +873,7 @@ async def update_agent_display_name(
     """Set, change, or clear an agent's human display name.
 
     ``display_name: null`` (or a blank string) clears it, leaving the agent
-    with only its identifier. Only the agent's owner (or an admin) may change
+    with only its identifier. Only the agent's owner (or the operator) may change
     it. Like the icon, this applies to every agent regardless of how it was
     registered.
 
@@ -928,7 +928,7 @@ async def update_agent_description(
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> GatewayAgentSummary:
-    """Change an agent's description. Only its owner (or an admin) may; a
+    """Change an agent's description. Only its owner (or the operator) may; a
     blank description is refused with 400."""
     agent = await agent_store.get(session, agent_id)
     if agent is None:

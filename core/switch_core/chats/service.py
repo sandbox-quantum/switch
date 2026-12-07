@@ -4,7 +4,8 @@ Membership is the only read authority. A person sees a room when their
 `member` client has a `client_rooms` row for it and they still hold a role in
 the tenant; a room's visibility and any claimed platform account do not count.
 Membership is granted by creating a chat, by a room manager (the room's owner
-or a tenant admin) adding a tenant member, or by a manager adding themselves.
+or the operator; administering the workspace is not enough) adding a tenant
+member, or by a manager adding themselves.
 It is also granted to a person in each chat they started that holds an agent
 they own, for as long as it does:
 `sync_owned_rooms` puts them in and takes back what was held only for that.
