@@ -17,13 +17,12 @@ auth:
     # Datadog's MCP authorization server registers a public client for each
     # site, so Core registers one itself at each site people pick.
     registration: dynamic
-    # Sign-ins come back to Switch Console by default, which Datadog accepts
-    # from any organization. A server may send them to Core's own callback
-    # instead (SERVICE_SIGN_IN_REDIRECT names `core` for datadog), which
-    # Datadog accepts only once an organization admin has added it to the MCP
-    # OAuth redirect URLs in Organization Settings. Switching either way
-    # registers new clients, so every Datadog connection on that server
-    # reconnects once.
+    # Console's sign-ins come back to its listener by default, which Datadog
+    # accepts from any organization. Sign-ins started on the web come back to
+    # Core's own callback, which Datadog accepts only once an organization
+    # admin has added it to the MCP OAuth redirect URLs in Organization
+    # Settings. A server may send Console's there too
+    # (SERVICE_SIGN_IN_REDIRECT names `core` for datadog).
     redirect: [loopback, core]
     loopback_ports: [39241, 39242, 39243, 39244, 39245]
     # Each site is a Datadog of its own: its own accounts, MCP server and

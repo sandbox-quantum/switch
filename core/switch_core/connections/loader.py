@@ -183,7 +183,10 @@ class OAuthClient(BaseModel):
     the dashboard or names in `<client_settings>_CLIENT_CONFIG_PATH`; or `dynamic`, one Core registers
     itself on first connect and stores. `redirect`: where the browser may come
     back with the code, `core` (Core's own callback) or `loopback` (Switch
-    Console's listener on 127.0.0.1), in the order offered. Without
+    Console's listener on 127.0.0.1). Console's sign-ins come back the first
+    way listed unless the server names another; sign-ins started on the web
+    always come back to `core`, so only an entry that lists it signs in on
+    the web. Without
     `authorization_url` and `token_url`, both are discovered from the MCP
     server's metadata. `revocation_url` is where a disconnect revokes the
     sign-in, where the vendor has one; `revocation_discovered` revokes at the

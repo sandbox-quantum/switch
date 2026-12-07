@@ -19,7 +19,13 @@ auth:
     registration: dynamic
     # A client registered with the portless loopback redirect signed in on a
     # port it never named, so unlike Atlassian's this entry fixes no ports.
-    redirect: [loopback]
+    # Sign-ins started on the web come back to Core's callback. Trello signs
+    # in through Atlassian, which registers it (measured 2026-12-07) but,
+    # by its documentation, takes it only where the admin of the person's
+    # Atlassian organization allows the server's domain (Atlassian
+    # Administration, Connectors, Atlassian MCP server); until then Atlassian
+    # answers "Access to the domain is restricted".
+    redirect: [loopback, core]
     # Every sign-in measured for this entry sent it; none was tried without.
     prompt: consent
     revocation_discovered: true

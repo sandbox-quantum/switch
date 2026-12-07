@@ -15,12 +15,12 @@ auth:
   oauth:
     # Atlassian offers no client to configure: Core registers one itself.
     registration: dynamic
-    # Sign-ins come back to Switch Console by default, on a port registered
-    # with the client: Atlassian matches the port exactly. A server may send
-    # them to Core's own callback instead (SERVICE_SIGN_IN_REDIRECT names
-    # `core` for atlassian), which Atlassian accepts only from sites whose
-    # admin has allow-listed it. Switching either way registers a new client,
-    # so every Atlassian connection on that server reconnects once.
+    # Console's sign-ins come back to its listener by default, on a port
+    # registered with the client: Atlassian matches the port exactly. Sign-ins
+    # started on the web come back to Core's own callback, which Atlassian
+    # accepts only from organizations whose admin has allowed the server's
+    # domain. A server may send Console's there too (SERVICE_SIGN_IN_REDIRECT
+    # names `core` for atlassian).
     redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Without it, consenting to the Jira scopes alone fails after Accept.

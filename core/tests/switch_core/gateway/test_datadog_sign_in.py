@@ -93,7 +93,6 @@ def _world(
             keyring=TEST_KEYRING,
             public_url=public_url,
             server_name="switch.local",
-            redirects=redirects,
         ),
     )
     assert isinstance(adapter, OAuthAdapter)

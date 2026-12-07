@@ -127,7 +127,7 @@ def _world(
         http=vendor.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=redirect_uris(
-            "example", oauth.redirect, named, PUBLIC, oauth.loopback_ports
+            "example", oauth.redirect, PUBLIC, oauth.loopback_ports
         ),
         scopes=["read:items", "write:items"],
     )
@@ -1178,14 +1178,15 @@ class TestCoreCallback:
 
 class TestTheWayBackTheServerNames:
     """An entry that lists both ways back signs in through Switch Console
-    unless the server names Core's callback (`SERVICE_SIGN_IN_REDIRECT`), and
-    registers that callback only then."""
+    unless the server names Core's callback (`SERVICE_SIGN_IN_REDIRECT`). Its
+    client lists Core's callback either way, for sign-ins started on the
+    web."""
 
     LOOPBACK = [
         f"http://127.0.0.1:{port}{LOOPBACK_CALLBACK_PATH}" for port in (43123, 43124)
     ]
 
-    async def test_unnamed_it_returns_to_console_and_registers_only_console(
+    async def test_unnamed_it_returns_to_console_and_registers_both(
         self, session_factory, tmp_path
     ) -> None:
         world = _world(session_factory, tmp_path / "catalog", public_url=PUBLIC)
@@ -1203,7 +1204,10 @@ class TestTheWayBackTheServerNames:
             )
             assert (await console.complete(code)).status_code == 200
         [registration] = world.vendor.registrations
-        assert registration["redirect_uris"] == self.LOOPBACK
+        assert registration["redirect_uris"] == [
+            *self.LOOPBACK,
+            f"{PUBLIC}/gateway/service-connections/example/flows/callback",
+        ]
 
     async def test_named_core_returns_through_the_callback_registered_for_it(
         self, session_factory, tmp_path
@@ -1547,13 +1551,12 @@ class TestWeb:
         for slug in ("atlassian", "datadog", "monday", "github", "google-workspace"):
             assert by_slug[slug]["web_sign_in"] is False, slug
 
-    async def test_both_ways_back_connect_on_the_web_only_where_the_server_names_core(
+    async def test_both_ways_back_connect_on_the_web_whichever_way_the_server_names(
         self, session_factory, tmp_path
     ) -> None:
-        """Unnamed, an entry listing both ways back signs in through Switch
-        Console, whose client is the only one registered: the dashboard says
-        to connect there."""
-        for named, web in ((None, False), ("core", True)):
+        """An entry listing both ways back connects on the web through Core's
+        callback, whichever way Console's sign-ins come back."""
+        for named, web in ((None, True), ("loopback", True), ("core", True)):
             world = _world(
                 session_factory,
                 tmp_path / f"catalog-{named}",
@@ -2297,7 +2300,7 @@ def _sites_world(
         http=sites.client(),
         client_name="Switch (switch.example.com)",
         redirect_uris=redirect_uris(
-            "example", oauth.redirect, named, PUBLIC, oauth.loopback_ports
+            "example", oauth.redirect, PUBLIC, oauth.loopback_ports
         ),
         scopes=["read:items", "write:items"],
     )

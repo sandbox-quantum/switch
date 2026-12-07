@@ -55,7 +55,6 @@ REG = ClientRegistration(
     keyring=TEST_KEYRING,
     public_url=None,
     server_name="switch.local",
-    redirects={},
 )
 STATIC = OAUTH_ENTRY.replace(
     "    registration: dynamic\n",
@@ -179,42 +178,62 @@ def test_trello_needs_no_settings_and_registers_every_scope_without_a_port() -> 
     )
 
 
-def test_atlassian_registers_cores_callback_only_where_the_server_names_it() -> None:
-    public = "https://switch.example.com"
-    loopback = [
-        f"http://127.0.0.1:{port}/switch-services/callback"
-        for port in (39231, 39232, 39233, 39234, 39235)
-    ]
-    definition = CATALOG["atlassian"].definition
+CONSOLE_FIRST = [
+    "atlassian",
+    "bitbucket",
+    "cloudflare",
+    "datadog",
+    "notion",
+    "pendo",
+    "sentry",
+    "supabase",
+    "trello",
+]
 
-    def registered(named: dict) -> list[str]:
+
+@pytest.mark.parametrize("service", CONSOLE_FIRST)
+def test_console_first_entries_sign_in_on_the_web_and_in_console(
+    service: str,
+) -> None:
+    public = "https://switch.example.com"
+    definition = CATALOG[service].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    assert oauth.redirect == ["loopback", "core"]
+    callback = f"{public}/gateway/service-connections/{service}/flows/callback"
+
+    def registered(public_url: str | None) -> list[str]:
         adapter = build_adapters(
             CATALOG,
             github_app=None,
             oauth_clients={},
             http=HTTP,
-            registration=replace(REG, public_url=public, redirects=named),
-        )["atlassian"]
+            registration=replace(REG, public_url=public_url),
+        )[service]
         assert isinstance(adapter, OAuthAdapter)
         assert isinstance(adapter._client, RegisteredClient)
         return adapter._client._request["redirect_uris"]
 
-    def mode(named: dict) -> str | None:
-        flows = ServiceFlows(
-            public, named, SignInFlows(async_sessionmaker(), TEST_KEYRING)
+    def flows(public_url: str | None, named: dict) -> ServiceFlows:
+        return ServiceFlows(
+            public_url, named, SignInFlows(async_sessionmaker(), TEST_KEYRING)
         )
-        return flows.mode(definition)
 
-    # A server that does not name Atlassian registers what it always has, and
-    # signs in through Switch Console, so no connection has to reconnect.
-    assert registered({}) == loopback
-    assert mode({}) == "loopback"
-    assert registered({"atlassian": "loopback"}) == loopback
-    assert registered({"atlassian": "core"}) == [
-        *loopback,
-        f"{public}/gateway/service-connections/atlassian/flows/callback",
-    ]
-    assert mode({"atlassian": "core"}) == "core"
+    # With a public URL, one client lists Console's listener and Core's
+    # callback: Console's sign-ins keep coming back to Console, and the web's
+    # come back to Core, whichever way the server names.
+    with_public = registered(public)
+    assert with_public[-1] == callback
+    assert with_public[:-1] == registered(None)
+    assert all(uri.startswith("http://127.0.0.1") for uri in with_public[:-1])
+    assert flows(public, {}).mode(definition) == "loopback"
+    assert flows(public, {}).web_ready(definition)
+    assert flows(public, {service: "loopback"}).web_ready(definition)
+    assert flows(public, {service: "core"}).mode(definition) == "core"
+    # Without one, only Console can sign in.
+    assert callback not in registered(None)
+    assert flows(None, {}).mode(definition) == "loopback"
+    assert not flows(None, {}).web_ready(definition)
 
 
 def test_notion_needs_no_settings_and_registers_a_loopback_on_any_port() -> None:
@@ -260,26 +279,6 @@ def test_datadog_needs_no_settings_and_registers_its_ports_and_scope() -> None:
         ],
         "scope": "mcp_all",
     }
-
-
-def test_datadog_registers_cores_callback_only_where_the_server_names_it() -> None:
-    public = "https://switch.example.com"
-    adapter = build_adapters(
-        CATALOG,
-        github_app=None,
-        oauth_clients={},
-        http=HTTP,
-        registration=replace(REG, public_url=public, redirects={"datadog": "core"}),
-    )["datadog"]
-    assert isinstance(adapter, OAuthAdapter)
-    assert isinstance(adapter._client, RegisteredClient)
-    assert adapter._client._request["redirect_uris"][-1] == (
-        f"{public}/gateway/service-connections/datadog/flows/callback"
-    )
-    flows = ServiceFlows(
-        public, {"datadog": "core"}, SignInFlows(async_sessionmaker(), TEST_KEYRING)
-    )
-    assert flows.mode(CATALOG["datadog"].definition) == "core"
 
 
 def test_cloudflare_needs_no_settings_and_registers_any_loopback_port() -> None:
@@ -772,7 +771,7 @@ class TestServiceSignInRedirect:
             github_app=None,
             oauth_clients={},
             http=HTTP,
-            registration=replace(REG, redirects=config.service_sign_in_redirect),
+            registration=REG,
         )["atlassian"]
         assert isinstance(adapter, OAuthAdapter)
         assert isinstance(adapter._client, RegisteredClient)

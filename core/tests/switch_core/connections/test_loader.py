@@ -324,7 +324,7 @@ def test_the_shipped_sentry_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
     assert oauth.revocation_discovered is True
@@ -611,7 +611,7 @@ def test_the_shipped_trello_entry_asks_for_the_whole_groups_trello_grants():
     # nothing to set up on the server.
     assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
     assert oauth.client_settings is None
-    assert oauth.redirect == ["loopback"]
+    assert oauth.redirect == ["loopback", "core"]
     # A client registered without a port signed in on one it never named.
     assert oauth.loopback_ports is None
     assert oauth.prompt == "consent"
@@ -793,7 +793,7 @@ def test_the_shipped_notion_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert (oauth.authorization_url, oauth.token_url) == (None, None)
@@ -830,7 +830,7 @@ def test_the_shipped_supabase_entry_signs_in_as_the_spike_found_it_must():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     # Supabase matches a loopback redirect's port, so the ports are fixed.
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
@@ -1118,7 +1118,7 @@ def test_the_shipped_cloudflare_entry_signs_in_as_its_mcp_server_requires():
     assert (definition.adapter, oauth.registration, oauth.redirect) == (
         "oauth",
         "dynamic",
-        ["loopback"],
+        ["loopback", "core"],
     )
     assert oauth.loopback_ports is None
     assert oauth.revocation_discovered is True

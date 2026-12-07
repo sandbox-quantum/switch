@@ -229,14 +229,19 @@ class ServiceFlows:
     def web_ready(self, definition: ConnectionDefinition) -> bool:
         """Whether a sign-in to `definition` can start and finish in the
         browser: GitHub's always returns to Core, and an OAuth entry's does
-        where this server sends its sign-ins back to Core's callback. Not one
-        whose sign-ins come back to Switch Console: its vendor may accept
-        Core's callback only once its admin allow-lists it, and Switch
-        registers its client for one way back."""
+        where the entry lists Core's callback and this server has a public
+        URL. That holds whichever way Console's sign-ins come back: the
+        client is registered with Core's callback beside Console's listener,
+        and a vendor that admits Core's callback only once its admin
+        allow-lists it refuses the web sign-in at its own page until then."""
         if definition.adapter == "github":
             return True
         oauth = definition.auth.oauth
-        return oauth is not None and self.mode(definition) == "core"
+        return (
+            oauth is not None
+            and "core" in oauth.redirect
+            and self._public_url is not None
+        )
 
     def authorize_url(self, service: str, state: str) -> str:
         """Core's own step in front of the vendor's, in core mode."""

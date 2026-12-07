@@ -323,7 +323,6 @@ def saved_app_redirects(apps: ConnectorApps, spec: AppSpec) -> list[str]:
     return redirect_uris(
         spec.service,
         oauth.redirect,
-        apps.named_redirect(spec.service),
         public_url,
         oauth.loopback_ports,
     )

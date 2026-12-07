@@ -27,7 +27,9 @@ auth:
     # through Switch Console's listener left OAuth approvals empty). Any other
     # redirect's scheme and host must be approved by a Pendo organization
     # admin under Settings, Organization settings, OAuth approvals, so Core's
-    # callback works only once the server's public host is approved there.
+    # callback, where sign-ins started on the web come back, works only once
+    # the server's public host is approved there. Registering a client with
+    # both is accepted (measured 2026-12-07).
     redirect: [loopback, core]
     loopback_ports: [39231, 39232, 39233, 39234, 39235]
     # Each region is a Pendo of its own: its own subscriptions, MCP server and
