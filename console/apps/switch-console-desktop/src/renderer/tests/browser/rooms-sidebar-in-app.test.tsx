@@ -18,6 +18,7 @@ vi.hoisted(() => {
 });
 
 const navigate = vi.hoisted(() => vi.fn());
+const administersWorkspaceInScope = vi.hoisted(() => vi.fn((_serverId: string) => true));
 const ROOMS = vi.hoisted(() =>
   [
     { id: 'planning', name: 'Planning', bridgeType: null },
@@ -41,6 +42,9 @@ vi.mock('@renderer/features/chats/stores/chats', () => ({
 }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { activeServerId: 's' },
+}));
+vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
+  administersWorkspaceInScope,
 }));
 vi.mock('@renderer/features/switch-servers/use-listed-rooms', () => ({
   useListedRoomsInActiveScope: () => ROOMS,
@@ -69,6 +73,7 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 afterEach(async () => {
+  administersWorkspaceInScope.mockReset().mockReturnValue(true);
   await act(async () => root?.unmount());
   container?.remove();
   container = null;
@@ -126,6 +131,19 @@ it('leads to Settings → Messaging apps from a banner above New Room', async ()
     banner.element().querySelectorAll('[aria-hidden] svg, [aria-hidden] img').length
   ).toBeGreaterThanOrEqual(2);
   await page.screenshot({ path: `${SHOTS}/messaging-banner.png`, element: el });
+  await banner.click();
+  expect(navigate).toHaveBeenCalledWith('settings', { tab: 'messaging-apps' });
+});
+
+it('asks a member, who cannot connect an app, to link their account there instead', async () => {
+  administersWorkspaceInScope.mockReturnValue(false);
+  const el = await mountRoomsTab();
+  await page.viewport(400, 400);
+  const list = page.elementLocator(el.querySelector<HTMLElement>('div[aria-label="Rooms"]')!);
+  const banner = list.getByRole('button', { name: 'Use your agents in Slack or Discord' });
+  expect(banner.element()).toHaveAccessibleDescription('Link your account');
+  expect(administersWorkspaceInScope).toHaveBeenCalledWith('s');
+  await page.screenshot({ path: `${SHOTS}/messaging-banner-member.png`, element: el });
   await banner.click();
   expect(navigate).toHaveBeenCalledWith('settings', { tab: 'messaging-apps' });
 });

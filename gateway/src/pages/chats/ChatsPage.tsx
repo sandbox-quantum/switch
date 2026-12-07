@@ -325,6 +325,7 @@ const RoomList = observer(function RoomList({
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
+  const { canAdminTenant } = useAuth();
   const ordered = byActivity(listed, (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
@@ -345,7 +346,7 @@ const RoomList = observer(function RoomList({
   }, [params, setParams]);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
-      <MessagingAppBanner onConnect={() => navigate("/settings/messaging-apps")} />
+      <MessagingAppBanner canConnect={canAdminTenant} onOpen={() => navigate("/settings/messaging-apps")} />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (

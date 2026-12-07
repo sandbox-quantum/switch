@@ -22,6 +22,7 @@ import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
+import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -178,7 +179,11 @@ const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRo
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Rooms">
       <MessagingAppBanner
-        onConnect={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
+        canConnect={
+          switchServersStore.activeServerId !== null &&
+          administersWorkspaceInScope(switchServersStore.activeServerId)
+        }
+        onOpen={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
       />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />
       {rooms.length === 0 && (

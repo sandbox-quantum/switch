@@ -5,16 +5,24 @@ import { BridgeIcon } from '../host';
 const STACKED = ['slack', 'discord'];
 
 /**
- * A small banner above New Room leading to where a messaging app is connected:
- * a chats sidebar lists no rooms on messaging apps (see `inAppRooms`).
+ * A small banner above New Room leading to the Messaging apps page, since a
+ * chats sidebar lists no rooms on messaging apps (see `inAppRooms`). There
+ * someone who may connect an app (`canConnect`) connects one; anyone else
+ * links their account on one already connected.
  */
-export function MessagingAppBanner({ onConnect }: { onConnect: () => void }) {
+export function MessagingAppBanner({
+  canConnect,
+  onOpen,
+}: {
+  canConnect: boolean;
+  onOpen: () => void;
+}) {
   const title = useId();
   const line = useId();
   return (
     <button
       type="button"
-      onClick={onConnect}
+      onClick={onOpen}
       aria-labelledby={title}
       aria-describedby={line}
       className="group mb-1 flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--hair-soft)] bg-[var(--surface-2)] bg-[linear-gradient(135deg,color-mix(in_oklch,#5865F2_12%,transparent),color-mix(in_oklch,#E01E5A_7%,transparent))] px-2.5 py-2 text-left shadow-sm transition-[box-shadow,border-color,translate] hover:-translate-y-px hover:border-[var(--hair)] hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--hair)]"
@@ -31,10 +39,10 @@ export function MessagingAppBanner({ onConnect }: { onConnect: () => void }) {
       </span>
       <span className="min-w-0 flex-1">
         <span id={title} className="block text-[12.5px] leading-snug font-medium text-foreground">
-          Connect a messaging app
+          {canConnect ? 'Connect a messaging app' : 'Use your agents in Slack or Discord'}
         </span>
         <span id={line} className="block text-[11.5px] leading-snug text-foreground-muted">
-          Bring your agents to Slack or Discord
+          {canConnect ? 'Bring your agents to Slack or Discord' : 'Link your account'}
         </span>
       </span>
       <ChevronRight

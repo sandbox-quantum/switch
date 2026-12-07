@@ -41,11 +41,12 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../../data/api", () => api);
 const features = vi.hoisted(() => ({ value: {} as Record<string, boolean> }));
+const auth = vi.hoisted(() => ({ canAdminTenant: false }));
 vi.mock("../../data/AuthContext", () => ({
   useAuth: () => ({
     user: { id: "me" },
     session: { tenant: { id: "t1" } },
-    canAdminTenant: false,
+    canAdminTenant: auth.canAdminTenant,
     capabilities: { features: features.value },
   }),
 }));
@@ -212,6 +213,7 @@ function renderAt(path: InitialEntry, store: ChatsStore) {
 beforeEach(() => {
   localStorage.clear();
   features.value = {};
+  auth.canAdminTenant = false;
   api.loadAgents.mockResolvedValue([
     agent("a1", "notes-helper", "me"),
     agent("a2", "researcher", "me"),
@@ -337,13 +339,27 @@ describe("ChatsPage", () => {
     expect(screen.getByText("New Room")).toBeTruthy();
   });
 
-  it("leads from a banner above New Room to Messaging apps in settings", async () => {
+  it("leads an admin from a banner above New Room to Messaging apps in settings, to connect one", async () => {
+    auth.canAdminTenant = true;
     renderAt("/chats?tab=rooms", storeWith([]));
     const list = await screen.findByLabelText("Your rooms");
     const buttons = within(list).getAllByRole("button");
     const banner = within(list).getByRole("button", { name: "Connect a messaging app" });
     expect(buttons.indexOf(banner)).toBe(0);
     expect(buttons[1].textContent).toBe("New Room");
+    fireEvent.click(banner);
+    expect(screen.getByTestId("where").textContent).toBe("/settings/messaging-apps");
+  });
+
+  it("leads a member from the same banner to Messaging apps, to link their account", async () => {
+    renderAt("/chats?tab=rooms", storeWith([]));
+    const list = await screen.findByLabelText("Your rooms");
+    expect(within(list).queryByRole("button", { name: "Connect a messaging app" })).toBeNull();
+    const banner = within(list).getByRole("button", { name: "Use your agents in Slack or Discord" });
+    expect(banner.getAttribute("aria-describedby")).not.toBeNull();
+    expect(document.getElementById(banner.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Link your account",
+    );
     fireEvent.click(banner);
     expect(screen.getByTestId("where").textContent).toBe("/settings/messaging-apps");
   });
