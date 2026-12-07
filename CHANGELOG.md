@@ -53,6 +53,14 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Share an organization invitation's link yourself.** Where an
+  organization's members come from a directory that emails its invitations,
+  the invite dialog now shows each address's invitation link after sending,
+  with Copy link (Copy all for several), and Organization settings › Users
+  offers "Copy invite link" on each pending invitation. Emails can be slow or
+  land in spam; the link is the same one the email carries. Where the
+  directory gives no link, the dialog shows the confirmation alone, as
+  before.
 - **Invite people from anywhere in the dashboard, in a directory-linked
   organization too.** A person-plus button above Settings on the rail opens the
   invitation dialog, next to the workspace menu's "Invite people" and Workspace

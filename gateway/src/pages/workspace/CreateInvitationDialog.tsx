@@ -83,11 +83,12 @@ function addEmails(current: string[], added: string[]): string[] {
 
 /** What became of one address: invited (with the link, shown only now, and
  * what happened to the e-mail), invited through the organization's account
- * settings (which e-mail it themselves), or refused. A refusal that asks for
+ * settings (which e-mail it themselves, and give the e-mail's link where
+ * they can, to send it yourself too), or refused. A refusal that asks for
  * the admin's sign-in to the organization says which one. */
 type EmailOutcome =
   | { email: string; created: CreatedInvitation; link: string }
-  | { email: string; sentByDirectory: true }
+  | { email: string; sentByDirectory: true; link: string | null }
   | { email: string; error: string };
 
 /** The roles of an organization whose members come from its account settings
@@ -117,7 +118,8 @@ interface Props {
   emailEnabled: boolean;
   /** Invite to the organization through its account settings (WorkOS)
    * rather than to a workspace: Member or Admin, e-mailed by them, and no
-   * shareable link, as an invitation there is for one address. `tenantId`
+   * shareable link, as an invitation there is for one address; each address's
+   * own link is shown once sent, to pass on too. `tenantId`
    * and `fromOrganization` are then unused. Where the admin's sign-in to the
    * organization has to be done again, they are sent to do it and the
    * addresses not yet invited are invited on coming back
@@ -191,8 +193,8 @@ export default function CreateInvitationDialog({
     for (const [index, email] of allEmails.entries()) {
       try {
         if (throughDirectory) {
-          await inviteToOrganization(email, role as OrganizationRole);
-          outcomes.push({ email, sentByDirectory: true });
+          const invitation = await inviteToOrganization(email, role as OrganizationRole);
+          outcomes.push({ email, sentByDirectory: true, link: invitation.accept_url ?? null });
         } else {
           const created = await create({ role: role as TenantRole, email, ...EMAIL_INVITE });
           outcomes.push({ email, created, link: inviteUrl(window.location.origin, created.token) });
@@ -462,13 +464,13 @@ export default function CreateInvitationDialog({
           </>
         ) : view.kind === "linkDone" ? (
           <CopyThenDone text={view.link} onDone={handleClose} />
-        ) : view.kind === "emailsDone" && toPassOn(view.outcomes).length > 0 ? (
+        ) : view.kind === "emailsDone" && toShare(view.outcomes).length > 0 ? (
           <CopyThenDone
-            label={toPassOn(view.outcomes).length > 1 ? "Copy all" : "Copy link"}
+            label={toShare(view.outcomes).length > 1 ? "Copy all" : "Copy link"}
             text={
-              toPassOn(view.outcomes).length > 1
-                ? emailLinkPairs(toPassOn(view.outcomes))
-                : toPassOn(view.outcomes)[0].link
+              toShare(view.outcomes).length > 1
+                ? emailLinkPairs(toShare(view.outcomes))
+                : toShare(view.outcomes)[0].link
             }
             onDone={handleClose}
           />
@@ -592,6 +594,7 @@ export function CopyableLink({
 
 type Made = Extract<EmailOutcome, { created: CreatedInvitation }>;
 type Refused = Extract<EmailOutcome, { error: string }>;
+type Directed = Extract<EmailOutcome, { sentByDirectory: true }>;
 
 /** The invites made whose link the admin has to pass on: no mail here, or
  * the e-mail failed. */
@@ -601,6 +604,19 @@ function toPassOn(outcomes: EmailOutcome[]): Made[] {
   );
 }
 
+/** The organization invitations the account settings e-mailed and gave the
+ * link of: the admin may send it too, in case the e-mail is slow or filtered. */
+function directoryLinks(outcomes: EmailOutcome[]): { email: string; link: string }[] {
+  return outcomes
+    .filter((o): o is Directed => "sentByDirectory" in o)
+    .flatMap((o) => (o.link === null ? [] : [{ email: o.email, link: o.link }]));
+}
+
+/** Every link the result offers to copy, the ones to pass on first. */
+function toShare(outcomes: EmailOutcome[]): { email: string; link: string }[] {
+  return [...toPassOn(outcomes), ...directoryLinks(outcomes)];
+}
+
 /** After sending: who was e-mailed, whose link the admin has to pass on, laid
  * out as a shareable link is, and what the server refused. */
 function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
@@ -608,6 +624,7 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
     (o) => "sentByDirectory" in o || ("created" in o && o.created.email_delivery === "sent"),
   );
   const passOn = toPassOn(outcomes);
+  const alsoShare = directoryLinks(outcomes);
   const refused = outcomes.filter((o): o is Refused => "error" in o);
   const failedToSend = passOn.some((o) => o.created.email_delivery === "failed");
   return (
@@ -618,6 +635,18 @@ function EmailOutcomes({ outcomes }: { outcomes: EmailOutcome[] }) {
             ? `Invite emailed to ${sent[0].email}.`
             : `Invites emailed to ${sent.length} people: ${sent.map((o) => o.email).join(", ")}.`}
         </Alert>
+      )}
+      {alsoShare.length > 0 && (
+        <Stack spacing={1.5}>
+          {alsoShare.map((o) => (
+            <CopyableLink key={o.email} label={o.email} link={o.link} />
+          ))}
+          <Typography variant="body2" color="text.secondary">
+            {alsoShare.length > 1
+              ? "Emails can land in spam. You can also send each person their link yourself."
+              : "Emails can land in spam. You can also send them this link yourself."}
+          </Typography>
+        </Stack>
       )}
       {passOn.length > 0 && (
         <Stack spacing={1.5}>

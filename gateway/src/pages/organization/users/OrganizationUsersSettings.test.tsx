@@ -563,9 +563,42 @@ describe("OrganizationUsersSettings", () => {
         { email: "pat@example.com", role: "member" },
         { email: "sam@example.com", role: "member" },
       ]);
-      // No link to pass on: the person has it in their inbox.
+      // No link to pass on where the account settings give none.
       expect(within(dialog).queryByDisplayValue(/invite/)).toBeNull();
       expect(await screen.findByTestId("row-invitation_1")).toBeTruthy();
+    });
+
+    it("shows each address's invite link to send too, in case the email lands in spam", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const link = (n: number) => `https://app.example.test/invite?invitation_token=tok${n}`;
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [200, []],
+        "POST /organizations/current/invitations": [
+          [201, { ...PENDING, accept_url: link(1) }],
+          [201, { ...PENDING, id: "invitation_3", email: "sam@example.com", accept_url: link(2) }],
+        ],
+      });
+      renderPage(LINKED);
+      await screen.findByTestId("row-me");
+
+      fireEvent.click(screen.getByRole("button", { name: "Invite users" }));
+      const dialog = await screen.findByRole("dialog", { name: "Invite users to Acme" });
+      typeEmails(dialog, "pat@example.com, sam@example.com");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Send invites" }));
+
+      expect(await within(dialog).findByText(/Invites emailed to 2 people/)).toBeTruthy();
+      expect(within(dialog).getByDisplayValue(link(1))).toBeTruthy();
+      expect(within(dialog).getByDisplayValue(link(2))).toBeTruthy();
+      expect(within(dialog).getByText(/You can also send each person their link yourself/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Copy all" }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          `pat@example.com - ${link(1)}\nsam@example.com - ${link(2)}`,
+        ),
+      );
     });
 
     it("stays on the form with what the account settings refuse, in their words", async () => {
@@ -630,6 +663,34 @@ describe("OrganizationUsersSettings", () => {
         "POST /organizations/current/invitations/invitation_1/resend",
         "DELETE /organizations/current/invitations/invitation_1",
       ]);
+    });
+
+    it("copies a pending invitation's link from the list, where the account settings give one", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const link = "https://app.example.test/invite?invitation_token=tok1";
+      answerFetch({
+        "GET /organizations/current/members": [200, [ME]],
+        "GET /organizations/current/workspaces": [200, WORKSPACES],
+        "GET /organizations/current/invitations": [
+          200,
+          [{ ...PENDING, accept_url: link }, { ...PENDING, id: "invitation_4", email: "no@example.com" }],
+        ],
+      });
+      renderPage(LINKED);
+
+      const row = await screen.findByTestId("row-invitation_1");
+      fireEvent.click(within(row).getByRole("button", { name: "Actions for the invite for pat@example.com" }));
+      fireEvent.click(screen.getByText("Copy invite link"));
+      expect(await screen.findByText("Invite link for pat@example.com copied.")).toBeTruthy();
+      expect(writeText).toHaveBeenCalledWith(link);
+
+      // None given, none offered.
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      const other = screen.getByTestId("row-invitation_4");
+      fireEvent.click(within(other).getByRole("button", { name: "Actions for the invite for no@example.com" }));
+      expect(await screen.findByText("Resend invite")).toBeTruthy();
+      expect(screen.queryByText("Copy invite link")).toBeNull();
     });
 
     it("keeps recently expired invitations in view, resending one as a new invitation", async () => {

@@ -2556,6 +2556,10 @@ export interface OrganizationInvitation {
   state: string;
   created_at: string;
   expires_at: string;
+  /** The link the email carries, while the invitation is pending, for the
+   * admin to send themselves when the email is slow or lands in spam. Absent
+   * where the account settings give none. */
+  accept_url?: string | null;
 }
 
 export async function fetchOrganizationInvitations(): Promise<OrganizationInvitation[]> {

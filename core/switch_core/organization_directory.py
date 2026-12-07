@@ -45,7 +45,11 @@ class DirectoryOrganization:
 class DirectoryInvitation:
     """An invitation to an organization the directory keeps, which the
     directory sends: `role` is the directory's own, `state` its word for
-    where the invitation stands (pending, accepted, revoked, expired)."""
+    where the invitation stands (pending, accepted, revoked, expired).
+    `accept_url` is the link the directory's e-mail carries, for the admin to
+    hand over themselves when the e-mail is slow or lands in spam; the
+    directory gives it only while the invitation is pending, and None where
+    it gives none."""
 
     id: str
     email: str
@@ -53,6 +57,7 @@ class DirectoryInvitation:
     role: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
 
 
 NOT_IN_A_DIRECTORY = DirectoryOrganization(

@@ -1759,6 +1759,7 @@ def _invitation_response(
         state=invitation.state,
         created_at=invitation.created_at,
         expires_at=invitation.expires_at,
+        accept_url=invitation.accept_url,
     )
 
 

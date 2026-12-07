@@ -1825,7 +1825,8 @@ class OrganizationInvitationCreateRequest(BaseModel):
 class OrganizationInvitationResponse(BaseModel):
     """An invitation to the organization, as the directory has it: `role` in
     Switch's terms, `state` the directory's (pending, accepted, revoked,
-    expired)."""
+    expired). `accept_url` is the link the directory's e-mail carries, while
+    the invitation is pending, for the admin to share themselves."""
 
     id: str
     email: str
@@ -1833,6 +1834,7 @@ class OrganizationInvitationResponse(BaseModel):
     state: str
     created_at: datetime
     expires_at: datetime
+    accept_url: str | None = None
 
 
 class InvitationCreateRequest(BaseModel):

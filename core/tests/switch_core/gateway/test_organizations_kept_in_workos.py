@@ -165,14 +165,18 @@ class _Accounts(_WorkOS):
         self.invitation_calls.append((request.method, path, organization))
         if request.method == "POST" and path == "":
             body = json.loads(request.content)
+            number = len(self.invitations) + 1
             invitation = {
-                "id": f"invitation_{len(self.invitations) + 1}",
+                "id": f"invitation_{number}",
                 "email": body["email"],
                 "role": body["role"],
                 "state": "pending",
                 "organization_id": organization,
                 "created_at": "2026-11-25T19:00:00.123456789Z",
                 "expires_at": "2026-12-02T19:00:00Z",
+                "accept_invitation_url": (
+                    f"https://rooms.example.test/invite?invitation_token=tok{number}"
+                ),
             }
             self.invitations.append(invitation)
             return httpx.Response(201, json=invitation)
@@ -953,6 +957,14 @@ class TestInvitingThroughTheDirectory:
         assert member.json()["email"] == "dana@example.com"
         assert member.json()["role"] == "member"
         assert admin.json()["role"] == "org_admin"
+        # The e-mail's link comes back for the admin to share themselves.
+        assert member.json()["accept_url"] == (
+            "https://rooms.example.test/invite?invitation_token=tok1"
+        )
+        assert [i["accept_url"] for i in listed.json()] == [
+            "https://rooms.example.test/invite?invitation_token=tok1",
+            "https://rooms.example.test/invite?invitation_token=tok2",
+        ]
         # A Member is invited as WorkOS's least role, an Org Admin as one.
         assert [i["role"] for i in workos.invitations] == ["viewer", "org_admin"]
         assert [i["email"] for i in listed.json()] == [
