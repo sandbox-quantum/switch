@@ -815,6 +815,12 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **Disconnecting a sign-in made through an organization's app no longer
+  fails.** With `organization_connector_apps` on, disconnecting a service
+  answered 500 after it had already removed the connection, so the page still
+  showed it connected and the person never saw what Switch could not revoke. A
+  reconnect that revoked the old sign-in went the same way. Both now revoke
+  the old sign-in and say what is left.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on

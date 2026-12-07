@@ -315,8 +315,10 @@ function present(value: string | null): string[] {
 }
 
 // A Salesforce org's own name, as its URLs carry it: "acme", or
-// "acme--uat.sandbox" and "acme-dev-ed.develop" for the other kinds of org.
-const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|sandbox|scratch|demo|patch|trailblaze))?$/;
+// "acme-dev-ed.develop" for a Developer Edition org. Sandboxes and scratch
+// orgs are left out: the connector signs in at login.salesforce.com, which
+// does not reach them, so their Setup pages would not set it up.
+const SALESFORCE_ORG = /^[a-z0-9-]+(?:\.(?:develop|demo|patch|trailblaze))?$/;
 const SALESFORCE_HOST =
   /^(.+?)\.(?:my\.salesforce\.com|lightning\.force\.com|my\.salesforce-setup\.com)$/;
 

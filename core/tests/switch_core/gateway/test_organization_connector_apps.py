@@ -8,8 +8,10 @@ organization's audit log.
 
 from __future__ import annotations
 
+import json
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.connections.adapters import ConnectionSecret
@@ -566,6 +568,14 @@ class TestDisconnecting:
         assert saved.status_code == 200, saved.text
         await _connected(session_factory, "ada", "default", "organization-client")
         async with session_factory() as session:
+            await session.execute(
+                update(ServiceConnection).values(
+                    encrypted_secret=TEST_KEYRING.encrypt(
+                        json.dumps({"refresh_token": "old-refresh"})
+                    )
+                )
+            )
+            await session.commit()
             ada = await session.scalar(select(User).where(User.name == "ada"))
             tenant_id = await _tenant_id(session, "default")
         assert ada is not None
@@ -574,7 +584,7 @@ class TestDisconnecting:
         # old one through the organization's app once the change has committed.
         with tenant_scope(tenant_id):
             async with tenant_session(session_factory, tenant_id) as session:
-                await broker.connect(
+                warning = await broker.connect(
                     session,
                     user_id=ada.id,
                     service=GOOGLE,
@@ -591,6 +601,8 @@ class TestDisconnecting:
             connection = await session.scalar(select(ServiceConnection))
         assert connection is not None
         assert connection.account_id == "account-ada-other"
+        assert [form["token"] for form in world.google.revoked] == ["old-refresh"]
+        assert warning is None or "could not revoke" not in warning
 
 
 class TestGitHubManifest:
