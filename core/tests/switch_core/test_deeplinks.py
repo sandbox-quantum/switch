@@ -7,6 +7,10 @@ from pathlib import Path
 import pytest
 
 from switch_core.deeplinks import (
+    _RULE_MAX_PER_KEY,
+    _RULE_ROOM,
+    _RULE_SUBJECTS,
+    _RULE_USERNAME_MAX,
     CONSOLE_PAGES,
     DEEPLINK_REDIRECT_PATH,
     deeplink_for_platform,
@@ -228,6 +232,13 @@ def _console_catalogue() -> dict[str, tuple[bool, list[str]]]:
     return catalogue
 
 
+def _console_number(source: str, name: str) -> int:
+    """A numeric constant of Switch Console's link catalogue, by its name."""
+    found = re.search(rf"^const {name} = (\d+);$", source, flags=re.MULTILINE)
+    assert found is not None, f"console-links.ts has no constant {name}"
+    return int(found.group(1))
+
+
 class TestConsoleCatalogue:
     """The pages the server hands off to are the pages Switch Console opens."""
 
@@ -240,6 +251,18 @@ class TestConsoleCatalogue:
         } == {
             page: (has_id, sorted(tabs)) for page, (has_id, tabs) in catalogue.items()
         }
+
+    def test_a_suggested_rule_is_read_by_the_keys_and_caps_console_reads_it_by(
+        self,
+    ) -> None:
+        source = _CONSOLE_LINKS_TS.read_text()
+        params = re.search(r"export const RULE_SUGGESTION_PARAMS = \{([^}]*)\}", source)
+        assert params is not None
+        assert sorted(re.findall(r"'([a-z_]+)'", params.group(1))) == sorted(
+            [*_RULE_SUBJECTS, _RULE_ROOM]
+        )
+        assert _console_number(source, "RULE_MAX_PER_KEY") == _RULE_MAX_PER_KEY
+        assert _console_number(source, "USERNAME_MAX") == _RULE_USERNAME_MAX
 
 
 class TestParseConsoleLink:
