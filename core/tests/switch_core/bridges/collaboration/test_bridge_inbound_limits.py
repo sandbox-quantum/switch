@@ -137,6 +137,7 @@ async def test_a_message_the_limit_stops_is_told_to_its_sender() -> None:
         return False
 
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _is_registered_agent=no,
         _already_handed_in=no,
         _handle_text_answer=AsyncMock(return_value=None),
@@ -174,6 +175,7 @@ async def test_a_command_in_a_new_channel_past_the_room_limit_is_answered() -> N
     reached = BridgeLimitReached("at the room limit")
     adapter = SimpleNamespace(answer_command=AsyncMock())
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _adapter=adapter,
         _channel_to_room={},
         _channel_locks={},
@@ -195,6 +197,7 @@ async def test_a_command_from_a_new_person_past_the_people_limit_is_answered() -
     reached = BridgeLimitReached("at the people limit")
     adapter = SimpleNamespace(answer_command=AsyncMock())
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _adapter=adapter,
         _channel_to_room={"C2": ("room-2", "!room-2:s")},
         _ensure_human_in_room=AsyncMock(side_effect=reached),
@@ -221,6 +224,7 @@ def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
         answer_command=AsyncMock(),
     )
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _adapter=adapter,
         _is_registered_agent=no,
         ensure_external_user=AsyncMock(side_effect=reached),

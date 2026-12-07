@@ -18,6 +18,7 @@ from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
     DiscordConnectionConfig,
 )
+from switch_core.bridges.collaboration.discord.slash import VIEW_ACTIVITY_COMMAND
 from switch_core.bridges.collaboration.models import (
     InboundAgentJoin,
     InboundAppJoin,
@@ -167,6 +168,13 @@ class _RecordingConnection:
     async def connect(self, *, commands: list[Any]) -> None:
         self.commands = commands
 
+    def __getattr__(self, name: str) -> Any:
+        # The adapter installs a handler for each platform event it follows;
+        # this test watches only which commands it registers.
+        if name.startswith("set_") and name.endswith(("_handler", "_handlers")):
+            return lambda *_a, **_k: None
+        raise AttributeError(name)
+
 
 async def _noop_message(_: InboundMessage) -> None: ...
 async def _noop_command(_: InboundCommand) -> None: ...
@@ -183,6 +191,7 @@ async def _started(
             bot_token="token", guild_id="900", in_room_commands=access
         )
     )
+    adapter.set_feature_flags({})
     connection = _RecordingConnection()
     adapter._connection = connection  # type: ignore[assignment]
     await adapter.start(
@@ -203,8 +212,10 @@ class TestDiscord:
         assert adapter.slash_invite_hint() is not None
 
     async def test_registers_none_when_commands_are_off(self) -> None:
-        # An empty set, not a skipped sync: the sync overwrites, so commands a
-        # previous start registered are removed from the server.
+        # No slash command, not a skipped sync: the sync overwrites, so commands
+        # a previous start registered are removed from the server. View
+        # activity, on a message's Apps menu, only reads and stays.
         adapter, connection = await _started("off")
-        assert connection.commands == []
+        assert connection.commands is not None
+        assert [c.name for c in connection.commands] == [VIEW_ACTIVITY_COMMAND]
         assert adapter.slash_invite_hint() is None

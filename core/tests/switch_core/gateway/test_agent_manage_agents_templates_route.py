@@ -21,10 +21,9 @@ from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import AGENT_MANAGEMENT, SWITCH_BUDDY
 from switch_core.gateway.agents import update_manage_agents_templates
 from switch_core.gateway.schemas import (
-    AgentDetail,
+    GatewayAgentDetail,
     UpdateAgentManageAgentsTemplatesRequest,
 )
 from switch_core.official_templates import official_templates
@@ -32,8 +31,13 @@ from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 
 async def _set(
-    session: AsyncSession, agent_id: str, user: User, templates: list[str] | None
-) -> AgentDetail:
+    session: AsyncSession,
+    agent_id: str,
+    user: User,
+    templates: list[str] | None,
+    *,
+    is_admin: bool = False,
+) -> GatewayAgentDetail:
     return await update_manage_agents_templates(
         agent_id,
         UpdateAgentManageAgentsTemplatesRequest(templates=templates),
@@ -46,10 +50,8 @@ async def _set(
             room_role_store=RoomRoleStore(),
             connections=AgentConnectionRegistry(),
         ),
-        SimpleNamespace(  # type: ignore[arg-type]
-            feature_flags={AGENT_MANAGEMENT: True, SWITCH_BUDDY: False}
-        ),
         user,
+        is_admin,
     )
 
 
@@ -88,7 +90,7 @@ async def test_the_owner_limits_it_and_lifts_the_limit(
         owner = await add_user(session, name="owner")
         agent = await add_agent(session, name="helper", owner_id=owner.id)
         mine = await _template(session, owner, "character")
-        official = official_templates(True, False)[0].id
+        official = official_templates()[0].id
         assert await _stored(session, agent.id) is None
 
         detail = await _set(session, agent.id, owner, [mine, official, mine])
@@ -142,7 +144,7 @@ async def test_nobody_else_may_change_it_not_even_an_admin(
         agent = await add_agent(session, name="helper", owner_id=owner.id)
 
         with pytest.raises(HTTPException) as refused:
-            await _set(session, agent.id, other, [])
+            await _set(session, agent.id, other, [], is_admin=role == "admin")
 
         assert refused.value.status_code == 403
         assert await _stored(session, agent.id) is None

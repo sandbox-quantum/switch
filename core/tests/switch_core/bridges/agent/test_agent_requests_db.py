@@ -773,6 +773,7 @@ async def test_apply_new_agent_rebuilt_from_postgres_and_rechecks_collision(
         auto_approve=True,
         isolation="shared",
         start=True,
+        created_by_agent_id="agent-buddy-1",
     )
     req = ChangeRequest(
         requested_by_id="agent-buddy-1",

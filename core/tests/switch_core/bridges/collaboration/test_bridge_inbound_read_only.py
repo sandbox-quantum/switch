@@ -131,6 +131,7 @@ def _bridge(
         return actor
 
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _bridge_id="bridge-1",
         _repair_placeholder_username=nothing,
         _is_registered_agent=no,

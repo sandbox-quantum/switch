@@ -241,6 +241,7 @@ def _bridge(
         return False
 
     bridge = SimpleNamespace(
+        _command_refusal=AsyncMock(return_value=None),
         _bridge_id="bridge-1",
         _adapter=_Adapter(),
         _channel_to_room={channel: ("room-uuid", TRANSPORT_ROOM)},

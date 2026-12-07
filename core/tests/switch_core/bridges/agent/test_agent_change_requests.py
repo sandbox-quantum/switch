@@ -96,6 +96,7 @@ def _spec(**given: Any) -> NewManagedAgent:
         "auto_approve": False,
         "isolation": "shared",
         "start": True,
+        "created_by_agent_id": "agent-1",
     }
     return NewManagedAgent(**{**fields, **given})
 

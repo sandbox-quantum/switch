@@ -3446,31 +3446,22 @@ class CollaborationCore:
                 self._pending_message_maps.pop(event_id, None)
 
     async def _command_refusal(self, cmd: InboundCommand) -> str | None:
-        """Why this sender may not run in-room commands here, or None if they
-        may. Under `claimed`, only a claimant who still belongs to the bridge's
-        workspace counts, as for owning a room the account brought Switch into."""
+        """Why this sender may not run in-room commands here, or None if they may."""
         access = self._adapter.in_room_command_access()
         if access == "everyone":
             return None
         if access == "off":
             return "in-room commands are turned off on this server."
-        users = UserStore()
-        claimants: list[str] = []
-        async with tenant_session(
-            self._session_factory, self._bridge_tenant_id
-        ) as session:
-            known = await self._external_user_store.get_by_external_id(
-                session, self._bridge_id, cmd.sender_id
-            )
-            if known is not None:
-                for user_id in await self._external_user_store.claimant_ids(
-                    session, known.id
-                ):
-                    role = await users.effective_tenant_role(
-                        session, self._bridge_tenant_id, user_id
-                    )
-                    if role is not None:
-                        claimants.append(user_id)
+        with tenant_scope(self._bridge_tenant_id):
+            async with self._session_factory() as session:
+                known = await self._external_user_store.get_by_external_id(
+                    session, self._bridge_id, cmd.sender_id
+                )
+                claimants = (
+                    []
+                    if known is None
+                    else await self._external_user_store.claimant_ids(session, known.id)
+                )
         if not claimants:
             return (
                 "only accounts linked to a Switch user may run in-room commands "
