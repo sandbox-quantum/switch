@@ -47,6 +47,7 @@ from switch_core.gateway.cloud_controllers import (
     start_stalled,
     start_summary,
     waiting_for_room,
+    wake_controller_machine,
     workspace_reported,
 )
 from switch_core.gateway.dependencies import (
@@ -550,6 +551,30 @@ async def _ensure_for(
     # A pool box it took is replaced at once, not at the next sweep.
     await refill_after_claim(factory, config, machine.id, datetime.now(UTC))
     return await machine_summary(session, machine, workspace)
+
+
+@router.post("/wake")
+async def wake(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict:
+    """The owner came back to an app (a window took focus, a page loaded):
+    their machine in the bound workspace, woken if it was put to sleep when
+    idle and kept awake otherwise, as a message to one of its agents would
+    (`wake_controller_machine`). A machine they stopped, or one paused,
+    turned off, retained or on its way out, is left as it is. `machine` is
+    null when they have none here, or none enrolled yet."""
+    machine = await CloudMachineStore().live_for(session, user.id, require_tenant_id())
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if workspace is None or workspace.controller_id is None:
+        return {"machine": None}
+    woken = await wake_controller_machine(
+        session, workspace.controller_id, datetime.now(UTC), "returned"
+    )
+    await session.commit()
+    if woken is None:
+        return {"machine": None}
+    return {"machine": await machine_summary(session, woken, workspace)}
 
 
 @router.get("/{machine_id}")
