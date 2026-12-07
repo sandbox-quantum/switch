@@ -373,7 +373,7 @@ async def finish_paste(
         return JSONResponse(status_code=500, content={"detail": not_saved(flow.name)})
     if isinstance(written, JSONResponse) and written.status_code < 500:
         # The flow failed with why: this sign-in can't finish now.
-        return JSONResponse(status_code=410, content=json.loads(written.body))
+        return JSONResponse(status_code=410, content=json.loads(bytes(written.body)))
     return written
 
 
