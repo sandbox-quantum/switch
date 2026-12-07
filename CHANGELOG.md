@@ -362,6 +362,9 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **A Slack app made from Switch's manifest is called "Switch"** (it was
+  "Agent Switch"). An app made before keeps its name until it is renamed in
+  Slack.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the

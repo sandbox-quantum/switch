@@ -100,7 +100,7 @@ auto-route is turned on there.
 ```json
 {
     "display_information": {
-        "name": "Agent Switch"
+        "name": "Switch"
     },
     "features": {
         "app_home": {
@@ -109,7 +109,7 @@ auto-route is turned on there.
             "messages_tab_read_only_enabled": true
         },
         "bot_user": {
-            "display_name": "Agent Switch",
+            "display_name": "Switch",
             "always_online": false
         },
         "slash_commands": [
