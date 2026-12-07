@@ -2438,14 +2438,54 @@ export async function previewOrganizationWorkspaceRemoval(
   );
 }
 
+/** With `deleteOwned`, the agents, devices and cloud box the person owns
+ * there are deleted first; without, a person who owns agents there is
+ * refused with what they own (`ownedRefusal`). */
 export async function removeFromOrganizationWorkspace(
   workspaceId: string,
   userId: string,
-): Promise<MemberRemovalResult> {
+  deleteOwned: boolean,
+): Promise<MemberRemovalResult & { deleted: DeletedBelongings | null }> {
   return jsonRequest(
-    organizationWorkspacePath(workspaceId, `/members/${encodeURIComponent(userId)}`),
+    organizationWorkspacePath(
+      workspaceId,
+      `/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
+    ),
     "DELETE",
   );
+}
+
+/** What someone owns in an organization's workspaces, as a removal refused
+ * for their agents lists it. Deleted by a removal asked to: `agents` (by
+ * name), `machines` (devices they connected) and `cloud_boxes`. Removed by any
+ * removal: `service_connections`. Handed to another admin by any removal:
+ * `handed_over`, by kind. */
+export interface OwnedBelongings {
+  agents: string[];
+  machines: number;
+  cloud_boxes: number;
+  service_connections: number;
+  handed_over: MemberRemovalResult["handed_over"];
+}
+
+/** How many of each a removal asked to delete what the person owns deleted. */
+export interface DeletedBelongings {
+  agents: number;
+  machines: number;
+  cloud_boxes: number;
+}
+
+/** What the person owns, when `err` is a removal refused because they own
+ * agents; null for any other failure. */
+export function ownedRefusal(err: unknown): OwnedBelongings | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const detail = err.detail;
+  if (detail === null || typeof detail !== "object") return null;
+  const record = detail as Record<string, unknown>;
+  if (record.error !== "owns_agents" || record.owned === null || typeof record.owned !== "object") {
+    return null;
+  }
+  return record.owned as OwnedBelongings;
 }
 
 /** An invite link to one of the organization's workspaces. */
@@ -2535,12 +2575,16 @@ export async function updateOrganizationRole(
   );
 }
 
-/** The warning names sign-ins that could not be revoked at a vendor, if any. */
+/** The warning names sign-ins that could not be revoked at a vendor, if any.
+ * With `deleteOwned`, the agents, devices and cloud boxes the person owns in
+ * the organization's workspaces are deleted first; without, a person who owns
+ * agents there is refused with what they own (`ownedRefusal`). */
 export async function removeOrganizationMember(
   userId: string,
-): Promise<{ warning: string | null }> {
-  return jsonRequest<{ warning: string | null }>(
-    `/organizations/current/members/${encodeURIComponent(userId)}`,
+  deleteOwned: boolean,
+): Promise<{ warning: string | null; deleted: DeletedBelongings | null }> {
+  return jsonRequest<{ warning: string | null; deleted: DeletedBelongings | null }>(
+    `/organizations/current/members/${encodeURIComponent(userId)}${deleteOwned ? "?delete_owned=true" : ""}`,
     "DELETE",
   );
 }
