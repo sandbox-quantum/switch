@@ -49,8 +49,13 @@ the `monday` MCP server; there is nothing to set up or renew.
   the user asked for exactly that change. Say which board and item, and what
   will change.
 - **Deleting, archiving or clearing** anything (an item, a group, a board, a
-  column, an update) needs the user to have asked for that specific thing in
-  this conversation.
+  column, an update) needs a confirmation that names it. Before you delete,
+  say exactly which board, group or item will go, and wait for the user to
+  agree to that list, even if you offered to clean up earlier or they said
+  "clean up" or "get rid of it". Never delete a whole board when the user
+  meant the items on it.
+- Use the named tools for changes. Never use `all_monday_api` or
+  `all_api_write` to delete or archive anything.
 - Change one item at a time when several are involved, and say what you
   changed when you are done.
 

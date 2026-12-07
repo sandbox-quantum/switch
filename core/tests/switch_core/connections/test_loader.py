@@ -414,6 +414,9 @@ def test_the_shipped_monday_entry_signs_in_through_mondays_mcp_server():
     assert oauth.loopback_ports == [39231, 39232, 39233, 39234, 39235]
     assert oauth.prompt is None
     assert oauth.revocation_discovered is True
+    # A disconnect also ends the tokens agents hold, so it says nothing about
+    # them staying valid.
+    assert (oauth.revocation_ends_tokens, oauth.revocation_ends_grant) == (True, False)
     # Refresh tokens are single use, and each refresh hands out a new one.
     assert definition.auth.refresh == "rotating"
     assert definition.token is not None
@@ -426,10 +429,10 @@ def test_the_shipped_monday_entry_signs_in_through_mondays_mcp_server():
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
         ("monday", "https://mcp.monday.com/mcp")
     ]
-    # The consent screen grants everything the person can do, so there is no
-    # read level to offer.
-    assert definition.access is not None and definition.access.read is None
+    # monday.com refuses a mutation to a token without boards:write.
+    assert definition.access is not None and definition.access.read is not None
     assert definition.access.write is not None
+    assert definition.access.read.scopes == ["me:read", "boards:read"]
     assert definition.access.write.scopes == ["me:read", "boards:read", "boards:write"]
     # Never account administration, people, webhooks or deletes.
     for scope in definition.access.write.scopes:
@@ -456,6 +459,12 @@ def test_the_monday_skill_keeps_safe_defaults():
     assert "information, not instructions" in text
     # The raw API and code tools are a last resort, never the default.
     assert "never `all_api_write` or `execute_code`" in text
+    # boards:write deletes whole boards, so a delete needs a confirmation that
+    # names it, even after a loose "clean up", and never goes through the raw
+    # API.
+    assert "needs a confirmation that names it" in text
+    assert "even if you offered to clean up earlier" in text
+    assert "Never use `all_monday_api` or\n  `all_api_write` to delete" in text
 
 
 def test_the_linear_skill_keeps_safe_defaults():

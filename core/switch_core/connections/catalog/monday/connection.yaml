@@ -36,8 +36,12 @@ auth:
     # the access token was refused (401) by the MCP server and the GraphQL
     # API, and the refresh token answered invalid_grant (measured). An admin
     # who revokes Switch's approval instead stops it only at the next refresh,
-    # up to 24 hours later, as monday.com documents.
+    # up to 24 hours later, as monday.com documents. Switch learns that a
+    # sign-in was ended at monday.com only at its next refresh.
     revocation_discovered: true
+    # A disconnect also ended the access token agents hold: 5 s later it got
+    # 401 from the MCP server and the GraphQL API (measured).
+    revocation_ends_tokens: true
   # The token also works with monday.com's GraphQL API, but that is a POST.
   # get_user_context is read-only, takes no arguments, and returns the
   # signed-in user; its user.id equals the GraphQL `me` id (measured). It
@@ -54,10 +58,17 @@ mcp:
   servers:
     - { name: monday, url: "https://mcp.monday.com/mcp" }
 access:
-  # No read level: monday.com's consent screen says the client "can do
-  # anything you can do in monday.com", whatever scopes are asked. Not asked
-  # for: account, user, team, webhook and delete scopes, which an agent has
-  # no reason to use.
+  # Switch asks for the write level on every connect, and a grant is on or
+  # off, so a connection can read and write. monday.com's consent screen
+  # says the client "can do anything you can do in monday.com" whatever is
+  # asked, but its API enforces the scopes: a `me:read boards:read` token
+  # still lists every tool (123), and a mutation through all_api_write or
+  # straight to GraphQL is refused with "missing required scopes"
+  # (measured). boards:write also deletes boards (measured), so the skill
+  # asks before any delete. Not asked for: account, user, team and webhook
+  # scopes, which an agent has no reason to use.
+  read:
+    scopes: [me:read, boards:read]
   write:
     scopes: [me:read, boards:read, boards:write]
 tools: { mode: pass_through }
