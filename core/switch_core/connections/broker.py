@@ -526,6 +526,14 @@ def _passes_through(entry: Connection) -> bool:
     return token is not None and token.kind == "pass_through"
 
 
+def _mints_from_pasted(entry: Connection) -> bool:
+    """Whether `entry` mints its agents' tokens from a pasted client
+    credential (Marketo): the vendor hands the same token out until it
+    expires, so Switch cannot end one early."""
+    sign_in = entry.definition.auth.api_key
+    return sign_in is not None and sign_in.mint is not None
+
+
 def _issued_to_agents(entry: Connection) -> bool:
     """Whether `entry`'s credential expires, so it may be handed to an agent."""
     token = entry.definition.token
@@ -3251,7 +3259,8 @@ class ServiceBroker:
         unrevocable = sorted(
             slug
             for slug, entry in self._catalog.items()
-            if _passes_through(entry) and slug not in ended
+            if (_passes_through(entry) or _mints_from_pasted(entry))
+            and slug not in ended
         )
         try:
             async with tenant_session(

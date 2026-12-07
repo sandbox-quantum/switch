@@ -301,6 +301,28 @@ async def test_a_token_too_close_to_expiry_keeps_the_connection(
     assert (connection.status, connection.error_code) == ("active", None)
 
 
+async def test_removing_a_grant_says_the_token_stays_valid_at_marketo(
+    service,
+) -> None:
+    harness, _ = service
+    owner = await add_member(harness.session_factory, "ada")
+    agent_id, key = await agent_with_key(harness.session_factory, owner, "ops")
+    assert (await _connect(harness, owner, FIELDS)).status_code == 200
+    assert (await _grant(harness, owner, agent_id)).status_code == 200
+    async with harness.client() as client:
+        token = await client.post(
+            f"/agents/{agent_id}/service-tokens/marketo", headers=bearer(key)
+        )
+        assert token.status_code == 200, token.text
+        removed = await client.delete(
+            f"/gateway/agents/{agent_id}/service-grants/marketo",
+            cookies=cookies_for(owner),
+        )
+
+    assert removed.status_code == 200, removed.text
+    assert "Your Marketo token remains valid until" in removed.json()["warning"]
+
+
 async def test_disconnecting_says_only_marketo_can_revoke_the_credential(
     service,
 ) -> None:
