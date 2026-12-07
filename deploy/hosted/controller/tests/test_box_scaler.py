@@ -96,14 +96,6 @@ def test_retained_and_deleted_boxes_are_scaled_down_and_never_deleted():
         assert core.seen[-1] == (M, "stopped", 3)
 
 
-def test_retained_and_deleted_boxes_already_down_are_left_alone():
-    for desired in ("retained", "deleted"):
-        kube, core = FakeKube(0, 0), FakeCore([m(desired)])
-        reconcile_once(core, kube, BOXES)
-        assert kube.calls == []
-        assert core.seen == [(M, "stopped", 3)]
-
-
 def test_a_late_built_box_for_a_machine_core_gave_up_on_is_never_started():
     """A box finished after Core gave up on its request is mapped and at zero.
     Core holds that machine in error, wanted stopped, so the box is never scaled
@@ -447,14 +439,6 @@ def test_five_minutes_waiting_for_room_then_ready_two_after_placing_is_never_an_
     assert all(s[1] == "provisioning" for s in core.seen)
     assert {"waiting_for_room": True} in core.fields  # Core was told while it waited
     assert core.fields[-1] == {}  # and not once it was placed
-
-
-def test_placed_but_not_ready_after_three_minutes_is_an_error_as_before():
-    clock = {"now": 0.0}
-    kube, core = PodKube([_pending()]), RoomCore([m("running")])
-    steps = [(0, None), (60, None), (1, [SCHEDULED]), (START_LIMIT_S + 1, None)]
-    _passes(kube, core, clock, steps)
-    assert core.seen[-1] == (M, "error", 3, START_TIMEOUT_ERROR)
 
 
 def test_waiting_for_room_past_the_room_cap_is_an_error_with_its_own_text():

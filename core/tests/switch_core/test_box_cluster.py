@@ -13,15 +13,12 @@ import os
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from switch_core import box_cluster
 from switch_core.box_cluster import (
     box_cluster_configured,
     box_cluster_on,
-    require_box_cluster,
-    require_box_cluster_here,
     set_box_cluster,
 )
 from switch_core.db.models import CloudMachine
@@ -54,18 +51,6 @@ PROD_SHAPED = {
 
 def _settings(**extra: object) -> HostedControllerSettings:
     return HostedControllerSettings.model_validate({**PROD_SHAPED, **extra})
-
-
-def test_no_config_means_no_box_cluster() -> None:
-    assert box_cluster_configured(None, KEY) is False
-
-
-def test_today_s_production_config_names_no_box_cluster() -> None:
-    assert box_cluster_configured(_settings(), KEY) is False
-
-
-def test_the_box_operator_s_bearer_names_one() -> None:
-    assert box_cluster_configured(_settings(provisioner_token=PROVISIONER), KEY) is True
 
 
 @pytest.mark.parametrize(
@@ -140,19 +125,6 @@ def test_without_a_box_operator_a_missing_key_says_nothing_more(
     caplog.set_level(logging.WARNING, logger="switch_core.box_cluster")
     assert set_box_cluster(_settings(), None) is False
     assert "keyed-id" not in caplog.text
-
-
-@pytest.mark.usefixtures("box_cluster_off")
-@pytest.mark.parametrize("gate", [require_box_cluster, require_box_cluster_here])
-async def test_without_one_every_box_route_answers_as_absent(gate) -> None:  # type: ignore[no-untyped-def]
-    with pytest.raises(HTTPException) as refused:
-        await gate()
-    assert (refused.value.status_code, refused.value.detail) == (404, "Not Found")
-
-
-@pytest.mark.parametrize("gate", [require_box_cluster, require_box_cluster_here])
-async def test_with_one_the_gate_lets_it_through(gate) -> None:  # type: ignore[no-untyped-def]
-    assert await gate() is None
 
 
 # ---- v1 is frozen: existing v1 machines keep working, no new one is made ----

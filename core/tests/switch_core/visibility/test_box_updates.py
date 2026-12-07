@@ -37,9 +37,17 @@ def test_a_low_update_waits_for_the_next_sleep_however_long() -> None:
     assert due(target, T0 + timedelta(days=365), None) == "none"
 
 
-def test_a_critical_update_tells_the_owner_then_stops_at_the_deadline() -> None:
-    target = UpdateTarget("img@sha256:aa", "critical", T0)
-    deadline = T0 + timedelta(hours=24)
+@pytest.mark.parametrize(
+    ("severity", "window"),
+    [
+        ("critical", timedelta(hours=24)),
+        ("high", timedelta(hours=72)),
+        ("medium", timedelta(days=14)),
+    ],
+)
+def test_an_update_tells_the_owner_then_stops_at_the_deadline(severity, window) -> None:
+    target = UpdateTarget("img@sha256:aa", severity, T0)
+    deadline = T0 + window
     notice_from = deadline - STOP_NOTICE
     assert due(target, notice_from - timedelta(seconds=1), None) == "none"
     assert due(target, notice_from, None) == "notify"
@@ -367,23 +375,6 @@ async def test_the_record_holds_when_the_owner_was_told_and_the_box_stopped(
     async with session_factory() as session:
         record = await update_record(session, box.machine_id, target.image)
     assert record is not None and record.stopped_at is not None
-
-
-@pytest.mark.parametrize(
-    ("severity", "window"),
-    [("high", timedelta(hours=72)), ("medium", timedelta(days=14))],
-)
-def test_high_and_medium_tell_the_owner_then_stop_at_the_deadline(
-    severity, window
-) -> None:
-    target = UpdateTarget("img@sha256:aa", severity, T0)
-    deadline = T0 + window
-    assert due(target, deadline - STOP_NOTICE - timedelta(seconds=1), None) == "none"
-    assert due(target, deadline - STOP_NOTICE, None) == "notify"
-    assert (
-        due(target, deadline - timedelta(seconds=1), deadline - STOP_NOTICE) == "none"
-    )
-    assert due(target, deadline, deadline - STOP_NOTICE) == "stop"
 
 
 @pytest.mark.parametrize(

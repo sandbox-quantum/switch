@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phase 1 is done without the property checkers, which are still on an open branch.
+Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 and 2 are done without the property checkers, which are still on an open branch.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -253,6 +253,60 @@ repeats. Expect the larger gains in phases where tests repeat one another
 across files, and where the time is: the gateway, and the collaboration
 bridges' per-platform files.
 
+## Phase 2: hosted boxes (done)
+
+Like phase 1, this phase removed only tests the remaining tests already
+cover; the hosted machines' share is a follow-up. It covered core's hosted
+tests and the box controller's own suite
+(`deploy/hosted/controller/tests/`), checked as two projects.
+
+- **How the tests were chosen.** Four reviewers read the area (core's gateway
+  files, core's other hosted files, and the controller in two halves) and
+  proposed 54 deletions, merges and folds. One merge was not made, because it
+  meant rewriting a table of eight cases to save one test.
+- **Tests that could not fail.** The sweep moved out of the controller's poll
+  some time ago, but 17 tests in `gateway/test_hosted_controller.py` still
+  read the machine list without sweeping. Each asserted that a machine was
+  left alone, which held whatever the timeout, retention and idle rules did,
+  and mutation parity would have called them free to drop. They now run the
+  sweep first, as their neighbours do, and all pass. A test that passes
+  without running the code it names is worse than no test. Look for this
+  shape in later phases: an "is left alone" assertion on a read that never
+  calls the code making the decision.
+- **The parity check.** Run from the whole suite with the candidates dropped:
+  - In core, 11,817 mutants, of which the dropped tests kill 773. The
+    remaining tests kill 771.
+  - In the controller (without `test_migration_copy.py`, which needs Linux),
+    4,407 mutants, of which the dropped tests kill 836. The remaining tests
+    kill 834.
+
+  Each of the four mutants the remaining tests miss named a test the
+  reviewers had wrongly paired, and those four tests stay:
+  - the per-workspace limit called directly, for `serving or 0`;
+  - the pure low-severity check, since the sweep reads `None` as `"none"`;
+  - the pool-and-bind build flag;
+  - the shared-snapshot refusal.
+
+  Two `__name__ == "__main__"` mutants came back as errors and are not
+  counted: they run the module's entry point at import.
+- **What went.** The repeats sat in a few places:
+  - The box cluster gate was tested on its own and again in the route walk.
+  - `visibility/test_hosted_access_boxes.py` repeated two scenarios from
+    `test_hosted_access.py`.
+  - `Workers` tests repeated `RegistrationCodes` scenarios with weaker
+    checks.
+  - "The scaler is unchanged without hook X" stubs repeated the scaler's own
+    tests.
+  - A few tests checked weaker copies of a scenario another test also ran.
+
+  Near-identical tests became parametrized cases. Where a dropped test made
+  an assertion the kept test lacked, the assertion was moved into the kept
+  test first.
+- **What it bought.** 46 fewer tests (24 in core's changed files, 22 in the
+  controller) and about 470 fewer lines. The removed tests took about 6
+  seconds of the area's 247. Two cases of the route walk, the slowest file
+  here, account for most of that.
+
 ## Steps for each area
 
 1. Run the inventory for the area and group its tests by claim.
@@ -282,7 +336,7 @@ measured when a phase starts.
 | Area | Lines before | Lines after | Seconds before | Seconds after | Mutation score before | Mutation score after |
 | --- | --- | --- | --- | --- | --- | --- |
 | delivery-bus | 20,726 | 20,328 | 129 | about 126 (129 less the dropped tests) | not measured: the kill matrix was stopped | parity: 0 failures over the 1,050 mutants the dropped tests killed |
-| hosted | 43,553 | | 247 | | | |
+| hosted | 43,553 | 43,083 | 247 | about 241 (247 less the dropped tests) | not measured | parity: 4 of the 1,609 mutants the dropped tests killed were missed, and the 4 tests that caught them stay; 17 tests that could not fail now run the sweep |
 | ownership | 5,512 | | 67 | | | |
 | bridges/collaboration | 100,033 | | 241 | | | |
 | bridges/agent | 38,783 | | 151 | | | |

@@ -376,10 +376,6 @@ def _off_settings(provisioner_token: str | None) -> HostedControllerSettings:
     [
         pytest.param(lambda: None, KEY, id="no hosted settings"),
         pytest.param(lambda: _off_settings(None), KEY, id="no provisioner token"),
-        pytest.param(lambda: _off_settings(""), KEY, id="empty provisioner token"),
-        pytest.param(
-            lambda: _off_settings("p" * 31), KEY, id="short provisioner token"
-        ),
         pytest.param(_settings, None, id="provisioner token but no keyed-id key"),
     ],
 )

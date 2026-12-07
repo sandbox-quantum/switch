@@ -160,12 +160,6 @@ def test_a_stage_whose_boxes_never_sleep_raises_one_stall_alert(caplog):  # type
     assert len([r for r in caplog.records if "stalled" in r.message]) == 1
 
 
-def test_paused_moves_nothing():
-    kube = Kube({ns(1): OLD})
-    rollout_pass(kube, kube.sts, settings(paused=True), Rollout(), 0)
-    assert kube.updated == []
-
-
 def test_a_new_target_starts_over():
     kube = Kube({ns(1): OLD})
     state = Rollout(image=OLD, stopped=ns(1))
@@ -179,17 +173,6 @@ def test_a_wake_between_the_read_and_the_patch_skips_the_box_this_pass():
     state = rollout_pass(kube, kube.sts, settings(canary=frozenset({ns(1), ns(2)})), Rollout(), 0)
     assert ns(1) not in state.moved
     assert kube.updated == [ns(2)]
-
-
-def test_the_patch_carries_the_version_it_was_read_at():
-    sts = {
-        "metadata": {"resourceVersion": "41"},
-        "spec": {
-            "replicas": 0,
-            "template": {"spec": {"containers": [{"name": "box", "image": OLD}]}},
-        },
-    }
-    assert image_patch(sts, NEW)["metadata"] == {"resourceVersion": "41"}
 
 
 def test_a_409_from_the_api_server_is_box_changed():

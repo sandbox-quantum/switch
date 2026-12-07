@@ -78,16 +78,6 @@ def test_a_report_too_large_to_be_counts_is_refused(tmp_path: Path) -> None:
         cli.read_copy_report(path)
 
 
-def test_the_operator_must_be_on_the_list(tmp_path: Path) -> None:
-    listed = tmp_path / "operators.json"
-    listed.write_text(json.dumps({"operators": ["op-1"]}))
-    listed.chmod(0o600)
-    config = SimpleNamespace(visibility_operators_path=str(listed))
-    cli._require_operator(config, "op-1")  # type: ignore[arg-type]
-    with pytest.raises(cli.CommandError, match="operators list"):
-        cli._require_operator(config, "someone-else")  # type: ignore[arg-type]
-
-
 def test_the_record_is_exactly_its_eight_keys() -> None:
     empty = cli.record_body(
         MigrationRecord(None, None, None, None, None, None, None, 0)

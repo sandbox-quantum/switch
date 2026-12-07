@@ -424,17 +424,6 @@ def test_a_namespace_core_names_outside_this_actions_two_is_refused_and_nothing_
 # ── Safe to repeat, create-only ─────────────────────────────────────────────
 
 
-def test_a_repeat_makes_nothing_new_and_still_reports_done():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    made = list(kube.created)
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert kube.created == made
-    assert result(core)[2] == "done"
-    assert kube.boxes == {MACHINE: NS}
-
-
 class ExpiredCore(FakeCore):
     """Core that has already expired the request: the result is refused (409),
     as the real client raises it."""
@@ -542,9 +531,10 @@ def test_something_already_there_that_isnt_ours_fails_and_is_never_changed(
 def test_a_create_the_cluster_refuses_fails_at_its_step(kind, code):
     kube = FakeKube()
     kube.refuse = {kind}
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert result(core)[2:] == ("failed", NS, code)
+    op, waits = _op(kube)
+    op.provision(action())
+    assert result(op._core)[2:] == ("failed", NS, code)
+    assert waits == []
     assert kube.boxes == {}
 
 
@@ -1260,18 +1250,6 @@ def test_a_fresh_box_is_made_at_the_current_image_never_an_older_allowed_one():
     assert {c["image"] for c in pod["containers"]} == {IMAGE_B}
 
 
-def test_a_rollout_never_hides_any_other_difference():
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    box = kube.objects[("StatefulSet", NS, "box")]
-    box["spec"]["template"]["spec"]["containers"][0]["securityContext"][
-        "allowPrivilegeEscalation"
-    ] = True
-    core = FakeCore()
-    BoxOperator(core, kube, cfg()).provision(action())
-    assert result(core)[2:] == ("failed", NS, "object_refused")
-
-
 def _real_box_c() -> dict:
     """A real `kubectl get sts box -n agents-user-c -o json` (2026-10-29, sha256 e7a0208d…f025), with only the
     registry account and the server address swapped for placeholders (the repo is public). Box C predates box provisioning, made from
@@ -1397,20 +1375,6 @@ def test_a_box_made_with_the_daily_call_cap_before_the_starter_is_still_reused(c
     assert any(
         "earlier template (before the starter container, with the daily call cap)" in r.getMessage()
         for r in caplog.records
-    )
-
-
-def test_a_box_made_before_the_starter_without_the_cap_is_still_reused(caplog):  # type: ignore[no-untyped-def]
-    from switch_hosted_controller.box_operator import _before_starter
-
-    kube = FakeKube()
-    BoxOperator(FakeCore(), kube, cfg()).provision(action())
-    box = kube.objects[("StatefulSet", NS, "box")]
-    box["spec"] = _before_starter(box["spec"])
-    caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
-    assert _again(kube, cfg()) == ("done", NS, None)
-    assert any(
-        "earlier template (before the starter container)" in r.getMessage() for r in caplog.records
     )
 
 
@@ -1977,7 +1941,9 @@ def test_a_box_made_before_the_starter_is_still_reused(make, caplog):  # type: i
     box["spec"] = _before_starter(box["spec"])
     caplog.set_level("WARNING", logger="switch_hosted_controller.box_operator")
     assert _again_with(kube, cfg(), make()) == ("done", ns, None)
-    assert any("before the starter container" in r.getMessage() for r in caplog.records)
+    assert any(
+        "earlier template (before the starter container)" in r.getMessage() for r in caplog.records
+    )
 
 
 def test_a_box_with_a_changed_starter_is_refused():
@@ -2369,15 +2335,6 @@ def test_another_client_error_is_reported_at_once(status):
     assert result(op._core)[2:] == ("failed", NS, "object_refused")
 
 
-def test_a_refusal_is_still_reported_at_once_as_before():
-    kube = FakeKube()
-    kube.refuse = {"NetworkPolicy"}
-    op, waits = _op(kube)
-    op.provision(action())
-    assert waits == []
-    assert result(op._core)[2:] == ("failed", NS, "policy_refused")
-
-
 @pytest.mark.parametrize("method", ["box_map", "write_box_map"])
 def test_a_box_map_that_cant_be_read_or_written_is_reported(method):
     kube = FailingKube(method, [_http(503)] * 10)
@@ -2465,13 +2422,6 @@ def test_a_core_call_that_fails_is_still_left_to_the_lease():
     )
     with pytest.raises(HTTPError):
         op.run_once()
-
-
-def test_every_code_it_reports_is_one_core_accepts():
-    from switch_hosted_controller.box_operator import BIND_FAILURES
-
-    for code in ("name_refused", "policy_refused", "object_refused", "box_map_failed"):
-        assert code in FAILURES + BIND_FAILURES
 
 
 # ---- the claim tells Core what the box map holds ----
@@ -2770,15 +2720,11 @@ def test_a_retired_entry_may_point_at_a_new_unused_box():
     assert with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, retired) == {MACHINE: RETRY_NS}
 
 
-def test_a_live_entry_is_never_re_mapped():
-    with pytest.raises(ProvisionFailed) as refused:
-        with_box({MACHINE: OLD_NS}, MACHINE, RETRY_NS, 50, {})
-    assert refused.value.code == "box_map_failed"
-
-
 @pytest.mark.parametrize(
     ("current", "removals", "new"),
     [
+        # away from a live entry
+        ({MACHINE: OLD_NS}, {}, RETRY_NS),
         # onto a retired name
         ({MACHINE: OLD_NS}, {OLD_NS: MACHINE, RETRY_NS: GONE_MACHINE}, RETRY_NS),
         # onto a name another machine holds
@@ -3009,16 +2955,6 @@ def test_a_box_in_a_migration_s_copy_window_is_left_to_the_runner():
     op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
     assert op.refresh_egress() == 0
     assert _cidrs(_egress(kube)) == ["10.20.30.0/28"]
-
-
-def test_a_box_with_no_rule_is_left_alone():
-    """A pool box (no rule until bound) or a rule set aside: nothing is made or replaced."""
-    kube = FakeKube()
-    _bound_box(kube, cidrs=["10.20.30.0/28"])
-    del kube.objects[("NetworkPolicy", NS, "agent-egress")]
-    op = BoxOperator(FakeCore(), kube, cfg(), clock=lambda: 1000.0)
-    assert op.refresh_egress() == 0
-    assert ("NetworkPolicy", NS, "agent-egress") not in kube.objects
 
 
 def test_a_box_made_again_gets_today_s_rule_instead_of_failing():
