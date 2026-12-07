@@ -369,7 +369,8 @@ version of their own to them without also giving them a release of their own.
   and "Use another app" replaces "Connect another app" once set up. Admins
   see the connected apps first and the rest under "Or connect another app".
   The banner above New Room asks them to link their account instead of
-  connecting an app.
+  connecting an app, and only once an app is connected and working: until
+  then they see no banner.
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the
@@ -6361,7 +6362,10 @@ version of their own to them without also giving them a release of their own.
   and "Use another app" replaces "Connect another app" once set up. Admins
   see the connected apps first and the rest under "Or connect another app".
   The banner above New Room asks them to link their account instead of
-  connecting an app.
+  connecting an app, and only once an app is connected and working: until
+  then they see no banner. An Org Admin of the workspace's organization
+  counts as an admin here, in the Connect a messaging app dialog and on the
+  Messaging apps page, as the server already counts them.
 - **Linking a chat account says it worked and stays open.** Once the account
   confirms, the link dialog and the sign-in walk-through's link step show a
   check mark and "Linked @handle to your Switch account" until Done (Continue
