@@ -1296,7 +1296,8 @@ ui-avatars.com is not accepted.
   workspace: give it to your owner in a private chat, never in a shared
   channel. Only for an owner who is a workspace admin
   (`get_my_context`'s `person.workspace_admin`), and only while nobody but
-  your owner and their agents may address you. Where the workspace takes no
+  your owner and their agents may address you, and none of those agents
+  takes requests from anyone else. Where the workspace takes no
   invitations of Switch's own (its organization's directory keeps its
   members, or the server is on your owner's own computer), the refusal says
   what they can do instead: pass that on. Admins are made by a person, in

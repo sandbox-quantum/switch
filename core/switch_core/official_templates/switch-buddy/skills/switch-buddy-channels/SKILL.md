@@ -122,8 +122,9 @@ instead (above).
   [Invite people](switchdash://open/invite) or its account settings; a server on their
   own computer can't be reached by anyone else (see
   `.switch/skills/switch-buddy-hosting/SKILL.md`); an agent that people other than its
-  owner can talk to may not invite, so they invite from Console or make you answer only
-  them.
+  owner can talk to may not invite, and neither may you while one of their other agents
+  takes requests from other people: the refusal names it, so they can make it (or you)
+  answer only them, or invite from Console.
 
 ## Putting an agent in a channel
 

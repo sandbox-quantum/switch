@@ -495,3 +495,30 @@ async def test_the_operators_agent_invites_on_record(
             )
         )
     assert [event.details["event"] for event in recorded] == ["agent_inviting"]
+
+
+async def test_an_open_agent_of_the_owner_could_relay_so_it_is_refused(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """Security: buddy takes requests from its owner's agents. If one of
+    those takes requests from anyone, anyone could ask it to have buddy
+    invite them."""
+    agent_id, key, ada = await _admins_buddy(harness)
+    await _agent(harness, ada, "helpdesk", addressing="anyone")
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 403, response.text
+    assert "one of them, helpdesk, takes requests from other people" in response.text
+    assert await _invitations(harness) == []
+
+
+async def test_an_owner_only_agent_is_not_reached_through_an_open_one(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    agent_id, key, ada = await _admins_buddy(harness, addressing="owner_only")
+    await _agent(harness, ada, "helpdesk", addressing="anyone")
+
+    response = await _invite(client, agent_id, key)
+
+    assert response.status_code == 200, response.text

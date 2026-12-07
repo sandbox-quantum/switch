@@ -9,7 +9,8 @@ The agent acts as its owner, and only as far as its owner may: their workspace
 role has to let them invite people (a workspace admin). An agent that people
 other than its owner may address is refused outright, whoever its owner is:
 otherwise anyone who can message it could have it hand out a way into the
-workspace.
+workspace. So is one that takes requests from its owner's agents while one of
+those takes requests from anyone: that one could pass a stranger's request on.
 
 It invites Members only. Making an admin is left to a person in the
 dashboard or Console, where they see what they are granting.
@@ -30,12 +31,19 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
 
+from switch_core.addressing import parse_policy
 from switch_core.agent_exposure import others_can_address
 from switch_core.authz import ORGANIZATION_ADMIN_ROLE
 from switch_core.bridges.agent.operations.context import get_agent_id, get_protocol
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
-from switch_core.db.models import Organization, Tenant, User, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    Organization,
+    Tenant,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.gateway.invite_mail import invite_link
@@ -80,7 +88,8 @@ async def invite_to_workspace(
 
     Only for an owner who may invite people (a workspace admin: see
     `get_my_context`'s `person.workspace_admin`), and only for an agent that
-    nobody but its owner and their agents may address. Refused, with a
+    nobody but its owner and their agents may address, where none of those
+    agents takes requests from anyone else either. Refused, with a
     sentence to pass on, where the workspace's organization keeps its members
     in its directory (an Org Admin invites from Switch Console's Invite
     people, or adds people in the organization's account settings), where
@@ -159,6 +168,17 @@ async def invite_to_workspace(
                 "invite people from Switch Console's Invite people, or make "
                 "the agent answer only them."
             )
+        relay = await _open_agent_it_answers(protocol, session, agent)
+        if relay is not None:
+            raise PermissionError(
+                f"Agent {agent.name} takes requests from its owner's other "
+                f"agents, and one of them, {relay}, takes requests from other "
+                "people, who could ask it to have this agent hand out a way "
+                f"in. Make {relay} answer only its owner (or its owner and "
+                f"their agents), or make {agent.name} answer only its owner, "
+                "then try again. Its owner can also invite people from Switch "
+                "Console's Invite people."
+            )
         tenant = await session.get(Tenant, tenant_id)
         if tenant is None:
             raise ValueError("That workspace doesn't exist.")
@@ -211,6 +231,23 @@ async def invite_to_workspace(
         "uses_remaining": created.uses_remaining,
         "workspace": workspace_name,
     }
+
+
+async def _open_agent_it_answers(
+    protocol: Any, session: Any, agent: Agent
+) -> str | None:
+    """The name of one of the owner's other agents that people other than
+    the owner may address, when `agent` takes requests from the owner's
+    agents: a way for anyone who can message that one to have `agent` act
+    with its owner's rights. None when there is no such way."""
+    policy = parse_policy(agent.addressing_policy)
+    admits_agents = any(rule.owner_agents or rule.agents != [] for rule in policy.rules)
+    if not admits_agents or agent.owner_id is None:
+        return None
+    for other in await protocol.agent_store.get_by_owner(session, agent.owner_id):
+        if other.id != agent.id and await others_can_address(session, other):
+            return str(other.name)
+    return None
 
 
 async def _refuse_in_directory_organization(
