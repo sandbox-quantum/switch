@@ -109,6 +109,7 @@ describe('the chooser', () => {
         unlinkedApps={unlinkedApps}
         onOpenMessagingApps={() => {}}
         inlineLabel={null}
+        notice={null}
         canWiden
         suggestedIndex={null}
       />

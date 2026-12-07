@@ -61,6 +61,12 @@ function Address() {
 
 const address = () => screen.getByRole("status", { name: "address" }).textContent;
 
+/** Whether `later` comes after `earlier` on the page. */
+const follows = (earlier: Element, later: Element) =>
+  (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+const OWNER_ONLY_WIDENS = /Only its owner can let more people or agents talk to this agent\./;
+
 async function choose(label: string) {
   await userEvent.click(screen.getByRole("combobox"));
   await userEvent.click(await screen.findByRole("option", { name: label }));
@@ -163,6 +169,9 @@ describe("AgentAddressingSetting", () => {
     expect(draft.textContent).toContain(
       "This link suggests letting planner talk to it in any room. Nothing changes until you save.",
     );
+    expect(follows(screen.getByText("Who can talk to your agent"), draft)).toBe(true);
+    expect(follows(screen.getByText(/^Rules say exactly who can talk to it/), draft)).toBe(true);
+    expect(follows(draft, screen.getByText("Rule 1"))).toBe(true);
     expect(sent).toHaveLength(0);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -193,19 +202,31 @@ describe("AgentAddressingSetting", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("says why a suggested rule can't be added, for someone who may not let more in", async () => {
+  it("says why a suggested rule can't be added, for someone who may not let more in, once", async () => {
     show({ can_widen_addressing: false }, true, {}, "/chats/agents/a1?section=settings&allow_agent=a2");
-    expect(
-      (await screen.findByText(/Only its owner can let more people or agents talk to this agent\./, { selector: "li" }))
-        .textContent,
-    ).toBeTruthy();
+    const reason = await screen.findByText(OWNER_ONLY_WIDENS, { selector: "li" });
+    expect(screen.getAllByText(OWNER_ONLY_WIDENS)).toHaveLength(1);
+    expect(follows(screen.getByText("Who can talk to your agent"), reason)).toBe(true);
+    expect(follows(screen.getByText(/^Only you, in person/), reason)).toBe(true);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getAllByText(OWNER_ONLY_WIDENS)).toHaveLength(1);
+    expect(screen.getByText(/You can remove rules, or restrict it to its owner/)).toBeTruthy();
   });
 
   it("says why a malformed suggestion can't be read, and drops it on Dismiss", async () => {
     show({}, true, {}, "/chats/agents/a1?section=settings&in_room=r1");
-    expect(screen.getByRole("alert").textContent).toContain("This link suggests letting nobody talk to the agent.");
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("This link suggests letting nobody talk to the agent.");
+    expect(follows(screen.getByText("Who can talk to your agent"), alert)).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(address()).toBe("?section=settings");
+  });
+
+  it("keeps the owner note beside a suggestion refused for another reason", async () => {
+    show({ can_widen_addressing: false }, true, {}, "/chats/agents/a1?section=settings&in_room=r1");
+    expect(screen.getByRole("alert").textContent).toContain("This link suggests letting nobody talk to the agent.");
+    expect(screen.getAllByText(OWNER_ONLY_WIDENS)).toHaveLength(1);
+    expect(screen.getByText(/You can remove rules, or restrict it to its owner/)).toBeTruthy();
   });
 });

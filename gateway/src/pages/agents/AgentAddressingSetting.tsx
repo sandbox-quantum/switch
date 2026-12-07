@@ -46,18 +46,10 @@ export default function AgentAddressingSetting({
 
   return (
     <div className={`${SHARED_UI_CLASS} flex flex-col gap-2`}>
-      {suggested !== null && !suggested.ok && (
-        <div role="alert" className="flex flex-col gap-1.5 text-xs text-destructive">
-          <span>The rule this link suggests can&apos;t be added, and nothing was changed: {suggested.reason}</span>
-          <button type="button" className="w-fit cursor-pointer underline" onClick={clearSuggestion}>
-            Dismiss
-          </button>
-        </div>
-      )}
       <AddressingPolicySetting
         saved={saved}
         readOnly={!canEdit}
-        suggestion={suggested?.ok ? suggested.rule : null}
+        suggestion={suggested}
         onSuggestionDone={clearSuggestion}
         host={{
           ...choices,
@@ -70,7 +62,8 @@ export default function AgentAddressingSetting({
           },
         }}
       />
-      {canEdit && !agent.can_widen_addressing && (
+      {/* While a link suggests a rule, its refusal gives this reason instead. */}
+      {canEdit && !agent.can_widen_addressing && suggested?.ok !== true && (
         <span className="text-xs text-foreground-muted">
           Only its owner can let more people or agents talk to this agent. You can remove rules, or restrict it to
           its owner.

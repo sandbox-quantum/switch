@@ -106,6 +106,22 @@ function draft(): HTMLElement | null {
   return host.querySelector('[role="region"][aria-label="Suggested rule"]');
 }
 
+/** The first element on the page whose own text starts with `text`. */
+function textStarting(text: string): Element {
+  const found = [...host.querySelectorAll('span, li')].find((el) =>
+    el.textContent?.trim().startsWith(text)
+  );
+  expect(found, `no element reading ${text}`).toBeDefined();
+  return found as Element;
+}
+
+/** Whether `later` comes after `earlier` on the page. */
+function follows(earlier: Element, later: Element): boolean {
+  return (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+const OWNER_ONLY_WIDENS = 'Only its owner can let more people or agents talk to this agent.';
+
 function button(label: string): HTMLButtonElement {
   const found = [...(draft()?.querySelectorAll('button') ?? [])].find(
     (b) => b.textContent?.trim() === label
@@ -120,6 +136,16 @@ it('shows the rule a link suggested as a draft on the saved policy', async () =>
 
   expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');
   expect(workspaces.updateAddressingPolicy).not.toHaveBeenCalled();
+});
+
+it("shows the draft under the setting's title and hint, above its rules", async () => {
+  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  await open();
+
+  const shown = draft() as HTMLElement;
+  expect(follows(textStarting('Who can talk to your agent'), shown)).toBe(true);
+  expect(follows(textStarting('Rules say exactly who can talk to it'), shown)).toBe(true);
+  expect(follows(shown, textStarting('Rule 1'))).toBe(true);
 });
 
 it('shows it under StrictMode, which mounts the settings twice', async () => {
@@ -205,7 +231,8 @@ it('refuses the rule where the server says the person looking may not let more i
   await open();
 
   expect(draft()).toBeNull();
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
-    'Only its owner can let more people or agents talk to this agent.'
-  );
+  const alert = host.querySelector('[role="alert"]') as HTMLElement;
+  expect(alert.textContent).toContain(OWNER_ONLY_WIDENS);
+  expect(host.textContent?.split(OWNER_ONLY_WIDENS)).toHaveLength(2);
+  expect(follows(textStarting('Who can talk to your agent'), alert)).toBe(true);
 });

@@ -145,6 +145,11 @@ const USERNAME_MAX = 200;
 
 export type ConsoleLinkResult = { ok: true; link: ConsoleLink } | { ok: false; reason: string };
 
+/** A suggested rule as a link or an address carries it, or why it cannot be read. */
+export type RuleSuggestionResult =
+  | { ok: true; rule: RuleSuggestion }
+  | { ok: false; reason: string };
+
 const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
 /**
@@ -152,9 +157,7 @@ const ID = /^[A-Za-z0-9_.:-]{1,200}$/;
  * the server (`_rule_suggestion_ok` in switch-core's `deeplinks.py`); a
  * reason, for the person, when it names nobody or is malformed.
  */
-export function parseRuleSuggestion(
-  params: URLSearchParams
-): { ok: true; rule: RuleSuggestion } | { ok: false; reason: string } {
+export function parseRuleSuggestion(params: URLSearchParams): RuleSuggestionResult {
   const rule: RuleSuggestion = {
     users: params.getAll(RULE_SUGGESTION_PARAMS.users),
     usernames: params.getAll(RULE_SUGGESTION_PARAMS.usernames),

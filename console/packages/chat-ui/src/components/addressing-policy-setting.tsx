@@ -1,8 +1,12 @@
 import { CircleAlert } from 'lucide-react';
 import { useState } from 'react';
 import type { AddressingPolicy } from '../contracts/switch-servers';
-import type { RuleSuggestion } from '../model/console-links';
-import { type ResolvedSuggestion, resolveRuleSuggestion } from '../model/rule-suggestion';
+import type { RuleSuggestion, RuleSuggestionResult } from '../model/console-links';
+import {
+  type ResolvedSuggestion,
+  resolveRuleSuggestion,
+  type SuggestionResult,
+} from '../model/rule-suggestion';
 import { Button } from '../primitives/button';
 import { InfoTooltip } from '../primitives/info-tooltip';
 import { AddressingPolicyControl } from './addressing-policy-control';
@@ -37,8 +41,8 @@ type EditedProposal = { from: RuleSuggestion; policy: AddressingPolicy | null };
  * A rule an `agent-rule` link suggested (`suggestion`) is shown as a draft:
  * the saved policy with the rule added, written only when the person presses
  * Save. A link can come from anywhere, so following one never changes who can
- * talk to the agent by itself. `onSuggestionDone` is called once it is saved,
- * discarded or dismissed.
+ * talk to the agent by itself; one that cannot be read or applied says why.
+ * `onSuggestionDone` is called once it is saved, discarded or dismissed.
  */
 export function AddressingPolicySetting({
   saved,
@@ -50,23 +54,24 @@ export function AddressingPolicySetting({
   saved: AddressingPolicy | null;
   host: AddressingPolicyHost;
   readOnly: boolean;
-  suggestion: RuleSuggestion | null;
+  suggestion: RuleSuggestionResult | null;
   onSuggestionDone: () => void;
 }) {
+  const suggested = suggestion?.ok === true ? suggestion.rule : null;
   const [draft, setDraft] = useState<AddressingPolicy | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [edited, setEdited] = useState<EditedProposal | null>(null);
 
-  const checked =
-    suggestion === null || !host.choicesLoaded
-      ? null
-      : resolveRuleSuggestion(suggestion, host, saved, { readOnly, canWiden: host.canWiden });
+  const checked: SuggestionResult | null =
+    suggestion?.ok === false
+      ? { ok: false, reasons: [suggestion.reason] }
+      : suggested === null || !host.choicesLoaded
+        ? null
+        : resolveRuleSuggestion(suggested, host, saved, { readOnly, canWiden: host.canWiden });
   const editedNow =
-    edited !== null && suggestion !== null && sameSuggestion(edited.from, suggestion)
-      ? edited
-      : null;
+    edited !== null && suggested !== null && sameSuggestion(edited.from, suggested) ? edited : null;
   // Built on the policy as saved now, so a change saved meanwhile is kept, until it is edited.
   const proposal: { policy: AddressingPolicy | null } | null =
     checked?.ok === true && saved !== null
@@ -81,8 +86,8 @@ export function AddressingPolicySetting({
   // written, because saving it mid-edit would silently shut the agent off. A
   // suggested rule is the other, and waits for its own Save.
   const change = (next: AddressingPolicy | null) => {
-    if (proposal !== null && suggestion !== null) {
-      setEdited({ from: suggestion, policy: next });
+    if (proposal !== null && suggested !== null) {
+      setEdited({ from: suggested, policy: next });
       return;
     }
     setDraft(next);
@@ -122,24 +127,24 @@ export function AddressingPolicySetting({
       .finally(() => setSaving(false));
   };
 
+  const notice =
+    suggestion === null ? null : checked === null ? (
+      <span className="text-xs text-foreground-muted">Checking the suggested rule…</span>
+    ) : !checked.ok ? (
+      <SuggestionRefused reasons={checked.reasons} onDismiss={settleSuggestion} />
+    ) : proposal === null ? null : (
+      <SuggestionDraft
+        suggestion={checked.suggestion}
+        edited={editedNow !== null}
+        saving={saving}
+        canSave={!policyHasDeadRule(proposal.policy)}
+        onSave={saveProposal}
+        onDiscard={settleSuggestion}
+      />
+    );
+
   return (
     <>
-      {suggestion !== null && checked === null && (
-        <span className="text-xs text-foreground-muted">Checking the suggested rule…</span>
-      )}
-      {checked?.ok === false && (
-        <SuggestionRefused reasons={checked.reasons} onDismiss={settleSuggestion} />
-      )}
-      {checked?.ok === true && proposal !== null && (
-        <SuggestionDraft
-          suggestion={checked.suggestion}
-          edited={editedNow !== null}
-          saving={saving}
-          canSave={!policyHasDeadRule(proposal.policy)}
-          onSave={saveProposal}
-          onDiscard={settleSuggestion}
-        />
-      )}
       <AddressingPolicyControl
         value={value}
         onChange={change}
@@ -152,6 +157,7 @@ export function AddressingPolicySetting({
             />
           </span>
         }
+        notice={notice}
         rooms={host.rooms}
         roomGroups={host.roomGroups}
         users={host.users}

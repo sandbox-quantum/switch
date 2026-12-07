@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AddressingPolicy } from '../contracts/switch-servers';
-import type { RuleSuggestion } from '../model/console-links';
+import type { RuleSuggestion, RuleSuggestionResult } from '../model/console-links';
 import { ownerAndMyAgentsPolicy, ownerOnlyPolicy } from '../model/owner-policy';
 import { type AddressingPolicyHost, AddressingPolicySetting } from './addressing-policy-setting';
 
@@ -48,6 +48,13 @@ async function choose(label: string) {
   await userEvent.click(screen.getByRole('combobox'));
   await userEvent.click(await screen.findByRole('option', { name: label }));
 }
+
+/** Whether `later` comes after `earlier` on the page. */
+function follows(earlier: Element, later: Element): boolean {
+  return (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+const OWNER_ONLY_WIDENS = 'Only its owner can let more people or agents talk to this agent.';
 
 describe('AddressingPolicySetting', () => {
   afterEach(cleanup);
@@ -205,7 +212,7 @@ describe('a rule a link suggests', () => {
 
   function suggesting(
     save: AddressingPolicyHost['save'],
-    options: { suggestion?: RuleSuggestion; host?: Partial<AddressingPolicyHost> } = {}
+    options: { suggestion?: RuleSuggestionResult; host?: Partial<AddressingPolicyHost> } = {}
   ) {
     const done = vi.fn();
     render(
@@ -213,7 +220,7 @@ describe('a rule a link suggests', () => {
         saved={ownerAndMyAgentsPolicy()}
         host={{ ...hostWith(save), ...options.host }}
         readOnly={false}
-        suggestion={options.suggestion ?? SUGGESTED}
+        suggestion={options.suggestion ?? { ok: true, rule: SUGGESTED }}
         onSuggestionDone={done}
       />
     );
@@ -230,6 +237,14 @@ describe('a rule a link suggests', () => {
     expect(screen.getByText('Rule 2').parentElement?.textContent).toContain('Suggested');
     expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Save' }));
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("is shown under the setting's title and hint, above its rules", () => {
+    suggesting(vi.fn());
+    const draft = screen.getByRole('region', { name: 'Suggested rule' });
+    expect(follows(screen.getByText('Who can talk to your agent'), draft)).toBe(true);
+    expect(follows(screen.getByText(/^Rules say exactly who can talk to it/), draft)).toBe(true);
+    expect(follows(draft, screen.getByText('Rule 1'))).toBe(true);
   });
 
   it('is written, with the saved rules, only when Save is pressed', async () => {
@@ -285,7 +300,10 @@ describe('a rule a link suggests', () => {
   it('is refused, with every reason and nothing changed, when it names what is not here', () => {
     const save = vi.fn(async (_policy: AddressingPolicy | null) => {});
     const done = suggesting(save, {
-      suggestion: { users: ['ext-9'], usernames: ['bob'], agents: [], rooms: [] },
+      suggestion: {
+        ok: true,
+        rule: { users: ['ext-9'], usernames: ['bob'], agents: [], rooms: [] },
+      },
     });
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toContain('No chat account with the id "ext-9"');
@@ -296,10 +314,26 @@ describe('a rule a link suggests', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('is refused for someone who may not let more in', () => {
+  it('is refused for someone who may not let more in, saying so once, under the title', () => {
     suggesting(vi.fn(), { host: { canWiden: false } });
-    expect(screen.getByRole('alert').textContent).toContain(
-      'Only its owner can let more people or agents talk to this agent.'
-    );
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(OWNER_ONLY_WIDENS);
+    expect(screen.getAllByText(OWNER_ONLY_WIDENS)).toHaveLength(1);
+    expect(follows(screen.getByText('Who can talk to your agent'), alert)).toBe(true);
+    expect(follows(screen.getByText(/^You, and any agent you own/), alert)).toBe(true);
+  });
+
+  it('is refused, with nothing changed, when the link could not be read', () => {
+    const save = vi.fn(async (_policy: AddressingPolicy | null) => {});
+    const done = suggesting(save, {
+      suggestion: { ok: false, reason: 'This link suggests letting nobody talk to the agent.' },
+    });
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('This link suggests letting nobody talk to the agent.');
+    expect(follows(screen.getByText('Who can talk to your agent'), alert)).toBe(true);
+    expect(screen.getByRole('combobox').textContent).toContain('Me and my agents');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(done).toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
   });
 });

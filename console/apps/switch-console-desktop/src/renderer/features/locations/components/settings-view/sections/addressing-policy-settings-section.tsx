@@ -160,7 +160,7 @@ export function AddressingPolicyRow({
         saved={savedPolicy.data?.policy ?? null}
         host={host}
         readOnly={false}
-        suggestion={suggestion}
+        suggestion={suggestion === null ? null : { ok: true, rule: suggestion }}
         onSuggestionDone={suggestionDone}
       />
       {savedPolicy.error && (

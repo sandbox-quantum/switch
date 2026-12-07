@@ -62,6 +62,7 @@ export function AddressingPolicyControl({
   unlinkedApps,
   onOpenMessagingApps,
   inlineLabel,
+  notice,
   canWiden,
   suggestedIndex,
   disabled = false,
@@ -85,6 +86,9 @@ export function AddressingPolicyControl({
    * Null where the caller already labels the control above it, which keeps the
    * chooser stacked and full-width. */
   inlineLabel: React.ReactNode | null;
+  /** Shown under the title and hint, above the rules, as part of this
+   * setting: what it says about a rule a link suggested. Null for nothing. */
+  notice: React.ReactNode | null;
   /** As {@link AddressingPolicyEditor}'s `canWiden`. */
   canWiden: boolean;
   /** As {@link AddressingPolicyEditor}'s `suggestedIndex`. */
@@ -166,6 +170,8 @@ export function AddressingPolicyControl({
           {chooser}
         </div>
       )}
+
+      {notice}
 
       {policyNamesOwner(value) && unlinkedApps !== null && unlinkedApps.length > 0 && (
         <OwnerUnreachableWarning
