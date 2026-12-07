@@ -1,5 +1,4 @@
 import { ChevronRight, ExternalLink } from 'lucide-react';
-import { buttonVariants } from '../primitives/button';
 
 /** Where an OpenCode account's API keys are made, and OpenCode's own word on them. */
 export const OPENCODE_CONSOLE_URL = 'https://opencode.ai/console';
@@ -24,14 +23,15 @@ export function OpenCodeKeySteps() {
       <p>Make a personal API key in your OpenCode account:</p>
       <ol className="list-decimal space-y-1.5 pl-5">
         <li>
+          Open your{' '}
           <a
-            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
             href={OPENCODE_CONSOLE_URL}
             target="_blank"
             rel="noopener noreferrer"
           >
-            <ExternalLink className="size-3.5" />
-            Open the OpenCode console
+            OpenCode console
+            <ExternalLink aria-hidden className="size-3" />
           </a>
         </li>
         <li>

@@ -12,7 +12,7 @@ afterEach(cleanup);
 describe('OpenCodeKeySteps', () => {
   it('links to where the key is made and walks to a personal API key', () => {
     render(<OpenCodeKeySteps />);
-    const open = screen.getByRole('link', { name: /Open the OpenCode console/ });
+    const open = screen.getByRole('link', { name: /OpenCode console/ });
     expect(open).toHaveAttribute('href', OPENCODE_CONSOLE_URL);
     expect(open).toHaveAttribute('target', '_blank');
     expect(screen.getByRole('link', { name: 'About OpenCode API keys' })).toHaveAttribute(
