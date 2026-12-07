@@ -244,7 +244,7 @@ describe('room settings for someone who may write to the room', () => {
     expect(el.querySelector('[aria-label="Access"]')).not.toBeNull();
     // A short name in the control, and what it means spelled out under it.
     expect(el.textContent).toMatch(/Public|Private/);
-    expect(el.textContent).toMatch(/Only its owner and admins can change/);
+    expect(el.textContent).toMatch(/Only its owner can change it/);
     expect(el.textContent).toContain('C123');
     expect(el.textContent).not.toContain('Notify on join');
   });
@@ -480,7 +480,7 @@ describe('room settings for someone who may only read the room', () => {
     };
     const el = await renderPanel();
     expect(el.textContent).toContain(
-      'Only Ada, a room admin or a workspace admin can change this room’s settings.'
+      'Only Ada or a room admin can change this room’s settings.'
     );
     expect(el.querySelector('[aria-label="Access"]')).toBeNull();
     expect(button(el, /^Add agent$/)).toBeUndefined();
