@@ -362,6 +362,12 @@ version of their own to them without also giving them a release of their own.
   breaker staying open and auto-route left turned off.
 
 #### Changed
+- **Switch Cloud boxes sleep after 2 hours idle, not 30 minutes.**
+  `HOSTED_IDLE_STOP_MINUTES` (Helm `switchCore.hostedIdleStopMinutes`) now
+  defaults to 120, so a box someone is still working with stays awake between
+  sessions. A box in error that never hosted an agent is still released 30
+  minutes after it failed, whatever the idle setting, and still never while
+  idle stops are off (0).
 - **The license-first refusal is coded.** Creating an organization before
   accepting the license answers 409 with `code: "license_first"` beside the
   sentence in `detail`, so a client can show the license instead of the

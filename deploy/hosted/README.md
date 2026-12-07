@@ -362,7 +362,7 @@ its controllers stop reporting for the minute or two the reboot takes.
 | Setting | Default | Meaning |
 |---|---|---|
 | `HOSTED_LAUNCH_CAPACITY` | 0 | Boxes at once. 0 disables. v1 machines are not counted. |
-| `HOSTED_IDLE_STOP_MINUTES` | 30 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
+| `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 
 A machine that does not start, or whose controller does not report, within 10
