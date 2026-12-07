@@ -562,10 +562,16 @@ describe("Salesforce", () => {
     expect(salesforceSetupBase("acme-dev-ed.develop.my.salesforce.com")).toBe(
       "https://acme-dev-ed.develop.lightning.force.com"
     );
-    expect(salesforceSetupBase("acme--uat.sandbox.lightning.force.com")).toBe(
-      "https://acme--uat.sandbox.lightning.force.com"
-    );
-    for (const address of ["", "  ", "https://evil.example.com", "acme.my.salesforce.com.evil.example", "a b", "javascript:alert(1)"])
+    for (const address of [
+      "acme--uat.sandbox.lightning.force.com",
+      "acme--dev.scratch.my.salesforce.com",
+      "",
+      "  ",
+      "https://evil.example.com",
+      "acme.my.salesforce.com.evil.example",
+      "a b",
+      "javascript:alert(1)",
+    ])
       expect(salesforceSetupBase(address)).toBeNull();
   });
 
