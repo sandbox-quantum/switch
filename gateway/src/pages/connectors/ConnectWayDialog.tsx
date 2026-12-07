@@ -1,5 +1,6 @@
 import {
   Alert,
+  Box,
   Button,
   CircularProgress,
   Dialog,
@@ -18,7 +19,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { ApiError, finishManualSignIn, type ServiceConnection, startManualSignIn } from "../../data/api";
 import { GET_SWITCH_CONSOLE_URL } from "../templates/OpenInConsoleDialog";
 import { AllowListSteps } from "./AllowListSteps";
@@ -153,19 +154,46 @@ export default function ConnectWayDialog({
   };
 
   const consoleLink = workspaceId ? consoleConnectorsLink(workspaceId, window.location.origin) : null;
+  const ways: ReactNode[] = [];
+  if (connection.web_allow_list)
+    ways.push(
+      <Link key="admin" component="button" type="button" aria-expanded={showAdmin} onClick={() => setShowAdmin(!showAdmin)}>
+        Admin approval instructions
+      </Link>,
+    );
+  if (onUseToken)
+    ways.push(
+      <Link key="token" component="button" type="button" onClick={onUseToken}>
+        Use a token instead
+      </Link>,
+    );
+  if (consoleLink)
+    ways.push(
+      <Link key="console" href={consoleLink}>
+        Connect in Switch Console
+      </Link>,
+    );
   const otherWays = (
-    <Stack direction="row" spacing={1.5} useFlexGap flexWrap="wrap" component="nav" aria-label="Other ways to connect">
-      {connection.web_allow_list && (
-        <Link component="button" type="button" onClick={() => setShowAdmin(!showAdmin)}>
-          Admin approval instructions
-        </Link>
-      )}
-      {onUseToken && (
-        <Link component="button" type="button" onClick={onUseToken}>
-          Use a token instead
-        </Link>
-      )}
-      {consoleLink && <Link href={consoleLink}>Connect in Switch Console</Link>}
+    <Stack
+      direction="row"
+      spacing={1.25}
+      useFlexGap
+      flexWrap="wrap"
+      alignItems="center"
+      component="nav"
+      aria-label="Other ways to connect"
+      sx={{ fontSize: 14 }}
+    >
+      {ways.map((way, index) => (
+        <Fragment key={index}>
+          {index > 0 && (
+            <Typography component="span" color="text.secondary" aria-hidden="true">
+              ·
+            </Typography>
+          )}
+          {way}
+        </Fragment>
+      ))}
     </Stack>
   );
 
@@ -175,18 +203,16 @@ export default function ConnectWayDialog({
       <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth>
         <DialogTitle>Sign in with a manual step</DialogTitle>
         <DialogContent>
-          <Stack spacing={2.5} component="ol" sx={{ m: 0, pl: 2.5 }}>
-            <li>
-              <Stack spacing={1}>
-                <DialogContentText>
-                  Sign in at {vendor} and allow what Switch asks for.
-                </DialogContentText>
+          <Stack spacing={2.5} component="ol" sx={{ m: 0, p: 0, listStyle: "none" }}>
+            <StepItem number={1}>
+              <Stack spacing={1.25}>
+                <DialogContentText>Sign in at {vendor} and allow what Switch asks for.</DialogContentText>
                 <Button
                   variant="contained"
                   href={step.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  sx={{ alignSelf: "flex-start" }}
+                  sx={{ alignSelf: "flex-start", minHeight: 44 }}
                 >
                   Open {vendor} sign-in
                   <Typography component="span" sx={visuallyHidden}>
@@ -201,14 +227,17 @@ export default function ConnectWayDialog({
                   </Typography>
                 )}
               </Stack>
-            </li>
-            <li>
-              <DialogContentText>
-                Afterwards that tab shows a page that won't load, at an address starting 127.0.0.1. That's expected.
-                Copy the whole address from the address bar.
-              </DialogContentText>
-            </li>
-            <li>
+            </StepItem>
+            <StepItem number={2}>
+              <Stack direction="row" spacing={2} alignItems="flex-start">
+                <DialogContentText sx={{ flex: 1 }}>
+                  Afterwards that tab shows a page that won't load, at an address starting 127.0.0.1. That's expected.
+                  Copy the whole address from the address bar.
+                </DialogContentText>
+                <PageThatWontLoad />
+              </Stack>
+            </StepItem>
+            <StepItem number={3}>
               <Stack spacing={1}>
                 <TextField
                   label="Paste the address here"
@@ -237,7 +266,7 @@ export default function ConnectWayDialog({
                   </Alert>
                 )}
               </Stack>
-            </li>
+            </StepItem>
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -276,14 +305,22 @@ export default function ConnectWayDialog({
             </TextField>
           ))}
           <FormControl>
-            <FormLabel id="connect-way">How to sign in</FormLabel>
-            <RadioGroup aria-labelledby="connect-way" value={way} onChange={(event) => setWay(event.target.value as Way)}>
+            <FormLabel id="connect-way" sx={{ mb: 1.25, color: "text.primary", fontWeight: 500 }}>
+              How to sign in
+            </FormLabel>
+            <RadioGroup
+              aria-labelledby="connect-way"
+              value={way}
+              onChange={(event) => setWay(event.target.value as Way)}
+              sx={{ gap: 1.25 }}
+            >
               {connection.manual_sign_in && (
                 <FormControlLabel
                   value="manual"
-                  control={<Radio />}
+                  sx={optionBox(way === "manual")}
+                  control={<Radio sx={radioInBox} />}
                   label={
-                    <Stack sx={{ py: 0.75 }}>
+                    <Stack spacing={0.5}>
                       <Typography fontWeight={600}>Sign in with a manual step</Typography>
                       <Typography variant="body2" color="text.secondary">
                         No admin approval needed. Sign in, then copy one address back into Switch.
@@ -295,9 +332,10 @@ export default function ConnectWayDialog({
               <FormControlLabel
                 value="direct"
                 disabled={!connection.web_sign_in}
-                control={<Radio />}
+                sx={optionBox(way === "direct")}
+                control={<Radio sx={radioInBox} />}
                 label={
-                  <Stack sx={{ py: 0.75 }}>
+                  <Stack spacing={0.5}>
                     <Typography fontWeight={600}>Sign in directly</Typography>
                     <Typography variant="body2" color="text.secondary">
                       {connection.web_sign_in
@@ -311,7 +349,12 @@ export default function ConnectWayDialog({
           </FormControl>
           {otherWays}
           {showAdmin && connection.web_allow_list && (
-            <AllowListSteps name={name} allowList={connection.web_allow_list} workspaceId={null} />
+            <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1.25, p: 2 }}>
+              <Typography fontWeight={600} sx={{ mb: 1.5 }}>
+                Send this to your {vendor} admin
+              </Typography>
+              <AllowListSteps name={name} allowList={connection.web_allow_list} workspaceId={null} />
+            </Box>
           )}
           {consoleLink && (
             <Typography variant="body2" color="text.secondary">
@@ -334,6 +377,68 @@ export default function ConnectWayDialog({
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+/** A sign-in way to pick, drawn as a box: outlined darker when picked. The
+ * border width changes, so the padding makes up for it and nothing moves. */
+function optionBox(picked: boolean) {
+  return {
+    m: 0,
+    alignItems: "flex-start",
+    border: picked ? 2 : 1,
+    borderColor: picked ? "text.primary" : "divider",
+    borderRadius: 1.25,
+    p: picked ? "13px 15px" : "14px 16px",
+    "&.Mui-disabled": { opacity: 0.6 },
+  } as const;
+}
+
+const radioInBox = { p: 0, mt: "2px", mr: 1.5 } as const;
+
+/** One numbered step of the manual sign-in. */
+function StepItem({ number, children }: { number: number; children: ReactNode }) {
+  return (
+    <Box component="li" sx={{ display: "flex", gap: 1.75 }}>
+      <Box
+        aria-hidden="true"
+        sx={{
+          flex: "none",
+          width: 28,
+          height: 28,
+          borderRadius: "50%",
+          bgcolor: "text.primary",
+          color: "background.paper",
+          fontSize: 14,
+          fontWeight: 600,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {number}
+      </Box>
+      <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+    </Box>
+  );
+}
+
+/** A small picture of the browser tab that won't load, its address bar
+ * marked: what to copy from. */
+function PageThatWontLoad() {
+  return (
+    <Box
+      aria-hidden="true"
+      sx={{ flex: "none", width: 150, border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden", bgcolor: "background.paper" }}
+    >
+      <Box sx={{ height: 18, bgcolor: "action.hover", display: "flex", alignItems: "center", px: 0.75 }}>
+        <Box sx={{ flex: 1, height: 10, borderRadius: 999, border: 2, borderColor: "warning.main" }} />
+      </Box>
+      <Stack spacing={0.75} sx={{ p: 1.25 }}>
+        <Box sx={{ height: 8, width: "70%", bgcolor: "action.selected", borderRadius: 0.5 }} />
+        <Box sx={{ height: 6, width: "50%", bgcolor: "action.hover", borderRadius: 0.5 }} />
+      </Stack>
+    </Box>
   );
 }
 
