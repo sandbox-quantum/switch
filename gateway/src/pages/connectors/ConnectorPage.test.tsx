@@ -950,11 +950,11 @@ describe("connecting from a connector's page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("asks to start again when a pasted sign-in has expired", async () => {
+  async function pasteInto(reply: Reply) {
     signedIn();
     server(serviceConnection({ manual_sign_in: true }), [], null, {
       "POST /service-connections/example/flows/paste": { id: "flow-7", url: "https://vendor.example.test/authorize?state=flow-7" },
-      "POST /service-connections/example/flows/flow-7/paste": new Reply(410, { detail: "Sign-in was interrupted." }),
+      "POST /service-connections/example/flows/flow-7/paste": reply,
     });
     renderPage();
 
@@ -963,9 +963,27 @@ describe("connecting from a connector's page", () => {
     const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
     fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
     fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
+    return step;
+  }
 
-    expect(await within(step).findByText(/That sign-in has expired/)).toBeTruthy();
+  it("asks to start again when a pasted sign-in has ended", async () => {
+    const step = await pasteInto(
+      new Reply(410, { detail: "This sign-in has ended. It expired, was declined, or a newer one replaced it. Start again." }),
+    );
+    expect(await within(step).findByText(/This sign-in has ended/)).toBeTruthy();
     expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("says why the vendor refused, and asks to start again, rather than wait for another paste", async () => {
+    const step = await pasteInto(new Reply(410, { detail: "Example sign-in was cancelled." }));
+    expect(await within(step).findByText("Example sign-in was cancelled.")).toBeTruthy();
+    expect(within(step).getByRole("button", { name: "Start again" })).toBeTruthy();
+  });
+
+  it("keeps the paste step open for another try when only the address was wrong", async () => {
+    const step = await pasteInto(new Reply(400, { detail: "That isn't the address Example sent you to." }));
+    expect(await within(step).findByText("That isn't the address Example sent you to.")).toBeTruthy();
+    expect(within(step).queryByRole("button", { name: "Start again" })).toBeNull();
   });
 
   it("says again what the vendor's admin must allow when a sign-in fails", async () => {

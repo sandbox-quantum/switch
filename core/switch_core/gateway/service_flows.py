@@ -16,6 +16,7 @@ whose account at the vendor would then be connected as theirs.
 
 from __future__ import annotations
 
+import json
 import logging
 from html import escape
 from typing import Annotated
@@ -40,8 +41,10 @@ from switch_core.connections.broker import (
 from switch_core.connections.flows import (
     INTERRUPTED,
     MAX_CODE_LENGTH,
+    PASTE_ENDED,
     Exchange,
     FlowError,
+    PasteEndedError,
     ServiceFlow,
     ServiceFlows,
     SignInRefusedError,
@@ -319,8 +322,14 @@ async def finish_paste(
 ) -> dict | JSONResponse:
     """The person pasted the address their browser landed on: Core takes the
     code from it, exchanges it, and writes the connection, as for Console's.
-    Only the person who started the sign-in can finish it."""
-    flow = await _owned(flows, service, flow_id, user)
+    Only the person who started the sign-in can finish it. One that can no
+    longer finish answers 410, so the dashboard offers to start again."""
+    try:
+        flow = await flows.owned(flow_id, require_tenant_id(), user.id)
+    except FlowError:
+        raise HTTPException(410, PASTE_ENDED) from None
+    if flow.service != service:
+        raise HTTPException(404, "Sign-in not found.")
     if flows.pasted_again(flow, body.address):
         return {"already": True, "warning": flow.warning, "account": flow.account_label}
     try:
@@ -344,12 +353,14 @@ async def finish_paste(
                 choices=flow.choices,
             ),
         )
+    except PasteEndedError as error:
+        raise HTTPException(410, str(error)) from None
     except FlowError as error:
         raise HTTPException(400, str(error)) from None
     except ServiceUnavailableError as error:
-        raise HTTPException(503, str(error)) from None
+        raise HTTPException(410, str(error)) from None
     try:
-        return await _connect(session, broker, flows, flow, exchange, user.id)
+        written = await _connect(session, broker, flows, flow, exchange, user.id)
     except Exception:
         logger.exception(
             "Writing a %s connection from a pasted sign-in failed: tenant=%s user=%s",
@@ -360,6 +371,10 @@ async def finish_paste(
         await flows.failed(exchange.flow, not_saved(flow.name))
         await session.rollback()
         return JSONResponse(status_code=500, content={"detail": not_saved(flow.name)})
+    if isinstance(written, JSONResponse) and written.status_code < 500:
+        # The flow failed with why: this sign-in can't finish now.
+        return JSONResponse(status_code=410, content=json.loads(written.body))
+    return written
 
 
 @router.post("", response_model=None)

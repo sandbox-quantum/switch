@@ -601,8 +601,10 @@ class SwitchConfig(BaseSettings):
     # admits this server's callback only once its admin approves it (Atlassian,
     # Datadog) with a manual step: the vendor sends the browser to a loopback
     # address, which the person pastes back. `auto` offers it except on a
-    # server at a loopback address (local development), whose own callback a
-    # vendor takes without approval; `always` offers it there too, to try it.
+    # server whose GATEWAY_PUBLIC_URL is a loopback address (local
+    # development), whose own callback a vendor takes without approval. A
+    # server with no GATEWAY_PUBLIC_URL offers it, as its only web sign-in.
+    # `always` offers it everywhere, to try it.
     service_manual_sign_in: Literal["auto", "always"] = "auto"
     # Whether a connector that takes a credential pasted in place of its
     # sign-in offers one that never expires (its catalog method says

@@ -15,6 +15,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -114,6 +115,7 @@ def _world(
     organization_apps: object = None,
     markers: str = "",
     named: RedirectMode | None = None,
+    manual: Literal["auto", "always"] = "auto",
 ) -> World:
     shutil.copytree(CATALOG_ROOT, root)
     # The vendor matches a loopback redirect's port, as Atlassian does.
@@ -164,7 +166,7 @@ def _world(
         public_url,
         {} if named is None else {"example": named},
         SignInFlows(session_factory, TEST_KEYRING),
-        "auto",
+        manual,
     )
     harness.gateway_app.state.service_flows = flows
     harness.gateway_app.include_router(service_connections_router)
@@ -1428,7 +1430,65 @@ class TestPaste:
                     f"&state={state}"
                 },
             )
-            assert declined.status_code == 400
+            # Declining ends the sign-in: the dashboard offers to start again.
+            assert declined.status_code == 410
+            assert declined.json()["detail"] == "Example sign-in was cancelled."
+            again = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": f"http://127.0.0.1:43123/callback?code=x&state={state}"
+                },
+            )
+            assert again.status_code == 410
+            assert again.json()["detail"].startswith("This sign-in has ended.")
+
+    async def test_says_why_the_vendor_refused_when_it_sends_no_state(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            refused = await client.post(
+                f"{FLOWS}/{started.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": "localhost:43123/callback?error=invalid_scope"
+                    "&error_description=Scope+not+allowed"
+                },
+            )
+        assert refused.status_code == 410
+        assert refused.json()["detail"] == (
+            "Example refused the sign-in: Scope not allowed."
+        )
+
+    async def test_is_offered_where_the_server_says_so(
+        self, session_factory, tmp_path
+    ) -> None:
+        """A server at a loopback address offers only the direct sign-in,
+        unless it always offers the manual step; one with no public address
+        offers it, as its only web sign-in."""
+        cases = [
+            ("http://localhost:5173", "auto", 409),
+            ("http://localhost:5173", "always", 200),
+            (None, "auto", 200),
+            (PUBLIC, "auto", 200),
+        ]
+        for index, (public_url, manual, status) in enumerate(cases):
+            world = _world(
+                session_factory,
+                tmp_path / f"catalog-{index}",
+                entry=MANUAL,
+                public_url=public_url,
+                manual=manual,
+            )
+            ada = await add_member(session_factory, f"ada-{index}")
+            async with world.harness.client() as client:
+                started = await self._start(client, ada)
+            assert started.status_code == status, (public_url, manual, started.text)
 
     async def test_only_an_entry_that_offers_it_starts_one(
         self, session_factory, tmp_path

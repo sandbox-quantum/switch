@@ -141,10 +141,15 @@ export default function ConnectWayDialog({
       onConnected();
     } catch (err) {
       setStep({ ...step, at: "paste" });
-      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410 || err.status >= 500)) {
+        // This sign-in can't finish any more: only a new one can.
         keepPending(null);
         setStale(true);
-        setError("That sign-in has expired, or a newer one replaced it. Start again.");
+        setError(
+          err.status === 410 && err.message
+            ? err.message
+            : "This sign-in has ended. It expired, was declined, or a newer one replaced it. Start again.",
+        );
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -251,8 +256,8 @@ export default function ConnectWayDialog({
                 <Stack direction="row" spacing={0.75} alignItems="flex-start">
                   <ShieldCheck size={16} aria-hidden="true" style={{ flex: "none", marginTop: 2 }} />
                   <Typography variant="body2" color="text.secondary">
-                    Only paste an address from this sign-in. Never share it with anyone. Valid for one use within 10
-                    minutes.
+                    Only paste an address from a sign-in you started here. Never send it to anyone, including other
+                    Switch users. Valid for one use within 10 minutes.
                   </Typography>
                 </Stack>
                 {stale && error && (

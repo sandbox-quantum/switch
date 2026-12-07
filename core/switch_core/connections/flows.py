@@ -100,6 +100,11 @@ ManualSignIn = Literal["auto", "always"]
 # away from the ports Switch Console listens on first, so a Console sign-in
 # in progress doesn't answer the browser in place of the page that won't load.
 PASTE_PORT = 39299
+# A manual sign-in that can no longer finish: the person starts another.
+PASTE_ENDED = (
+    "This sign-in has ended. It expired, was declined, or a newer one "
+    "replaced it. Start again."
+)
 NOT_THIS_SIGN_IN = (
     "This address is from a sign-in you didn't start here. Paste the one "
     "from the sign-in you just opened."
@@ -112,6 +117,11 @@ def client_changed(name: str) -> str:
 
 class FlowError(Exception):
     """The flow cannot go on; the message is for the person."""
+
+
+class PasteEndedError(FlowError):
+    """A manual sign-in that can no longer finish: it failed, was used, or
+    is gone. Unlike other `FlowError`s, pasting again cannot help."""
 
 
 class SignInRefusedError(FlowError):
@@ -379,8 +389,11 @@ class ServiceFlows:
         it back (`finish_paste`). Only for an entry that offers it
         (`OAuthClient.manual_sign_in`), with `choices` already checked."""
         oauth = definition.auth.oauth
-        if oauth is None or not oauth.manual_sign_in:
-            raise FlowError(f"{definition.name} has no manual sign-in step.")
+        if oauth is None or not self.offers_manual(definition):
+            raise FlowError(
+                f"{definition.name} has no manual sign-in step on this server. "
+                "Connect it directly or from Switch Console."
+            )
         # Console listens on the first free port of the list, so this takes
         # the last.
         port = PASTE_PORT if oauth.loopback_ports is None else oauth.loopback_ports[-1]
@@ -418,21 +431,34 @@ class ServiceFlows:
         Core takes the code from it and exchanges it, as for Console's. The
         caller has checked the flow is theirs. The address must name this
         flow's state, so one from another sign-in is refused; a vendor's
-        refusal in it fails the flow with what it said."""
+        refusal in it fails the flow with what it said. An address that isn't
+        right leaves the flow for another paste; anything else ends it
+        (`PasteEndedError`), and the person starts again.
+
+        Nothing ties the address to the browser that approved at the vendor:
+        whoever pastes it finishes the sign-in, for the account that approved.
+        Someone could start one, send its vendor page to another person, and
+        talk them into sending the address back. The dialog says never to
+        send it to anyone; Switch Console's loopback sign-in shares the same
+        exposure."""
         if not flow.by_paste or flow.status != "authorizing":
-            raise FlowError(WEB_INTERRUPTED)
+            raise PasteEndedError(PASTE_ENDED)
         params = pasted_params(address)
         if params is None:
             raise FlowError(
                 f"That isn't the address {flow.name} sent you to. Copy the one "
                 "starting 127.0.0.1 from the tab that wouldn't load."
             )
-        if params.get("state") != flow.state:
+        state = params.get("state")
+        if state is not None and state != flow.state:
             raise FlowError(NOT_THIS_SIGN_IN)
         code = params.get("code", "")
         if not code:
+            if not params.get("error"):
+                raise FlowError(NOT_THIS_SIGN_IN)
+            # A vendor may send its refusal without the state.
             refusal = vendor_refusal(
-                flow.name, params.get("error", ""), params.get("error_description")
+                flow.name, params["error"], params.get("error_description")
             )
             await self._flows.advance(
                 flow.stored,
@@ -440,15 +466,23 @@ class ServiceFlows:
                 to="failed",
                 changes={"error": refusal},
             )
-            raise SignInRefusedError(refusal)
+            raise PasteEndedError(refusal)
+        if state is None:
+            raise FlowError(NOT_THIS_SIGN_IN)
         if len(code) > MAX_CODE_LENGTH:
             raise FlowError(WEB_INTERRUPTED)
         checking = await self._flows.advance(
             flow.stored, expect=("authorizing",), to="checking", changes={}
         )
         if checking is None:
-            raise FlowError(WEB_INTERRUPTED)
-        return await self._exchange(flow, checking, code, adapter, discard)
+            raise PasteEndedError(PASTE_ENDED)
+        try:
+            return await self._exchange(flow, checking, code, adapter, discard)
+        except ServiceUnavailableError:
+            raise
+        except FlowError as error:
+            # The exchange failed the flow with why.
+            raise PasteEndedError(str(error)) from None
 
     async def _start(
         self,

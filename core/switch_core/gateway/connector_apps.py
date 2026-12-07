@@ -58,7 +58,7 @@ from switch_core.connections.github_manifest import (
     manifest_form_action,
     redirect_allowed,
 )
-from switch_core.connections.oauth_clients import preferred_mode, redirect_uris
+from switch_core.connections.oauth_clients import redirect_uris
 from switch_core.connections.registry import every_scope
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import (
@@ -335,7 +335,9 @@ def needs_public_url(apps: ConnectorApps, spec: AppSpec) -> bool:
         return True
     oauth = apps.definition(spec.service).auth.oauth
     assert oauth is not None
-    return preferred_mode(oauth.redirect, apps.named_redirect(spec.service)) == "core"
+    # Sign-ins started on the web come back to the server wherever the entry
+    # lists `core`, whichever way Console's come back.
+    return "core" in oauth.redirect
 
 
 def app_scopes(apps: ConnectorApps, spec: AppSpec) -> list[str]:
