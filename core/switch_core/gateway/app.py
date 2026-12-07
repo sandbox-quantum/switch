@@ -75,6 +75,9 @@ from switch_core.gateway.organization_connector_apps import (
 from switch_core.gateway.organization_guardrails import (
     router as organization_guardrails_router,
 )
+from switch_core.gateway.organization_invite_links import (
+    router as organization_invite_links_router,
+)
 from switch_core.gateway.organization_services import (
     router as organization_services_router,
 )
@@ -349,6 +352,7 @@ def create_gateway_app(
     app.include_router(tenants_router, tags=["tenants"])
     app.include_router(organizations_router, tags=["organizations"])
     app.include_router(organization_workspaces_router, tags=["organizations"])
+    app.include_router(organization_invite_links_router, tags=["organizations"])
     app.include_router(rooms_router, prefix="/rooms", tags=["rooms"])
     app.include_router(room_auto_route_router, prefix="/rooms", tags=["rooms"])
     app.include_router(routing_router, tags=["routing"])

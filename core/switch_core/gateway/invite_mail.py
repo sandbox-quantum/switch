@@ -88,6 +88,23 @@ class EmailConfirmationEmail:
     expires_at: datetime
 
 
+@dataclass(frozen=True)
+class LinkJoinEmail:
+    """Someone joined an organization through one of its invite links, for
+    one of its admins (`organization_invite_link_notices.py`)."""
+
+    to: str
+    organization_name: str
+    joiner: str
+    maker: str
+    uses_remaining: int
+    users_link: str
+
+
+class LinkJoinMailer(Protocol):
+    async def send_link_join(self, email: LinkJoinEmail) -> None: ...
+
+
 class EmailConfirmationMailer(Protocol):
     async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None: ...
 
@@ -185,6 +202,40 @@ def build_email_confirmation_message(
         "workspaces open to its domain. "
         f"The link expires {e(expires)}.</p>"
         "<p>If it wasn't you, ignore this e-mail and nothing is confirmed.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    return message
+
+
+def build_link_join_message(email: LinkJoinEmail, sender: str) -> EmailMessage:
+    message = EmailMessage()
+    message["Subject"] = (
+        f"{_one_line(email.joiner)} joined {_one_line(email.organization_name)} "
+        "with an invite link"
+    )
+    message["From"] = sender
+    message["To"] = email.to
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
+    uses = "1 use" if email.uses_remaining == 1 else f"{email.uses_remaining} uses"
+    message.set_content(
+        f"{email.joiner} joined {email.organization_name} as a Member, with an "
+        f"invite link {email.maker} made. The link has {uses} left.\n"
+        "\n"
+        "If they shouldn't be there, remove them, or revoke the link, in "
+        f"Organization settings > Users:\n{email.users_link}\n"
+        "\n"
+        "You're receiving this because you are an organization admin there.\n"
+    )
+    e = html.escape
+    message.add_alternative(
+        "<!doctype html><html><body>"
+        f"<p>{e(email.joiner)} joined <strong>{e(email.organization_name)}"
+        f"</strong> as a Member, with an invite link {e(email.maker)} made. "
+        f"The link has {e(uses)} left.</p>"
+        "<p>If they shouldn't be there, remove them, or revoke the link, in "
+        f'<a href="{e(email.users_link)}">Organization settings &rsaquo; Users</a>.</p>'
+        "<p>You're receiving this because you are an organization admin there.</p>"
         "</body></html>",
         subtype="html",
     )
@@ -341,6 +392,9 @@ class SmtpInviteMailer:
 
     async def send_admin_change(self, email: AdminChangeEmail) -> None:
         await self._deliver(build_admin_change_message(email, self._sender))
+
+    async def send_link_join(self, email: LinkJoinEmail) -> None:
+        await self._deliver(build_link_join_message(email, self._sender))
 
     async def send_box_update(self, email: BoxUpdateEmail) -> None:
         await self._deliver(build_box_update_message(email, self._sender))

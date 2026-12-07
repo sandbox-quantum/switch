@@ -62,6 +62,8 @@ class InvitationStore:
         expires_at: datetime,
         uses_remaining: int,
         created_by: str,
+        organization_link: bool = False,
+        allowed_domains: list[str] | None = None,
     ) -> tuple[Invitation, str]:
         """Mint an invitation, returning the row and its plaintext token.
 
@@ -79,6 +81,8 @@ class InvitationStore:
             expires_at=expires_at,
             uses_remaining=uses_remaining,
             created_by=created_by,
+            organization_link=organization_link,
+            allowed_domains=allowed_domains,
         )
         session.add(invitation)
         await session.flush()

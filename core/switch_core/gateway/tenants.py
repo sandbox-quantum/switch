@@ -5,7 +5,15 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
@@ -135,6 +143,7 @@ from switch_core.gateway.dependencies import (
     get_config,
     get_erasure_store,
     get_invitation_store,
+    get_invite_link_join_notices,
     get_invite_mailer,
     get_join_domain_store,
     get_organization_directory,
@@ -224,6 +233,10 @@ from switch_core.organization_directory import (
     CreatorToken,
     DirectoryError,
     OrganizationDirectory,
+)
+from switch_core.organization_invite_link_notices import (
+    InviteLinkJoinNotices,
+    LinkJoin,
 )
 from switch_core.private_channel_rooms import PrivateChannelRooms, notice_poster
 from switch_core.room_service import RoomService
@@ -388,6 +401,15 @@ def _require_invitation_usable(
         raise HTTPException(
             status_code=403, detail="This invitation has already been used"
         )
+    if invitation.organization_link:
+        # It adds the person to the organization's directory, so the address
+        # it judges them by has to be theirs, whatever domains it names.
+        require_verified_email(caller.email_verified_at)
+        if invitation.allowed_domains and not _in_domains(
+            caller.email, invitation.allowed_domains
+        ):
+            raise HTTPException(status_code=403, detail=LINK_DOMAIN_REFUSAL)
+        return
     if invitation.email is None:
         return
     if invitation.email.lower() != caller.email.lower():
@@ -396,6 +418,26 @@ def _require_invitation_usable(
             detail="This invitation is addressed to a different email",
         )
     require_verified_email(caller.email_verified_at)
+
+
+LINK_DOMAIN_REFUSAL = (
+    "This invite link is only for certain email addresses. Sign in with your "
+    "work email address, or ask an admin of the organization to invite you."
+)
+ORGANIZATION_LINK_GONE = (
+    "This invite link no longer works. Ask an admin of the organization for a new one."
+)
+ORGANIZATION_LINK_MAKER_GONE = (
+    "This invite link no longer works: whoever made it is no longer an admin "
+    "of this organization. Ask an admin for a new one."
+)
+
+
+def _in_domains(email: str, domains: list[str]) -> bool:
+    try:
+        return email_domain(email) in domains
+    except ValueError:
+        return False
 
 
 @router.get("/tenants")
@@ -512,6 +554,30 @@ async def _refuse_in_bound_linked_organization(
     await refuse_in_linked_organization(
         session, organization_directory, tenant.organization_id
     )
+
+
+async def _refuse_unless_invitation_enters(
+    session: AsyncSession,
+    organization_directory: OrganizationDirectory,
+    invitation: Invitation,
+) -> None:
+    """A workspace's own invitation is refused in a linked organization, as
+    every other change there (`_refuse_in_bound_linked_organization`). An
+    organization invite link is that organization's one way in besides its
+    own e-mailed invitation, so it is let through there, and only there: in
+    an organization no longer linked it opens nothing."""
+    if not invitation.organization_link:
+        await _refuse_in_bound_linked_organization(
+            session, organization_directory, invitation.tenant_id
+        )
+        return
+    tenant = await session.get(Tenant, invitation.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="That workspace doesn't exist.")
+    if not await in_linked_organization(
+        session, organization_directory, tenant.organization_id
+    ):
+        raise HTTPException(status_code=403, detail=ORGANIZATION_LINK_GONE)
 
 
 class _DeletionRule(NamedTuple):
@@ -1924,6 +1990,10 @@ async def accept_invitation(
         OrganizationDirectory, Depends(get_organization_directory)
     ],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    background_tasks: BackgroundTasks,
+    link_join_notices: Annotated[
+        InviteLinkJoinNotices, Depends(get_invite_link_join_notices)
+    ],
 ) -> InvitationAcceptResponse:
     """Accept an invitation, joining its tenant, and switch the caller's
     session into it — someone who follows an invite link means to be there.
@@ -1954,6 +2024,10 @@ async def accept_invitation(
 
     Refused while whoever made the invitation no longer administers the
     workspace (`invitation_revocation.py`).
+
+    Someone who joins an organization with one of its invite links is
+    e-mailed to its admins once the join has committed
+    (`organization_invite_link_notices.py`).
     """
     token_hash = hashlib.sha256(req.token.encode()).hexdigest()
     tenant_id = await tenant_of_invitation_token(session_factory, token_hash)
@@ -1966,6 +2040,11 @@ async def accept_invitation(
             raise HTTPException(status_code=404, detail="Invitation not found")
         _require_invitation_usable(invitation, caller)
 
+        organization_link = invitation.organization_link
+        maker_id = invitation.created_by
+        invitation_id = invitation.id
+        tenant = await session.get(Tenant, tenant_id)
+        organization_id = None if tenant is None else tenant.organization_id
         membership, user = await _join_through(
             session,
             invitation,
@@ -1975,6 +2054,21 @@ async def accept_invitation(
             organization_directory,
         )
 
+    if (
+        organization_link
+        and organization_id is not None
+        and not membership.already_member
+    ):
+        background_tasks.add_task(
+            link_join_notices.send,
+            LinkJoin(
+                organization_id=organization_id,
+                tenant_id=tenant_id,
+                invitation_id=invitation_id,
+                joiner_id=caller.id,
+                maker_id=maker_id,
+            ),
+        )
     set_session_cookie(
         response,
         user,
@@ -2017,8 +2111,8 @@ async def preview_invitation(
         if invitation is None:
             raise HTTPException(status_code=404, detail="Invitation not found")
         _require_invitation_usable(invitation, caller)
-        await _refuse_in_bound_linked_organization(
-            session, organization_directory, tenant_id
+        await _refuse_unless_invitation_enters(
+            session, organization_directory, invitation
         )
         if await is_archived(session, tenant_id):
             raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
@@ -2061,7 +2155,21 @@ async def _require_maker_administers(
 ) -> None:
     """Refuse, 403, an invitation whose maker no longer administers its
     workspace: one made before demotions and removals revoked what the person
-    made."""
+    made. An organization invite link's maker has to be its organization's
+    `org_admin` still, as Switch has it; redeeming one asks the directory
+    again (`OrganizationDirectory.join_by_link`)."""
+    if invitation.organization_link:
+        tenant = await session.get(Tenant, invitation.tenant_id)
+        member = (
+            None
+            if tenant is None or tenant.organization_id is None
+            else await session.get(
+                OrganizationMember, (tenant.organization_id, invitation.created_by)
+            )
+        )
+        if member is None or member.role != ORGANIZATION_ADMIN_ROLE:
+            raise HTTPException(status_code=403, detail=ORGANIZATION_LINK_MAKER_GONE)
+        return
     if not await _maker_administers(session, user_store, invitation):
         raise HTTPException(status_code=403, detail=INVITATION_MAKER_GONE)
 
@@ -2123,6 +2231,36 @@ async def _join_in_directory(
         raise directory_failed(error, NOTHING_CHANGED) from None
 
 
+async def _join_in_directory_by_link(
+    session: AsyncSession,
+    user_store: UserStore,
+    organization_directory: OrganizationDirectory,
+    organization: Organization | None,
+    invitation: Invitation,
+    user_id: str,
+) -> None:
+    """`_join_in_directory` for an organization invite link: the directory
+    is asked to add the person as a Member, with its maker named so it can
+    check they still administer the organization there."""
+    if organization is None:
+        return
+    issuer = organization_directory.identity_issuer
+    subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, user_id, issuer)
+    )
+    maker_subject = (
+        None
+        if issuer is None
+        else await user_store.oidc_subject(session, invitation.created_by, issuer)
+    )
+    try:
+        await organization_directory.join_by_link(organization, subject, maker_subject)
+    except DirectoryError as error:
+        raise directory_failed(error, NOTHING_CHANGED) from None
+
+
 async def _join_through(
     session: AsyncSession,
     invitation: Invitation,
@@ -2142,9 +2280,7 @@ async def _join_through(
     caller — end here, so they grant membership identically.
     """
     tenant_id = invitation.tenant_id
-    await _refuse_in_bound_linked_organization(
-        session, organization_directory, tenant_id
-    )
+    await _refuse_unless_invitation_enters(session, organization_directory, invitation)
     if await is_archived(session, tenant_id):
         raise HTTPException(status_code=409, detail=WORKSPACE_ARCHIVED)
     await _require_maker_administers(session, user_store, invitation)
@@ -2200,15 +2336,33 @@ async def _join_through(
             role=role,
             person=caller.id,
         )
-        await _record_organization_join(
-            session,
-            joining,
-            tenant_id,
-            caller.id,
-            OrganizationAuditAction.MEMBER_JOINED_BY_INVITATION,
-            {"role": role, "invited_by": invitation.created_by},
-        )
-        await _join_in_directory(organization_directory, joining, caller.id)
+        if invitation.organization_link:
+            await _record_organization_join(
+                session,
+                joining,
+                tenant_id,
+                caller.id,
+                OrganizationAuditAction.MEMBER_JOINED_BY_LINK,
+                {"invitation": invitation.id, "invited_by": invitation.created_by},
+            )
+            await _join_in_directory_by_link(
+                session,
+                user_store,
+                organization_directory,
+                joining,
+                invitation,
+                caller.id,
+            )
+        else:
+            await _record_organization_join(
+                session,
+                joining,
+                tenant_id,
+                caller.id,
+                OrganizationAuditAction.MEMBER_JOINED_BY_INVITATION,
+                {"role": role, "invited_by": invitation.created_by},
+            )
+            await _join_in_directory(organization_directory, joining, caller.id)
     elif not already_member:
         await _consume(session, invitation_store, invitation)
         previous_role = existing.role

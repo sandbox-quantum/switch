@@ -2587,6 +2587,52 @@ export async function revokeOrganizationInvitation(id: string): Promise<void> {
   await noContentRequest(`/organizations/current/invitations/${encodeURIComponent(id)}`, "DELETE");
 }
 
+/** A link that adds whoever opens it to an organization whose members come
+ * from its account settings (WorkOS), as a Member: several people, until it
+ * expires, runs out of uses or is revoked. `allowed_domains`, when set, are
+ * the email domains it is good for. Never its token, which is shown once. */
+export interface OrganizationInviteLink {
+  id: string;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreatedOrganizationInviteLink extends OrganizationInviteLink {
+  token: string;
+}
+
+export interface OrganizationInviteLinkInput {
+  expires_in_hours: number;
+  uses_remaining: number;
+  allowed_domains: string[] | null;
+}
+
+export async function fetchOrganizationInviteLinks(): Promise<OrganizationInviteLink[]> {
+  return jsonRequest<OrganizationInviteLink[]>("/organizations/current/invitation-links", "GET");
+}
+
+export async function createOrganizationInviteLink(
+  input: OrganizationInviteLinkInput,
+): Promise<CreatedOrganizationInviteLink> {
+  return jsonRequest<CreatedOrganizationInviteLink>(
+    "/organizations/current/invitation-links",
+    "POST",
+    input,
+  );
+}
+
+export async function revokeOrganizationInviteLink(id: string): Promise<void> {
+  await noContentRequest(
+    `/organizations/current/invitation-links/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+}
+
 // Mirrors `OrganizationIssueKind` in core/switch_core/db/audit.py, by hand.
 export type OrganizationIssueKind =
   | "no_org_admin"

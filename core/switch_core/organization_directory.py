@@ -250,6 +250,29 @@ class OrganizationDirectory(Protocol):
         someone who is not a member yet."""
         ...
 
+    async def administers(
+        self, organization: Organization, subject: str | None
+    ) -> bool:
+        """Whether the person the directory knows as `subject` is `org_admin`
+        of `organization` there right now, read from the directory rather
+        than from Switch's rows. True where Switch's rows are the record,
+        which the caller has already checked."""
+        ...
+
+    async def join_by_link(
+        self,
+        organization: Organization,
+        subject: str | None,
+        maker_subject: str | None,
+    ) -> None:
+        """Make the person the directory knows as `subject` a Member of
+        `organization` there, redeeming an organization invite link made by
+        `maker_subject` (`gateway/organization_invite_links.py`). Asked after
+        every write of the join and before its commit, so a refusal rolls it
+        back. Raises `DirectoryRefusal` when the maker no longer administers
+        the organization there, or the person may not join it this way."""
+        ...
+
     async def set_role(
         self,
         organization: Organization,
@@ -360,6 +383,19 @@ class LocalDirectory:
         return name
 
     async def join(self, organization: Organization, user_id: str, role: str) -> None:
+        return None
+
+    async def administers(
+        self, organization: Organization, subject: str | None
+    ) -> bool:
+        return True
+
+    async def join_by_link(
+        self,
+        organization: Organization,
+        subject: str | None,
+        maker_subject: str | None,
+    ) -> None:
         return None
 
     async def set_role(
