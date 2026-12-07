@@ -111,7 +111,7 @@ describe("ReferenceDetailPage", () => {
     show();
 
     expect(
-      await screen.findByText("This reference belongs to a former member. Only they can change it."),
+      await screen.findByText("This reference belongs to a former member. Only the platform operator can change it."),
     ).toBeTruthy();
   });
 

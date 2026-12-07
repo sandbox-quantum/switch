@@ -42,10 +42,11 @@ export function createsLine(template: TemplateSummary): string | null {
 }
 
 /** Why the viewer may not change or delete someone else's template, beside
- * the greyed item. */
+ * the greyed item. A former member can do neither, so only the platform
+ * operator can. */
 function ownedElsewhere(template: TemplateSummary, verb: "change" | "delete"): string {
   if (template.owner_name === null) {
-    return `“${template.name}” belongs to a former member. Only they can ${verb} it.`;
+    return `“${template.name}” belongs to a former member. Only the platform operator can ${verb} it.`;
   }
   return `“${template.name}” belongs to ${template.owner_name}. Only they can ${verb} it.`;
 }

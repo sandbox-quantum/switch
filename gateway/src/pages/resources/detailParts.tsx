@@ -95,11 +95,12 @@ export function ReadOnlyBanner({ whose }: { whose: string }) {
 }
 
 /** Who can change a resource someone else owns, for `ReadOnlyBanner`. An
- * owner with no name has left the workspace, as on a template's page. */
+ * owner with no name has left the workspace, as on a template's page, and
+ * can change nothing, so only the platform operator can. */
 export function ownerCanChange(what: string, ownerId: string | null, ownerName: string | null): string {
   if (ownerId === null) return `This ${what} has no owner. Only the platform operator can change it.`;
   return ownerName === null
-    ? `This ${what} belongs to a former member. Only they can change it.`
+    ? `This ${what} belongs to a former member. Only the platform operator can change it.`
     : `This ${what} belongs to ${ownerName}. Only they can change it.`;
 }
 

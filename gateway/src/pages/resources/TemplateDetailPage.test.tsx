@@ -146,7 +146,7 @@ describe("TemplateDetailPage", () => {
     showWith({ ...OWNED, owner_name: null });
     expect(
       await screen.findByText(
-        "This template belongs to a former member. You can copy or download it; only they can change it.",
+        "This template belongs to a former member. You can copy or download it; only the platform operator can change it.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Uploaded by former member")).toBeTruthy();

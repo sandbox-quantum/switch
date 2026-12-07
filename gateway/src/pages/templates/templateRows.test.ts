@@ -67,10 +67,12 @@ describe("templateMenu", () => {
     expect(menu.delete).toBe("“Standup” belongs to Bob. Only they can delete it.");
   });
 
-  it("says a template whose owner has left is its own to change", () => {
-    expect(reasons(template({ owner_name: null })).edit).toBe(
-      "“Standup” belongs to a former member. Only they can change it.",
-    );
+  it("leaves a template whose owner has left to the platform operator", () => {
+    expect(reasons(template({ owner_name: null }))).toEqual({
+      edit: "“Standup” belongs to a former member. Only the platform operator can change it.",
+      duplicate: null,
+      delete: "“Standup” belongs to a former member. Only the platform operator can delete it.",
+    });
   });
 
   it("offers Duplicate on an official template, greys Edit, and has no Delete", () => {
