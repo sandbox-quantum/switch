@@ -958,6 +958,23 @@ version of their own to them without also giving them a release of their own.
   room admins first, and otherwise stays with them, as a private library
   item does; what the workspace can see still passes to the heir, and
   `handed_over` now counts only that. The dashboard's copy says the same.
+  What a removed member still owns says so on its page, and that only the
+  platform operator can change it: references, documents, packages and
+  templates report `owner_in_workspace`. Someone else's agent's settings
+  speak of its owner ("on its owner's devices", "Who can talk to this
+  agent") rather than of "you".
+- **Something private you can't see answers as if it didn't exist.** A
+  private room or chat, reference, document, package, reference type or
+  template run you can't see answered 403 where an id that names nothing
+  answered 404, so trying ids told anyone which private ones exist. Every
+  route on them, reading or changing, now answers 404 for both, and the
+  chats routes use the same `ROOM_NOT_FOUND` code; so do ownership transfers
+  and bulk room actions, which give "Room not found" as the reason, and
+  attaching one by id from an agent's tool or a template says it isn't
+  found. 403 is kept for something you can see but may not do this to, such
+  as an open room you aren't in, or a reference a package lists to you
+  without sharing it. Switch Console and the dashboard say "This chat isn't
+  available" for a chat they are told isn't there.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so
