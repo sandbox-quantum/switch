@@ -487,6 +487,7 @@ class RunService:
                 getattr(candidate, "tenant_id", None), str
             ):
                 root = candidate
+                rooms = [root, *rooms]
         if root is None or root.tenant_id != tenant_id:
             return False
         if is_admin:
@@ -533,7 +534,13 @@ class RunService:
                 session, root_id, control.model_dump(mode="json")
             )
             await session.commit()
-            rooms = await self._room_store.run_rooms(session, root_id)
+            rooms = (
+                await self._room_store.run_rooms(session, root_id)
+                if hasattr(self._room_store, "run_rooms")
+                else []
+            )
+            if all(r.id != root_id for r in rooms):
+                rooms = [root, *rooms]
         if state == "stopped":
             text = (
                 f"{user_name} stopped this run. Agents can no longer create rooms "

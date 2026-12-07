@@ -47,6 +47,9 @@ class _FakeSession:
     async def commit(self) -> None:
         return None
 
+    async def get(self, *_: object) -> Any:
+        return None
+
 
 class _FakeRoomStore:
     def __init__(self, rooms: list[Any]) -> None:
@@ -269,3 +272,128 @@ async def test_a_room_of_another_tenant_raises_rather_than_escaping_its_run() ->
                 from_room_id=own_room.id,
             ):
                 pytest.fail("A room was about to be created")
+
+
+class _ChildrenOnlyRoomStore(_FakeRoomStore):
+    """Store where `run_rooms` returns only descendant rooms (`run_id == root_id`)."""
+
+    async def run_rooms(self, session: Any, root_id: str) -> list[Any]:
+        return [room for room in self._by_id.values() if room.run_id == root_id]
+
+    async def recent_run_roots(
+        self, session: Any, *, user_id: str | None, limit: int
+    ) -> list[str]:
+        return [
+            room.id
+            for room in self._by_id.values()
+            if room.run_id is None and (user_id is None or room.created_by == user_id)
+        ][:limit]
+
+
+async def test_may_control_allows_root_room_creator_when_root_fetched_via_get() -> None:
+    root = _room(
+        "room-123",
+        tenant_id=TENANT_ZERO_ID,
+        created_by="user-a",
+        template_name="test-run",
+    )
+    child = _room(
+        "room-child",
+        tenant_id=TENANT_ZERO_ID,
+        created_by="user-b",
+        template_name=None,
+        created_by_agent_id="agent-b",
+    )
+    child.parent_room_id = root.id
+    child.run_id = root.id
+
+    session = _FakeSession()
+    for rooms in ([root], [root, child]):
+        store = _ChildrenOnlyRoomStore(rooms)
+        service = RunService(
+            room_store=store,  # type: ignore[arg-type]
+            agent_store=SimpleNamespace(),  # type: ignore[arg-type]
+            session_factory=_FakeSession,  # type: ignore[arg-type]
+        )
+        with tenant_scope(TENANT_ZERO_ID):
+            assert await service.may_control(
+                session,  # type: ignore[arg-type]
+                root.id,
+                user_id="user-a",
+                is_admin=False,
+            )
+            assert not await service.may_control(
+                session,  # type: ignore[arg-type]
+                root.id,
+                user_id="user-c",
+                is_admin=False,
+            )
+
+
+@pytest.mark.parametrize("action", ["stop", "continue"])
+async def test_template_run_routes_allow_root_creator_when_run_rooms_omits_root(
+    action: str,
+) -> None:
+    root = _room(
+        "room-123",
+        tenant_id=TENANT_ZERO_ID,
+        created_by="user-a",
+        template_name="test-run",
+    )
+    child = _room(
+        "room-child",
+        tenant_id=TENANT_ZERO_ID,
+        created_by="user-b",
+        template_name=None,
+        created_by_agent_id="agent-b",
+    )
+    child.parent_room_id = root.id
+    child.run_id = root.id
+    store = _ChildrenOnlyRoomStore([root, child])
+
+    async def no_agent(*_: object) -> None:
+        return None
+
+    agent_store = SimpleNamespace(get=no_agent)
+    service = RunService(
+        room_store=store,  # type: ignore[arg-type]
+        agent_store=agent_store,  # type: ignore[arg-type]
+        session_factory=_FakeSession,  # type: ignore[arg-type]
+    )
+    protocol = SimpleNamespace(
+        run_service=lambda: service,
+        connections=SimpleNamespace(live_agent_ids=set),
+    )
+    active_user = User(
+        id="user-a", name="User A", email="user-a@test.local", role="user"
+    )
+
+    async def current_user() -> AsyncIterator[User]:
+        with tenant_scope(TENANT_ZERO_ID):
+            yield active_user
+
+    app = FastAPI()
+    app.include_router(template_runs_router)
+    app.dependency_overrides[get_session] = _FakeSession
+    app.dependency_overrides[get_protocol] = lambda: protocol
+    app.dependency_overrides[get_room_store] = lambda: store
+    app.dependency_overrides[get_agent_store] = lambda: agent_store
+    app.dependency_overrides[get_current_user] = current_user
+    app.dependency_overrides[get_tenant_is_admin] = lambda: False
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        list_resp = await client.get("/template-runs")
+        assert list_resp.status_code == 200
+        assert list_resp.json()[0]["can_control"] is True
+
+        ok_resp = await client.post(f"/template-runs/{root.id}/{action}")
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["root_room_id"] == root.id
+
+        active_user = User(
+            id="user-c", name="User C", email="user-c@test.local", role="user"
+        )
+        denied_resp = await client.post(f"/template-runs/{root.id}/{action}")
+        assert denied_resp.status_code == 403
