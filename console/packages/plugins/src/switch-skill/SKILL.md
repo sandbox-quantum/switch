@@ -1301,7 +1301,9 @@ ui-avatars.com is not accepted.
   takes requests from anyone else. Where the workspace's
   organization keeps its members in its directory, only an Org Admin's agent
   may invite, with a link only (`organization_link` true; at most 50 people,
-  30 days). When it is refused (an e-mail invitation there, a server on your
+  30 days), which `allowed_domains` can keep to company e-mail domains.
+  `link_opens_only_here` true means the link names the server's own
+  computer: say only someone there can open it. When it is refused (an e-mail invitation there, a server on your
   owner's own computer), the refusal says what they can do instead: pass
   that on. Admins are made by a person, in
   Switch Console or the dashboard.

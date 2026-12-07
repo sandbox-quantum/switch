@@ -51,10 +51,14 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.gateway.invite_mail import invite_link
 from switch_core.gateway.organization_invite_links import (
+    allowed_domains as organization_link_domains,
+)
+from switch_core.gateway.organization_invite_links import (
     mint_organization_invite_link,
 )
 from switch_core.gateway.schemas import (
     MAX_INVITATION_USES,
+    MAX_ORGANIZATION_LINK_DOMAINS,
     MAX_ORGANIZATION_LINK_HOURS,
     MAX_ORGANIZATION_LINK_USES,
     Email,
@@ -80,6 +84,7 @@ async def invite_to_workspace(
     email: str | None = None,
     expires_in_days: int = 7,
     uses: int = 1,
+    allowed_domains: list[str] | None = None,
 ) -> dict[str, Any]:
     """Invite someone to your owner's workspace as a Member, and get the link.
 
@@ -114,16 +119,23 @@ async def invite_to_workspace(
         uses: How many people may join with a shareable link, from 1 up to
             the server's limit. Default 1. Must be 1 for an `email`
             invitation.
+        allowed_domains: Only for an organization invite link: the e-mail
+            domains it is good for (e.g. ["acme.com"]), up to 10, never a
+            public provider's. Omit for any verified address.
 
     Returns:
         {id, link, email, email_delivery, role, expires_at, uses_remaining,
-        workspace, organization_link}. `id` is the invitation's, as Invite
+        workspace, organization_link, link_opens_only_here,
+        allowed_domains}. `id` is the invitation's, as Invite
         people lists it. `email_delivery` is "sent" (Switch e-mailed it),
         "not_configured" (this server sends no e-mail: pass the link on),
         "failed" (the e-mail did not go out: pass the link on) or
         "not_requested" (a shareable link). `role` is always "member".
         `workspace` is the workspace's name. `organization_link` is true
-        for an organization invite link.
+        for an organization invite link. `link_opens_only_here` is true when
+        the link names this server's own computer (localhost), so only
+        someone on that computer can open it: say so when you pass it on.
+        `allowed_domains` is what the link is limited to, or null.
     """
     _require_whole_number("expires_in_days", expires_in_days)
     _require_whole_number("uses", uses)
@@ -143,6 +155,27 @@ async def invite_to_workspace(
         raise ValueError(f"`expires_in_days` must be from 1 to {MAX_EXPIRES_IN_DAYS}.")
     if not 1 <= uses <= MAX_INVITATION_USES:
         raise ValueError(f"`uses` must be from 1 to {MAX_INVITATION_USES}.")
+    if allowed_domains is not None:
+        if not isinstance(allowed_domains, list) or not all(
+            isinstance(domain, str) for domain in allowed_domains
+        ):
+            raise ValueError("`allowed_domains` must be a list of e-mail domains.")
+        if len(allowed_domains) > MAX_ORGANIZATION_LINK_DOMAINS:
+            raise ValueError(
+                f"`allowed_domains` takes at most {MAX_ORGANIZATION_LINK_DOMAINS} "
+                "domains."
+            )
+        if email is not None:
+            raise ValueError(
+                "`allowed_domains` limits a link; an invitation to one e-mail "
+                "address is already limited to it."
+            )
+        try:
+            domains = organization_link_domains(allowed_domains)
+        except HTTPException as error:
+            raise ValueError(str(error.detail)) from error
+    else:
+        domains = None
 
     protocol = get_protocol()
     dashboard = (protocol.config.dashboard_base_url or "").strip() or None
@@ -199,6 +232,12 @@ async def invite_to_workspace(
         organization = await _directory_organization(
             protocol, session, tenant, owner, email
         )
+        if organization is None and domains is not None:
+            raise ValueError(
+                f"{workspace_name}'s own invite links can't be limited to e-mail "
+                "domains; leave out `allowed_domains`. (Only an organization "
+                "whose members come from its directory has links that can.)"
+            )
         if organization is not None:
             if uses > MAX_ORGANIZATION_LINK_USES:
                 raise ValueError(
@@ -233,7 +272,7 @@ async def invite_to_workspace(
                 subject,
                 expires_in_hours=expires_in_days * 24,
                 uses_remaining=uses,
-                allowed_domains=None,
+                allowed_domains=domains,
                 via_agent=agent,
             )
         except HTTPException as error:
@@ -248,6 +287,8 @@ async def invite_to_workspace(
             "uses_remaining": invitation.uses_remaining,
             "workspace": workspace_name,
             "organization_link": True,
+            "link_opens_only_here": _only_here(dashboard),
+            "allowed_domains": invitation.allowed_domains,
         }
 
     async with tenant_session(protocol.session_factory, tenant_id) as session:
@@ -298,6 +339,8 @@ async def invite_to_workspace(
         "uses_remaining": created.uses_remaining,
         "workspace": workspace_name,
         "organization_link": False,
+        "link_opens_only_here": _only_here(dashboard),
+        "allowed_domains": None,
     }
 
 

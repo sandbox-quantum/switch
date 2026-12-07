@@ -114,6 +114,8 @@ instead (above).
   Dec 14" or "the link expires in a week"; never "they join for a week" or anything that
   sounds like their account or membership ends. Once someone joins they stay a member
   until an admin removes them.
+- **`link_opens_only_here` true** means the link points at this server's own computer
+  (localhost): say only someone on that computer can open it.
 - **Only in a private chat with your owner.** The link lets anyone who has it into the
   workspace: never post it in a shared channel or a room with other people in it. If you
   are in one, offer to send it in their direct chat with you, or invite by e-mail.
@@ -124,7 +126,8 @@ instead (above).
 - **An organization whose members come from its directory** (signing in with their
   company account): only an Org Admin can invite, and you can only make a link there
   (`organization_link` is true; at most 50 people and 30 days). Anyone who uses it joins
-  the organization. To invite one person by e-mail there, they use
+  the organization, so offer to keep it to their company's e-mail domain
+  (`allowed_domains`, e.g. `["acme.com"]`). To invite one person by e-mail there, they use
   [Invite people](switchdash://open/invite).
 - **When it's refused, pass the sentence on.** It says what to do instead: a server on their
   own computer can't be reached by anyone else (see

@@ -6,6 +6,7 @@ mail relay and the organization directory are stand-ins.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Iterator
@@ -202,6 +203,7 @@ async def test_a_link_for_anyone_who_has_it(
     assert result["email_delivery"] == "not_requested"
     assert result["role"] == "member"
     assert result["uses_remaining"] == 5
+    assert result["link_opens_only_here"] is False
     [invitation] = await _invitations(harness)
     assert result["id"] == invitation.id
     assert invitation.created_by == ada.id
@@ -337,7 +339,10 @@ async def test_a_self_hosted_server_on_localhost_still_invites(
     response = await _invite(client, agent_id, key)
 
     assert response.status_code == 200, response.text
-    assert response.json()["result"]["link"].startswith("http://localhost:5173/")
+    result = response.json()["result"]
+    assert result["link"].startswith("http://localhost:5173/")
+    # Said, so the agent can tell its owner the link opens only there.
+    assert result["link_opens_only_here"] is True
 
 
 async def test_an_archived_workspace_takes_no_invitations(
@@ -601,4 +606,82 @@ async def test_an_organization_link_keeps_its_own_limits(
 
     assert response.status_code == 400, response.text
     assert says in response.text
+    assert await _invitations(harness) == []
+
+
+async def test_invitations_mailed_at_once_still_keep_to_the_daily_limit(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """An agent asked to invite several people sends its invitations at
+    once; each holds the workspace row while it counts, so they can't all
+    read the same count and slip under the limit together."""
+    harness.protocol.config = _config(emails_per_day=2)  # type: ignore[assignment]
+    harness.protocol.invite_mailer = _Mailer()  # type: ignore[assignment]
+    agent_id, key, _ = await _admins_buddy(harness)
+
+    responses = await asyncio.gather(
+        *(
+            _invite(client, agent_id, key, email=f"person{n}@example.com")
+            for n in range(6)
+        )
+    )
+
+    statuses = sorted(response.status_code for response in responses)
+    assert statuses == [200, 200, 429, 429, 429, 429], [r.text for r in responses]
+    assert len(await _invitations(harness)) == 2
+
+
+async def test_an_organization_link_can_be_kept_to_company_domains(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    agent_id, key = await _org_admins_buddy(harness)
+
+    response = await _invite(
+        client, agent_id, key, uses=5, allowed_domains=["@Acme.com", "acme.co.uk"]
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["allowed_domains"] == ["acme.com", "acme.co.uk"]
+    [invitation] = await _invitations(harness)
+    assert invitation.allowed_domains == ["acme.com", "acme.co.uk"]
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        ({"allowed_domains": ["gmail.com"]}, "public email provider"),
+        ({"allowed_domains": ["not a domain"]}, "is not an email domain"),
+        ({"allowed_domains": "acme.com"}, "must be a list"),
+        (
+            {"allowed_domains": [f"d{n}.com" for n in range(11)]},
+            "at most 10 domains",
+        ),
+        (
+            {"allowed_domains": ["acme.com"], "email": "sam@acme.com"},
+            "already limited",
+        ),
+    ],
+)
+async def test_bad_domain_limits_are_refused(
+    harness: Harness, client: httpx.AsyncClient, args: dict[str, Any], says: str
+) -> None:
+    agent_id, key = await _org_admins_buddy(harness)
+
+    response = await _invite(client, agent_id, key, **args)
+
+    assert response.status_code == 400, response.text
+    assert says in response.text
+    assert await _invitations(harness) == []
+
+
+async def test_a_workspace_link_cant_be_kept_to_domains(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    agent_id, key, _ = await _admins_buddy(harness)
+
+    response = await _invite(client, agent_id, key, allowed_domains=["acme.com"])
+
+    assert response.status_code == 400, response.text
+    assert "can't be limited to e-mail domains" in response.text
     assert await _invitations(harness) == []

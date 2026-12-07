@@ -1065,7 +1065,9 @@ async def mint_invitation(
         # asked to invite several people) count one another against the
         # limit rather than all reading the same count.
         await session.execute(
-            select(Tenant.id).where(Tenant.id == tenant_id).with_for_update()
+            select(Tenant.id)
+            .where(Tenant.id == tenant_id)
+            .with_for_update(key_share=True)
         )
         sent_today = await invitation_store.count_addressed_since(
             session, datetime.now(UTC) - timedelta(days=1)
