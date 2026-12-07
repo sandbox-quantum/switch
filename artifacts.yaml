@@ -284,12 +284,15 @@ contracts:
     # (`StartManifest`, with `only_owner`, and `ConvertManifest`), on the
     # server's connector apps and an organization's.
     #
+    # Revision 11 adds finishing a web dashboard sign-in by hand, from the
+    # address the browser landed on (`PastedAddress`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 10, accepts: 2 }
-      switch-console: { speaks: 10, accepts: 1 }
+      switch-core: { speaks: 11, accepts: 2 }
+      switch-console: { speaks: 11, accepts: 1 }
 
   stack-compose:
     description: >-
