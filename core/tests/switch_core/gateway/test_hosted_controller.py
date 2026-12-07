@@ -1562,7 +1562,7 @@ async def test_errored_machine_that_never_hosted_an_agent_is_released(controller
 
 async def test_errored_machine_that_enrolled_is_left_for_its_owner(controller_app):
     app = controller_app
-    app.config.hosted_idle_stop_minutes = 30
+    app.config.hosted_idle_stop_minutes = 120
     await enrolled(app, agents=0)
     await update_machine(
         app.factory,
@@ -1571,7 +1571,7 @@ async def test_errored_machine_that_enrolled_is_left_for_its_owner(controller_ap
         error="The instance failed its status checks.",
         updated_at=datetime.now(UTC) - timedelta(minutes=31),
     )
-    [item] = await list_machines(app.client)
+    [item] = await swept(app)
     assert (item["state"], item["desired_state"], item["revision"]) == (
         "error",
         "running",
