@@ -128,6 +128,8 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/management/operations/{operation_id}/sign-in-code"),
     ("gateway", "PUT", "/auth/me/free-beta-seen"),
     ("gateway", "POST", "/hosted-machines/wake"),
+    ("gateway", "POST", "/service-connections/{service}/flows/paste"),
+    ("gateway", "POST", "/service-connections/{service}/flows/{flow_id}/paste"),
 }
 
 

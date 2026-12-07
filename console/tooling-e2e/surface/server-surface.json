@@ -174,6 +174,11 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/organizations/current/invitation-links/{invitation_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/organizations/current/invitations/{invitation_id}",
       "auth": "session",
       "flags": []
@@ -760,6 +765,11 @@
     },
     {
       "route": "GET /gateway/organizations/current/guardrails",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/organizations/current/invitation-links",
       "auth": "session",
       "flags": []
     },
@@ -1649,6 +1659,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/organizations/current/invitation-links",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/organizations/current/invitations",
       "auth": "session",
       "flags": []
@@ -1844,6 +1859,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/service-connections/{service}/flows/paste",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/service-connections/{service}/flows/web",
       "auth": "session",
       "flags": []
@@ -1855,6 +1875,11 @@
     },
     {
       "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/fail",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/service-connections/{service}/flows/{flow_id}/paste",
       "auth": "session",
       "flags": []
     },
