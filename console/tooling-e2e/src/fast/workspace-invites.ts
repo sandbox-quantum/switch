@@ -6,7 +6,8 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
  * An agent inviting people to its owner's workspace (`invite_to_workspace`):
  * a workspace admin's agent makes a shareable link and an invitation to one
  * address, each handed back as a link and listed where Invite people lists
- * the workspace's invitations; a plain member's agent is refused; and a bad
+ * the workspace's invitations; an agent acting for no workspace admin is
+ * refused; and a bad
  * address is refused before anything is made.
  */
 export const workspaceInvites: FastScenario = {
@@ -65,10 +66,14 @@ export const workspaceInvites: FastScenario = {
       throw new Error(`invite_to_workspace ${JSON.stringify(args)} was accepted`);
     };
 
-    // The registration token's agents belong to a plain member.
-    const members = await fixtures.agent('not-admin');
-    await switchClient.setAddressingPolicy(members.id, OWNER_ONLY);
-    expect(await refusal(members, {}, 403)).toContain('Only a workspace admin can invite people');
+    // The registration token's agents act for no workspace admin (on some
+    // stacks for nobody at all: the bootstrap account owns them), so they
+    // may not invite.
+    const other = await fixtures.agent('not-admin');
+    await switchClient.setAddressingPolicy(other.id, OWNER_ONLY);
+    expect(await refusal(other, {}, 403)).toMatch(
+      /Only a workspace admin can invite people|has no owner to invite people for/
+    );
     expect(await refusal(buddy, { email: 'not an address' }, 400)).toContain(
       'is not an e-mail address'
     );
