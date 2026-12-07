@@ -258,6 +258,7 @@ class TestResults:
             "gitlab",
             "google-workspace",
             "linear",
+            "mixpanel",
             "notion",
             "pendo",
             "sentry",

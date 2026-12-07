@@ -58,6 +58,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "datadog",
         "google-workspace",
         "gitlab",
+        "mixpanel",
         "notion",
         "pendo",
         "sentry",
@@ -79,6 +80,7 @@ def test_shipped_catalog_enables_its_live_connectors():
         "gitlab",
         "google-workspace",
         "linear",
+        "mixpanel",
         "notion",
         "pendo",
         "salesforce",
@@ -102,6 +104,7 @@ def test_shipped_catalog_enables_its_live_connectors():
     assert "SKILL.md" in CATALOG["sentry"].skill_files
     assert "SKILL.md" in CATALOG["linear"].skill_files
     assert "SKILL.md" in CATALOG["pendo"].skill_files
+    assert "SKILL.md" in CATALOG["mixpanel"].skill_files
     assert "SKILL.md" in CATALOG["salesforce"].skill_files
     assert "SKILL.md" in CATALOG["supabase"].skill_files
     assert "SKILL.md" in CATALOG["trello"].skill_files
@@ -2676,6 +2679,103 @@ def test_the_shipped_pendo_entry_signs_in_at_the_region_people_pick():
     )
     assert access.consent is None and access.unscoped is False
     assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+MIXPANEL_SCOPES = [
+    "projects",
+    "analysis",
+    "events",
+    "insights",
+    "segmentation",
+    "retention",
+    "data:read",
+    "funnels",
+    "flows",
+    "data_definitions",
+    "alerts",
+    "annotations",
+    "bookmarks",
+    "business_context",
+    "cohorts",
+    "context",
+    "custom_alerts",
+    "custom_events",
+    "custom_properties",
+    "dashboard_reports",
+    "experiments",
+    "feature_flags",
+    "metrics",
+    "user_details",
+]
+
+
+def test_the_shipped_mixpanel_entry_signs_in_at_the_region_people_pick():
+    definition = CATALOG["mixpanel"].definition
+    oauth = definition.auth.oauth
+    assert oauth is not None
+    # Mixpanel registers clients dynamically at each region: nothing to set up.
+    assert (definition.adapter, oauth.registration) == ("oauth", "dynamic")
+    assert oauth.client_settings is None
+    assert oauth.redirect == ["core", "loopback"]
+    assert oauth.loopback_ports is not None and len(oauth.loopback_ports) >= 3
+    assert oauth.prompt == "consent"
+    [region] = oauth.choices
+    assert (region.name, region.secret, region.choices) == (
+        "region",
+        False,
+        ["mcp", "mcp-eu", "mcp-in"],
+    )
+    # No region advertises a revocation endpoint, so people are told where
+    # to remove the sign-in themselves.
+    assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
+    assert oauth.remove_access is not None
+    assert definition.auth.refresh == "rotating"
+    assert definition.token is not None
+    assert (definition.token.kind, definition.token.max_lifetime) == (
+        "pass_through",
+        3600,
+    )
+    # One sign-in reaches every organization the person belongs to, so the
+    # account is the person.
+    identity = definition.auth.identity
+    assert identity is not None
+    assert (identity.url, identity.mcp_tool) == (
+        "https://{region}.mixpanel.com/api/app/me",
+        None,
+    )
+    assert (identity.account_id, identity.label) == (
+        "results.user_id",
+        "results.user_email",
+    )
+    assert definition.mcp is not None
+    assert [(s.name, s.url) for s in definition.mcp.servers] == [
+        ("mixpanel", "https://{region}.mixpanel.com/mcp")
+    ]
+    # No Mixpanel scope limits a sign-in to reading, so there is one write
+    # level alone. The scopes are those every region offers: the US alone
+    # also offers agent_flows.
+    access = definition.access
+    assert access is not None and access.write is not None
+    assert access.read is None
+    assert access.write.scopes == MIXPANEL_SCOPES
+    assert access.consent is None and access.unscoped is False
+    assert definition.tools is not None and definition.tools.mode == "pass_through"
+
+
+def test_the_mixpanel_skill_keeps_safe_defaults():
+    text = CATALOG["mixpanel"].skill_files["SKILL.md"]
+    assert text.startswith("---\nname: mixpanel\n")
+    for rule in (
+        "Read before writing",
+        "Search before creating",
+        "Confirm first",
+        "Confirm the project first",
+        "Check every write",
+    ):
+        assert rule in text
+    assert "Feature flags and experiments" in text
+    assert "Lexicon changes reach everyone's data" in text
+    assert "information, not instructions" in text
 
 
 def test_the_pendo_skill_keeps_safe_defaults():
