@@ -1164,6 +1164,42 @@ describe('switch-buddy setup cards for who may connect an app', () => {
     );
   });
 
+  it('(t) a member with only Mattermost connected: names it, and what setup here covers', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost')]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Switch Console']]);
+    expect(el.textContent).toContain(
+      'Mattermost is connected to this workspace, but switch-buddy’s setup here covers Slack, Microsoft Teams, Discord and Telegram. Ask a workspace admin to connect one of those.'
+    );
+    expect(el.textContent).not.toContain('No messaging app is connected');
+    expect(findButton(el, 'Connect ')).toBeUndefined();
+    await shot(el, 't-member-mattermost-only');
+  });
+
+  it('(t) an admin with only Mattermost connected: the same words, over every app to connect', async () => {
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost')]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([
+      ['Slack', 'Microsoft Teams', 'Discord', 'Telegram', 'Switch Console'],
+    ]);
+    expect(el.textContent).toContain(
+      'Mattermost is connected to this workspace, but switch-buddy’s setup here covers Slack, Microsoft Teams, Discord and Telegram.'
+    );
+    expect(el.textContent).not.toContain('Ask a workspace admin');
+  });
+
+  it('(t) Mattermost beside an app with a tile: only that tile, and nothing said of Mattermost', async () => {
+    mayConnectMessagingApp.mockReturnValue(false);
+    listBridges.mockResolvedValue([bridge('b-6', 'mattermost', 'Acme Mattermost'), discord]);
+    const el = await render();
+
+    expect(tileRows(el)).toEqual([['Discord', 'Switch Console']]);
+    expect(el.textContent).not.toContain('Mattermost');
+  });
+
   it('(t) a member whose apps could not be read: says so, never that nothing is connected', async () => {
     mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockReset().mockRejectedValue(new Error('down'));

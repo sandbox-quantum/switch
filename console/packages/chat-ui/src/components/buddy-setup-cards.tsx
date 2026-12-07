@@ -3,10 +3,12 @@ import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../contracts/chats';
 import {
+  BUDDY_PLATFORMS,
   type BuddyPlatform,
   type BuddyRefusal,
   type BuddyResume,
   type BuddySetupStep,
+  type BuddyTiles,
   buddyHandedOffPlatform,
   buddyHandoffRequestId,
   buddyPlatform,
@@ -18,6 +20,7 @@ import {
   type RemoteBridge,
 } from '../model/buddy-setup-step';
 import { cn } from '../model/cn';
+import { wordList } from '../model/word-list';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -91,6 +94,8 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   onStay: () => void;
   /** A chat app's icon, drawn as the app draws it. */
   bridgeIcon: (bridgeType: string, size: number) => ReactNode;
+  /** A chat app's name, as the app names it, for one with no setup tile (Mattermost). */
+  platformLabel: (bridgeType: string) => string;
   /** Beside the heading: what a messaging app is, where the app explains it. */
   info: ReactNode;
   /** The command to invite the buddy into a chat on `bridge`, ready to copy. */
@@ -448,6 +453,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
   const firstRow =
     tiles === null ? [] : tiles.connected.length > 0 ? tiles.connected : tiles.toConnect;
   const secondRow = tiles !== null && tiles.connected.length > 0 ? tiles.toConnect : [];
+  const tilesNote =
+    tiles === null
+      ? null
+      : nothingOnTiles(tiles, services.canConnect, agentName, services.platformLabel);
 
   return (
     <div className="@container mt-4 flex flex-col gap-3" data-testid="buddy-setup-cards">
@@ -480,13 +489,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
           <div className={TILE_GRID_CLASS}>{secondRow.map(tile)}</div>
         </>
       )}
-      {tiles !== null && !services.canConnect && tiles.connected.length === 0 && (
-        <p className="text-sm text-foreground-muted">
-          {tiles.inactive.length > 0
-            ? notWorking(tiles.inactive)
-            : 'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.'}
-        </p>
-      )}
+      {tilesNote && <p className="text-sm text-foreground-muted">{tilesNote}</p>}
 
       {step.kind === 'loading' && (
         <StatusRow>
@@ -810,14 +813,41 @@ const PLATFORM_NAMES: Record<BuddyPlatform, string> = {
   telegram: 'Telegram',
 };
 
-/** Says the apps connected to the workspace are not working, naming each one. */
-function notWorking(apps: readonly BuddyPlatform[]): string {
-  const names = apps.map((app) => PLATFORM_NAMES[app]);
-  const last = names[names.length - 1];
-  if (names.length === 1) {
-    return `${last} is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.`;
+/**
+ * What the tiles leave unsaid when none of them is an app connected and
+ * working: for someone who may not connect one, why, and who can change it;
+ * for anyone, that an app with no tile (Mattermost) is connected all the
+ * same. Null when there is nothing to add, as for an admin with nothing
+ * connected, whose tiles are every app to connect.
+ */
+function nothingOnTiles(
+  tiles: BuddyTiles,
+  canConnect: boolean,
+  agentName: string,
+  platformLabel: (bridgeType: string) => string
+): string | null {
+  if (tiles.connected.length > 0) return null;
+  if (!canConnect && tiles.inactive.length > 0) {
+    const names = wordList(
+      tiles.inactive.map((app) => PLATFORM_NAMES[app]),
+      'and'
+    );
+    return tiles.inactive.length === 1
+      ? `${names} is connected to this workspace but isn’t working right now. Ask a workspace admin to check it.`
+      : `${names} are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.`;
   }
-  return `${names.slice(0, -1).join(', ')} and ${last} are connected to this workspace but aren’t working right now. Ask a workspace admin to check them.`;
+  if (tiles.outsideSetup.length > 0) {
+    const names = wordList(tiles.outsideSetup.map(platformLabel), 'and');
+    const covered = wordList(
+      BUDDY_PLATFORMS.map((app) => PLATFORM_NAMES[app]),
+      'and'
+    );
+    const connected = `${names} ${tiles.outsideSetup.length === 1 ? 'is' : 'are'} connected to this workspace, but ${agentName}’s setup here covers ${covered}.`;
+    return canConnect ? connected : `${connected} Ask a workspace admin to connect one of those.`;
+  }
+  return canConnect
+    ? null
+    : 'No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.';
 }
 
 const TILE_CLASS =

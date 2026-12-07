@@ -4,6 +4,7 @@ import { withChatHost } from "@switch-console/chat-ui/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { platformLabel } from "../../theme/format";
 import { ChatRequestError } from "./webChatClient";
 import { WEB_BUDDY_STAY_MESSAGE, WebBuddySetupCards } from "./WebBuddySetupCards";
 
@@ -89,7 +90,7 @@ function renderCards() {
           />
         </MemoryRouter>
       </QueryClientProvider>,
-      { chats, bridgePlatformLabel: (type) => (type === "slack" ? "Slack" : (type ?? "")) },
+      { chats, bridgePlatformLabel: (type) => (type ? platformLabel(type) : "messaging app") },
     ),
   );
 }
@@ -193,6 +194,27 @@ describe("WebBuddySetupCards", () => {
         "No messaging app is connected to this workspace yet. Ask a workspace admin to connect one.",
       ),
     ).toBeTruthy();
+    expect(tileRows()).toEqual([["Switch"]]);
+  });
+
+  it("tells a member with only Mattermost connected that it is, and what setup here covers", async () => {
+    auth.canAdminTenant = false;
+    api.fetchBridges.mockResolvedValue([
+      {
+        bridge_id: "b3",
+        bridge_type: "mattermost",
+        display_name: "Acme Mattermost",
+        status: "active",
+        directory_search_supported: true,
+      },
+    ]);
+    renderCards();
+    expect(
+      await screen.findByText(
+        "Mattermost is connected to this workspace, but switch-buddy-ada’s setup here covers Slack, Microsoft Teams, Discord and Telegram. Ask a workspace admin to connect one of those.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/No messaging app is connected/)).toBeNull();
     expect(tileRows()).toEqual([["Switch"]]);
   });
 

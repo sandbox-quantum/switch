@@ -291,6 +291,7 @@ describe('buddyTiles', () => {
       connected: ['discord', 'telegram'],
       toConnect: ['slack', 'teams'],
       inactive: [],
+      outsideSetup: [],
     });
   });
 
@@ -299,6 +300,7 @@ describe('buddyTiles', () => {
       connected: [],
       toConnect: ['slack', 'teams', 'discord', 'telegram'],
       inactive: [],
+      outsideSetup: [],
     });
   });
 
@@ -307,11 +309,17 @@ describe('buddyTiles', () => {
       connected: ['slack', 'telegram'],
       toConnect: [],
       inactive: [],
+      outsideSetup: [],
     });
   });
 
   it('offers anyone else nothing when nothing is connected', () => {
-    expect(buddyTiles([], false)).toEqual({ connected: [], toConnect: [], inactive: [] });
+    expect(buddyTiles([], false)).toEqual({
+      connected: [],
+      toConnect: [],
+      inactive: [],
+      outsideSetup: [],
+    });
   });
 
   it('counts an app as connected only by an active connection, naming the stopped ones', () => {
@@ -319,14 +327,39 @@ describe('buddyTiles', () => {
       connected: [],
       toConnect: [],
       inactive: ['slack'],
+      outsideSetup: [],
     });
     expect(buddyTiles([errored], true)).toEqual({
       connected: [],
       toConnect: ['slack', 'teams', 'discord', 'telegram'],
       inactive: ['slack'],
+      outsideSetup: [],
     });
     expect(buddyTiles([errored, slack2], false).connected).toEqual(['slack']);
     expect(buddyTiles([errored, slack2], false).inactive).toEqual([]);
+  });
+
+  it('names the apps connected that have no tile, each once and only while active, never as a tile', () => {
+    const mattermost = { id: 'b-6', type: 'mattermost', status: 'active' } as RemoteBridge;
+    const mattermost2 = { ...mattermost, id: 'b-7' } as RemoteBridge;
+    expect(buddyTiles([mattermost, mattermost2], false)).toEqual({
+      connected: [],
+      toConnect: [],
+      inactive: [],
+      outsideSetup: ['mattermost'],
+    });
+    expect(buddyTiles([mattermost, slack], true)).toEqual({
+      connected: ['slack'],
+      toConnect: ['teams', 'discord', 'telegram'],
+      inactive: [],
+      outsideSetup: ['mattermost'],
+    });
+    expect(buddyTiles([{ ...mattermost, status: 'error' } as RemoteBridge], false)).toEqual({
+      connected: [],
+      toConnect: [],
+      inactive: [],
+      outsideSetup: [],
+    });
   });
 });
 

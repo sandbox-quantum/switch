@@ -217,6 +217,7 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         requestId: null,
       }),
     bridgeIcon: (bridgeType, size) => <host.BridgeIcon bridgeType={bridgeType} size={size} />,
+    platformLabel: (bridgeType) => host.bridgePlatformLabel(bridgeType),
     inviteCommand: (bridge, name) => (
       <code className="rounded bg-background px-2 py-1 font-mono text-sm select-all">
         {bridge.type === "telegram" ? "/invite_agent" : "!invite-agent"} @{name}

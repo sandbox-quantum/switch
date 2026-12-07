@@ -77,16 +77,20 @@ function activeBridge(bridges: RemoteBridge[] | null, platform: string) {
  * The apps on the setup tiles, from the workspace's connections once they are
  * read: those with an active connection, and those still to connect, which
  * only someone who may connect an app is offered. `inactive` is the apps
- * whose every connection is stopped or failing.
+ * whose every connection is stopped or failing. `outsideSetup` is the bridge
+ * types with an active connection that have no tile (Mattermost), so the
+ * cards can say they are connected rather than that nothing is.
  */
 export type BuddyTiles = {
   connected: BuddyPlatform[];
   toConnect: BuddyPlatform[];
   inactive: BuddyPlatform[];
+  outsideSetup: string[];
 };
 
 export function buddyTiles(bridges: RemoteBridge[], canConnect: boolean): BuddyTiles {
   const connected = BUDDY_PLATFORMS.filter((platform) => activeBridge(bridges, platform));
+  const tiled: readonly string[] = BUDDY_PLATFORMS;
   return {
     connected,
     toConnect: canConnect
@@ -96,6 +100,13 @@ export function buddyTiles(bridges: RemoteBridge[], canConnect: boolean): BuddyT
       (platform) =>
         !connected.includes(platform) && bridges.some((bridge) => bridge.type === platform)
     ),
+    outsideSetup: [
+      ...new Set(
+        bridges
+          .filter((bridge) => bridge.status === 'active' && !tiled.includes(bridge.type))
+          .map((bridge) => bridge.type)
+      ),
+    ],
   };
 }
 
