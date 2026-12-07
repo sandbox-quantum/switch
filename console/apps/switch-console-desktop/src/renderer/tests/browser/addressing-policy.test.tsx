@@ -67,6 +67,8 @@ async function editing(only: AddressingRule): Promise<{
       roomGroups={[]}
       users={USERS}
       agents={AGENTS}
+      canWiden
+      suggestedIndex={null}
     />
   );
   // A rule that arrives already saved opens collapsed; the dimension pickers
@@ -107,6 +109,8 @@ describe('the chooser', () => {
         unlinkedApps={unlinkedApps}
         onOpenMessagingApps={() => {}}
         inlineLabel={null}
+        canWiden
+        suggestedIndex={null}
       />
     );
     return { el, emitted: () => last };

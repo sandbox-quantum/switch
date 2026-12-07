@@ -18,6 +18,7 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 | Every agent | `switchdash://open/agents` |
 | Add a new agent | `switchdash://open/agents/new` |
 | An agent's page (`tab=chats`, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
+| An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | `switchdash://open/agent-rule/<agent-id>?allow_username=<chat-username>&in_room=<room-id>` |
 | A direct chat with an agent | `switchdash://open/chat/<room-id>` |
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
 | Connect a messaging app | `switchdash://open/messaging-apps/connect` |
@@ -65,9 +66,20 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
 - **"I want my team to talk to you" / to another agent:** A new agent answers its owner
   and the owner's own agents; other people and their agents cannot. The setting is "Who
   can talk to your agent" (`switchdash://open/agent/<agent-id>?tab=settings`); "Anyone"
-  admits anyone in the rooms the agent is in. You can change it for another agent with
-  `update_agent_detail` once they say so. Warn them: a person whose chat account is not
-  linked to Switch is not recognised, and the agent won't answer them until they link it.
+  admits anyone in the rooms the agent is in. You can switch another agent between "Me and
+  my agents", "Only me" and "Anyone" with `update_agent_detail` once they say so. Warn
+  them: a person whose chat account is not linked to Switch is not recognised, and the
+  agent won't answer them until they link it.
+  To let in particular people or agents, or only in some rooms, link a suggested rule:
+  `switchdash://open/agent-rule/<agent-id>?allow_user=<id>&allow_agent=<agent-id>&in_room=<room-id>`.
+  The agent's id is yours from `get_my_context` or another's from `list_managed_agents`.
+  Name a person with `allow_user=<id>` when `list_participants` lists them in the room
+  you are connected to, and otherwise `allow_username=<chat-username>` (their username on
+  the chat app); another agent with `allow_agent=<agent-id>`; a room with
+  `in_room=<room-id>` from `list_all_rooms`, or none for every room. Repeat a key for
+  each one, and percent-encode every value (a space is `%20`, a `)` is `%29`). The link
+  opens the agent's settings with the rule filled in: tell them nothing changes until
+  they press Save there.
 - **"Put you (or an agent) in a channel":** read
   `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they

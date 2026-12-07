@@ -5,6 +5,7 @@ import { cn } from '../model/cn';
 import {
   type AddressingMode,
   addressingModeOf,
+  anyoneRulePolicy,
   policyForMode,
   policyNamesOwner,
 } from '../model/owner-policy';
@@ -26,13 +27,22 @@ const MODE_LABELS: Record<AddressingMode, string> = {
   custom: 'Custom rules',
 };
 
-const MODE_HINTS: Record<AddressingMode, string> = {
+const MODE_HINTS: Record<Exclude<AddressingMode, 'custom'>, string> = {
   ownerAndAgents:
     'You, and any agent you own — so one of your agents can hand this one work. Nobody else.',
   owner: 'Only you, in person. Agents cannot talk to it, including your own.',
   anyone: 'Anyone in this agent’s rooms can talk to it.',
-  custom: 'Rules say exactly who can talk to it, and in which rooms.',
 };
+
+const CUSTOM_HINT = 'Rules say exactly who can talk to it, and in which rooms.';
+
+/** The Custom hint, with what a new rule starts from for whoever may add one. */
+function customHint(canWiden: boolean, readOnly: boolean): string {
+  if (readOnly) return CUSTOM_HINT;
+  return canWiden
+    ? `${CUSTOM_HINT} A new rule lets in you and your agents; add the people, agents or rooms it is for.`
+    : `${CUSTOM_HINT} A new rule lets in only its owner: only the owner can let more people or agents in.`;
+}
 
 /**
  * Who may address an agent, as one choice out of four (CHOO-2137).
@@ -52,6 +62,8 @@ export function AddressingPolicyControl({
   unlinkedApps,
   onOpenMessagingApps,
   inlineLabel,
+  canWiden,
+  suggestedIndex,
   disabled = false,
   readOnly = false,
 }: {
@@ -73,6 +85,10 @@ export function AddressingPolicyControl({
    * Null where the caller already labels the control above it, which keeps the
    * chooser stacked and full-width. */
   inlineLabel: React.ReactNode | null;
+  /** As {@link AddressingPolicyEditor}'s `canWiden`. */
+  canWiden: boolean;
+  /** As {@link AddressingPolicyEditor}'s `suggestedIndex`. */
+  suggestedIndex: number | null;
   disabled?: boolean;
   /** Shows the policy to someone who may not change it: the answer as text, the rules without their controls. */
   readOnly?: boolean;
@@ -89,11 +105,19 @@ export function AddressingPolicyControl({
 
   const mode: AddressingMode = customChosen ? 'custom' : addressingModeOf(value);
 
+  // Custom starts from the rules last in the editor; with none, from what the
+  // choice being left lets in, so choosing it lets nobody new in and shuts
+  // nobody out.
+  const customSeed = (): AddressingPolicy | null => {
+    if (customDraft !== null && customDraft.rules.length > 0) return customDraft;
+    return mode === 'anyone' ? anyoneRulePolicy() : value;
+  };
+
   const selectMode = (next: AddressingMode) => {
     if (next === mode) return;
     if (mode === 'custom') setCustomDraft(value);
     setCustomChosen(next === 'custom');
-    onChange(policyForMode(next, next === 'custom' ? (customDraft ?? value) : value));
+    onChange(policyForMode(next, next === 'custom' ? customSeed() : value));
   };
 
   const chooser = readOnly ? (
@@ -122,7 +146,7 @@ export function AddressingPolicyControl({
 
   const hint = (
     <span className={cn('text-foreground-muted', inlineLabel === null ? 'text-xs' : 'text-sm')}>
-      {MODE_HINTS[mode]}
+      {mode === 'custom' ? customHint(canWiden, readOnly) : MODE_HINTS[mode]}
     </span>
   );
 
@@ -158,6 +182,8 @@ export function AddressingPolicyControl({
           roomGroups={roomGroups}
           users={users}
           agents={agents}
+          canWiden={canWiden}
+          suggestedIndex={suggestedIndex}
           disabled={disabled || readOnly}
         />
       )}

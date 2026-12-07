@@ -21,6 +21,28 @@ describe("webLinkTarget", () => {
     });
   });
 
+  it("opens an agent's page on the section its tab names", () => {
+    expect(webLinkTarget("switchdash://open/agent/a1")).toEqual({ kind: "page", path: "/chats/agents/a1" });
+    expect(webLinkTarget("switchdash://open/agent/a1?tab=settings")).toEqual({
+      kind: "page",
+      path: "/chats/agents/a1?section=settings",
+    });
+    expect(webLinkTarget("switchdash://open/agent/a1?tab=connections")).toEqual({
+      kind: "page",
+      path: "/chats/agents/a1?section=connectors",
+    });
+  });
+
+  it("opens an agent's settings with the rule a link suggests", () => {
+    expect(
+      webLinkTarget("switchdash://open/agent-rule/a1?allow_username=sam%20lee&allow_user=u1&allow_agent=b2&in_room=r1"),
+    ).toEqual({
+      kind: "page",
+      path: "/chats/agents/a1?section=settings&allow_user=u1&allow_username=sam+lee&allow_agent=b2&in_room=r1",
+    });
+    expect(webLinkTarget("switchdash://open/agent-rule/a1?in_room=r1")).toEqual({ kind: "ignored" });
+  });
+
   it("says a page with no counterpart here is in Console", () => {
     expect(webLinkTarget("switchdash://open/server")).toEqual({ kind: "console-only" });
     expect(webLinkTarget("switchdash://open/settings?tab=clis-models")).toEqual({

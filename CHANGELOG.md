@@ -360,6 +360,17 @@ version of their own to them without also giving them a release of their own.
   routing mode. The `decision_made` product event carries `fallback`. The
   dashboard's decision routing section draws them, and two monitors watch the
   breaker staying open and auto-route left turned off.
+- **switch-buddy can suggest who else may talk to an agent.** Asked to let
+  particular people or agents reach an agent, or to let them in only in some
+  rooms, switch-buddy links the agent's settings with the rule filled in
+  (`switchdash://open/agent-rule/<agent-id>` with `allow_user`,
+  `allow_username`, `allow_agent` and `in_room`). The dashboard shows it on
+  the agent's settings as a draft marked Suggested, saying who it lets in and
+  where, and writes nothing until the owner presses Save; Discard drops it. A
+  rule naming someone the workspace doesn't have, a username several chat
+  accounts share, an agent anyone may already talk to, or a viewer who may not
+  let more in is refused with every reason. The messaging-app hand-off page
+  serves the new link.
 
 #### Changed
 - **The license-first refusal is coded.** Creating an organization before
@@ -785,6 +796,13 @@ version of their own to them without also giving them a release of their own.
   already refuse it.
 
 #### Fixed
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from the owner and their agents (the owner alone for an admin
+  who may not let more in). Custom rules with no rules to carry start from the
+  default; switching from Anyone still keeps its rule. A Switch Console link
+  to an agent's settings or connectors opens that section of its page on the
+  dashboard.
 - **A generic OIDC callback hands Switch Console only its own sign-in.** The
   login keeps its state in the session, and a stale callback (an older tab, a
   second sign-in in the same browser) no longer reaches the Console waiting on
@@ -6301,6 +6319,13 @@ version of their own to them without also giving them a release of their own.
   a workspace can still use its own decision endpoint, with its key and a
   test; on Switch Cloud there is no endpoint to set. A save the server refuses
   says why in plain words.
+- **A link can suggest who else may talk to an agent.** An
+  `agent-rule` link, as switch-buddy writes it, opens the agent's settings with
+  the rule shown as a draft marked Suggested, saying who it lets in and where.
+  Nothing is written until Save, and Discard drops it; the suggestion is held
+  only until then, not across a restart. A rule naming someone the workspace
+  doesn't have, or a username several chat accounts share, is refused with
+  every reason. An older Switch Console says it has no such page.
 
 #### Security
 
@@ -6412,6 +6437,15 @@ version of their own to them without also giving them a release of their own.
   digest-pinned Postgres image.
 
 #### Fixed
+- **Custom addressing rules no longer start from everyone.** Add rule under
+  "Who can talk to your agent" was saved at once as a rule admitting anyone;
+  it now starts from you and your agents. Custom rules with no rules to carry
+  start from the default; switching from Anyone still keeps its rule.
+- **A link to an agent Switch Console doesn't manage offers the web
+  dashboard,** opening its page there on the section the link names, and a
+  link followed while your agents can't be read says so instead of calling
+  the agent someone else's. The settings row also says when a list to choose
+  from could not be loaded.
 - **Browser sign-in:** a cancelled or failed sign-in comes back to Console
   with the reason instead of waiting five minutes and timing out; the wait is
   now an hour with Cancel on screen; leaving the form gives it up; and signing

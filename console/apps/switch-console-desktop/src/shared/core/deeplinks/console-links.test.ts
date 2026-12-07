@@ -25,6 +25,7 @@ describe('parseConsoleLink', () => {
       server: 'https://switch.example.com',
       workspace: null,
       use: false,
+      rule: null,
     });
     expect(ok('switchdash://open/agents/new')).toMatchObject({ page: 'agents/new', id: null });
     expect(ok('switchdash://open/messaging-apps/connect')).toMatchObject({
@@ -38,6 +39,7 @@ describe('parseConsoleLink', () => {
       server: 'http://127.0.0.1:3000',
       workspace: null,
       use: false,
+      rule: null,
     });
   });
 
@@ -55,6 +57,42 @@ describe('parseConsoleLink', () => {
     expect(ok('switchdash://open/template/t-1?use=yes')).toMatchObject({ use: false });
   });
 
+  it('reads the rule an agent-rule link suggests, each key repeatable', () => {
+    expect(
+      ok(
+        'switchdash://open/agent-rule/a-1?allow_user=u-1&allow_user=u-2&allow_username=sam%20lee&allow_agent=b-2&in_room=r-1'
+      )
+    ).toMatchObject({
+      page: 'agent-rule',
+      id: 'a-1',
+      rule: { users: ['u-1', 'u-2'], usernames: ['sam lee'], agents: ['b-2'], rooms: ['r-1'] },
+    });
+    expect(ok('switchdash://open/agent-rule/a-1?allow_agent=b-2').rule).toEqual({
+      users: [],
+      usernames: [],
+      agents: ['b-2'],
+      rooms: [],
+    });
+    expect(ok('switchdash://open/agent/a-1?allow_agent=b-2').rule).toBeNull();
+  });
+
+  it('refuses a suggested rule that names nobody or is malformed', () => {
+    const reason = (query: string) => {
+      const result = parseConsoleLink(`switchdash://open/agent-rule/a-1?${query}`);
+      return result.ok ? null : result.reason;
+    };
+    expect(reason('')).toMatch(/letting nobody/);
+    expect(reason('in_room=r-1')).toMatch(/letting nobody/);
+    expect(reason('allow_user=%3Cx%3E')).toMatch(/malformed id/);
+    expect(reason('allow_agent=b&in_room=')).toMatch(/malformed id/);
+    expect(reason('allow_username=%20')).toMatch(/empty or too long/);
+    expect(reason(`allow_username=${'x'.repeat(201)}`)).toMatch(/empty or too long/);
+    expect(reason(`allow_agent=b&${Array(21).fill('in_room=r').join('&')}`)).toMatch(
+      /more than 20 values for in_room/
+    );
+    expect(reason('allow_agent=b&tab=settings')).toMatch(/no "settings" tab/);
+  });
+
   it('says why a link cannot be followed', () => {
     const reason = (raw: string) => {
       const result = parseConsoleLink(raw);
@@ -70,6 +108,7 @@ describe('parseConsoleLink', () => {
   });
 
   it('reads back every link it writes', () => {
+    const rule = { users: ['u-1'], usernames: ['sam lee'], agents: ['b-2'], rooms: ['r-1'] };
     for (const page of Object.keys(CONSOLE_PAGES) as ConsolePage[]) {
       const spec = CONSOLE_PAGES[page] as { id?: string; tabs?: readonly string[] };
       const link = consoleLink(page, {
@@ -78,6 +117,7 @@ describe('parseConsoleLink', () => {
         server: 'http://127.0.0.1:3000',
         workspace: 't-1',
         use: page === 'template',
+        ...(page === 'agent-rule' ? { rule } : {}),
       });
       expect(ok(link)).toEqual({
         page,
@@ -86,6 +126,7 @@ describe('parseConsoleLink', () => {
         server: 'http://127.0.0.1:3000',
         workspace: 't-1',
         use: page === 'template',
+        rule: page === 'agent-rule' ? rule : null,
       });
     }
   });

@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentDetail, OWNER_ONLY_POLICY } from "../../data/api";
 import AgentAddressingSetting from "./AgentAddressingSetting";
@@ -18,7 +18,12 @@ const agent = {
 } as unknown as AgentDetail;
 
 /** The setting for `agent`, with what Switch answers: the pickers' lists, and the policy it saves. */
-function show(overrides: Partial<AgentDetail>, canEdit: boolean, answers: Record<string, [number, unknown]> = {}) {
+function show(
+  overrides: Partial<AgentDetail>,
+  canEdit: boolean,
+  answers: Record<string, [number, unknown]> = {},
+  at = "/chats/agents/a1?section=settings",
+) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -40,12 +45,21 @@ function show(overrides: Partial<AgentDetail>, canEdit: boolean, answers: Record
   );
   const onUpdated = vi.fn();
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <AgentAddressingSetting agent={{ ...agent, ...overrides }} canEdit={canEdit} onUpdated={onUpdated} />
+      <Address />
     </MemoryRouter>,
   );
   return { sent, onUpdated };
 }
+
+/** The address the page is at, to see what the setting leaves in it. */
+function Address() {
+  const { search } = useLocation();
+  return <output aria-label="address">{search}</output>;
+}
+
+const address = () => screen.getByRole("status", { name: "address" }).textContent;
 
 async function choose(label: string) {
   await userEvent.click(screen.getByRole("combobox"));
@@ -141,5 +155,57 @@ describe("AgentAddressingSetting", () => {
   it("says when a list to choose from could not be loaded", async () => {
     show({}, true, { "GET /gateway/room-groups": [500, { detail: "Room groups are down." }] });
     expect(await screen.findByText("Couldn't load the room groups to choose from: Room groups are down.")).toBeTruthy();
+  });
+
+  it("shows a rule the address suggests as a draft, and writes it only on Save", async () => {
+    const { sent } = show({}, true, {}, "/chats/agents/a1?section=settings&allow_agent=a2");
+    const draft = await screen.findByRole("region", { name: "Suggested rule" });
+    expect(draft.textContent).toContain(
+      "This link suggests letting planner talk to it in any room. Nothing changes until you save.",
+    );
+    expect(sent).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.body).toEqual({
+      policy: {
+        rules: [
+          OWNER_ONLY_POLICY.rules[0],
+          { rooms: "*", room_groups: "*", users: [], agents: ["a2"], owner: false, owner_agents: false },
+        ],
+      },
+    });
+    await waitFor(() => expect(address()).toBe("?section=settings"));
+  });
+
+  it("drops a suggested rule from the address on Discard, writing nothing", async () => {
+    const { sent } = show(
+      {},
+      true,
+      { "GET /gateway/rooms": [200, [{ id: "r1", name: "general" }]] },
+      "/chats/agents/a1?section=settings&allow_agent=a2&in_room=r1",
+    );
+    expect((await screen.findByRole("region", { name: "Suggested rule" })).textContent).toContain(
+      "letting planner talk to it in general.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(address()).toBe("?section=settings");
+    expect(screen.queryByRole("region", { name: "Suggested rule" })).toBeNull();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says why a suggested rule can't be added, for someone who may not let more in", async () => {
+    show({ can_widen_addressing: false }, true, {}, "/chats/agents/a1?section=settings&allow_agent=a2");
+    expect(
+      (await screen.findByText(/Only its owner can let more people or agents talk to this agent\./, { selector: "li" }))
+        .textContent,
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("says why a malformed suggestion can't be read, and drops it on Dismiss", async () => {
+    show({}, true, {}, "/chats/agents/a1?section=settings&in_room=r1");
+    expect(screen.getByRole("alert").textContent).toContain("This link suggests letting nobody talk to the agent.");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(address()).toBe("?section=settings");
   });
 });

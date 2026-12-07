@@ -131,6 +131,8 @@ export const AgentSettingsSection = observer(function AgentSettingsSection({
           unlinkedApps={unlinkedApps}
           onOpenMessagingApps={onOpenMessagingApps}
           inlineLabel={null}
+          canWiden
+          suggestedIndex={null}
         />
       }
     >
