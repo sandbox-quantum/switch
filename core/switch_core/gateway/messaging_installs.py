@@ -22,6 +22,7 @@ them apart.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated
 
@@ -30,7 +31,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core import room_policy
-from switch_core.authz import Action, Principal, can
+from switch_core.authz import Principal
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -38,12 +39,17 @@ from switch_core.db.models import MessagingInstall, Room, User, require_tenant_i
 from switch_core.db.stores.messaging_install_store import (
     MessagingInstallNotFound,
 )
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.gateway.auth import (
     caller_principal,
     get_current_user,
     get_tenant_is_admin,
 )
-from switch_core.gateway.dependencies import get_install_service, get_session
+from switch_core.gateway.dependencies import (
+    get_install_service,
+    get_room_store,
+    get_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +103,8 @@ class InstalledApp(BaseModel):
     external_workspace_id: str
     # What a person calls it — a chat's room, or the workspace an OAuth
     # install came from — while it still has one. An ended install is shown by
-    # its id.
+    # its id, and so is a chat whose room the caller may not see: an admin
+    # sees every chat, and no private room's name through it.
     name: str | None
     status: str
     scopes: str
@@ -257,6 +264,7 @@ async def begin_install(
 async def list_installs(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
 ) -> InstalledApps:
@@ -271,15 +279,18 @@ async def list_installs(
         return InstalledApps(installs=[])
     # A member sees the chats of claim-based platforms, which are rooms, and
     # not the OAuth workspaces, which are an admin's. Only the chats whose room
-    # they may read: a private room's chat would otherwise name it to them.
+    # they may read: a private room's chat would otherwise name it to them. An
+    # admin sees every chat, to disconnect it, but by its room's name only
+    # where they may read the room.
     names = await service.install_names(session)
     rooms = await service.chat_rooms(session)
     principal = caller_principal(user, is_admin)
+    readable = await _readable_chats(session, room_store, principal, rooms)
     return InstalledApps(
         installs=[
             _installed(
                 install,
-                names.get(install.id),
+                names.get(install.id) if readable(install.id) else None,
                 can_disconnect=_disconnect_refusal(
                     service, install.platform, rooms.get(install.id), principal
                 )
@@ -289,18 +300,31 @@ async def list_installs(
             if is_admin
             or (
                 _installs_by_claim_or_gone(service, install.platform)
-                and _room_allows(principal, "read", rooms.get(install.id))
+                and readable(install.id)
             )
         ]
     )
 
 
-def _room_allows(principal: Principal, action: Action, room: Room | None) -> bool:
-    """Whether a chat's room lets `principal` act on it; a chat with no room
-    left (an ended one) has nothing private to show."""
-    if action == "read":
-        return room is None or room_policy.visible_from_outside(principal, room)
-    return room is None or can(principal, action, room)
+async def _readable_chats(
+    session: AsyncSession,
+    room_store: RoomStore,
+    principal: Principal,
+    rooms: dict[str, Room],
+) -> Callable[[str], bool]:
+    """Whether `principal` may read the room of the chat an install id names:
+    open to the workspace, theirs, or one they take part in. An install with
+    no room left (an ended chat, or an OAuth install) has none to hide."""
+    hidden = {
+        room.id
+        for room in rooms.values()
+        if not room_policy.visible_from_outside(principal, room)
+    }
+    if hidden and principal.id is not None:
+        hidden -= await room_store.involved_room_ids(session, principal.id, hidden)
+    return lambda install_id: (
+        install_id not in rooms or rooms[install_id].id not in hidden
+    )
 
 
 def _installed(

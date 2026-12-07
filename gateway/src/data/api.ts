@@ -1576,8 +1576,8 @@ export interface InstalledApp {
   platform: string;
   external_workspace_id: string;
   // What a person calls it — a chat's room, or the workspace an OAuth install
-  // came from — while it still has one. Null once it has ended, and absent
-  // from a server that predates it.
+  // came from — while it still has one. Null once it has ended, and for a chat
+  // whose room the viewer may not see; absent from a server that predates it.
   name?: string | null;
   // "active", "disconnected" (ended here) or "revoked" (ended at the
   // platform). The last two are kept apart because an operator whose
