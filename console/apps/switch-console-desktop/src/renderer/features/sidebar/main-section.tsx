@@ -22,7 +22,8 @@ import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useListedRoomsInActiveScope } from '@renderer/features/switch-servers/use-listed-rooms';
-import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
+import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { useCurrentViewId } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -171,6 +172,7 @@ function useHeldPlace(openId: string | null): {
  */
 const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRoomSummary[] }) {
   const showCreateRoomModal = useShowModal('createRoomModal');
+  const workspaceId = workspacesStore.idOnServerInScope(switchServersStore.activeServerId);
   const ordered = sidebarOrder(listed);
   const openId = ordered.find((room) => isRoomViewActive(room.id))?.id ?? null;
   const { place, remember } = useHeldPlace(openId);
@@ -179,10 +181,7 @@ const RoomList = observer(function RoomList({ rooms: listed }: { rooms: RemoteRo
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Rooms">
       <MessagingAppBanner
-        canConnect={
-          switchServersStore.activeServerId !== null &&
-          administersWorkspaceInScope(switchServersStore.activeServerId)
-        }
+        canConnect={workspaceId !== null && mayConnectMessagingApp(workspaceId)}
         onOpen={() => appState.navigation.navigate('settings', { tab: 'messaging-apps' })}
       />
       <NewRoomRow onCreate={() => showCreateRoomModal({})} />

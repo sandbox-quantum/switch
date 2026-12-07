@@ -18,7 +18,7 @@ vi.hoisted(() => {
 });
 
 const navigate = vi.hoisted(() => vi.fn());
-const administersWorkspaceInScope = vi.hoisted(() => vi.fn((_serverId: string) => true));
+const mayConnectMessagingApp = vi.hoisted(() => vi.fn((_workspaceId: string) => true));
 const ROOMS = vi.hoisted(() =>
   [
     { id: 'planning', name: 'Planning', bridgeType: null },
@@ -44,7 +44,10 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { activeServerId: 's' },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope,
+  mayConnectMessagingApp,
+}));
+vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
+  workspacesStore: { idOnServerInScope: (serverId: string | null) => (serverId ? 'ws' : null) },
 }));
 vi.mock('@renderer/features/switch-servers/use-listed-rooms', () => ({
   useListedRoomsInActiveScope: () => ROOMS,
@@ -73,7 +76,7 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 afterEach(async () => {
-  administersWorkspaceInScope.mockReset().mockReturnValue(true);
+  mayConnectMessagingApp.mockReset().mockReturnValue(true);
   await act(async () => root?.unmount());
   container?.remove();
   container = null;
@@ -136,13 +139,13 @@ it('leads to Settings → Messaging apps from a banner above New Room', async ()
 });
 
 it('asks a member, who cannot connect an app, to link their account there instead', async () => {
-  administersWorkspaceInScope.mockReturnValue(false);
+  mayConnectMessagingApp.mockReturnValue(false);
   const el = await mountRoomsTab();
   await page.viewport(400, 400);
   const list = page.elementLocator(el.querySelector<HTMLElement>('div[aria-label="Rooms"]')!);
   const banner = list.getByRole('button', { name: 'Use your agents in Slack or Discord' });
   expect(banner.element()).toHaveAccessibleDescription('Link your account');
-  expect(administersWorkspaceInScope).toHaveBeenCalledWith('s');
+  expect(mayConnectMessagingApp).toHaveBeenCalledWith('ws');
   await page.screenshot({ path: `${SHOTS}/messaging-banner-member.png`, element: el });
   await banner.click();
   expect(navigate).toHaveBeenCalledWith('settings', { tab: 'messaging-apps' });

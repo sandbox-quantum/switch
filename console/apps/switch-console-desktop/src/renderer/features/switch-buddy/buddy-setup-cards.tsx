@@ -12,7 +12,7 @@ import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { followConsoleLink } from '@renderer/features/deeplinks/console-link-handler';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
-import { administersWorkspaceById } from '@renderer/features/switch-servers/workspace-admin';
+import { mayConnectMessagingApp } from '@renderer/features/switch-servers/workspace-admin';
 import { BridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { CopyCommand } from '@renderer/lib/components/copy-command';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -86,7 +86,7 @@ const Cards = observer(function Cards({
 
   const services: BuddySetupServices<RemoteBridge> = {
     scope: workspaceId,
-    canConnect: administersWorkspaceById(workspaceId),
+    canConnect: mayConnectMessagingApp(workspaceId),
     useBridges: () => {
       const query = useQuery({
         queryKey: ['remote-bridges', workspaceId],

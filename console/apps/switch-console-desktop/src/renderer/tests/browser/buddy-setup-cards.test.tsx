@@ -33,8 +33,7 @@ const shown = vi.hoisted(
 );
 const listBridgeTypes = vi.hoisted(() => vi.fn());
 const listMessagingApps = vi.hoisted(() => vi.fn());
-const administersWorkspaceInScope = vi.hoisted(() => vi.fn());
-const administersWorkspaceById = vi.hoisted(() => vi.fn());
+const mayConnectMessagingApp = vi.hoisted(() => vi.fn());
 const timeline = vi.hoisted(() => ({
   messages: [] as { sender: { kind: string }; body: string }[],
   pending: [] as { body: string }[],
@@ -94,8 +93,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope,
-  administersWorkspaceById,
+  mayConnectMessagingApp,
 }));
 
 import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
@@ -197,8 +195,7 @@ beforeEach(async () => {
       { key: 'slack', fields: [], channelCreationSupported: true, directorySearchSupported: true },
     ]);
   listMessagingApps.mockReset().mockResolvedValue({ installable: ['slack'], claimable: [] });
-  administersWorkspaceInScope.mockReset().mockReturnValue(true);
-  administersWorkspaceById.mockReset().mockReturnValue(true);
+  mayConnectMessagingApp.mockReset().mockReturnValue(true);
   shown.length = 0;
   timeline.messages = [];
   timeline.pending = [];
@@ -407,7 +404,7 @@ describe('switch-buddy setup cards', () => {
   });
 
   it('(d) non-admin: the connect dialog explains admin rights are needed', async () => {
-    administersWorkspaceInScope.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     const modalContainer = document.createElement('div');
     document.body.appendChild(modalContainer);
     const modalRoot = createRoot(modalContainer);
@@ -1116,7 +1113,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member with apps connected: only those, and nothing to connect', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockResolvedValue([discord, telegram]);
     const el = await render();
 
@@ -1130,7 +1127,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member with nothing connected: Switch Console, and who to ask', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     const el = await render();
 
     expect(tileRows(el)).toEqual([['Switch Console']]);
@@ -1142,7 +1139,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member whose only app is not working: says so, rather than nothing connected', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockResolvedValue([{ ...acme, status: 'error' }]);
     const el = await render();
 
@@ -1154,7 +1151,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member whose apps could not be read: says so, never that nothing is connected', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockReset().mockRejectedValue(new Error('down'));
     const el = await render();
 
@@ -1166,7 +1163,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   it('(t) an admin made a member mid-setup: the Connect card goes, and the apps to connect with it', async () => {
     // The workspaces store is observed, so a role it changes draws the cards again.
     const admin = observable.box(true);
-    administersWorkspaceById.mockImplementation(() => admin.get());
+    mayConnectMessagingApp.mockImplementation(() => admin.get());
     listBridges.mockResolvedValue([discord]);
     const el = await render();
     await click(el, 'Teams & chats');
@@ -1181,7 +1178,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member set up in Slack with no other app connected: no way to another app', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockResolvedValue([acme]);
     listMyIdentities.mockResolvedValue([linked('b-1')]);
     made.add('b-1');
@@ -1196,7 +1193,7 @@ describe('switch-buddy setup cards for who may connect an app', () => {
   });
 
   it('(t) a member set up in Slack with Discord connected too: Use another app reopens the cards', async () => {
-    administersWorkspaceById.mockReturnValue(false);
+    mayConnectMessagingApp.mockReturnValue(false);
     listBridges.mockResolvedValue([acme, discord]);
     listMyIdentities.mockResolvedValue([linked('b-1')]);
     made.add('b-1');
