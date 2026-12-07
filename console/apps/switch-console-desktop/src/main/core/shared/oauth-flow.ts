@@ -83,7 +83,13 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
         return;
       }
 
-      const url = new URL(req.url, `http://${req.headers.host}`);
+      let url: URL;
+      try {
+        url = new URL(req.url, 'http://127.0.0.1');
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
       if (url.pathname !== '/callback') {
         res.writeHead(404).end();
         return;
