@@ -137,6 +137,13 @@ class StartWebFlow(BaseModel):
     ] = Field(default_factory=dict, max_length=4)
 
 
+class PastedAddress(BaseModel):
+    """The address the browser landed on after a manual-step sign-in."""
+
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(min_length=1, max_length=MAX_CODE_LENGTH + 2048)
+
+
 class FlowSecret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     completion_secret: str = Field(pattern=TOKEN_PATTERN)
@@ -254,6 +261,103 @@ async def start_web(
     except FlowError as error:
         raise HTTPException(409, str(error)) from None
     return {"id": flow.state, "url": flows.authorize_url(service, flow.state)}
+
+
+@router.post("/paste", response_model=None)
+async def start_paste(
+    service: str,
+    body: Annotated[StartWebFlow, Body(default_factory=StartWebFlow)],
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    flows: Annotated[ServiceFlows, Depends(get_service_flows)],
+) -> dict | JSONResponse:
+    """Begin a manual-step sign-in from the gateway: the browser opens the
+    vendor's `url`, comes back to the loopback address, and the person pastes
+    that address to `…/{id}/paste`. Needs no admin at the vendor."""
+    try:
+        await broker.require_workspace_enabled(session, service)
+        definition, adapter = await broker.sign_in(session, service)
+    except ServiceError as error:
+        return service_refusal(error)
+    oauth = definition.auth.oauth
+    try:
+        choices = {} if oauth is None else oauth.checked_choices(body.choices)
+    except ChoicesError as error:
+        raise HTTPException(422, str(error)) from None
+    tenant = await session.get(Tenant, require_tenant_id())
+    if tenant is None:
+        raise HTTPException(404, "Workspace not found.")
+    try:
+        flow = await flows.start_paste(
+            definition=definition,
+            tenant_id=require_tenant_id(),
+            user_id=user.id,
+            owner_label=f"{user.name} ({user.email}) in {tenant.name}",
+            choices=choices,
+        )
+    except FlowError as error:
+        raise HTTPException(409, str(error)) from None
+    try:
+        url, _ = await flows.vendor_url(flow, adapter)
+    except ServiceAdapterError as error:
+        await flows.discard(flow)
+        status = 503 if isinstance(error, ServiceUnavailableError) else 502
+        raise HTTPException(status, str(error)) from None
+    return {"id": flow.state, "url": url}
+
+
+@router.post("/{flow_id}/paste", response_model=None)
+async def finish_paste(
+    service: str,
+    flow_id: str,
+    body: PastedAddress,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
+    flows: Annotated[ServiceFlows, Depends(get_service_flows)],
+) -> dict | JSONResponse:
+    """The person pasted the address their browser landed on: Core takes the
+    code from it, exchanges it, and writes the connection, as for Console's.
+    Only the person who started the sign-in can finish it."""
+    flow = await _owned(flows, service, flow_id, user)
+    try:
+        _, adapter = await broker.sign_in(session, service)
+    except ServiceError as error:
+        await flows.refuse(flow.stored, error.message)
+        return service_refusal(error)
+    own = await STORE.get_connection(session, user.id, service)
+    try:
+        exchange = await flows.finish_paste(
+            flow,
+            address=body.address,
+            adapter=adapter,
+            discard=lambda signed_in: broker.discard_sign_in(
+                session,
+                service=service,
+                kept=own,
+                secret=signed_in.secret,
+                oauth_client_id=signed_in.client_id,
+                account_id=None,
+                choices=flow.choices,
+            ),
+        )
+    except FlowError as error:
+        raise HTTPException(400, str(error)) from None
+    except ServiceUnavailableError as error:
+        raise HTTPException(503, str(error)) from None
+    try:
+        return await _connect(session, broker, flows, flow, exchange, user.id)
+    except Exception:
+        logger.exception(
+            "Writing a %s connection from a pasted sign-in failed: tenant=%s user=%s",
+            service,
+            flow.tenant_id,
+            user.id,
+        )
+        await flows.failed(exchange.flow, not_saved(flow.name))
+        await session.rollback()
+        return JSONResponse(status_code=500, content={"detail": not_saved(flow.name)})
 
 
 @router.post("", response_model=None)

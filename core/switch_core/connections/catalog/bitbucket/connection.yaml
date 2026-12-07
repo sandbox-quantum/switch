@@ -30,6 +30,9 @@ auth:
       admin: An Atlassian organization admin
       steps: "In Atlassian Administration, open the Atlassian MCP server settings (under Rovo or Connectors), then Domain settings, and add Switch's callback address to the allowed domains."
       docs: https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-mcp-server-settings/
+    # The dashboard may sign in through the loopback address too, which
+    # needs no admin: the person pastes back the address it lands on.
+    manual_sign_in: true
     # Without it, consenting to a product's scopes alone fails after Accept.
     prompt: consent
     revocation_discovered: true

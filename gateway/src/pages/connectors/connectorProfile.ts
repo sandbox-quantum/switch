@@ -51,11 +51,11 @@ export function connectWay(
   connection: Pick<
     ServiceConnection,
     "enabled" | "auth_type" | "workspace_enabled" | "connectable" | "web_sign_in" | "paste"
-  >,
+  > & { manual_sign_in?: boolean },
 ): ConnectWay | null {
   if (!connection.enabled || !connection.workspace_enabled || !connection.connectable) return null;
   if (connection.auth_type === "api_key") return "key";
-  if (connection.web_sign_in) return "web";
+  if (connection.web_sign_in || connection.manual_sign_in) return "web";
   return connection.paste.length > 0 ? "paste" : "console";
 }
 

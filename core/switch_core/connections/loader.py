@@ -271,6 +271,11 @@ class OAuthClient(BaseModel):
     `allow_list`: what the vendor's admin does before a sign-in started on
     the web can come back to Core's callback (`AllowList`); only for an entry
     that lists `core`.
+
+    `manual_sign_in`: the dashboard may also start a sign-in that comes back
+    to the loopback address, which the vendor takes without its admin, and
+    the person pastes that address back; only for an entry that lists
+    `loopback`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -305,11 +310,14 @@ class OAuthClient(BaseModel):
     )
     choices: list[ApiKeyField] = Field(default_factory=list, max_length=4)
     allow_list: AllowList | None = None
+    manual_sign_in: bool = False
 
     @model_validator(mode="after")
     def _consistent(self) -> "OAuthClient":
         if self.allow_list is not None and "core" not in self.redirect:
             raise ValueError("allow_list is for an entry that lists core")
+        if self.manual_sign_in and "loopback" not in self.redirect:
+            raise ValueError("manual_sign_in is for an entry that lists loopback")
         names = [field.name for field in self.choices]
         if len(set(names)) != len(names):
             raise ValueError("two choices share a name")

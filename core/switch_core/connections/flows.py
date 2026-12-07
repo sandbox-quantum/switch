@@ -41,7 +41,7 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import Request
 
@@ -87,7 +87,16 @@ WEB_INTERRUPTED = "Sign-in was interrupted. Connect again."
 # Marks a flow started from the gateway, in its details: it returns to the
 # browser, not to a listener, so it has no port.
 RETURNS_TO_WEB = {"returns_to": "web"}
+# Marks a flow the gateway started that comes back to the loopback address
+# with nothing listening there: the person pastes that address back.
+RETURNS_BY_PASTE = {"returns_to": "paste"}
 NO_LISTENER = 0
+# The port a pasted sign-in names, for a vendor that takes any loopback port.
+PASTE_PORT = 39231
+NOT_THIS_SIGN_IN = (
+    "This address is from a sign-in you didn't start here. Paste the one "
+    "from the sign-in you just opened."
+)
 
 
 def client_changed(name: str) -> str:
@@ -141,6 +150,12 @@ class ServiceFlow:
     def on_web(self) -> bool:
         """Started from the gateway: it finishes at Core's callback."""
         return self.stored.details.get("returns_to") == "web"
+
+    @property
+    def by_paste(self) -> bool:
+        """Started from the gateway to come back to the loopback address,
+        which the person pastes back."""
+        return self.stored.details.get("returns_to") == "paste"
 
     @property
     def interrupted(self) -> str:
@@ -321,6 +336,81 @@ class ServiceFlows:
             choices=choices,
             marks=RETURNS_TO_WEB,
         )
+
+    async def start_paste(
+        self,
+        *,
+        definition: ConnectionDefinition,
+        tenant_id: str,
+        user_id: str,
+        owner_label: str,
+        choices: dict[str, str],
+    ) -> ServiceFlow:
+        """A flow the gateway starts that comes back to the loopback address,
+        which a vendor takes without its admin's approval. Nothing listens
+        there: the person copies the address the browser lands on and pastes
+        it back (`finish_paste`). Only for an entry that offers it
+        (`OAuthClient.manual_sign_in`), with `choices` already checked."""
+        oauth = definition.auth.oauth
+        if oauth is None or not oauth.manual_sign_in:
+            raise FlowError(f"{definition.name} has no manual sign-in step.")
+        port = PASTE_PORT if oauth.loopback_ports is None else oauth.loopback_ports[0]
+        return await self._start(
+            definition=definition,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            state=secrets.token_urlsafe(32),
+            mode="loopback",
+            port=port,
+            completion_secret=secrets.token_urlsafe(32),
+            owner_label=owner_label,
+            choices=choices,
+            marks=RETURNS_BY_PASTE,
+        )
+
+    async def finish_paste(
+        self,
+        flow: ServiceFlow,
+        *,
+        address: str,
+        adapter: OAuthAdapter,
+        discard: Callable[[SignIn], Awaitable[str | None]],
+    ) -> Exchange:
+        """The person pasted the address the vendor sent their browser to:
+        Core takes the code from it and exchanges it, as for Console's. The
+        caller has checked the flow is theirs. The address must name this
+        flow's state, so one from another sign-in is refused; a vendor's
+        refusal in it fails the flow with what it said."""
+        if not flow.by_paste or flow.status != "authorizing":
+            raise FlowError(WEB_INTERRUPTED)
+        params = pasted_params(address)
+        if params is None:
+            raise FlowError(
+                f"That isn't the address {flow.name} sent you to. Copy the one "
+                "starting 127.0.0.1 from the tab that wouldn't load."
+            )
+        if params.get("state") != flow.state:
+            raise FlowError(NOT_THIS_SIGN_IN)
+        code = params.get("code", "")
+        if not code:
+            refusal = vendor_refusal(
+                flow.name, params.get("error", ""), params.get("error_description")
+            )
+            await self._flows.advance(
+                flow.stored,
+                expect=("authorizing",),
+                to="failed",
+                changes={"error": refusal},
+            )
+            raise SignInRefusedError(refusal)
+        if len(code) > MAX_CODE_LENGTH:
+            raise FlowError(WEB_INTERRUPTED)
+        checking = await self._flows.advance(
+            flow.stored, expect=("authorizing",), to="checking", changes={}
+        )
+        if checking is None:
+            raise FlowError(WEB_INTERRUPTED)
+        return await self._exchange(flow, checking, code, adapter, discard)
 
     async def _start(
         self,
@@ -737,3 +827,19 @@ class ServiceFlows:
 
     async def discard(self, flow: ServiceFlow) -> None:
         await self._flows.discard(flow.stored)
+
+
+def pasted_params(address: str) -> dict[str, str] | None:
+    """The query of an address pasted back from a loopback sign-in, or None
+    where it is not one: copied with or without its scheme, and with any
+    spaces or line breaks a copy picked up."""
+    compact = "".join(address.split())
+    if "://" not in compact:
+        compact = "http://" + compact
+    try:
+        parts = urlsplit(compact)
+    except ValueError:
+        return None
+    if parts.hostname not in ("127.0.0.1", "localhost") or not parts.query:
+        return None
+    return {key: values[-1] for key, values in parse_qs(parts.query).items()}

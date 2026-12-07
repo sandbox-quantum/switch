@@ -230,6 +230,13 @@ async def list_service_connections(
                 "web_allow_list": web_allow_list(definition, flows)
                 if web_sign_in
                 else None,
+                # Whether the dashboard can also sign in with a manual step:
+                # back to the loopback address, which the person pastes
+                # back, with no admin approval at the vendor.
+                "manual_sign_in": standing.connectable
+                and standing.sign_in_unavailable is None
+                and definition.auth.oauth is not None
+                and definition.auth.oauth.manual_sign_in,
                 # The ports Switch Console's listener may take a sign-in back
                 # on, for a vendor that matches them; null for any port.
                 "loopback_ports": (

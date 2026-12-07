@@ -1740,6 +1740,11 @@ def test_rejects_revocation_ending_tokens_on_an_entry_that_passes_none_through(
             "      docs: https://docs.example.test/allow\n",
             "allow_list is for an entry that lists core",
         ),
+        (
+            "    redirect: [loopback, core]\n",
+            "    redirect: [core]\n    manual_sign_in: true\n",
+            "manual_sign_in is for an entry that lists loopback",
+        ),
     ],
 )
 def test_rejects_an_incomplete_or_inconsistent_oauth_entry(
@@ -1778,6 +1783,13 @@ def test_the_vendors_whose_admin_allows_the_web_callback_say_so():
         and connection.definition.auth.oauth.allow_list is not None
     }
     assert allowing == {"atlassian", "bitbucket", "pendo", "datadog"}
+    manual = {
+        slug
+        for slug, connection in CATALOG.items()
+        if connection.definition.auth.oauth is not None
+        and connection.definition.auth.oauth.manual_sign_in
+    }
+    assert manual == allowing
 
 
 GET_IDENTITY = (

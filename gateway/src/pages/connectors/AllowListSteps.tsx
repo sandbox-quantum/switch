@@ -1,11 +1,7 @@
 import {
   Alert,
   Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
   DialogContentText,
-  DialogTitle,
   Link,
   Stack,
   TextField,
@@ -54,44 +50,14 @@ export function AllowListSteps({
         />
         <Button onClick={() => void copy()}>{copied ? "Copied" : "Copy"}</Button>
       </Stack>
-      <DialogContentText>
-        Not your admin? Send them the address and these steps. Until it is allowed, connect {name} from Switch
-        Console on your computer: its sign-in comes back to Console, which needs no admin step.{" "}
-        {workspaceId && (
+      {workspaceId && (
+        <DialogContentText>
+          Not your admin? Send them the address and these steps. Until it is allowed, connect {name} from Switch
+          Console on your computer: its sign-in comes back to Console, which needs no admin step.{" "}
           <Link href={consoleConnectorsLink(workspaceId, window.location.origin)}>Open Switch Console</Link>
-        )}
-      </DialogContentText>
+        </DialogContentText>
+      )}
     </Stack>
-  );
-}
-
-/** Shown before leaving for a vendor whose admin must allow Switch's address. */
-export default function AllowListDialog({
-  name,
-  allowList,
-  workspaceId,
-  onClose,
-  onContinue,
-}: {
-  name: string;
-  allowList: WebAllowList;
-  workspaceId: string | null;
-  onClose: () => void;
-  onContinue: () => void;
-}) {
-  return (
-    <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Before you connect {name}</DialogTitle>
-      <DialogContent>
-        <AllowListSteps name={name} allowList={allowList} workspaceId={workspaceId} />
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={onContinue}>
-          Continue to {name}
-        </Button>
-      </DialogActions>
-    </Dialog>
   );
 }
 

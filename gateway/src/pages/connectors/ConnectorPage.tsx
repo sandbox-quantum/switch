@@ -41,7 +41,8 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { formatDate } from "../../theme/format";
-import AllowListDialog, { AllowListAfterFailure } from "./AllowListSteps";
+import { AllowListAfterFailure } from "./AllowListSteps";
+import ConnectWayDialog from "./ConnectWayDialog";
 import ConnectChoices, { offersChoices } from "./ConnectChoices";
 import ConnectorAgents from "./ConnectorAgents";
 import ConnectorIcon from "./ConnectorIcon";
@@ -237,8 +238,8 @@ export default function ConnectorPage() {
   const [keyDialog, setKeyDialog] = useState<"add" | "replace" | null>(null);
   const [pasteDialog, setPasteDialog] = useState<"add" | "replace" | null>(null);
   const [askingChoices, setAskingChoices] = useState(false);
-  // Before leaving for a vendor whose admin must allow Switch's address.
-  const [askingAllowList, setAskingAllowList] = useState(false);
+  // How to sign in, for a vendor whose admin must approve Switch first.
+  const [askingWay, setAskingWay] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [revoking, setRevoking] = useState<ConnectedPerson | null>(null);
   const [turningOn, setTurningOn] = useState(false);
@@ -352,8 +353,8 @@ export default function ConnectorPage() {
 
   const connect = () => {
     setSignInError(null);
-    if (connection?.web_allow_list) {
-      setAskingAllowList(true);
+    if (connection?.manual_sign_in || connection?.web_allow_list) {
+      setAskingWay(true);
       return;
     }
     signIn();
@@ -691,15 +692,24 @@ export default function ConnectorPage() {
           }}
         />
       )}
-      {askingAllowList && connection.web_allow_list && (
-        <AllowListDialog
-          name={connection.name}
-          allowList={connection.web_allow_list}
+      {askingWay && (
+        <ConnectWayDialog
+          connection={connection}
           workspaceId={workspaceId}
-          onClose={() => setAskingAllowList(false)}
-          onContinue={() => {
-            setAskingAllowList(false);
-            signIn();
+          onClose={() => setAskingWay(false)}
+          onDirect={(choices) => leave(connectorId, opener, choices)}
+          onUseToken={
+            connection.paste.length > 0
+              ? () => {
+                  setAskingWay(false);
+                  setPasteDialog("add");
+                }
+              : null
+          }
+          onConnected={() => {
+            setAskingWay(false);
+            setToast(`${connection.name} is connected.`);
+            void load();
           }}
         />
       )}

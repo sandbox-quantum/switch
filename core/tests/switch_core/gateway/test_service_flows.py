@@ -1320,6 +1320,116 @@ async def _web_status(browser: Browser, state: str) -> dict:
     return status.json()
 
 
+MANUAL = OAUTH_ENTRY.replace(
+    "    redirect: [loopback, core]\n",
+    "    redirect: [loopback, core]\n    manual_sign_in: true\n",
+)
+
+
+class TestPaste:
+    """A manual-step sign-in started in the gateway: the vendor sends the
+    browser to the loopback address, where nothing listens, and the person
+    pastes that address back for Core to finish."""
+
+    async def _start(self, client, user) -> httpx.Response:
+        return await client.post(f"{FLOWS}/paste", cookies=cookies_for(user))
+
+    async def test_connects_from_a_pasted_address(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            assert started.status_code == 200, started.text
+            state = started.json()["id"]
+            landed = world.vendor.authorize(started.json()["url"])
+            assert landed.startswith("http://127.0.0.1:43123/")
+            # Copied without its scheme and with a stray line break.
+            pasted = landed.removeprefix("http://").replace("&", "\n&", 1)
+            finished = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": pasted},
+            )
+            assert finished.status_code == 200, finished.text
+        connection = await _connection(session_factory, ada.id)
+        assert connection is not None
+        assert (connection.external_identity, connection.status) == (
+            "ada@example.test",
+            "active",
+        )
+
+    async def test_refuses_an_address_from_another_sign_in(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        grace = await add_member(session_factory, "grace")
+        async with world.harness.client() as client:
+            mine = await self._start(client, ada)
+            theirs = await self._start(client, grace)
+            landed = world.vendor.authorize(theirs.json()["url"])
+            # Ada pastes the address from Grace's sign-in into her own.
+            refused = await client.post(
+                f"{FLOWS}/{mine.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert refused.status_code == 400
+            assert "didn't start here" in refused.json()["detail"]
+            # Nor can Ada finish Grace's sign-in.
+            other = await client.post(
+                f"{FLOWS}/{theirs.json()['id']}/paste",
+                cookies=cookies_for(ada),
+                json={"address": landed},
+            )
+            assert other.status_code in (404, 410)
+        assert await _connection(session_factory, ada.id) is None
+        assert await _connection(session_factory, grace.id) is None
+
+    async def test_says_what_is_wrong_with_the_address(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(
+            session_factory, tmp_path / "catalog", entry=MANUAL, public_url=PUBLIC
+        )
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            started = await self._start(client, ada)
+            state = started.json()["id"]
+            wrong = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={"address": "https://vendor.example.test/consent"},
+            )
+            assert wrong.status_code == 400
+            assert "starting 127.0.0.1" in wrong.json()["detail"]
+            declined = await client.post(
+                f"{FLOWS}/{state}/paste",
+                cookies=cookies_for(ada),
+                json={
+                    "address": "http://127.0.0.1:43123/callback?error=access_denied"
+                    f"&state={state}"
+                },
+            )
+            assert declined.status_code == 400
+
+    async def test_only_an_entry_that_offers_it_starts_one(
+        self, session_factory, tmp_path
+    ) -> None:
+        world = _world(session_factory, tmp_path / "catalog", public_url=PUBLIC)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            refused = await self._start(client, ada)
+        assert refused.status_code == 409
+        assert await _flow_ids(session_factory) == set()
+
+
 class TestWeb:
     """A sign-in started in the gateway, which Core finishes at its callback
     for the person whose browser it is, then returns to the connector page."""
