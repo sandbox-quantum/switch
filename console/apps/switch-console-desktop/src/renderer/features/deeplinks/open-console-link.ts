@@ -311,7 +311,7 @@ async function openAgent(
     });
     return;
   }
-  if (rule !== null) suggestRule(serverId, agentId, rule);
+  if (rule !== null) suggestRule(serverId, agentId, rule, appState.navigation);
   appState.navigation.navigate('managedAgent', {
     serverId,
     agentId,

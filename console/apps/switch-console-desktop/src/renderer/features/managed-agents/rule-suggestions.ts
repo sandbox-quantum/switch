@@ -1,5 +1,7 @@
 import type { RuleSuggestion } from '@switch-console/chat-ui/model/console-links';
+import { reaction } from 'mobx';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { NavigationStore } from '@renderer/lib/stores/navigation-store';
 
 /**
  * The rule an `agent-rule` link suggested for an agent, on its way to the
@@ -7,8 +9,9 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
  * restores after a restart: a suggestion belongs to the click that brought
  * it, and must not come back on its own later. The settings take it from
  * here as they show it ({@link useSuggestedRule}), so it lasts while they stay
- * open and is gone once they close. A newer link for the same agent replaces
- * it.
+ * open and is gone once they close. One they never took, because the window
+ * moved on while the page was still loading, is withdrawn as it moves. A
+ * newer link for the same agent replaces it.
  */
 
 const waiting = new Map<string, RuleSuggestion>();
@@ -22,9 +25,43 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-export function suggestRule(serverId: string, agentId: string, rule: RuleSuggestion): void {
-  waiting.set(keyOf(serverId, agentId), rule);
+type Navigation = Pick<NavigationStore, 'currentViewId' | 'viewParamsStore'>;
+
+/**
+ * Where the window is: the view on screen and, on an agent's page, the agent
+ * and the section showing. Which chat the page remembers does not count.
+ */
+function place({ currentViewId, viewParamsStore }: Navigation): string {
+  const agent = viewParamsStore.managedAgent;
+  if (currentViewId !== 'managedAgent' || agent === undefined) return currentViewId;
+  return JSON.stringify([agent.serverId, agent.agentId, agent.section ?? null]);
+}
+
+/**
+ * Leave `rule` waiting for the agent's settings, which the link goes on to
+ * open in `navigation`. The first time the window moves anywhere but those
+ * settings, it is withdrawn unless they have taken it, so settings opened
+ * later find nothing. Moving onto them keeps it, whether at once or once the
+ * person agrees to leave unsaved changes behind.
+ */
+export function suggestRule(
+  serverId: string,
+  agentId: string,
+  rule: RuleSuggestion,
+  navigation: Navigation
+): void {
+  const key = keyOf(serverId, agentId);
+  waiting.set(key, rule);
   notify();
+  const settings = JSON.stringify([serverId, agentId, 'settings']);
+  const stop = reaction(
+    () => place(navigation),
+    (now) => {
+      if (now === settings) return;
+      stop();
+      if (waiting.delete(key)) notify();
+    }
+  );
 }
 
 /** Take the rule waiting for the agent, leaving none: null when there is none. */

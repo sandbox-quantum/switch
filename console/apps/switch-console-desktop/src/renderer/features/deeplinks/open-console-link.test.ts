@@ -269,12 +269,12 @@ describe('openConsoleLink', () => {
     await openConsoleLink(
       'switchdash://open/agent-rule/a-1?allow_username=sam&allow_agent=b-2&in_room=r-1'
     );
-    expect(suggestRule).toHaveBeenCalledWith('srv-1', 'a-1', {
-      users: [],
-      usernames: ['sam'],
-      agents: ['b-2'],
-      rooms: ['r-1'],
-    });
+    expect(suggestRule).toHaveBeenCalledWith(
+      'srv-1',
+      'a-1',
+      { users: [], usernames: ['sam'], agents: ['b-2'], rooms: ['r-1'] },
+      navigation
+    );
     expect(navigate).toHaveBeenCalledWith('managedAgent', {
       serverId: 'srv-1',
       agentId: 'a-1',

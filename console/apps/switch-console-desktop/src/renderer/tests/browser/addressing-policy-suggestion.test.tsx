@@ -1,8 +1,9 @@
 /**
  * A rule an `agent-rule` link suggested, as the agent's settings in Switch
  * Console show it: a draft on top of the saved policy until Save or Discard,
- * gone once the settings close without either, and refused where the server
- * says the person looking may not let more in.
+ * gone once the settings close without either or the window leaves them
+ * before they show it, and refused where the server says the person looking
+ * may not let more in.
  */
 import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -29,7 +30,7 @@ vi.hoisted(() => {
   } as unknown as typeof window.electronAPI;
 });
 
-vi.mock('@renderer/lib/ipc', () => ({ rpc: { workspaces } }));
+vi.mock('@renderer/lib/ipc', () => ({ events: { on: () => () => {} }, rpc: { workspaces } }));
 vi.mock('@renderer/features/switch-servers/use-my-identities', () => ({
   useMyIdentities: () => ({ identities: [] }),
 }));
@@ -39,6 +40,7 @@ vi.mock('@renderer/lib/layout/navigation-provider', () => ({
 
 import { AddressingPolicyRow } from '@renderer/features/locations/components/settings-view/sections/addressing-policy-settings-section';
 import { suggestRule, takeSuggestedRule } from '@renderer/features/managed-agents/rule-suggestions';
+import { appState } from '@renderer/lib/stores/app-state';
 
 const SAVED = ownerOnlyPolicy();
 const SUGGESTION = { users: [], usernames: ['alice'], agents: [], rooms: [] };
@@ -102,6 +104,19 @@ async function show(tree: React.ReactNode) {
 const open = () => show(withQueries(row));
 const close = () => show(withQueries(null));
 
+/** Move the window onto the agent's settings, as following its link does. */
+const toSettings = () =>
+  act(() =>
+    appState.navigation.navigate('managedAgent', {
+      serverId: 'srv-1',
+      agentId: 'agent-1',
+      name: 'reviewer',
+      section: 'settings',
+    })
+  );
+const elsewhere = () =>
+  act(() => appState.navigation.navigate('serverAgents', { serverId: 'srv-1' }));
+
 function draft(): HTMLElement | null {
   return host.querySelector('[role="region"][aria-label="Suggested rule"]');
 }
@@ -131,7 +146,7 @@ function button(label: string): HTMLButtonElement {
 }
 
 it('shows the rule a link suggested as a draft on the saved policy', async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
 
   expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');
@@ -139,7 +154,7 @@ it('shows the rule a link suggested as a draft on the saved policy', async () =>
 });
 
 it("shows the draft under the setting's title and hint, above its rules", async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
 
   const shown = draft() as HTMLElement;
@@ -149,7 +164,7 @@ it("shows the draft under the setting's title and hint, above its rules", async 
 });
 
 it('shows it under StrictMode, which mounts the settings twice', async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   // At the root: React mounts twice only what is placed inside StrictMode, so
   // one nested under a provider placed outside it would change nothing.
   await show(<StrictMode>{withQueries(row)}</StrictMode>);
@@ -158,17 +173,19 @@ it('shows it under StrictMode, which mounts the settings twice', async () => {
 });
 
 it('shows a rule a link suggests while the settings are already open', async () => {
+  toSettings();
   await open();
   expect(draft()).toBeNull();
 
-  await act(async () => suggestRule('srv-1', 'agent-1', SUGGESTION));
+  await act(async () => suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation));
+  toSettings();
   await settle();
 
   expect(draft()).not.toBeNull();
 });
 
 it('saves the saved policy with the rule added, and the draft is gone for good', async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
 
   await act(async () => button('Save').click());
@@ -199,7 +216,7 @@ it('saves the saved policy with the rule added, and the draft is gone for good',
 });
 
 it('discards the draft without saving, and it does not come back', async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
 
   await act(async () => button('Discard').click());
@@ -214,7 +231,7 @@ it('discards the draft without saving, and it does not come back', async () => {
 });
 
 it('does not bring the draft back after leaving the settings without saving or discarding', async () => {
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
   expect(draft()).not.toBeNull();
 
@@ -225,9 +242,32 @@ it('does not bring the draft back after leaving the settings without saving or d
   expect(workspaces.updateAddressingPolicy).not.toHaveBeenCalled();
 });
 
+it('does not show a rule whose link was left while the agent’s page was still loading', async () => {
+  // The link leaves the rule waiting and opens the settings, which have not
+  // shown yet when the person goes elsewhere.
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
+  toSettings();
+  elsewhere();
+
+  toSettings();
+  await open();
+
+  expect(draft()).toBeNull();
+});
+
+it('shows the newer of two links followed while the agent’s page was loading', async () => {
+  suggestRule('srv-1', 'agent-1', { ...SUGGESTION, usernames: ['bob'] }, appState.navigation);
+  toSettings();
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
+  toSettings();
+  await open();
+
+  expect(draft()?.textContent).toContain('This link suggests letting alice talk to it in any room');
+});
+
 it('refuses the rule where the server says the person looking may not let more in', async () => {
   answer({ policy: SAVED, canWiden: false });
-  suggestRule('srv-1', 'agent-1', SUGGESTION);
+  suggestRule('srv-1', 'agent-1', SUGGESTION, appState.navigation);
   await open();
 
   expect(draft()).toBeNull();
