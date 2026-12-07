@@ -143,6 +143,50 @@ describe("DevicesPage", () => {
     expect(within(await screen.findByTestId("row-scout")).getByText("asleep")).toBeTruthy();
   });
 
+  it("shows an admin another person's sleeping cloud device and its agent asleep, muted", async () => {
+    signedInAs("admin", { ...ALL_OFF, hosted_agents: true });
+    serve(
+      [
+        device("grace-cloud", {
+          kind: "ec2",
+          type: "cloud",
+          state: "offline",
+          owner_id: "u2",
+          owner_name: "Grace",
+          can_edit: false,
+          can_recheck: false,
+          can_remove: false,
+          cloud_rest: {
+            state: "stopped",
+            desired_state: "stopped",
+            sleeping: true,
+            stopped_by_admin: false,
+            error_code: null,
+            retain_until: null,
+            backend: "box",
+            start: null,
+          },
+        }),
+      ],
+      [
+        managed("ranger", {
+          controller_id: "grace-cloud",
+          controller_kind: "ec2",
+          controller_state: "offline",
+          owner_id: "u2",
+          owner_name: "Grace",
+          process: null,
+        }),
+      ],
+    );
+    renderAt();
+
+    const sleeping = await card("Switch Cloud");
+    expect(await within(sleeping).findByLabelText("Asleep")).toBeTruthy();
+    expect(within(sleeping).getByLabelText("Asleep").className).toContain("bg-foreground-muted");
+    expect(within(await screen.findByTestId("row-ranger")).getByText("asleep")).toBeTruthy();
+  });
+
   it("offers no Switch Cloud filter where Switch Cloud is not offered", async () => {
     signedInAs("member");
     serve([device("laptop")]);

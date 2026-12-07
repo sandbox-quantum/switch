@@ -16,7 +16,7 @@ import {
   removeOrganizationDevice,
   unmanageOrganizationAgent,
 } from "../../../data/management";
-import { type RestOf, useCloudRests } from "../../devices/cloudRests";
+import { type RestOf, useCloudRests, withListedRests } from "../../devices/cloudRests";
 import DeviceDetailsDialog from "../../devices/DeviceDetailsDialog";
 import DevicesTable, { type DeviceTableRow } from "../../devices/DevicesTable";
 import ManagedAgentsTable, { type ManagedAgentTableRow } from "../../devices/ManagedAgentsTable";
@@ -35,7 +35,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Each device as a row; only the viewer's own cloud machine is known, so only it can be said to rest. */
+/** Each device as a row, with why it rests when it is a resting Switch Cloud device. */
 function deviceRows(data: OrganizationDevices | null, restOf: RestOf): DeviceRow[] {
   return (data?.devices ?? []).map((device) => ({ ...device, rest: restOf(device) }));
 }
@@ -96,7 +96,8 @@ export default function OrganizationDevicesSettings({ organizationName }: { orga
   }, []);
 
   const label = useCallback((provider: string) => providerLabel(providers, provider), [providers]);
-  const restOf = useCloudRests();
+  const ownRestOf = useCloudRests();
+  const restOf = useMemo(() => withListedRests(data?.devices, ownRestOf), [data, ownRestOf]);
   const devices = useMemo(() => deviceRows(data, restOf), [data, restOf]);
   const agents = useMemo(() => agentRows(data), [data]);
 

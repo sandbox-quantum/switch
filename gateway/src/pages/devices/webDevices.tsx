@@ -39,7 +39,7 @@ import {
 } from "../../data/management";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
-import { type RestOf, agentDeviceRest } from "./cloudRests";
+import { type RestOf, agentDeviceRest, withListedRests } from "./cloudRests";
 import { actualState } from "./ManagedAgentsTable";
 
 /** Where a device's own page is. */
@@ -130,8 +130,8 @@ export function controllerDetail(controller: Controller, rest: MachineRest | nul
 
 /**
  * A device in the workspace's list, as much of it as an admin is shown.
- * `rest` as `deviceRest` says: only the person's own cloud machine is known,
- * so anyone else's cloud device has none.
+ * `rest` as `deviceRest` says, from the machine the list says a cloud device
+ * runs on, whoever's it is (`withListedRests`).
  */
 export function workspaceDeviceDetail(device: WorkspaceDevice, rest: MachineRest | null): DeviceDetail {
   const cloud = device.type === "cloud";
@@ -276,7 +276,8 @@ export function useDevicesData(user: { id: string; name: string }) {
     await Promise.all([refetchWorkspace(), refetchControllers(), refetchClouds(), refetchOwnAgents()]);
   }, [refetchWorkspace, refetchControllers, refetchClouds, refetchOwnAgents]);
 
-  const restOf: RestOf = useCallback((device) => deviceRest(device, clouds.data, Date.now()), [clouds.data]);
+  const ownRestOf: RestOf = useCallback((device) => deviceRest(device, clouds.data, Date.now()), [clouds.data]);
+  const restOf = useMemo(() => withListedRests(workspace.data?.devices, ownRestOf), [workspace.data, ownRestOf]);
 
   const devices = useMemo((): WebDevice[] | undefined => {
     if (workspace.data === undefined) return undefined;
@@ -286,7 +287,7 @@ export function useDevicesData(user: { id: string; name: string }) {
     const listed: WebDevice[] = workspace.data.devices.map((row) => {
       const controller = row.owner_id === user.id ? (mine.find((each) => each.id === row.id) ?? null) : null;
       const cloud = row.owner_id === user.id ? (machines.find((each) => each.controller_id === row.id) ?? null) : null;
-      const rest = cloud ? deviceRest(row, [cloud], now) : null;
+      const rest = restOf(row);
       return {
         detail: controller ? controllerDetail(controller, rest) : workspaceDeviceDetail(row, rest),
         row,
@@ -302,7 +303,7 @@ export function useDevicesData(user: { id: string; name: string }) {
       .filter((machine) => !listed.some((each) => each.row?.id === machine.controller_id))
       .map((machine) => ({ detail: unenrolledCloud(machine, now), row: null, controller: null, cloud: machine, owner: user.name }));
     return [...listed, ...removed, ...settingUp];
-  }, [workspace.data, controllers.data, clouds.data, user.id, user.name]);
+  }, [workspace.data, controllers.data, clouds.data, restOf, user.id, user.name]);
 
   const agents = useMemo((): DeviceAgent[] | undefined => {
     if (workspace.data === undefined) return undefined;

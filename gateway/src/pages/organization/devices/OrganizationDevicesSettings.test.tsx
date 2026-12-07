@@ -81,6 +81,7 @@ function device(id: string, extra: Partial<WorkspaceDevice> = {}): WorkspaceDevi
     can_edit: false,
     can_recheck: false,
     can_remove: true,
+    cloud_rest: null,
     ...extra,
   };
 }
@@ -170,6 +171,56 @@ describe("OrganizationDevicesSettings", () => {
     expect(within(screen.getByTestId("row-their-cloud")).getByText("Offline")).toBeTruthy();
     expect(within(screen.getByTestId("row-scout")).getByText("asleep")).toBeTruthy();
     expect(within(screen.getByTestId("row-ranger")).getByText("device offline")).toBeTruthy();
+  });
+
+  it("shows another person's sleeping and put-away boxes, and their agents, asleep in grey from the list itself", async () => {
+    hostedAgents(true);
+    const cloudOffline = { type: "cloud" as const, kind: "ec2" as const, state: "offline" as const, can_remove: false };
+    const resting = {
+      state: "stopped" as const,
+      desired_state: "stopped" as const,
+      sleeping: true,
+      stopped_by_admin: false,
+      error_code: null,
+      retain_until: null,
+      backend: "box" as const,
+      start: null,
+    };
+    const putAway = { ...resting, state: "retained" as const, desired_state: "retained" as const, sleeping: false };
+    answerFetch({
+      "GET /organizations/current/devices": [
+        200,
+        {
+          devices: [
+            { ...device("grace-cloud", { ...cloudOffline, cloud_rest: resting }), ...LAB },
+            { ...device("alan-cloud", { ...cloudOffline, owner_id: "u3", owner_name: "Alan", cloud_rest: putAway }), ...CORE },
+          ],
+          managed_agents: [
+            {
+              ...managed("ranger", { controller_id: "grace-cloud", controller_kind: "ec2", controller_state: "offline" }),
+              ...LAB,
+            },
+            {
+              ...managed("scout", { controller_id: "alan-cloud", controller_kind: "ec2", controller_state: "offline" }),
+              ...CORE,
+            },
+          ],
+        },
+      ],
+      "GET /management/providers": [200, { providers: [] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    render(<OrganizationDevicesSettings organizationName="Acme" />);
+
+    const sleeping = await within(await screen.findByTestId("row-grace-cloud")).findByText("Asleep");
+    expect(sleeping.closest(".MuiChip-root")?.className).toContain("MuiChip-colorDefault");
+    expect(within(screen.getByTestId("row-grace-cloud")).queryByText("Offline")).toBeNull();
+    const away = within(screen.getByTestId("row-alan-cloud")).getByText("Asleep");
+    expect(away.closest(".MuiChip-root")?.className).toContain("MuiChip-colorDefault");
+    const ranger = within(screen.getByTestId("row-ranger")).getByText("asleep");
+    expect(ranger.closest(".MuiChip-root")?.className).toContain("MuiChip-colorDefault");
+    expect(within(screen.getByTestId("row-scout")).getByText("asleep")).toBeTruthy();
+    expect(within(screen.getByTestId("row-ranger")).queryByText("device offline")).toBeNull();
   });
 
   it("lists every workspace's devices and agents with the workspace each is in", async () => {

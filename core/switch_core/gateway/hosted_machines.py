@@ -200,6 +200,53 @@ def workspace_state(
     return "provisioning", None
 
 
+def state_here(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    now: datetime,
+    controller: AgentController | None,
+    boxes: bool,
+) -> tuple[str, str | None]:
+    """`workspace_state`, and still starting while an operator moves the
+    machine to a box: the agents stay on the v1 controller until the copy is
+    verified, so the box isn't ready for them, whatever its first start
+    reports. `boxes` is whether the server runs a box cluster."""
+    state, error = workspace_state(machine, workspace, now, controller)
+    if boxes and workspace.moving_from_controller_id is not None and state == "ready":
+        return "provisioning", error
+    return state, error
+
+
+def machine_rest(
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    controller: AgentController,
+    now: datetime,
+) -> dict:
+    """What of the machine says whether the device it enrolled as rests
+    (asleep, put away, stopped, waking), as the bound workspace sees it: the
+    fields of `machine_summary` the apps' `cloudMachineRest` reads and nothing
+    more, so it may be shown to whoever sees the device. `controller` is the
+    device: the workspace's controller on the machine."""
+    boxes = box_cluster_on()
+    state, _error = state_here(
+        machine, workspace, now, controller if boxes else None, boxes
+    )
+    start = start_summary(machine) if boxes else None
+    return {
+        "state": state,
+        "desired_state": machine.desired_state,
+        "sleeping": idle_sleeping(machine),
+        "stopped_by_admin": admin_stopped(machine),
+        "error_code": machine.error_code,
+        "retain_until": None
+        if machine.retain_until is None
+        else machine.retain_until.isoformat(),
+        "backend": machine.backend,
+        "start": None if start is None else {"kind": start["kind"]},
+    }
+
+
 async def machine_summary(
     session: AsyncSession, machine: CloudMachine, workspace: MachineWorkspace
 ) -> dict:
@@ -216,13 +263,8 @@ async def machine_summary(
             AgentController, workspace.controller_id, populate_existing=True
         )
     )
-    state, error = workspace_state(machine, workspace, now, controller)
-    # While an operator moves the machine to a box, the agents stay on the v1
-    # controller until the copy is verified: the box isn't ready for them,
-    # whatever its first start reports.
+    state, error = state_here(machine, workspace, now, controller, boxes)
     held_on = workspace.moving_from_controller_id if boxes else None
-    if held_on is not None and state == "ready":
-        state = "provisioning"
     return {
         "machine_id": machine.id,
         "state": state,

@@ -1,10 +1,10 @@
-import { type MachineRest, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { type MachineRest, type RestingFields, deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import type { AgentListEntry } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { HOSTED_AGENTS } from "../../data/featureFlags";
-import { type WorkspaceManagedAgent, fetchCloudMachines } from "../../data/management";
+import { type WorkspaceDevice, type WorkspaceManagedAgent, fetchCloudMachines } from "../../data/management";
 import { providersQueryClient } from "../ai-providers/DeviceProviders";
 
 /** Often enough that a cloud device waking or going to sleep shows while the page is looked at. */
@@ -50,4 +50,23 @@ export function agentRest(agent: Pick<AgentListEntry, "status" | "device">, rest
 export function agentDeviceRest(agent: WorkspaceManagedAgent, restOf: RestOf): MachineRest | null {
   if (agent.controller_id === null || agent.controller_state === null) return null;
   return restOf({ id: agent.controller_id, state: agent.controller_state });
+}
+
+/**
+ * `restOf`, told first by the devices the workspace's list carries: a Switch
+ * Cloud device there says how its machine rests (`cloud_rest`) whoever's it
+ * is, so another person's sleeping box reads asleep too. A device the list
+ * says nothing of falls back to `restOf`, the person's own machines.
+ */
+export function withListedRests(
+  devices: readonly Pick<WorkspaceDevice, "id" | "cloud_rest">[] | undefined,
+  restOf: RestOf,
+): RestOf {
+  const listed = new Map<string, RestingFields>();
+  for (const device of devices ?? []) if (device.cloud_rest !== null) listed.set(device.id, device.cloud_rest);
+  return (device) => {
+    const machine = listed.get(device.id);
+    if (machine === undefined) return restOf(device);
+    return deviceRest(device, [{ ...machine, controller_id: device.id }], Date.now());
+  };
 }
