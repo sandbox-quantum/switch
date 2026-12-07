@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from switch_core.db.models import ExternalUser, TenantNotBoundError
+from switch_core.db.models import ExternalUser, ExternalUserClaim, TenantNotBoundError
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.tenant_context import no_tenant, tenant_scope
 
@@ -107,3 +107,49 @@ async def test_delete_and_delete_by_bridge_require_and_scope_bound_tenant() -> N
         compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
         assert "external_users.bridge_id = 'bridge-123'" in compiled
         assert "external_users.tenant_id = 'tenant-abc'" in compiled
+
+        matching_user = ExternalUser(
+            id="user-same-tenant",
+            tenant_id="tenant-abc",
+            bridge_id="bridge-123",
+            external_user_id="ext-123",
+            external_username="alice",
+            client_id="client-123",
+        )
+        mock_result.scalar_one_or_none.return_value = matching_user
+        mock_session.execute.reset_mock()
+        await store.delete(mock_session, "user-same-tenant")
+        mock_session.delete.assert_awaited_once_with(matching_user)
+        mock_session.flush.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_claim_requires_and_scopes_bound_tenant() -> None:
+    store = ExternalUserStore()
+    mock_session = AsyncMock()
+
+    with no_tenant():
+        with pytest.raises(TenantNotBoundError):
+            await store.get_claim(mock_session, "ext-123", "usr-123")
+    mock_session.get.assert_not_called()
+    mock_session.execute.assert_not_called()
+
+    mock_result = MagicMock()
+    expected_claim = ExternalUserClaim(
+        tenant_id="tenant-abc",
+        external_user_id="ext-123",
+        user_id="usr-123",
+    )
+    mock_result.scalar_one_or_none.return_value = expected_claim
+    mock_session.execute.return_value = mock_result
+
+    with tenant_scope("tenant-abc"):
+        claim = await store.get_claim(mock_session, "ext-123", "usr-123")
+
+    assert claim is expected_claim
+    mock_session.get.assert_not_called()
+    stmt = mock_session.execute.call_args[0][0]
+    compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "external_user_claims.external_user_id = 'ext-123'" in compiled
+    assert "external_user_claims.user_id = 'usr-123'" in compiled
+    assert "external_user_claims.tenant_id = 'tenant-abc'" in compiled

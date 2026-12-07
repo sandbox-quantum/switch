@@ -251,11 +251,16 @@ class ExternalUserStore:
     ) -> ExternalUserClaim | None:
         """The claim as the database has it now, not as this session last saw
         it: a confirmation committed elsewhere a moment ago has to show."""
-        return await session.get(
-            ExternalUserClaim,
-            (external_user_id, switch_user_id),
-            populate_existing=True,
+        result = await session.execute(
+            select(ExternalUserClaim)
+            .where(
+                ExternalUserClaim.external_user_id == external_user_id,
+                ExternalUserClaim.user_id == switch_user_id,
+                ExternalUserClaim.tenant_id == require_tenant_id(),
+            )
+            .execution_options(populate_existing=True)
         )
+        return result.scalar_one_or_none()
 
     async def release(
         self, session: AsyncSession, external_user: ExternalUser, switch_user_id: str
@@ -688,8 +693,9 @@ class ExternalUserStore:
         await session.flush()
 
     async def delete(self, session: AsyncSession, user_id: str) -> None:
+        tenant_id = require_tenant_id()
         user = await self.get(session, user_id)
-        if user:
+        if user is not None and (user.tenant_id is None or user.tenant_id == tenant_id):
             await session.delete(user)
             await session.flush()
 
