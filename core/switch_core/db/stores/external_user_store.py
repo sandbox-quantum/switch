@@ -395,6 +395,7 @@ class ExternalUserStore:
         await session.execute(
             pg_insert(ExternalUserLinkRequest)
             .values(
+                tenant_id=external_user.tenant_id or require_tenant_id(),
                 external_user_id=external_user.id,
                 user_id=switch_user_id,
                 requested_by_user_id=requested_by_user_id,
@@ -675,6 +676,7 @@ class ExternalUserStore:
         await session.execute(
             pg_insert(ExternalUserClaim)
             .values(
+                tenant_id=request.tenant_id,
                 external_user_id=request.external_user_id,
                 user_id=request.user_id,
                 verified_at=func.now(),
