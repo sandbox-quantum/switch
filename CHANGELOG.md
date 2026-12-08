@@ -6600,8 +6600,18 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.42.0] - 2026-12-08
+
 #### Added
 
+- **OpenCode 2.** OpenCode 2 is supported, with a one-click upgrade from 1.x.
+- **Invite people to a workspace.** A workspace owner (and an agent, when asked)
+  can invite people to the workspace, and the invite flow is easy to find from
+  the People list, which refreshes as agents are added.
+- **Contact Support** dialog on Switch Cloud.
+- **Add a device in two steps** — name it, then run one command.
+- **Provider sign-in is checked for real**, and when a provider isn't signed in
+  Console says where to sign in rather than assuming it is.
 - **Fix GitHub grants in Console.** GitHub's page under Connectors marks
   each agent whose grant reaches only some or none of its repositories, or
   was made as another GitHub account, with one notice counting them, and its
@@ -6774,6 +6784,9 @@ version of their own to them without also giving them a release of their own.
   someone else keeps private. The skill also says that binding a private
   channel takes being in it, and that only the platform operator can on
   platforms other than Slack and Teams.
+- **The Teams app is now "Switch Rooms"**, readied for a verified publisher.
+- **First run accepts the Switch AI Service Agreement** instead of the source
+  license.
 - **Sign-in steps with white buttons.** The card that walks a person through a
   provider's browser sign-in, in buddy setup and wherever a machine is signed
   in, no longer has a black button: opening the sign-in page and sending the
