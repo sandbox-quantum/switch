@@ -316,6 +316,9 @@ function loginNotChecked(provider: Provider): string {
     : "Couldn't reach Google to check this key. It will be checked again.";
 }
 
+/** The least time between two checks of one provider prompted by refused turns. */
+export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
+
 /**
  * Each provider's installation and login, checked at most every ten minutes
  * unless a recheck is forced. A check that finds something different calls
@@ -335,6 +338,10 @@ export class ProviderStatuses {
   >();
   private givenDisabled = false;
   private checks = 0;
+  /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
+  private readonly refusalsSeen = new Map<string, string>();
+  /** When each provider was last checked again after a refusal. */
+  private readonly refusalRechecks = new Map<Provider, number>();
 
   constructor(
     private readonly deps: {
@@ -712,6 +719,32 @@ export class ProviderStatuses {
     // Only the verdict: never the key, nor anything the provider said.
     this.deps.log.info('Checked a login sent only to be checked', { provider, verdict });
     return { verdict };
+  }
+
+  /**
+   * An agent's turn failed because `provider` refused its sign-in, at `at` (its
+   * watcher's word): what the last check said may no longer hold, so the login
+   * is checked again for real (`verify`), and the next report says what it
+   * found. Once per refusal an agent reports, and at most every
+   * `REFUSAL_RECHECK_GAP_MS` per provider, since each check spends a request.
+   */
+  signInRefused(agentId: string, provider: Provider, at: string): void {
+    if (this.refusalsSeen.get(agentId) === at) return;
+    this.refusalsSeen.set(agentId, at);
+    const now = this.deps.now();
+    const last = this.refusalRechecks.get(provider);
+    if (last !== undefined && now - last < REFUSAL_RECHECK_GAP_MS) return;
+    this.refusalRechecks.set(provider, now);
+    this.deps.log.info('An agent’s provider refused its sign-in; checking the login again', {
+      provider,
+      agentId,
+    });
+    void this.check(provider, { verify: true }).catch((error: unknown) =>
+      this.deps.log.warn('Could not check a provider’s login again after a refusal', {
+        provider,
+        error: errorMessage(error),
+      })
+    );
   }
 
   /** Why the login given to the machine for `provider` is not used, as last checked. */
@@ -1099,6 +1132,11 @@ export class StatusCollector {
       seen.add(entry.agent_id);
       const row = this.deps.store.agent(entry.agent_id);
       const observation = await this.deps.runtime.observe(entry.agent_id);
+      const refusedAt = observation.health?.current
+        ? observation.health.signInRefusedAt
+        : undefined;
+      if (refusedAt && isProvider(entry.definition.provider))
+        this.deps.providers.signInRefused(entry.agent_id, entry.definition.provider, refusedAt);
       const rest = box ? (this.deps.rest?.(entry.agent_id) ?? null) : null;
       const mapped = mapAgentProcess({
         assignment: entry,

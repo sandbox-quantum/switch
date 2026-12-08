@@ -680,6 +680,22 @@ describe('ProviderStatuses with logins given to the machine', () => {
       await statuses.check('claude');
       expect(runtime.loginProbeVerifies).toEqual([true, false]);
     });
+
+    it('checks a login again for real when an agent’s turn is refused, once per refusal and not too often', async () => {
+      const runtime = new FakeRuntime();
+      runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+      answer = sealedAnswer('sk-ant-given', 1, 'api-key', 'claude');
+      const statuses = buildBox(runtime);
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      statuses.signInRefused('agent-1', 'claude', '2026-12-08T10:00:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+      // Another refusal within the gap: the check just made stands.
+      statuses.signInRefused('agent-2', 'claude', '2026-12-08T10:01:00Z');
+      await settle();
+      expect(runtime.loginProbeVerifies).toEqual([true]);
+    });
   });
 
   describe('a login this machine cannot use (the provider gateway cannot front it)', () => {
