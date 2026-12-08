@@ -105,7 +105,7 @@ function AgentCard({
     agentType,
     entry.ownerName,
     count === 0 ? null : count === 1 ? "1 repository" : `${count} repositories`,
-    grantLabel(entry.grant, connection.pass_through),
+    grantLabel(entry.grant, connection.pass_through && !connection.grant_levels),
   ].filter(Boolean);
   return (
     <Stack

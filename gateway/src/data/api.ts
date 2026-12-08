@@ -4158,6 +4158,11 @@ export interface ServiceConnection {
    * repositories; true for GitHub connected with a pasted token.
    */
   pass_through: boolean;
+  /**
+   * Whether a pass-through grant still names Read or Write: the service lists
+   * its tools by level, and a Read grant is offered only the reading ones.
+   */
+  grant_levels: boolean;
   /** The longest a token handed out lives, in seconds; null when the catalog does not say. */
   token_lifetime: number | null;
   /** What a person pastes to connect a service connected with a key, and
