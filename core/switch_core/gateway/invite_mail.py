@@ -332,24 +332,25 @@ def build_box_update_message(email: BoxUpdateEmail, sender: str) -> EmailMessage
     message["To"] = email.to
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
     message.set_content(
-        f"Your Switch cloud machine in the {workspace} workspace needs a "
-        f"{email.severity} update, and will stop at {when} to take it.\n"
+        f"Your Switch cloud machine in the {workspace} workspace needs an "
+        f"update, and will stop at {when} to take it.\n"
         "\n"
         "Your agents' files are kept. The next message to one of them starts the "
         "machine again, on the updated version, as it does after it falls asleep.\n"
         "\n"
-        "To take the update sooner, let the machine fall asleep before then.\n"
+        "It takes the update sooner on its own once its agents have been idle "
+        "for a few minutes.\n"
     )
     e = html.escape
     message.add_alternative(
         "<!doctype html><html><body>"
         f"<p>Your Switch cloud machine in the <strong>{e(workspace)}</strong> "
-        f"workspace needs a {e(email.severity)} update, and will stop at "
-        f"{e(when)} to take it.</p>"
+        f"workspace needs an update, and will stop at {e(when)} to take it.</p>"
         "<p>Your agents' files are kept. The next message to one of them starts "
         "the machine again, on the updated version, as it does after it falls "
         "asleep.</p>"
-        "<p>To take the update sooner, let the machine fall asleep before then.</p>"
+        "<p>It takes the update sooner on its own once its agents have been "
+        "idle for a few minutes.</p>"
         "</body></html>",
         subtype="html",
     )

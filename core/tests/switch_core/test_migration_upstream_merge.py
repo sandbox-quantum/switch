@@ -133,6 +133,7 @@ _AFTER_SEVENTEENTH = (
     "182e110d454d",  # users.free_beta_seen_at
     "a7d3e91c4b62",  # invitations.organization_link and allowed_domains
     "b4e8c2d7f915",  # service_grants.chosen_resources and reach_checked_at
+    "e6b3d9a2c418",  # box_update_records idle stops, rollout_target_since
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

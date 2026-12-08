@@ -193,9 +193,11 @@ MACHINE_EVENTS: dict[str, frozenset[str]] = {
         }
     ),
     # `returned`: its owner came back to an app (`POST /hosted-machines/wake`).
-    "woken": frozenset({"message", "agent_placed", "owner", "returned"}),
+    # `update`: put to sleep for a box image update, woken on the new image.
+    "woken": frozenset({"message", "agent_placed", "owner", "returned", "update"}),
     # `admin`: an operator holds it stopped (`switch-cloud-machine stop`).
-    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up"}),
+    # `update`: put to sleep for a box image update (`visibility/box_updates`).
+    "stopped": frozenset({"idle", "owner", "retained", "admin", "gave_up", "update"}),
 }
 
 # A report older than this counts as gone, so a silent machine's agents drop
