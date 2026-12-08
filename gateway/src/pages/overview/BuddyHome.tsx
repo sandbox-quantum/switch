@@ -11,7 +11,7 @@ import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useAuth } from "../../data/AuthContext";
 import { fetchBridges, loadAgents, loadRooms } from "../../data/api";
-import { fetchManagedAgents } from "../../data/management";
+import { useOwnManagedAgents } from "../get-started/buddyPresence";
 import { GET_STARTED } from "../get-started/paths";
 import { askBuddy, buddyChatPath } from "../chats/askBuddy";
 import { warn } from "../chats/webChatClient";
@@ -85,11 +85,7 @@ export const BuddyHome = observer(function BuddyHome({
   }, [web]);
 
   // shortcut: an existing switch-buddy counts as ready, without Console's check that its device and AI login are up; add it when the web reads device reports.
-  const managed = useQuery({
-    queryKey: ["home-managed-agents"],
-    queryFn: fetchManagedAgents,
-    enabled: managementOffered,
-  });
+  const managed = useOwnManagedAgents(managementOffered);
   const buddy = findBuddy(managed.data);
   const chips = useHomeChips(web, buddy?.agent_id ?? null, userId, capabilities.administersWorkspace);
 
