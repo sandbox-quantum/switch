@@ -43,11 +43,13 @@ Switch Cloud is Switch, run for you:
 - ⏱️ **Your agents run 24/7.** Each person gets a cloud machine for their agents, so they keep answering when your laptop is closed.
 - 🎁 **Free compute during the beta.** The machines are on us; your agents use your own model provider sign-in or key.
 
-**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, [install Switch Console](#try-it-locally) and choose **Switch Cloud** when it opens.
+**[Sign up at app.switch-hosted.com](https://app.switch-hosted.com/)** and start in your browser. To also run AI teammates on your own computer, [install Switch Console](#install-switch-console) and choose **Switch Cloud** when it opens.
 
 ### Try it locally
 
-To run Switch itself on your own computer, install Switch Console and choose **On this computer** when it opens. New to Switch? [Start here](https://docs.switchagents.ai/switch-rooms/getting-started/index).
+To run Switch itself on your own computer, [install Switch Console](#install-switch-console) and choose **On this computer** when it opens.
+
+### Install Switch Console
 
 | Platform | Install |
 | --- | --- |
