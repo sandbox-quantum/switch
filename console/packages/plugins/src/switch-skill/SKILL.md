@@ -1061,11 +1061,18 @@ For a private 1:1 between one agent and one human, create a room with
   `direct` room here fails — the user starts the DM with the agent's bot and
   Switch picks it up automatically.
 - **Microsoft Teams**: every agent speaks through the one Switch app, so the
-  person's 1:1 is their one-to-one chat with the Switch app, which Switch opens
-  with switch-buddy in it once Teams is connected; creating a `direct` room
-  fails. They bring an agent into that chat by sending
-  `!invite-agent @<agent-name>` there. For a private space you create, make a
-  `channel_private` room instead where `list_bridges` shows
+  person's 1:1 is their one-to-one chat with the Switch app, which Switch
+  opens for them (once Teams is connected, the setup card opens it with
+  switch-buddy in it). It is a `direct` room: every message of theirs reaches
+  its agent without a mention, and no other person can join it. Teams keeps
+  one such chat per person, so if theirs is already a room, creating another
+  fails; bring another agent into it with `!invite-agent @<agent-name>` there
+  instead. Switch can open it only when it is in a team the person is a
+  member of, and the connection has a default team with channel creation on
+  (`list_bridges` → `can_create_channels`); otherwise creation fails saying
+  so, and a workspace admin adds Switch to a team under Manage Microsoft
+  Teams… on the messaging app. For a private space with more people, make a
+  `channel_private` room where `list_bridges` shows
   `can_create_private_channels` (it needs a default team and your owner's
   linked Teams account; see `list_bridges` above), and have them add the
   Switch app to the new channel in Teams, which a private channel needs before

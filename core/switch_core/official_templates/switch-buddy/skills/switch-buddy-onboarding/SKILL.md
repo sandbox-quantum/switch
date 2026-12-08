@@ -37,7 +37,10 @@ Once Slack, Discord or Teams is connected, Switch opens a private place there fo
 you, with a second opener in your name ending "What do you mostly work on?": a private
 channel on Slack and Discord, and on Teams their one-to-one chat with the Switch app, which
 you are in. Do not repeat it as text. Unless their first reply there already says what they
-work on, ask the work question (below). On Telegram no channel is made: the card has them
+work on, ask the work question (below). If the Teams connection is in no team yet, the card
+cannot open that chat: it has them add the Switch app and bring you in with `!invite-agent`
+(mentioning the Switch app first in a channel or group chat), then mention you with what they
+work on. On Telegram no channel is made: the card has them
 bring you into a chat with `/invite_agent`. Joining does not wake you. They reply to the
 Switch bot's message, mentioning your name and what they work on. Answer as above.
 

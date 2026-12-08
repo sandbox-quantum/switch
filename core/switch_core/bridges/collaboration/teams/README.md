@@ -145,8 +145,13 @@ but per-channel Graph subscriptions are skipped and an error is logged.
 
 ## Known limitations / follow-ups
 
-- **Switch-initiated DM rooms** are user-initiated (as on Mattermost);
-  bootstrapping one bot-side needs proactive app installation via Graph.
+- **Switch-initiated DM rooms** open the person's one-to-one chat with the
+  Switch app (Bot Connector `createConversation`). The bot finds the person's
+  `29:` id in the roster of a team the app is in, default team first, or
+  reaches someone who installed the app themselves by their Entra id. Switch
+  never installs the app for a person, so someone in no team with the app is
+  refused, with how to add Switch to a team. The chat's link is
+  `https://teams.microsoft.com/l/chat/0/0?users=28:<bot app id>&tenantId=<tenant>`.
 - **Files an agent sends are not relayed.** A bot can post a document only in
   a personal chat, after the person accepts each file; channels and group
   chats need Graph write access to every file in the organisation. Teams gets
