@@ -1268,6 +1268,8 @@ version of their own to them without also giving them a release of their own.
   as an open room you aren't in, or a reference a package lists to you
   without sharing it. Switch Console and the dashboard say "This chat isn't
   available" for a chat they are told isn't there.
+- **The dashboard's Agents page starts on your own agents;** choose All owners
+  for everyone's.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so

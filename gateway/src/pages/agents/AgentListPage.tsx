@@ -137,11 +137,14 @@ const FILTER_LABEL: Record<FilterField, { label: string; all: string }> = {
 
 function FilterSelect({
   field,
+  leading,
   options,
   value,
   onChange,
 }: {
   field: FilterField;
+  /** Offered above the "All …" option. */
+  leading: FilterOption[];
   options: FilterOption[];
   value: string;
   onChange: (value: string) => void;
@@ -150,9 +153,16 @@ function FilterSelect({
   return (
     <Select value={value} onValueChange={(next) => onChange(next as string)}>
       <SelectTrigger aria-label={label} className="h-9">
-        <SelectValue>{value === ALL ? all : (options.find((o) => o.value === value)?.label ?? value)}</SelectValue>
+        <SelectValue>
+          {value === ALL ? all : ([...leading, ...options].find((o) => o.value === value)?.label ?? value)}
+        </SelectValue>
       </SelectTrigger>
       <SelectContent>
+        {leading.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
         <SelectItem value={ALL}>{all}</SelectItem>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
@@ -254,10 +264,12 @@ function AgentList({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [query, setQuery] = useState("");
+  // An admin's list starts on their own agents, so everyone's switch-buddy
+  // does not crowd it; All owners is one choice away.
   const [filters, setFilters] = useState<Record<FilterField, string>>({
     type: ALL,
     parent: ALL,
-    owner: ALL,
+    owner: userId,
     status: ALL,
     device: ALL,
   });
@@ -280,8 +292,15 @@ function AgentList({
         .map((id) => ({ value: id, label: nameById.get(id) ?? id }))
         .sort(byLabel),
     ];
+    // The viewer is "My agents", above All owners, rather than one of them.
     const owners: FilterOption[] = [
-      ...[...new Map(rows.flatMap((agent) => (agent.owner_id ? [[agent.owner_id, agent.owner_name ?? agent.owner_id]] : []))).entries()]
+      ...[
+        ...new Map(
+          rows.flatMap((agent) =>
+            agent.owner_id && agent.owner_id !== userId ? [[agent.owner_id, agent.owner_name ?? agent.owner_id]] : [],
+          ),
+        ).entries(),
+      ]
         .map(([value, label]) => ({ value, label }))
         .sort(byLabel),
       ...(rows.some((agent) => !agent.owner_id) ? [{ value: NO_OWNER, label: "No owner" }] : []),
@@ -308,7 +327,8 @@ function AgentList({
       status: statuses,
       ...(showDevices ? { device: deviceOptions } : {}),
     };
-  }, [rows, nameById, devices, yours, showDevices, restOf]);
+  }, [rows, nameById, devices, yours, showDevices, restOf, userId]);
+  const leading: Partial<Record<FilterField, FilterOption[]>> = yours ? {} : { owner: [{ value: userId, label: "My agents" }] };
 
   const needle = query.trim().toLocaleLowerCase();
   const shown = rows
@@ -340,7 +360,14 @@ function AgentList({
     pendingBuddyMatches({ filters: offeredFilters, needle, name: buddy.expectedName, userId, userName })
       ? buddy.expectedName
       : null;
-  const filtering = needle !== "" || Object.values(filters).some((value) => value !== ALL);
+  // My agents is where an admin starts, so it is not counted as a filter
+  // here: when it hides every agent, the list says what it shows instead.
+  const filtering =
+    needle !== "" ||
+    (Object.keys(options) as FilterField[]).some(
+      (field) => filters[field] !== ALL && !(field === "owner" && filters[field] === userId),
+    );
+  const othersHidden = !yours && filters.owner === userId && !filtering && shown.length === 0 && rows.length > 0;
 
   const actionsFor = (agent: AgentListEntry): ReactNode => {
     const items: ReactNode[] = [];
@@ -457,6 +484,7 @@ function AgentList({
               <FilterSelect
                 key={field}
                 field={field}
+                leading={leading[field] ?? []}
                 options={options[field] ?? []}
                 value={filters[field]}
                 onChange={(value) => setFilters((current) => ({ ...current, [field]: value }))}
@@ -468,6 +496,9 @@ function AgentList({
           <p className="py-2 text-sm text-foreground-muted">
             {yours ? "None of your agents match these filters." : "No agent here matches these filters."}
           </p>
+        )}
+        {othersHidden && (
+          <p className="py-2 text-sm text-foreground-muted">Showing your agents. Choose All owners to see everyone's.</p>
         )}
         <AgentCardGrid>
           <AddAgentTile onClick={() => (managed ? setNewOpen(true) : setRegisterOpen(true))} />
@@ -543,7 +574,7 @@ function AgentList({
             setNotice({
               severity: "success",
               lines: [
-                yours
+                yours || filters.owner === userId
                   ? `Transferred "${transferring.name}". It's no longer yours, so it has left this list.`
                   : `Transferred "${transferring.name}".`,
               ],
