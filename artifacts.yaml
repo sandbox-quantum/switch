@@ -287,12 +287,16 @@ contracts:
     # Revision 11 adds finishing a web dashboard sign-in by hand, from the
     # address the browser landed on (`PastedAddress`).
     #
+    # Revision 12 adds the `name_tag` a GitHub App made from the manifest is
+    # named with (`StartManifest`), and dropping repositories a grant no
+    # longer reaches (`DropBody`).
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 11, accepts: 2 }
-      switch-console: { speaks: 11, accepts: 1 }
+      switch-core: { speaks: 12, accepts: 2 }
+      switch-console: { speaks: 12, accepts: 1 }
 
   stack-compose:
     description: >-
