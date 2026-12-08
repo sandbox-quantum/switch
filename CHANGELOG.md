@@ -428,6 +428,10 @@ version of their own to them without also giving them a release of their own.
   serves the new link.
 
 #### Changed
+- **A connector's agents show their own pictures.** On a connector's page, each
+  agent card and the "Add an agent to …" picker draw the agent's icon (or its
+  initials) instead of a generic robot, and the chosen agent's icon stays in
+  the field.
 - **Switch Cloud boxes sleep after 2 hours idle, not 30 minutes.**
   `HOSTED_IDLE_STOP_MINUTES` (Helm `switchCore.hostedIdleStopMinutes`) now
   defaults to 120, so a box someone is still working with stays awake between
