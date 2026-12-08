@@ -131,6 +131,7 @@ async def _granted(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
         )
@@ -213,7 +214,7 @@ class TestWhoMayCall:
 
 
 class TestRequests:
-    @pytest.mark.parametrize("service", ["nowhere", "monday"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -258,6 +259,8 @@ class TestResults:
             "gitlab",
             "google-workspace",
             "linear",
+            "marketo",
+            "monday",
             "notion",
             "pendo",
             "sentry",

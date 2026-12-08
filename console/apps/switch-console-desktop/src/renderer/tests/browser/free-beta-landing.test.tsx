@@ -180,6 +180,7 @@ const Window = observer(function Window() {
             activities={[]}
             onReply={() => {}}
             entrance={{ firstAgent: true, firstOwn: false, typed: true }}
+            direct={false}
           />
         )}
       </div>

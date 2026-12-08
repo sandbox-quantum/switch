@@ -1,4 +1,8 @@
 import type { DeviceWords } from '@switch-console/chat-ui/contracts/devices';
+import {
+  MACHINE_REST_BADGE,
+  type MachineRest,
+} from '@switch-console/chat-ui/model/cloud-machine-state';
 import { deviceState, type MachineCategory } from '@switch-console/chat-ui/model/device-state';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
@@ -28,12 +32,23 @@ const REFUSED_PROBLEMS = new Set(['not installed', 'not logged in', 'login expir
  * Whether an agent running `provider` can be moved to `machine`, by the rules
  * Switch places it by: the machine is connected, and has the provider
  * installed and not signed out. A sign-in it has not checked yet is let
- * through, as Switch lets it through.
+ * through, as Switch lets it through. `rest` is why a Switch Cloud machine
+ * that is not connected rests (`agentMachineRest`).
  */
-export function moveTarget(machine: OwnedMachine, provider: string): MoveTarget {
+export function moveTarget(
+  machine: OwnedMachine,
+  provider: string,
+  rest: MachineRest | null
+): MoveTarget {
   const name = providerDisplayName(provider) ?? provider;
   if (machine.state === 'revoked')
     return { selectable: false, tone: 'idle', line: 'Removed from Switch.' };
+  if (machine.state !== 'online' && rest)
+    return {
+      selectable: false,
+      tone: 'idle',
+      line: `${MACHINE_REST_BADGE[rest].label}. It can take agents once it is up.`,
+    };
   if (machine.state !== 'online')
     return {
       selectable: false,

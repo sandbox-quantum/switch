@@ -138,6 +138,7 @@ function OpenedChat() {
       activities={[]}
       onReply={() => {}}
       entrance={useChatEntrance('room-1')}
+      direct={false}
     />
   );
 }
@@ -166,6 +167,7 @@ async function land(opened = false): Promise<void> {
                 activities={[]}
                 onReply={() => {}}
                 entrance={{ firstAgent: true, firstOwn: false, typed: true }}
+                direct={false}
               />
             )
           )}

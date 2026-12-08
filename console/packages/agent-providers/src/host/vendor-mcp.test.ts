@@ -7,7 +7,12 @@ import { Redactions } from './redaction';
 import { type ServiceGrant, serviceGrantSchema, type ServiceTokenAnswer } from './service-access';
 import { ServiceNotices } from './service-notices';
 import type { HostAsk } from './session-channel';
-import { startVendorServers, textResult, type VendorServers } from './vendor-mcp';
+import {
+  startVendorServers,
+  textResult,
+  type VendorServers,
+  vendorAddressProblem,
+} from './vendor-mcp';
 
 const GOOD = 'synthetic-vendor-token-accepted-by-the-mcp-server';
 const STALE = 'synthetic-vendor-token-the-vendor-no-longer-takes';
@@ -448,6 +453,37 @@ describe('a granted vendor’s MCP servers', () => {
         describe: (tools) => tools,
       })
     ).rejects.toThrow('not served over HTTPS');
+  });
+
+  it.each([
+    ['https://mcp.example.test:8443/mcp', 'names a port or a user'],
+    ['https://user@mcp.example.test/mcp', 'names a port or a user'],
+    ['https://xn--80ak6aa92e.example.test/mcp', 'is not a host name Switch calls'],
+    ['https://127.0.0.1/mcp', 'is not a host name Switch calls'],
+    ['https://localhost/mcp', 'is not a host name Switch calls'],
+  ])('refuses a vendor server at %s', async (url, says) => {
+    await expect(
+      startVendorServers({
+        grants: [grant('example', [{ name: 'example', url }])],
+        ask: async () => null,
+        redactions: new Redactions(),
+        notices: new ServiceNotices(),
+        listTimeoutMs: 1_000,
+        callTimeoutMs: 1_000,
+        fetch,
+        describe: (tools) => tools,
+      })
+    ).rejects.toThrow(says);
+  });
+
+  it('takes a vendor server at an account in its host', () => {
+    expect(
+      vendorAddressProblem(
+        new URL(
+          'https://acme-xy123.snowflakecomputing.com/api/v2/databases/DB/schemas/S/mcp-servers/M'
+        )
+      )
+    ).toBeNull();
   });
 
   it('serves nothing for grants without MCP servers', async () => {

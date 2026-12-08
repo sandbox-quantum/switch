@@ -22,6 +22,31 @@ export const LIST_TIMEOUT_MS = 20_000;
 /** How long one tool call at a vendor may take. */
 export const CALL_TIMEOUT_MS = 120_000;
 
+// One DNS label, never an internationalized one (`xn--`), which can spell a
+// look-alike of another name.
+const HOST_LABEL = /^(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Why Switch may not call a vendor at `address`, or null where it may: it
+ * must be HTTPS, on the default port, name no user, and be a host name of two
+ * or more DNS labels, not an IP address. Core renders an account a vendor's
+ * app pins into the address, and checks it there; it is checked again here,
+ * where it is called.
+ */
+export function vendorAddressProblem(address: URL): string | null {
+  if (address.protocol !== 'https:') return 'is not served over HTTPS';
+  if (address.port !== '' || address.username !== '' || address.password !== '')
+    return 'names a port or a user';
+  const labels = address.hostname.split('.');
+  if (
+    labels.length < 2 ||
+    !labels.every((label) => HOST_LABEL.test(label)) ||
+    /^[0-9]+$/.test(labels[labels.length - 1] ?? '')
+  )
+    return 'is not a host name Switch calls';
+  return null;
+}
+
 export type VendorServers = {
   /** By MCP server name, as the coding tool is given them. */
   specs: Record<string, HttpMcpServerSpec>;
@@ -68,8 +93,15 @@ export async function startVendorServers(input: {
   try {
     for (const grant of input.grants) {
       for (const server of grant.mcp_servers) {
-        if (new URL(server.url).protocol !== 'https:')
-          throw new Error(`${grant.service}'s MCP server ${server.name} is not served over HTTPS.`);
+        // An address that names a token's field is checked once it is filled in.
+        const address = new URL(server.url);
+        const problem = server.url.includes('{')
+          ? address.protocol === 'https:'
+            ? null
+            : 'is not served over HTTPS'
+          : vendorAddressProblem(address);
+        if (problem !== null)
+          throw new Error(`${grant.service}'s MCP server ${server.name} ${problem}.`);
         const vendor = new VendorServer(grant.service, server, grant.listed_tools, input);
         const bearer = randomBytes(32).toString('hex');
         const served = await serveMcpOverHttp(bearer, {
@@ -194,9 +226,10 @@ class VendorServer {
     exchange: (client: Client) => Promise<T>
   ): Promise<T> {
     const url = new URL(credential.render(this.server.url));
-    if (url.protocol !== 'https:')
+    const problem = vendorAddressProblem(url);
+    if (problem !== null)
       throw new Error(
-        `${this.service}'s MCP server ${this.server.name} is not served over HTTPS once its address is filled in.`
+        `${this.service}'s MCP server ${this.server.name} ${problem} once its address is filled in.`
       );
     const headers = Object.fromEntries(
       Object.entries(this.server.headers).map(([name, template]) => [

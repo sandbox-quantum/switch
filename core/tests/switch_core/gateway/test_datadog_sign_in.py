@@ -75,7 +75,7 @@ def _world(
     *,
     public_url: str | None,
     named: RedirectMode | None,
-    allow_non_expiring_keys: bool = False,
+    allow_non_expiring_keys: bool | frozenset[str] = False,
 ) -> World:
     """The server as `main` builds it for Datadog: its adapter from the
     registry, the way back the server names, whether it allows keys that
@@ -206,6 +206,7 @@ async def _grant(session: AsyncSession, owner: User, account_id: str) -> Agent:
         tool_mode="deny",
         tools=[],
         resources={},
+        chosen_resources={},
         account_id=account_id,
         created_by=owner.id,
     )

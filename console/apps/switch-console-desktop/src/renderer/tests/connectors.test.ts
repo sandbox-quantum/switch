@@ -50,12 +50,12 @@ import {
 } from '@renderer/features/connectors/github-grant';
 import {
   OPEN_AGENT_NOTE,
+  addAgentIntro,
   addableAgents,
   agentsSummary,
   agentsUnlistedText,
   noAddableAgentsText,
   noAgentsText,
-  addAgentIntro,
   offersAddAgent,
   staleGrantsText,
   usesService,
@@ -720,6 +720,17 @@ describe('the profile', () => {
     expect(tokenLifetimeLabel(entry({ token_lifetime: null }))).toBe('Not stated');
     expect(tokenLifetimeLabel(entry({ auth_type: 'api_key' }))).toBe(
       "The key itself, which doesn't expire"
+    );
+  });
+
+  it('says agents added to keys handed to their machines share an integration identity', () => {
+    expect(addAgentIntro(entry({ name: 'Linear' }))).toBe(
+      'An agent you add acts as you at Linear, with what your connection allows.'
+    );
+    expect(
+      addAgentIntro(entry({ name: 'Marketo', auth_type: 'api_key', token_lifetime: 3600 }))
+    ).toBe(
+      'Agents share an integration identity in Marketo. Individual requests are not attributed to your personal account.'
     );
   });
 

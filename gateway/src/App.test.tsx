@@ -522,6 +522,7 @@ describe("the layout", () => {
       "Home",
       "Chats",
       "Agents",
+      "Rooms",
       "Templates",
       "Connectors",
       "Resources",
@@ -530,7 +531,7 @@ describe("the layout", () => {
   });
 
   it.each([
-    ["/rooms", "/chats?tab=rooms"],
+    ["/rooms/new", "/rooms?new=room"],
     ["/rooms/groups", "/settings/room-groups"],
   ])("sends %s, no page of its own, to %s", async (from, to) => {
     mockFetch(signedInAs("member"));

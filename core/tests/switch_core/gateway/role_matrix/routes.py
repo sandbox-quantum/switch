@@ -158,6 +158,18 @@ ROUTES: dict[str, Case] = {
         json={"access": "read", "resources": {}},
         why="Made on the owner's own connections; anyone else is told it isn't there.",
     ),
+    "POST /gateway/agents/{agent_id}/service-grants/{service}/check": post(
+        f"{G}/agents/{{granted_agent}}/service-grants/github/check",
+        owner(),
+        why="Made on the owner's own connections; anyone else is told it isn't there.",
+    ),
+    "POST /gateway/agents/{agent_id}/service-grants/{service}/drop": post(
+        f"{G}/agents/{{granted_agent}}/service-grants/github/drop",
+        # The owner reaches the drop, which refuses one still reached.
+        owner(ok=422),
+        json={"repository_ids": [1]},
+        why="Made on the owner's own connections; anyone else is told it isn't there.",
+    ),
     "DELETE /gateway/agents/{agent_id}/service-grants/{service}": delete(
         f"{G}/agents/{{granted_agent}}/service-grants/github", owner()
     ),
@@ -631,7 +643,11 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/organizations/current/connector-apps/{service}/manifest": post(
         f"{G}/organizations/current/connector-apps/github/manifest",
         org_admin(),
-        json={"redirect_url": "http://127.0.0.1:4100/created", "only_owner": False},
+        json={
+            "redirect_url": "http://127.0.0.1:4100/created",
+            "only_owner": False,
+            "name_tag": "a1b2c3",
+        },
     ),
     "POST /gateway/organizations/current/connector-apps/{service}/manifest/conversion": post(
         f"{G}/organizations/current/connector-apps/github/manifest/conversion",
@@ -688,7 +704,11 @@ ROUTES: dict[str, Case] = {
     "POST /gateway/connector-apps/{service}/manifest": post(
         f"{G}/connector-apps/github/manifest",
         operator(),
-        json={"redirect_url": "http://127.0.0.1:4100/created", "only_owner": False},
+        json={
+            "redirect_url": "http://127.0.0.1:4100/created",
+            "only_owner": False,
+            "name_tag": "a1b2c3",
+        },
         why=ONLY_ORGANIZATION,
     ),
     "POST /gateway/connector-apps/{service}/manifest/conversion": post(

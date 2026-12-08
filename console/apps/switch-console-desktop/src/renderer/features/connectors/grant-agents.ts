@@ -20,6 +20,9 @@ export function offersAddAgent(entry: ConnectionCatalogEntry): boolean {
 export function addAgentIntro(entry: ConnectionCatalogEntry): string {
   if (entry.grant_levels)
     return `An agent you add acts as you at ${entry.name}, with Read: only the tools that look things up. Give it Read and write from its Connections.`;
+  // Keys handed to agents' machines (Marketo's) belong to an API user, not the person.
+  if (entry.auth_type === 'api_key' && entry.token_lifetime !== null)
+    return `Agents share an integration identity in ${entry.name}. Individual requests are not attributed to your personal account.`;
   return `An agent you add acts as you at ${entry.name}, with what your connection allows.`;
 }
 

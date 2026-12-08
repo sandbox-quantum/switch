@@ -497,6 +497,7 @@ The personal agent relays that reason to the user as is.
 | `connector_not_connected` / `connector_revoked` | tokens | User hasn't connected the service, or revoked it |
 | `grant_missing` | tokens | The agent has no grant for that service |
 | `grant_account_changed` | tokens | The owner re-linked a different account at the vendor; the grant must be made again |
+| `grant_no_access` | tokens | The grant reaches none of what it chose now (a GitHub App that reaches none of its repositories); its owner can fix it, and asking again later may succeed |
 | `forbidden` | any | Authenticated, but not allowed this action, and `message` says why |
 | `definition_invalid` | status | The definition can't be applied, and `detail` says why |
 | `repo_clone_failed` | status | Clone or worktree failed |

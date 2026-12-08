@@ -412,6 +412,7 @@ class TestTheDriveFileProfile:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )
@@ -472,6 +473,7 @@ class TestTheProfileChanging:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )
@@ -580,6 +582,7 @@ class TestAgents:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
             )

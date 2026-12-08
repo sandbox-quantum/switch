@@ -1,10 +1,9 @@
-"""Telling a box's owner that a critical image update will stop their box.
+"""Telling a box's owner that an image update will stop their box.
 
-A critical box image update stops a box that is still awake at its deadline
-(`box_updates.py`). Before that, its owner gets an email naming the workspace,
-how urgent the update is and when the box stops, and saying that the next
-message wakes it as usual, on the new image. It names no box, image or
-anything on the box.
+A `high` or `low` box image update stops a box that is still awake at its
+deadline (`box_updates.py`). Before that, its owner gets an email naming the
+workspace and when the box stops, and saying that the next message wakes it
+as usual, on the new image. It names no box, image or anything on the box.
 
 The email goes through the relay invitations use (`gateway/invite_mail.py`,
 `GATEWAY_SMTP_*`). A deployment without one sends nothing and logs a warning,

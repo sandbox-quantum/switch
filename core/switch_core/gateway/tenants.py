@@ -3166,6 +3166,21 @@ async def remove_member(
     return removed
 
 
+async def check_member_removable(
+    session: AsyncSession, user_store: UserStore, tenant_id: str, user_id: str
+) -> None:
+    """`remove_member_from_workspace`'s refusals besides owning agents, read
+    without its locks on a session bound to `tenant_id`, for a caller that
+    deletes what they own first and must not do so for a removal that would
+    then be refused. The removal checks again under its locks."""
+    membership = await session.get(TenantMember, (tenant_id, user_id))
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Not a member of this workspace")
+    await _refuse_organization_admin(session, user_store, tenant_id, user_id)
+    if membership.role == "admin" and await user_store.count_admins(session) <= 1:
+        raise HTTPException(status_code=409, detail="Cannot remove the last admin")
+
+
 async def remove_member_from_workspace(
     session: AsyncSession,
     user_store: UserStore,
