@@ -2,7 +2,7 @@ import "@switch-console/chat-ui/theme.css";
 import { ConnectorsCatalog } from "@switch-console/chat-ui/components/connectors-catalog";
 import { LIST_PAGE_WIDTH } from "@switch-console/chat-ui/components/list-toolbar";
 import { ServerPage } from "@switch-console/chat-ui/components/server-page";
-import type { ConnectorsHost, ConnectorsTab } from "@switch-console/chat-ui/contracts/connectors";
+import { type ConnectorsHost, type ConnectorsTab, appInReviewNote } from "@switch-console/chat-ui/contracts/connectors";
 import { failureText } from "@switch-console/chat-ui/model/failures";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
@@ -12,6 +12,7 @@ import { ArrowRight } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { matchesQuery } from "../../components/connectors/CatalogueGrid";
+import ConfirmDialog from "../../components/ConfirmDialog";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type ServiceConnection,
@@ -74,6 +75,9 @@ export default function ConnectorsPage() {
   const [query, setQuery] = useState("");
   const [keyFor, setKeyFor] = useState<ServiceConnection | null>(null);
   const [pasteFor, setPasteFor] = useState<ServiceConnection | null>(null);
+  // Signing in through the server's app while the vendor still reviews it:
+  // what its sign-in page will warn, said before leaving for it.
+  const [reviewFor, setReviewFor] = useState<ServiceConnection | null>(null);
   const [choosingFor, setChoosingFor] = useState<ServiceConnection | null>(null);
   // How to sign in, for a vendor whose admin must approve Switch first.
   const [wayFor, setWayFor] = useState<ServiceConnection | null>(null);
@@ -124,6 +128,10 @@ export default function ConnectorsPage() {
     }
     if (connection.sign_in_choices?.length) {
       setChoosingFor(connection);
+      return;
+    }
+    if (connection.app_in_review) {
+      setReviewFor(connection);
       return;
     }
     leave(connection.slug, null, {}).catch((err: unknown) => setConnectError(errorText(err)));
@@ -263,6 +271,17 @@ export default function ConnectorsPage() {
             setKeyFor(null);
             void load();
           }}
+        />
+      )}
+      {reviewFor && (
+        <ConfirmDialog
+          open
+          title={`Connect ${reviewFor.name}`}
+          description={appInReviewNote(reviewFor.publisher ?? reviewFor.name)}
+          confirmLabel="Continue"
+          tone="plain"
+          onConfirm={() => leave(reviewFor.slug, null, {})}
+          onClose={() => setReviewFor(null)}
         />
       )}
       {choosingFor && (

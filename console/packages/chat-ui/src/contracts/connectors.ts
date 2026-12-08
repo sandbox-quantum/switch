@@ -8,6 +8,23 @@ export const FIX_LABEL = {
   turn_on: 'Turn on',
 } as const satisfies Record<ConnectorFix, string>;
 
+/** Whose registered app a sign-in goes through: the organization's own, or the server's. */
+export type SignInApp = 'organization' | 'server';
+
+/** "through Switch's app", "through your organization's app": said after how a connector signs in. */
+export function throughApp(app: SignInApp): string {
+  return app === 'organization' ? "through your organization's app" : "through Switch's app";
+}
+
+/**
+ * Said before someone signs in through the server's own app while the
+ * vendor is still reviewing it, so its consent page warns that it is
+ * unverified (`app_in_review`).
+ */
+export function appInReviewNote(vendor: string): string {
+  return `${vendor} is still verifying Switch's app, so its sign-in page will say ${vendor} hasn't verified this app. Choose Advanced, then the "Go to …" link under it to continue.`;
+}
+
 export type ConnectorTone = 'muted' | 'problem' | 'good';
 
 /** The badge variant for a card's tone. */

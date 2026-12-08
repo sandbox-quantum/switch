@@ -331,6 +331,8 @@ export default function ConnectorAppCard({
           app={app}
           publicUrl={publicUrl}
           mode={setup}
+          // An organization's card is itself in a side panel; its setup opens as one too.
+          surface={scope === "organization" ? "panel" : "dialog"}
           open
           onClose={() => setSetup(null)}
           onSaved={(result) => saved(`${app.name} is ready.`, result)}

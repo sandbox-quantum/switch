@@ -160,6 +160,48 @@ describe("a connector's page", () => {
     expect(within(general).getByText("https://mcp.example.test/mcp")).toBeTruthy();
   });
 
+  it("warns before signing in through Switch's app while the vendor still verifies it", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        sign_in_app: "server",
+        app_in_review: true,
+      }),
+    );
+    renderPage("google-workspace");
+
+    expect(await screen.findByRole("button", { name: "Connect Google Workspace" })).toBeTruthy();
+    expect(screen.getByTestId("app-in-review").textContent).toContain(
+      "Google is still verifying Switch's app, so its sign-in page will say Google hasn't verified this app.",
+    );
+    const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through Switch's app")).toBeTruthy();
+  });
+
+  it("says nothing of a review once connected, or through the organization's app", async () => {
+    signedIn();
+    server(
+      serviceConnection({
+        slug: "google-workspace",
+        name: "Google Workspace",
+        publisher: "Google",
+        web_sign_in: true,
+        status: "active",
+        sign_in_app: "organization",
+        app_in_review: false,
+      }),
+    );
+    renderPage("google-workspace");
+
+    const general = (await screen.findByRole("heading", { name: "General" })).closest("section") as HTMLElement;
+    expect(within(general).getByText("Sign in at Google, through your organization's app")).toBeTruthy();
+    expect(screen.queryByTestId("app-in-review")).toBeNull();
+  });
+
   it("sends a sign-in to Switch Console, where it can finish", async () => {
     signedIn();
     server(serviceConnection());

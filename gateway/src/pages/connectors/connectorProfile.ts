@@ -4,7 +4,7 @@
  * connector is off in the workspace and who can change that, and the lines
  * its facts and lists read.
  */
-import type { ConnectorCardView } from "@switch-console/chat-ui/contracts/connectors";
+import { type ConnectorCardView, throughApp } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ConnectedPerson,
   ServiceConnection,
@@ -237,6 +237,7 @@ export function signInLabel(
     | "sign_in_unavailable_reason"
     | "app_source"
     | "github_app_slug"
+    | "sign_in_app"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -248,7 +249,8 @@ export function signInLabel(
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
       : `Sign in with GitHub, through ${githubAppLabel(connection)}`;
-  return `Sign in at ${connection.publisher ?? connection.name}`;
+  const at = `Sign in at ${connection.publisher ?? connection.name}`;
+  return connection.sign_in_app ? `${at}, ${throughApp(connection.sign_in_app)}` : at;
 }
 
 function plural(count: number, unit: string): string {

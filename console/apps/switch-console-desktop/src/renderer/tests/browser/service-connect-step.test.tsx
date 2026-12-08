@@ -196,6 +196,29 @@ it('says what limits agent access before the sign-in starts', async () => {
   expect(dialog().textContent).toContain('Agents have Example for the hour after each sign-in.');
 });
 
+it('says before the sign-in that the vendor will warn of an app it is still verifying', async () => {
+  await render(
+    <ServiceConnectStep
+      calls={serverServiceCalls('server')}
+      connection={{ ...EXAMPLE, publisher: 'Google', sign_in_app: 'server', app_in_review: true }}
+      reconnecting={false}
+      startOn={null}
+      onBack={() => {}}
+      onConnected={() => {}}
+    />
+  );
+
+  expect(dialog().textContent).toContain(
+    "Google is still verifying Switch's app, so its sign-in page will say Google hasn't verified this app."
+  );
+});
+
+it('says nothing of a review for an app the vendor has verified', async () => {
+  await render(connectStep());
+
+  expect(dialog().textContent).not.toContain('still verifying');
+});
+
 it('says nothing more for a service without such a limit', async () => {
   await render(connectStep());
 

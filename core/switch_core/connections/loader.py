@@ -1483,6 +1483,25 @@ def load_catalog(root: Path) -> dict[str, Connection]:
     return catalog
 
 
+def apps_in_review(catalog: dict[str, Connection], named: list[str]) -> frozenset[str]:
+    """The services in `named` (`SERVICE_APPS_IN_REVIEW`), each one that signs
+    in through an app the server registers at its vendor. Any other stops
+    the server."""
+    for slug in named:
+        entry = catalog.get(slug)
+        if entry is None:
+            raise CatalogError(
+                f"SERVICE_APPS_IN_REVIEW names a service not in the catalog: {slug}"
+            )
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "static":
+            raise CatalogError(
+                f"SERVICE_APPS_IN_REVIEW names {slug}, which does not sign in "
+                "through an app this server registers."
+            )
+    return frozenset(named)
+
+
 def with_access_profiles(
     catalog: dict[str, Connection], chosen: dict[str, str]
 ) -> dict[str, Connection]:

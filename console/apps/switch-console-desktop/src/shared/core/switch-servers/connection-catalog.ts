@@ -152,6 +152,17 @@ export const connectionCatalogEntrySchema = z.object({
    */
   github_app_slug: z.string().nullish(),
   /**
+   * Whose registered app a sign-in goes through, for a connector whose app
+   * the server's operator or an organization registers at the vendor. Null
+   * for any other, and from older servers.
+   */
+  sign_in_app: z.enum(['organization', 'server']).nullish(),
+  /**
+   * Whether that app is the server's and the vendor is still reviewing it,
+   * so its sign-in page warns it is unverified. False from older servers.
+   */
+  app_in_review: z.boolean().nullish(),
+  /**
    * Why it can be granted for reading only on the server (its GitHub App
    * lacks the write permissions), for a form to say beside the write choice
    * it disables. Null where writing can be granted too, and from a server
@@ -249,6 +260,8 @@ export const connectionCatalogSchema = z.object({
         server_setup_needed: true,
         app_source: true,
         github_app_slug: true,
+        sign_in_app: true,
+        app_in_review: true,
         read_only_reason: true,
         pass_through: true,
         token_lifetime: true,
@@ -291,6 +304,8 @@ export const serviceConnectionsSchema = z.object({
       server_setup_needed: z.boolean().default(false),
       app_source: z.enum(['organization', 'server']).nullable().default(null),
       github_app_slug: z.string().nullable().default(null),
+      sign_in_app: z.enum(['organization', 'server']).nullable().default(null),
+      app_in_review: z.boolean().default(false),
       read_only_reason: z.string().nullable().default(null),
       pass_through: z.boolean().default(false),
       token_lifetime: z.number().nullable().default(null),

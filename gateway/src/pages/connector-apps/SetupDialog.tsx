@@ -9,6 +9,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Drawer,
   FormControlLabel,
   IconButton,
   Link,
@@ -19,7 +20,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type ConnectorApp,
   type ConnectorAppField,
@@ -178,6 +179,41 @@ export function SecretInputs({
   );
 }
 
+/** Where the setup shows: a dialog over the page, or a panel at its side. */
+export type SetupSurface = "dialog" | "panel";
+
+/** The same width and white background as an app's own side panel, so both read as one. */
+export const SIDE_PANEL_PAPER = {
+  width: { xs: "100%", sm: 480 },
+  backgroundColor: "var(--sw-card)",
+} as const;
+
+function Surface({
+  surface,
+  open,
+  onClose,
+  children,
+}: {
+  surface: SetupSurface;
+  open: boolean;
+  onClose: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  if (surface === "dialog")
+    return (
+      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+        {children}
+      </Dialog>
+    );
+  return (
+    <Drawer anchor="right" open={open} onClose={onClose} slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}>
+      <Box role="region" aria-label="App setup" sx={{ display: "flex", flexDirection: "column", minHeight: "100%" }}>
+        {children}
+      </Box>
+    </Drawer>
+  );
+}
+
 /**
  * Setting up an app, entering it again, or switching to a different one:
  * create it at the vendor, paste its values, and check and save in one
@@ -187,6 +223,7 @@ export default function SetupDialog({
   app,
   publicUrl,
   mode,
+  surface,
   open,
   onClose,
   onSaved,
@@ -194,6 +231,7 @@ export default function SetupDialog({
   app: ConnectorApp;
   publicUrl: string | null;
   mode: SetupMode;
+  surface: SetupSurface;
   open: boolean;
   onClose: () => void;
   onSaved: (saved: SavedConnectorApp) => void;
@@ -269,7 +307,7 @@ export default function SetupDialog({
 
   if (offersOneClick(app, mode) && publicUrl !== null && !byHand)
     return (
-      <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <Surface surface={surface} open={open} onClose={onClose}>
         <DialogTitle>{title}</DialogTitle>
         <GitHubOneClick
           service={app.slug}
@@ -279,11 +317,11 @@ export default function SetupDialog({
           onByHand={() => setByHand(true)}
           onCancel={onClose}
         />
-      </Dialog>
+      </Surface>
     );
 
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
+    <Surface surface={surface} open={open} onClose={busy ? undefined : onClose}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -469,6 +507,6 @@ export default function SetupDialog({
           </Button>
         )}
       </DialogActions>
-    </Dialog>
+    </Surface>
   );
 }

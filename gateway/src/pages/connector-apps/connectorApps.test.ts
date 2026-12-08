@@ -3,6 +3,7 @@ import {
   actionLabel,
   attention,
   audienceText,
+  readsAllOfDrive,
   cardOrder,
   cardState,
   changeBlocked,
@@ -258,12 +259,26 @@ describe("wording", () => {
   it("changes only the instructions with who will connect", () => {
     const internal = setupInstructions(NONE, "internal", PUBLIC_URL);
     const external = setupInstructions(NONE, "external", PUBLIC_URL);
-    expect(internal[2]!.text).toBe(audienceText("internal"));
-    expect(external[2]!.text).toBe(audienceText("external"));
+    expect(internal[2]!.text).toBe(audienceText("internal", readsAllOfDrive(NONE)));
+    expect(external[2]!.text).toBe(audienceText("external", readsAllOfDrive(NONE)));
     expect(internal.filter((_, i) => i !== 2)).toEqual(external.filter((_, i) => i !== 2));
-    expect(audienceText("external")).toMatch(/add the people who will try it as test users/);
-    expect(audienceText("external")).toMatch(/reconnect every 7 days/);
-    expect(audienceText("external")).toMatch(/security assessment renewed every year/);
+    expect(audienceText("external", true)).toMatch(/add the people who will try it as test users/);
+    expect(audienceText("external", true)).toMatch(/reconnect every 7 days/);
+    expect(audienceText("external", true)).toMatch(/security assessment renewed every year/);
+  });
+
+  it("says Internal needs a project in a Workspace organization", () => {
+    expect(audienceText("internal", false)).toMatch(/only when the project belongs to your Google Workspace organization/);
+    expect(audienceText("internal", false)).toMatch(/create the project under your organization, or choose External/);
+  });
+
+  it("asks for a security assessment only where Switch reads all of Drive", () => {
+    const driveFile = { scopes: ["https://www.googleapis.com/auth/drive.file"] };
+    const allOfDrive = { scopes: ["https://www.googleapis.com/auth/drive.readonly"] };
+    expect(readsAllOfDrive(driveFile)).toBe(false);
+    expect(readsAllOfDrive(allOfDrive)).toBe(true);
+    expect(audienceText("external", false)).not.toMatch(/security assessment/);
+    expect(audienceText("external", false)).toMatch(/publish the app and ask Google to verify it/);
   });
 
   it("walks Google's set-up page by page, each with its link", () => {

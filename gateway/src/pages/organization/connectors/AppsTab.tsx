@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  ButtonBase,
   Chip,
   Drawer,
   IconButton,
@@ -26,7 +25,7 @@ import {
   setUpLine,
 } from "../../connector-apps/connectorApps";
 import { ConnectorAppScopeContext } from "../../connector-apps/scope";
-import SetupDialog from "../../connector-apps/SetupDialog";
+import SetupDialog, { SIDE_PANEL_PAPER } from "../../connector-apps/SetupDialog";
 import { appRowStatus } from "./orgConnectors";
 
 const CHIP_COLOR = {
@@ -63,13 +62,14 @@ function AppRow({
   const state = cardState(app, checkFailure);
   // Held back for the same reasons as the panel's own button.
   const offerSetUp = state === "not_set_up" && !changeBlocked(app, publicUrl);
+  const usingSwitchs = state === "not_set_up" && app.server_app === true;
   return (
     <Stack
       direction="row"
       spacing={1.5}
       sx={{
         alignItems: "center",
-        pr: offerSetUp ? 2 : 0,
+        p: 1.5,
         border: "1px solid var(--sw-border)",
         borderRadius: "10px",
         backgroundColor: "var(--sw-card)",
@@ -77,38 +77,34 @@ function AppRow({
       }}
       data-testid={`org-app-${app.slug}`}
     >
-      <ButtonBase
-        onClick={onOpen}
-        sx={{
-          flex: 1,
-          minWidth: 0,
-          justifyContent: "flex-start",
-          textAlign: "left",
-          gap: 1.5,
-          p: 1.5,
-          borderRadius: "10px",
-          "&:hover": { backgroundColor: "var(--sw-muted)" },
-        }}
-      >
-        <BrandTile slug={app.slug} name={app.name} size={40} />
-        <Box sx={{ minWidth: 0 }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-              {app.name}
-            </Typography>
-            <Chip size="small" color={CHIP_COLOR[state]} label={appRowStatus(app, state)} />
-          </Stack>
-          <Typography variant="body2" color="text.secondary" noWrap sx={{ mt: 0.25 }}>
-            {rowLine(app, checkFailure)}
+      <BrandTile slug={app.slug} name={app.name} size={40} />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+            {app.name}
           </Typography>
-        </Box>
-      </ButtonBase>
-      {/* Outside the row's hit area, so setting up doesn't also open the panel. */}
-      {offerSetUp && (
-        <Button variant="outlined" size="small" onClick={onSetUp} sx={{ flexShrink: 0 }}>
-          {app.server_app === true ? "Set up your own" : "Set up"}
+          <Chip size="small" color={CHIP_COLOR[state]} label={appRowStatus(app, state)} />
+        </Stack>
+        <Typography variant="body2" color="text.secondary" noWrap sx={{ mt: 0.25 }}>
+          {rowLine(app, checkFailure)}
+        </Typography>
+      </Box>
+      {/* Each choice is a button of its own, and both open in the side panel. */}
+      <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+        <Button
+          variant="outlined"
+          size="small"
+          onClick={onOpen}
+          aria-label={`${usingSwitchs ? "View Switch's app for" : offerSetUp ? "Details of" : "Manage"} ${app.name}`}
+        >
+          {usingSwitchs ? "View Switch's app" : offerSetUp ? "Details" : "Manage"}
         </Button>
-      )}
+        {offerSetUp && (
+          <Button variant="outlined" size="small" onClick={onSetUp}>
+            {app.server_app === true ? "Set up your own" : "Set up"}
+          </Button>
+        )}
+      </Stack>
     </Stack>
   );
 }
@@ -168,7 +164,10 @@ export default function AppsTab({
             selected={app.slug === openApp}
             publicUrl={apps.public_url}
             onOpen={() => onOpenApp(app.slug === openApp ? null : app.slug)}
-            onSetUp={() => setSettingUp(app)}
+            onSetUp={() => {
+              onOpenApp(null);
+              setSettingUp(app);
+            }}
           />
         ))}
       </Stack>
@@ -176,7 +175,7 @@ export default function AppsTab({
         anchor="right"
         open={opened !== null}
         onClose={() => onOpenApp(null)}
-        slotProps={{ paper: { sx: { width: { xs: "100%", sm: 440 } } } }}
+        slotProps={{ paper: { sx: SIDE_PANEL_PAPER } }}
       >
         {opened && (
           <Stack spacing={2} sx={{ p: 3 }} role="region" aria-label={`${opened.name} app`}>
@@ -230,6 +229,7 @@ export default function AppsTab({
           app={settingUp}
           publicUrl={apps.public_url}
           mode={settingUp.saved_client_id !== null ? "enter_again" : "set_up"}
+          surface="panel"
           open
           onClose={() => setSettingUp(null)}
           onSaved={() => {

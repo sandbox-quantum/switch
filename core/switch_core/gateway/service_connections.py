@@ -179,6 +179,19 @@ async def list_service_connections(
                 # Whose app it signs in through here: "organization" where the
                 # workspace's organization saved its own, else "server".
                 "app_source": standing.source,
+                # Whose registered app a sign-in goes through, for an entry
+                # whose app the server's operator or an organization
+                # registers at the vendor: "organization" or "server"; null
+                # for any other (GitHub says its App in `github_app_slug`).
+                "sign_in_app": standing.source
+                if definition.auth.oauth is not None
+                and definition.auth.oauth.registration == "static"
+                else None,
+                # Whether that app is the server's and still awaits the
+                # vendor's review (`SERVICE_APPS_IN_REVIEW`), so the vendor's
+                # consent page will warn that it is unverified.
+                "app_in_review": standing.source == "server"
+                and flows.app_in_review(definition.slug),
                 # The GitHub App it signs in through, as its URL names it
                 # (github.com/apps/<slug>), so a person can tell which; null
                 # for any other service, or with no App.

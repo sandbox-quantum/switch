@@ -244,11 +244,33 @@ describe("Organization settings › Connectors", () => {
     const row = await screen.findByTestId("org-app-google-workspace");
     expect(within(row).getByText("Set up")).toBeTruthy();
     expect(within(row).getByText("Set up 2026-10-01 · changed by Ada, 2026-10-15")).toBeTruthy();
-    fireEvent.click(within(row).getByText("Google Workspace"));
+    fireEvent.click(within(row).getByRole("button", { name: "Manage Google Workspace" }));
 
     const panel = await screen.findByRole("region", { name: "Google Workspace app" });
     expect(within(panel).getByText("example-client-id")).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toContain("app=google-workspace");
+  });
+
+  it("offers Switch's app and the organization's own as two buttons, both in a side panel", async () => {
+    answer(
+      lists([], [app({ source: "none", saved_client_id: null, server_app: true, created_at: null })]),
+    );
+    renderAt("/settings/org/connectors?tab=apps");
+
+    const row = await screen.findByTestId("org-app-google-workspace");
+    // The row itself opens nothing: only its buttons do.
+    fireEvent.click(within(row).getByText("Google Workspace"));
+    expect(screen.queryByRole("region", { name: "Google Workspace app" })).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Set up your own" }));
+    const setup = await screen.findByRole("region", { name: "App setup" });
+    expect(within(setup).getByText("Set up Google Workspace")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Set up Google Workspace" })).toBeNull();
+    fireEvent.click(within(setup).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "App setup" })).toBeNull());
+
+    fireEvent.click(within(row).getByRole("button", { name: "View Switch's app for Google Workspace" }));
+    expect(await screen.findByRole("region", { name: "Google Workspace app" })).toBeTruthy();
   });
 
   it("counts what removing an app touches before it goes", async () => {

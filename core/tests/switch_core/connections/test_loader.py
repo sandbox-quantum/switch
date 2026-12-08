@@ -12,6 +12,7 @@ from switch_core.connections.loader import (
     MAX_SKILL_BYTES,
     CatalogError,
     ChoicesError,
+    apps_in_review,
     choice_key,
     load_catalog,
     with_access_profiles,
@@ -962,6 +963,25 @@ def test_a_server_choosing_no_profile_offers_the_catalog_as_shipped():
 def test_a_profile_the_catalog_does_not_have_stops_the_server(chosen, message):
     with pytest.raises(CatalogError, match=message):
         with_access_profiles(CATALOG, chosen)
+
+
+def test_apps_in_review_names_services_with_a_registered_app():
+    assert apps_in_review(CATALOG, ["google-workspace", "bigquery"]) == frozenset(
+        {"google-workspace", "bigquery"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("named", "message"),
+    [
+        (["jira"], "names a service not in the catalog: jira"),
+        (["github"], "names github, which does not sign in through an app"),
+        (["datadog"], "names datadog, which does not sign in through an app"),
+    ],
+)
+def test_an_app_in_review_without_a_registered_app_stops_the_server(named, message):
+    with pytest.raises(CatalogError, match=message):
+        apps_in_review(CATALOG, named)
 
 
 # The endpoint and scope values come from GitLab's published MCP

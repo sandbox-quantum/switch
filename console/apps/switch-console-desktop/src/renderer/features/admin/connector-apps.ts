@@ -288,10 +288,24 @@ export function asksForOrgAddress(app: Pick<ConnectorApp, 'slug'>): boolean {
   return app.slug === SALESFORCE;
 }
 
-export function audienceText(audience: Audience): string {
-  return audience === 'internal'
-    ? "Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app."
-    : "Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, and they must reconnect every 7 days. Because Switch reads Drive, Google's review includes a security assessment renewed every year.";
+/** Whether a sign-in asks for all of Drive (`drive` or `drive.readonly`), which Google reviews more closely. */
+export function readsAllOfDrive(app: Pick<ConnectorApp, 'scopes'>): boolean {
+  return app.scopes.some(
+    (scope) => scope.endsWith('/auth/drive') || scope.endsWith('/auth/drive.readonly')
+  );
+}
+
+/** Said beside choosing Internal: Google offers it only to a project in a Workspace organization. */
+export const INTERNAL_NEEDS_ORGANIZATION =
+  "Google offers Internal only when the project belongs to your Google Workspace organization. If it's greyed out, create the project under your organization, or choose External.";
+
+export function audienceText(audience: Audience, allOfDrive: boolean): string {
+  if (audience === 'internal')
+    return `Under Audience, choose Internal. Only people in your Google organization can connect, and Google doesn't need to review the app. ${INTERNAL_NEEDS_ORGANIZATION}`;
+  const review = allOfDrive
+    ? " Because Switch reads all of Drive, Google's review includes a security assessment renewed every year."
+    : ' To let anyone else connect, publish the app and ask Google to verify it.';
+  return `Under Audience, choose External, and add the people who will try it as test users. Until Google verifies the app, only test users can connect, they see a warning that Google hasn't verified it, and they must reconnect every 7 days.${review}`;
 }
 
 const GOOGLE_CLOUD = 'https://console.cloud.google.com';
@@ -461,7 +475,7 @@ export function setupInstructions(
         fields: [],
       },
       {
-        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days.',
+        text: 'In Google Auth Platform, under Branding, enter an app name people will recognise and a support email. Under Audience, choose who can sign in: Internal for your organization only, or External with each person added as a test user until the app is published. Until then, Google ends each sign-in after 7 days. Internal is offered only when the project belongs to your Google Workspace organization.',
         copy: [],
         link: { label: 'Open Branding', href: `${GOOGLE_CLOUD}/auth/branding` },
         items: [],
@@ -553,7 +567,7 @@ export function setupInstructions(
   if (app.slug === GOOGLE)
     return [
       {
-        text: 'In Google Cloud, create a project for Switch, or pick an existing one.',
+        text: 'In Google Cloud, create a project for Switch, or pick an existing one. To offer it only to your organization, choose your organization under Location.',
         copy: [],
         link: { label: 'Create a project', href: `${GOOGLE_CLOUD}/projectcreate` },
         items: [],
@@ -567,7 +581,7 @@ export function setupInstructions(
         fields: [],
       },
       {
-        text: audienceText(audience),
+        text: audienceText(audience, readsAllOfDrive(app)),
         copy: [],
         link: { label: 'Open Audience', href: `${GOOGLE_CLOUD}/auth/audience` },
         items: [],

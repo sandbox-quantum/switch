@@ -1,3 +1,4 @@
+import { appInReviewNote } from '@switch-console/chat-ui/contracts/connectors';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   DialogContentArea,
@@ -206,6 +207,12 @@ export function ServiceConnectStep({
     />
   );
   const showsPaste = offersConnect && !flowId && pasteMethod !== null;
+  // Signing in through the server's app while the vendor still reviews it:
+  // what its sign-in page will warn, and how to go on.
+  const inReview =
+    connection.app_in_review === true && !connected
+      ? appInReviewNote(connection.publisher ?? name)
+      : null;
   return (
     <>
       <DialogHeader showCloseButton={closable}>
@@ -226,6 +233,7 @@ export function ServiceConnectStep({
                 </p>
               )}
               {hint && <p className="text-sm text-foreground-muted">{hint}</p>}
+              {inReview && <p className="text-sm text-foreground-muted">{inReview}</p>}
             </>
           )
         ) : showsPaste && pasteMethod ? (
@@ -284,6 +292,11 @@ export function ServiceConnectStep({
                 {pastedReach
                   ? `Disconnecting removes what you pasted from Switch, and every agent's access to ${name}.`
                   : `Disconnecting removes the sign-in Switch keeps, and every agent's access to ${name}.`}
+              </p>
+            )}
+            {offersConnect && inReview && (
+              <p role="note" className="rounded-md border p-3 text-sm text-foreground-muted">
+                {inReview}
               </p>
             )}
             {offersConnect && pickers}

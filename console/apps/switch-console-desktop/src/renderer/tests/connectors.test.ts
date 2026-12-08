@@ -673,6 +673,12 @@ describe('the profile', () => {
       'Sign in at Atlassian'
     );
     expect(signInLabel(entry({ auth_type: 'api_key' }))).toBe('Key');
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'server' }))).toBe(
+      "Sign in at Google, through Switch's app"
+    );
+    expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
+      "Sign in at Google, through your organization's app"
+    );
     expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
     expect(
       signInLabel(

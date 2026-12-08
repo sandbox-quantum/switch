@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorApp, ConnectorApps } from "../../data/api";
 import ConnectorAppsPage from "./ConnectorAppsPage";
-import { audienceText, PUBLIC_URL_BANNER } from "./connectorApps";
+import { PUBLIC_URL_BANNER } from "./connectorApps";
 import { app } from "./testFixtures";
 
 const NONE_GOOGLE = app({
@@ -187,10 +187,10 @@ describe("ConnectorAppsPage", () => {
     });
     render(<ConnectorAppsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up Google Workspace" }));
-    expect(screen.getByText(audienceText("internal"))).toBeTruthy();
+    expect(screen.getByText(/Under Audience, choose Internal/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Anyone with a Google account"));
-    expect(screen.getByText(audienceText("external"))).toBeTruthy();
-    expect(screen.queryByText(audienceText("internal"))).toBeNull();
+    expect(screen.getByText(/Under Audience, choose External/)).toBeTruthy();
+    expect(screen.queryByText(/Under Audience, choose Internal/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
 
     const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
