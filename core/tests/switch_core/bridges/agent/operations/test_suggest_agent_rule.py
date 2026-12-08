@@ -12,7 +12,7 @@ from switch_core.bridges.agent.operations.callctx import (
     set_call_context,
 )
 from switch_core.bridges.agent.operations.rule_links import suggest_agent_rule
-from switch_core.db.models import Room
+from switch_core.db.models import Room, RoomGroup
 from switch_core.deeplinks import parse_console_link
 
 
@@ -70,6 +70,37 @@ async def test_the_link_names_the_agent_the_people_the_agents_and_the_rooms(
     link = parse_console_link(out["link"])
     assert link is not None
     assert link.page == "agent-rule"
+
+
+async def test_anyone_in_a_room_group_named_by_its_path(env: dict[str, Any]) -> None:
+    async with env["session_factory"]() as session:
+        group = RoomGroup(name="Incidents")
+        session.add(group)
+        await session.commit()
+        group_id = group.id
+
+    out = await _suggest(
+        env, agent_name="claude-code.alice", anyone=True, room_groups=["Incidents"]
+    )
+
+    assert out["link"] == (
+        f"switchdash://open/agent-rule/{env['agent_id']}"
+        f"?allow_anyone=1&in_group={group_id}"
+    )
+    assert parse_console_link(out["link"]) is not None
+
+
+async def test_anyone_in_a_room(env: dict[str, Any]) -> None:
+    room = await _room(env)
+    out = await _suggest(
+        env, agent_name="claude-code.alice", anyone=True, room_ids=[room]
+    )
+    assert out["link"].endswith(f"?allow_anyone=1&in_room={room}")
+
+
+async def test_anyone_in_every_room_is_not_a_rule(env: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="Anyone setting"):
+        await _suggest(env, agent_name="claude-code.alice", anyone=True)
 
 
 async def test_a_rule_that_names_nobody_has_no_link(env: dict[str, Any]) -> None:

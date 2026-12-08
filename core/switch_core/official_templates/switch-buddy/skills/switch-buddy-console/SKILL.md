@@ -20,7 +20,7 @@ page in the web dashboard for someone chatting there.
 | Every agent | `switchdash://open/agents` |
 | Add a new agent | `switchdash://open/agents/new` |
 | An agent's page (`tab=chats`, `tab=connections` for its services, or `tab=settings`) | `switchdash://open/agent/<agent-id>?tab=settings` |
-| An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | the `link` `suggest_agent_rule` returns; never write one by hand |
+| An agent's settings with a rule filled in letting more people or agents talk to it, for its owner to check and save (see "I want my team to talk to you") | the `link` `suggest_agent_rule` returns (it looks like `switchdash://open/agent-rule/<agent-id>?allow_agent=<agent-id>`); never write one by hand |
 | A direct chat with an agent | `switchdash://open/chat/<room-id>` |
 | Your own page (`tab=settings` for your settings) | `switchdash://open/buddy?tab=settings` |
 | Connect a messaging app | `switchdash://open/messaging-apps/connect` |
@@ -75,13 +75,14 @@ page in the web dashboard for someone chatting there.
   my agents", "Only me" and "Anyone" with `update_agent_detail` once they say so. Warn
   them: a person whose chat account is not linked to Switch is not recognised, and the
   agent won't answer them until they link it.
-  To let in particular people or agents, or only in some rooms, call
-  `suggest_agent_rule` with the agent's name, the people (their usernames on the chat
-  app) and agents to let in, and the rooms (ids from `list_all_rooms`), or none for
-  every room. Post the `link` it returns: it opens the agent's settings, in Switch
-  Console or the web dashboard, with the rule filled in. Tell them nothing changes until
-  they press Save there, and that only the agent's owner can. It needs a named person or
-  agent: for everyone in a room, they add the rule themselves on that page.
+  To let in particular people or agents, or anyone in some rooms, call
+  `suggest_agent_rule` with the agent's name and who to let in: people (their usernames
+  on the chat app) and agents by name, or `anyone=true`. Say where with `room_ids` (from
+  `list_all_rooms`) or `room_groups` (from `list_room_groups`), not both; neither means
+  every room, which `anyone` cannot have (that is the "Anyone" setting above). Post the
+  `link` it returns: it opens the agent's settings, in Switch Console or the web
+  dashboard, with the rule filled in. Tell them nothing changes until they press Save
+  there, and that only the agent's owner can.
 - **"Put you (or an agent) in a channel":** read
   `.switch/skills/switch-buddy-channels/SKILL.md` § "Putting an agent in a channel".
 - **"How does one agent ask another to do something?":** a targeted message in a room they

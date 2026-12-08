@@ -24,7 +24,9 @@ async def suggest_agent_rule(
     agent_name: str,
     user_names: list[str] | None = None,
     agent_names: list[str] | None = None,
+    anyone: bool = False,
     room_ids: list[str] | None = None,
+    room_groups: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build a link that lets an agent's owner allow more people or agents
     to talk to it.
@@ -39,16 +41,21 @@ async def suggest_agent_rule(
         agent_name: The agent the rule is for; your own name for yourself.
         user_names: People to let in, by their username on the chat app.
         agent_names: Agents to let in, by name.
-        room_ids: The rooms the rule is for; omit it for every room.
+        anyone: Let in anyone, person or agent, in the rooms or room groups
+            given; name nobody with it.
+        room_ids: The rooms the rule is for.
+        room_groups: The room groups the rule is for, each by path, name or
+            id as `list_room_groups` gives them.
 
-    Name at least one person or agent: a rule for everyone in a room has no
-    link, and its owner adds it by hand in the agent's settings.
+    Give rooms or room groups, not both (make a link for each); neither
+    means every room, which `anyone` cannot have: anyone in every room is
+    the agent's "Anyone" setting.
 
     Returns:
-        {link, agent_id}. A name or room that does not exist, or a rule that
-        names nobody, is refused with the reason and no link. Usernames are
-        not checked here: the settings page says so when it knows none, or
-        several, by that name.
+        {link, agent_id}. A name, room or group that does not exist, or a
+        rule that says nobody, is refused with the reason and no link.
+        Usernames are not checked here: the settings page says so when it
+        knows none, or several, by that name.
     """
     get_agent_id()
     protocol = get_protocol()
@@ -66,6 +73,10 @@ async def suggest_agent_rule(
             for room_id in rooms
             if await protocol.room_store.get(session, room_id) is None
         ]
+        groups = [
+            await protocol.room_group_store.resolve(session, group)
+            for group in room_groups or []
+        ]
     missing = [name for name in [agent_name, *allowed] if name not in found]
     if missing:
         raise ValueError(
@@ -82,6 +93,8 @@ async def suggest_agent_rule(
         users=[],
         usernames=list(dict.fromkeys(user_names or [])),
         agents=[found[name] for name in allowed],
+        anyone=anyone,
         rooms=rooms,
+        room_groups=list(dict.fromkeys(groups)),
     )
     return {"link": link.switchdash_url, "agent_id": found[agent_name]}
