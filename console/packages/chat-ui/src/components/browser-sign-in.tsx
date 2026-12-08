@@ -3,10 +3,14 @@ import { Check, CircleAlert, CircleCheck, Copy, ExternalLink, Link } from 'lucid
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { BrowserSignInState } from '../contracts/machine-logins';
 import { browserSignInAccount } from '../model/buddy-setup';
+import { cn } from '../model/cn';
 import { browserCodePrompt } from '../model/provider-catalogue';
 import { Button, buttonVariants } from '../primitives/button';
 import { Input } from '../primitives/input';
 import { Spinner } from '../primitives/spinner';
+
+/** The size of a step's own button: the one the person is being asked to press. */
+const STEP_BUTTON = 'h-9 px-3.5 text-sm';
 
 /**
  * A browser sign-in running on a machine, as its owner follows it: the
@@ -101,17 +105,13 @@ export function BrowserSignInPanel({
   };
   const pageLink = (copyFirst: boolean) => (
     <a
-      className={buttonVariants({ variant: visited ? 'outline' : 'default', size: 'sm' })}
+      className={cn(buttonVariants({ variant: 'outline', className: STEP_BUTTON }))}
       href={url}
       target="_blank"
       rel="noopener noreferrer"
       onClick={(event) => visit(event, copyFirst && !visited)}
     >
-      {copyFirst && !visited ? (
-        <Copy className="size-3.5" />
-      ) : (
-        <ExternalLink className="size-3.5" />
-      )}
+      {copyFirst && !visited ? <Copy className="size-4" /> : <ExternalLink className="size-4" />}
       {visited
         ? 'Open the page again'
         : copyFirst
@@ -127,16 +127,16 @@ export function BrowserSignInPanel({
           <>
             <SignInStep number={1} done={copied} label={copied ? 'Code copied' : 'Copy this code'}>
               <div className="flex items-center gap-2">
-                <code className="rounded border bg-background-1 px-2.5 py-1 font-mono text-base font-semibold tracking-widest select-all">
+                <code className="flex h-9 items-center rounded border bg-background-1 px-2.5 font-mono text-base font-semibold tracking-widest select-all">
                   {userCode}
                 </code>
                 <Button
                   variant="outline"
-                  size="sm"
+                  className={STEP_BUTTON}
                   aria-label="Copy the code"
                   onClick={() => void copyCode()}
                 >
-                  {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                  {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
                   {copied ? 'Copied' : 'Copy'}
                 </Button>
               </div>
@@ -188,7 +188,12 @@ export function BrowserSignInPanel({
                 className="h-8 flex-1 font-mono"
                 disabled={sending.isPending}
               />
-              <Button type="submit" size="sm" disabled={!code.trim() || sending.isPending}>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={!code.trim() || sending.isPending}
+              >
                 {sending.isPending && <Spinner className="size-3.5" />}
                 Send code
               </Button>
