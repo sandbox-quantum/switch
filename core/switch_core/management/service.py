@@ -85,8 +85,11 @@ from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.hosted_machine_store import (
+    MACHINE_STOPPED_BY_ADMIN,
     CloudMachineStore,
+    admin_stopped,
     note_onboarding_activity,
+    owner_stopped,
 )
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
@@ -1887,10 +1890,24 @@ class ManagementService:
         """Its owner signing a provider in or checking one wakes a cloud box
         put to sleep when idle, as a message to one of its agents would: the
         operation waits for it and runs once it is back. A box its owner
-        stopped, or one held stopped, is left as it is."""
-        if controller.kind == "ec2":
-            await wake_controller_machine(
-                session, controller.id, self.now(), "provider_setup"
+        stopped, or one held stopped, is left as it is and the request is
+        refused, so nothing waits on a machine nobody is starting."""
+        if controller.kind != "ec2":
+            return
+        machine = await wake_controller_machine(
+            session, controller.id, self.now(), "provider_setup"
+        )
+        if machine is None:
+            return
+        if admin_stopped(machine):
+            raise ManagementError(
+                409, reason_codes.MACHINE_STOPPED, MACHINE_STOPPED_BY_ADMIN
+            )
+        if owner_stopped(machine):
+            raise ManagementError(
+                409,
+                reason_codes.MACHINE_STOPPED,
+                "Switch Cloud is stopped. Start it, then try again.",
             )
 
     async def give_sealed_login(

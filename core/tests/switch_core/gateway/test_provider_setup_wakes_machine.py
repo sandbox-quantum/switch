@@ -1,7 +1,8 @@
 """Signing a provider in on a cloud machine, or checking one, wakes it when it
 was put to sleep when idle, as a message to one of its agents would: the
 operation waits for it and runs once it is back. A machine its owner stopped,
-or one an administrator holds stopped, is left as it is. Against Postgres,
+or one an administrator holds stopped, is left as it is and the request is
+refused. Against Postgres,
 with real agent management."""
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ async def test_a_recheck_wakes_a_sleeping_machine_and_no_stopped_one(
     async with harness.client() as client:
         enrolled = await _enroll(client, code)
 
-        async def recheck() -> None:
+        async def recheck(status: int) -> None:
             created = await client.post(
                 "/gateway/management/operations",
                 json={
@@ -53,9 +54,11 @@ async def test_a_recheck_wakes_a_sleeping_machine_and_no_stopped_one(
                 },
                 cookies=cookies_for(owner),
             )
-            # Taken either way: it runs once the machine is back.
-            assert created.status_code == 201, created.text
-            assert created.json()["state"] == "pending"
+            assert created.status_code == status, created.text
+            if status == 201:
+                assert created.json()["state"] == "pending"
+            else:
+                assert created.json()["error"]["code"] == "machine_stopped"
 
         await _update(
             harness.session_factory,
@@ -64,7 +67,7 @@ async def test_a_recheck_wakes_a_sleeping_machine_and_no_stopped_one(
             desired_state="stopped",
             stop_reason="idle",
         )
-        await recheck()
+        await recheck(201)
         after = await _machine(harness.session_factory, machine.id)
         assert (after.desired_state, after.stop_reason) == ("running", None)
 
@@ -74,12 +77,12 @@ async def test_a_recheck_wakes_a_sleeping_machine_and_no_stopped_one(
             desired_state="stopped",
             stop_reason="owner",
         )
-        await recheck()
+        await recheck(409)
         after = await _machine(harness.session_factory, machine.id)
         assert (after.desired_state, after.stop_reason) == ("stopped", "owner")
 
         await _update(harness.session_factory, machine.id, stop_reason="admin")
-        await recheck()
+        await recheck(409)
         after = await _machine(harness.session_factory, machine.id)
         assert (after.desired_state, after.stop_reason) == ("stopped", "admin")
     assert reported.events("cloud_machine_woken") == [{"trigger": "provider_setup"}]

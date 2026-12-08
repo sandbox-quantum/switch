@@ -139,6 +139,8 @@ function ProviderRow({
   const recheck = useMutation({
     mutationFn: () => host.recheck(row.provider),
     onSuccess: (id) => setOperationId(id),
+    // Refused because the machine stopped meanwhile: read how it stands now.
+    onError: () => void queryClient.invalidateQueries({ queryKey: host.queryKey }),
   });
   const outcome = useQuery({
     queryKey: [...host.queryKey, 'machine-recheck', operationId],
