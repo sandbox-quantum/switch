@@ -20,14 +20,18 @@ from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.collaboration.teams import graph as graph_module
 from switch_core.bridges.collaboration.teams.connector import (
     ACTIVITY_SIZE_LIMIT,
+    ActivityTooLarge,
     BotConnectorClient,
     BotConnectorConflict,
     BotConnectorError,
     BotConnectorGone,
+    BotConnectorNotInConversation,
     BotConnectorRefused,
     BotConnectorThrottled,
     BotConnectorUnaddressable,
     BotConnectorUnavailable,
+    activity_size,
+    checked_payload,
 )
 from switch_core.bridges.collaboration.teams.graph import GraphClient, GraphError
 
@@ -671,7 +675,7 @@ def test_an_oversized_activity_is_refused_before_it_is_sent() -> None:
     rec = _Recorder(200, {"id": "m1"})
     connector = _connector(rec)
 
-    with pytest.raises(BotConnectorRefused, match="UTF-16"):
+    with pytest.raises(ActivityTooLarge, match="UTF-16") as raised:
         _run(
             connector.send_to_conversation(
                 service_url="https://smba.example/amer/",
@@ -681,6 +685,21 @@ def test_an_oversized_activity_is_refused_before_it_is_sent() -> None:
         )
 
     assert rec.requests == []
+    # Still a refusal: nothing was written, and whatever handles one handles it.
+    assert isinstance(raised.value, BotConnectorRefused)
+    assert raised.value.status is None
+
+
+def test_the_size_can_be_measured_without_being_refused() -> None:
+    # A sender fitting a message to the limit asks first, and is answered with
+    # the very figure the guard would refuse it on.
+    over = {"type": "message", "text": "😀" * ACTIVITY_SIZE_LIMIT}
+    under = {"type": "message", "text": "héllo"}
+
+    assert activity_size(over) > ACTIVITY_SIZE_LIMIT
+    assert activity_size(under) == len(
+        checked_payload("A message", under).decode().encode("utf-16-le")
+    )
 
 
 def test_the_guard_counts_utf16_rather_than_characters() -> None:
@@ -768,6 +787,61 @@ def test_an_allowed_host_is_called() -> None:
     assert len(rec.requests) == 1
 
 
+def test_teams_error_code_is_read_from_its_answer() -> None:
+    rec = _Recorder(400, {"error": {"code": "BadArgument", "message": "no"}})
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.status == 400
+    assert raised.value.code == "BadArgument"
+
+
+def test_an_answer_with_no_error_code_has_none() -> None:
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(_Recorder(400, ["not", "the", "shape"]))))
+
+    assert raised.value.code is None
+
+
+def test_an_app_not_in_the_conversation_is_told_apart() -> None:
+    # What Teams answers for a private channel nobody added the app to: the
+    # bridge says so in the room rather than logging a refusal.
+    rec = _Recorder(
+        403,
+        {
+            "error": {
+                "code": "BotNotInConversationRoster",
+                "message": "The bot is not part of the conversation roster.",
+            }
+        },
+    )
+
+    with pytest.raises(BotConnectorNotInConversation) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.status == 403
+    assert raised.value.code == "BotNotInConversationRoster"
+
+
+def test_any_other_403_is_a_plain_refusal() -> None:
+    rec = _Recorder(403, {"error": {"code": "SomethingElse"}})
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(_send(_connector(rec)))
+
+    assert not isinstance(raised.value, BotConnectorNotInConversation)
+
+
+def test_a_413_is_too_large_rather_than_a_plain_refusal() -> None:
+    rec = _Recorder(413, {"error": {"code": "MessageSizeTooBig"}})
+
+    with pytest.raises(ActivityTooLarge) as raised:
+        _run(_send(_connector(rec)))
+
+    assert raised.value.code == "MessageSizeTooBig"
+
+
 def test_a_blocked_app_is_reported() -> None:
     told: list[bool] = []
     rec = _Recorder(403, {"error": {"code": "BotDisabledByAdmin"}})
@@ -783,6 +857,20 @@ def test_a_blocked_app_is_reported() -> None:
         )
 
     assert told == [True]
+
+
+def test_a_blocked_app_is_recognised_by_its_code_not_its_wording() -> None:
+    # A 403 whose text merely mentions the code is something else.
+    told: list[bool] = []
+    rec = _Recorder(
+        403, {"error": {"code": "Forbidden", "message": "not BotDisabledByAdmin"}}
+    )
+    connector = _connector(rec, on_bot_disabled=lambda: told.append(True))
+
+    with pytest.raises(BotConnectorRefused):
+        _run(_send(connector))
+
+    assert told == []
 
 
 # ── Paging, and the app's own installation in a team ─────────────────────────

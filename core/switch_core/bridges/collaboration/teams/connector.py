@@ -19,9 +19,10 @@ Microsoft asks that a bot message stay within 80 KB and describes its own
 ceiling of 100 KB as approximate, counted in UTF-16. Two readings of "80 KB"
 are possible — bytes, or code units — so this sits below the smaller of them
 with room to spare, and the measurement covers the whole activity: the card,
-the mention entities, and the body text repeated in `summary` and
-`fallbackText`. Going over earns a 413 the sender cannot do anything useful
-with; refusing here names the size instead.
+the mention entities, the body text repeated in `fallbackText` and the preview
+in `summary`. Going over earns a 413 the sender cannot do anything useful
+with; refusing here names the size instead, and `activity_size` lets a sender
+split a long message to fit before it gets that far.
 
 This is the platform's metric and not the bytes actually sent, which are
 UTF-8. Neither encoding is reliably the larger — ASCII doubles in UTF-16 while
@@ -43,15 +44,37 @@ class BotConnectorError(RuntimeError):
     """
 
     def __init__(
-        self, message: str, *, status: int | None, retry_after: float | None
+        self,
+        message: str,
+        *,
+        status: int | None,
+        retry_after: float | None,
+        code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        # The `error.code` of Teams' JSON answer, such as
+        # `BotNotInConversationRoster`. Only an answer Teams gave in that shape
+        # has one; a refusal made here, or a call Teams never answered, has
+        # none.
+        self.code = code
 
 
 class BotConnectorRefused(BotConnectorError):
     """Teams answered and declined. Nothing was written."""
+
+
+class ActivityTooLarge(BotConnectorRefused):
+    """The activity is over the size Teams takes: refused here before it was
+    sent, or answered 413 by Teams. Nothing was written, and a smaller one may
+    be."""
+
+
+class BotConnectorNotInConversation(BotConnectorRefused):
+    """The app is not a member of the conversation addressed, which is what
+    Teams answers for a private channel nobody has added the app to. Posting
+    again is refused again until someone adds it."""
 
 
 class BotConnectorGone(BotConnectorRefused):
@@ -98,33 +121,64 @@ def _retry_after(resp: httpx.Response) -> float | None:
         return None
 
 
+def _error_code(resp: httpx.Response) -> str | None:
+    """The `error.code` of a Bot Connector error answer, or None when the body
+    is not in that shape."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and code else None
+
+
 def _failure(operation: str, resp: httpx.Response) -> BotConnectorError:
     status = resp.status_code
+    code = _error_code(resp)
     detail = f"{operation} failed ({status}): {resp.text}"
     if status == 429:
         return BotConnectorThrottled(
-            detail, status=status, retry_after=_retry_after(resp)
+            detail, status=status, retry_after=_retry_after(resp), code=code
         )
     if status == 412:
-        return BotConnectorConflict(detail, status=status, retry_after=None)
+        return BotConnectorConflict(detail, status=status, retry_after=None, code=code)
     if status == 404:
-        return BotConnectorGone(detail, status=status, retry_after=None)
+        return BotConnectorGone(detail, status=status, retry_after=None, code=code)
+    if status == 413:
+        return ActivityTooLarge(detail, status=status, retry_after=None, code=code)
+    if status == 403 and code == "BotNotInConversationRoster":
+        return BotConnectorNotInConversation(
+            detail, status=status, retry_after=None, code=code
+        )
     if status == 408:
         # A timeout reported as a status is still a timeout: Teams may have
         # done the work and given up on saying so.
-        return BotConnectorUnavailable(detail, status=status, retry_after=None)
+        return BotConnectorUnavailable(
+            detail, status=status, retry_after=None, code=code
+        )
     if 400 <= status < 500:
-        return BotConnectorRefused(detail, status=status, retry_after=None)
-    return BotConnectorUnavailable(detail, status=status, retry_after=None)
+        return BotConnectorRefused(detail, status=status, retry_after=None, code=code)
+    return BotConnectorUnavailable(detail, status=status, retry_after=None, code=code)
+
+
+def _utf16_size(text: str) -> int:
+    return len(text.encode("utf-16-le"))
+
+
+def activity_size(body: dict[str, Any]) -> int:
+    """What `body` measures against `ACTIVITY_SIZE_LIMIT`, without refusing
+    it: so a sender can fit a message to the limit before posting it."""
+    return _utf16_size(json.dumps(body, ensure_ascii=False))
 
 
 def checked_payload(operation: str, body: dict[str, Any]) -> bytes:
-    """`body` as sent, or `BotConnectorRefused` when it is over the size limit."""
+    """`body` as sent, or `ActivityTooLarge` when it is over the size limit."""
     text = json.dumps(body, ensure_ascii=False)
     wire = text.encode()
-    measured = len(text.encode("utf-16-le"))
+    measured = _utf16_size(text)
     if measured > ACTIVITY_SIZE_LIMIT:
-        raise BotConnectorRefused(
+        raise ActivityTooLarge(
             f"{operation} was not attempted: the activity measures {measured} "
             f"bytes against Teams' UTF-16 metric, over the {ACTIVITY_SIZE_LIMIT} "
             f"allowed here. It is {len(wire)} bytes of UTF-8 on the wire.",
@@ -220,9 +274,10 @@ class BotConnectorClient:
                 retry_after=None,
             ) from error
         if resp.status_code >= 300:
-            if resp.status_code == 403 and "BotDisabledByAdmin" in resp.text:
+            failure = _failure(operation, resp)
+            if failure.status == 403 and failure.code == "BotDisabledByAdmin":
                 self._on_bot_disabled()
-            raise _failure(operation, resp)
+            raise failure
         return resp
 
     @staticmethod
