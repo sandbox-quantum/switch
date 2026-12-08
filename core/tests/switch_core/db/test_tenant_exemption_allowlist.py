@@ -283,6 +283,9 @@ _RAW_SESSION_FACTORY_MODULES = {
     "switch_core.bridges.agent.operations.context",
     "switch_core.bridges.agent.operations.definitions",
     "switch_core.bridges.agent.operations.agent_management",
+    # `request_agent_rule` and `suggest_agent_rule`: agent operations, run
+    # from an authenticated agent call like the two modules above.
+    "switch_core.bridges.agent.operations.rule_links",
     # An agent's risky change is held from its authenticated operation and
     # applied from the owner's `!agent-change` command, which `commands`
     # below runs with the room's tenant bound.
