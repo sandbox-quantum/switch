@@ -1350,6 +1350,17 @@ class RoomStore:
         result = await session.execute(union(missing_agent, missing_system))
         return list(result.scalars().all())
 
+    async def count_by_bridge(self, session: AsyncSession, bridge_id: str) -> int:
+        """How many rooms on the bridge are not archived, the same rooms the
+        workspace's room count admits."""
+        return (
+            await session.scalar(
+                select(sa_func.count())
+                .select_from(Room)
+                .where(Room.bridge_id == bridge_id, Room.archived_at.is_(None))
+            )
+        ) or 0
+
     async def get_by_bridge(self, session: AsyncSession, bridge_id: str) -> list[Room]:
         result = await session.execute(select(Room).where(Room.bridge_id == bridge_id))
         return list(result.scalars().all())

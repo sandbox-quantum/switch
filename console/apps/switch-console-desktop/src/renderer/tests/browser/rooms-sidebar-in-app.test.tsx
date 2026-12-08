@@ -149,6 +149,9 @@ it('lists only the rooms on no messaging app, and counts only those', async () =
   expect(el.textContent).not.toContain('launch-party');
   expect(el.querySelector('[aria-label="Show rooms on these apps"]')).toBeNull();
   expect(el.querySelector('section span.tabular-nums')?.textContent).toBe('2');
+  expect(el.querySelector('section span.tabular-nums')?.getAttribute('title')).toBe(
+    'Rooms on no messaging app. Rooms on Slack and other messaging apps are not counted here.'
+  );
   await page.screenshot({ path: `${SHOTS}/rooms-in-app-only.png`, element: el });
 });
 

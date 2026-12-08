@@ -4,6 +4,7 @@ import {
   AgentCardGrid,
 } from '@switch-console/chat-ui/components/agent-cards';
 import { ServerPage } from '@switch-console/chat-ui/components/server-page';
+import { expectedBuddyName } from '@switch-console/chat-ui/model/buddy';
 import { BUDDY_ICON_URL } from '@switch-console/chat-ui/model/switch-buddy';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
@@ -29,7 +30,6 @@ import {
   withoutManaged,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { expectedBuddyName } from '@renderer/features/switch-buddy/buddy-identity';
 import { useBuddyPending } from '@renderer/features/switch-buddy/buddy-pending';
 import { buddyPerson } from '@renderer/features/switch-buddy/buddy-person';
 import { AgentConnectionIndicator } from '@renderer/features/switch-rooms/connection-health';

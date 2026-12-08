@@ -32,7 +32,11 @@ import {
   isConsoleDirectChatSummary,
   isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
-import { inAppRooms } from "@switch-console/chat-ui/model/room-apps";
+import {
+  IN_APP_ROOMS_COUNT_TITLE,
+  inAppRooms,
+  NO_IN_APP_ROOMS,
+} from "@switch-console/chat-ui/model/room-apps";
 import {
   byActivity,
   holdingOpenRoom,
@@ -44,7 +48,7 @@ import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-c
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Laptop, MessageCircle, Plug, Settings, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
@@ -82,6 +86,15 @@ import { WEB_SERVER_ID } from "./webServer";
 import { devicePath } from "../devices/webDevices";
 import { agentRest, useCloudRests } from "../devices/cloudRests";
 import { fetchHostedMachines } from "../get-started/onboarding";
+import { useBuddyPending } from "../get-started/buddyPresence";
+import {
+  PENDING_BUDDY_PARAM,
+  PENDING_BUDDY_PATH,
+  PENDING_BUDDY_VALUE,
+  PendingBuddyPane,
+  PendingBuddyRow,
+  useFreshOwnManagedAgents,
+} from "./PendingBuddy";
 import { AgentConnectorsView, AgentSettingsView } from "./AgentSettingsView";
 import type { Machine } from "@switch-console/chat-ui/client/agents-client";
 
@@ -162,9 +175,16 @@ function listedAgents(agents: AgentListEntry[], chats: ChatsStore, userId: strin
 const AgentList = observer(function AgentList({
   agents,
   selected,
+  pendingBuddy,
 }: {
   agents: AgentListEntry[];
   selected: string | null;
+  /**
+   * The person's switch-buddy while it is not set up yet, listed first; null
+   * when there is none to show. `holding` while it is not yet known whether
+   * there is, so the list does not first say it is empty.
+   */
+  pendingBuddy: { name: string; active: boolean } | "holding" | null;
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
@@ -174,7 +194,14 @@ const AgentList = observer(function AgentList({
     chats.chatsOfAgent(agentId).reduce((sum, chat) => sum + chats.unread(chat.roomId), 0);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your agents">
-      {listed.length === 0 && (
+      {pendingBuddy !== null && pendingBuddy !== "holding" && (
+        <PendingBuddyRow
+          name={pendingBuddy.name}
+          active={pendingBuddy.active}
+          onOpen={() => navigate(PENDING_BUDDY_PATH)}
+        />
+      )}
+      {listed.length === 0 && pendingBuddy === null && (
         <p className="px-[9px] py-2 text-xs text-foreground-muted">No agents yet.</p>
       )}
       {listed.map((agent) => {
@@ -378,7 +405,7 @@ const RoomList = observer(function RoomList({
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">No rooms here yet.</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">{NO_IN_APP_ROOMS}</p>
       )}
       {rooms.map((room) => (
         <RoomRow
@@ -1018,6 +1045,54 @@ const Chats = observer(function Chats() {
     localStorage.setItem(TAB_KEY, tab);
   }, [tab]);
   const agent = agents.data?.find((each) => each.id === agentId) ?? null;
+  const queryClient = useQueryClient();
+  const presence = useBuddyPending();
+  useFreshOwnManagedAgents(KEEP_FRESH, agents.data?.map((each) => each.id));
+  // An agent the list has not read yet but a chat names (switch-buddy's
+  // Welcome chat, say), or the person's buddy once it exists, is listed
+  // without waiting for the next read.
+  const known = agents.data ? new Set(agents.data.map((each) => each.id)) : null;
+  const unlisted =
+    known === null
+      ? ""
+      : [
+          ...new Set([
+            ...[...chats.chats.values()].flatMap((each) => each.agents.map((one) => one.id)),
+            ...(presence.buddy ? [presence.buddy.agent_id] : []),
+          ]),
+        ]
+          .filter((id) => !known.has(id))
+          .sort()
+          .join("\n");
+  const askedToList = useRef("");
+  useEffect(() => {
+    if (unlisted === "" || unlisted === askedToList.current) return;
+    askedToList.current = unlisted;
+    void queryClient.invalidateQueries({ queryKey: ["chat-agents"] });
+  }, [unlisted, queryClient]);
+  const listed = agents.data ? listedAgents(agents.data, chats, userId) : null;
+  const nothingOpen = !agentId && !roomId && !shownRoom;
+  // The person's switch-buddy while it is not set up yet: listed first, its pane at `?buddy=setup`.
+  const pendingName = presence.state === "pending" ? presence.expectedName : null;
+  const buddyAsked = nothingOpen && params.get(PENDING_BUDDY_PARAM) === PENDING_BUDDY_VALUE;
+  const buddyListedId =
+    presence.state === "ready" && presence.buddy && known?.has(presence.buddy.agent_id)
+      ? presence.buddy.agent_id
+      : null;
+  // Asked for the pending buddy: kept while it is pending, being read, or made but not listed yet.
+  const holdingBuddy =
+    buddyAsked &&
+    (presence.state === "pending" ||
+      presence.state === "loading" ||
+      (presence.state === "ready" && buddyListedId === null));
+  // Once it exists and is listed, the address moves onto the real buddy.
+  const movingToBuddy = buddyAsked && buddyListedId !== null;
+  useEffect(() => {
+    if (movingToBuddy && buddyListedId) navigate(agentPath(buddyListedId), { replace: true });
+  }, [movingToBuddy, buddyListedId, navigate]);
+  // With no agent to list, the pending buddy's pane is what the Agents list opens on.
+  const pendingByDefault =
+    pendingName !== null && tab === "agents" && nothingOpen && listed !== null && listed.length === 0;
   // The Chats rail item comes back here, unless the agent here is gone.
   const agentGone = agentId !== undefined && agents.data !== undefined && agent === null;
   useEffect(() => {
@@ -1027,16 +1102,16 @@ const Chats = observer(function Chats() {
   }, [scope, agentGone, location.pathname, location.search]);
   // With nothing open, the Agents list opens its first agent, which opens its latest chat.
   const firstAgentId =
-    tab === "agents" && !agentId && !roomId && !shownRoom && agents.data && chats.userId !== null
-      ? (listedAgents(agents.data, chats, userId)[0]?.id ?? null)
+    tab === "agents" && nothingOpen && !holdingBuddy && !movingToBuddy && listed && chats.userId !== null
+      ? (listed[0]?.id ?? null)
       : null;
   useEffect(() => {
     if (firstAgentId) navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}`, { replace: true });
   }, [firstAgentId, navigate]);
   const listedCount =
     tab === "agents"
-      ? agents.data
-        ? listedAgents(agents.data, chats, userId).length
+      ? listed
+        ? listed.length + (pendingName !== null ? 1 : 0)
         : null
       : (rooms?.length ?? null);
   // While the agents show, a dot on Rooms says a room has something new.
@@ -1046,6 +1121,9 @@ const Chats = observer(function Chats() {
   if (shownRoom) main = <RoomPane roomId={shownRoom} />;
   else if (roomId) main = <ChatByRoom roomId={roomId} />;
   else if (agent) main = <AgentPage key={agent.id} agent={agent} />;
+  else if (pendingName !== null && (buddyAsked || pendingByDefault))
+    main = <PendingBuddyPane name={pendingName} />;
+  else if (holdingBuddy || movingToBuddy) main = null;
   else if (agents.error)
     main = (
       <Typography color="error" sx={{ m: "auto" }}>
@@ -1058,8 +1136,9 @@ const Chats = observer(function Chats() {
         There's no agent here, or you can't see it.
       </Typography>
     );
-  else if (agents.data) {
-    const some = tab === "agents" ? listedAgents(agents.data, chats, userId).length > 0 : true;
+  else if (listed && tab === "agents" && listed.length === 0 && presence.state === "loading") main = null;
+  else if (listed) {
+    const some = tab === "agents" ? listed.length > 0 : true;
     main = (
       <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1, p: 4 }}>
         <MessageCircle size={40} style={{ opacity: 0.4 }} />
@@ -1093,10 +1172,27 @@ const Chats = observer(function Chats() {
             ariaLabel="Show agents or rooms"
             quiet
           />
-          <span className="text-[11.5px] text-foreground-passive tabular-nums">{listedCount}</span>
+          <span
+            className="text-[11.5px] text-foreground-passive tabular-nums"
+            title={tab === "rooms" ? IN_APP_ROOMS_COUNT_TITLE : undefined}
+          >
+            {listedCount}
+          </span>
         </div>
         {tab === "agents"
-          ? agents.data && <AgentList agents={agents.data} selected={agent?.id ?? null} />
+          ? agents.data && (
+              <AgentList
+                agents={agents.data}
+                selected={agent?.id ?? null}
+                pendingBuddy={
+                  pendingName !== null
+                    ? { name: pendingName, active: buddyAsked || pendingByDefault }
+                    : presence.state === "loading"
+                      ? "holding"
+                      : null
+                }
+              />
+            )
           : rooms && <RoomList rooms={rooms} selected={shownRoom} />}
       </div>
       {main}

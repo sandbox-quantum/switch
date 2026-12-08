@@ -1,14 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router";
+import type { ReactElement, ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentListEntry, Session } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { capabilitiesOf } from "../../data/capabilities";
 import { ALL_OFF, type FeatureFlags } from "../../data/featureFlags";
 import { clickOutsideDialog } from "../../test/clickOutsideDialog";
+import { expectedBuddyName } from "@switch-console/chat-ui/model/buddy";
 import { providersQueryClient } from "../ai-providers/DeviceProviders";
-import AgentListPage, { deviceLabels } from "./AgentListPage";
+import AgentListPage, { deviceLabels, pendingBuddyMatches } from "./AgentListPage";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
@@ -79,6 +82,14 @@ function agent(id: string, ownerId: string, extra: Partial<AgentListEntry> = {})
     device: null,
     ...extra,
   };
+}
+
+/** Renders under a react-query client of its own, as `WebChatHost` gives every page. */
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderUi(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
 }
 
 type Route = [number, unknown];
@@ -740,6 +751,206 @@ describe("AgentListPage", () => {
       expect(await screen.findByRole("heading", { name: "Add a device" })).toBeTruthy();
       expect(await screen.findByText("ABCD-1234")).toBeTruthy();
       expect(calls).toContainEqual({ method: "POST", path: "/management/enrollment-codes" });
+    });
+  });
+  describe("switch-buddy before it exists", () => {
+    /** Switch Cloud: buddy setup is offered. */
+    const offered: FeatureFlags = { ...ALL_OFF, hosted_agents: true, agent_management: true };
+    const name = expectedBuddyName({ name: "Ada", email: "ada@example.com" });
+    const machine = { controller_id: "box" };
+    const device = (providers: { provider: string; auth: string }[]) => ({
+      id: "box",
+      name: "Switch Cloud",
+      state: "online",
+      status: { providers: providers.map((each) => ({ ...each, installed: true })) },
+    });
+    const providers = { providers: [{ id: "claude", label: "Claude Code", advanced_fields: [] }] };
+
+    /** Ada's list, her own managed agents, and what her Switch Cloud device reports. */
+    function serve({
+      agents = [agent("mine", "u1")],
+      managed = [],
+      signedIn = true,
+    }: {
+      agents?: AgentListEntry[];
+      managed?: unknown[];
+      signedIn?: boolean;
+    } = {}) {
+      return answer({
+        "GET /agents": [200, agents],
+        "GET /management/agents": [200, managed],
+        "GET /hosted-machines": [200, { available: true, machines: [machine] }],
+        "GET /management/controllers": [200, [device(signedIn ? [{ provider: "claude", auth: "ok" }] : [])]],
+        "GET /management/providers": [200, providers],
+      });
+    }
+
+    function Where() {
+      const location = useLocation();
+      return <p>at {location.pathname + location.search}</p>;
+    }
+
+    const showRoutes = () =>
+      render(
+        <MemoryRouter initialEntries={["/agents"]}>
+          <Routes>
+            <Route path="/agents" element={<AgentListPage />} />
+            <Route path="/get-started" element={<Where />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+    const pendingCard = () => screen.queryByRole("group", { name });
+
+    it("leads the grid after the add tile, and starts with the provider already signed in", async () => {
+      signedInAs("member", offered);
+      serve();
+      showRoutes();
+
+      const card = await screen.findByRole("group", { name });
+      expect(within(card).getByText(name)).toBeTruthy();
+      expect(within(card).getByText("Not set up yet")).toBeTruthy();
+      const start = await within(card).findByRole("button", { name: "Start with Claude Code" });
+      // Right after the add tile, before the agents.
+      const add = screen.getByRole("button", { name: "Add agent" });
+      expect(add.nextElementSibling).toBe(card);
+      // Not an agent yet: nothing to open, no actions menu, not among the agents.
+      expect(within(card).queryByRole("button", { name: /^Open / })).toBeNull();
+      expect(within(card).queryByRole("button", { name: /actions$/ })).toBeNull();
+      await waitFor(() => expect(cards()).toEqual(["mine"]));
+
+      fireEvent.click(start);
+      expect(await screen.findByText("at /get-started?from=pending&start=claude")).toBeTruthy();
+    });
+
+    it("sends to Get started to choose a provider when none is signed in", async () => {
+      signedInAs("member", offered);
+      serve({ signedIn: false });
+      showRoutes();
+
+      const card = await screen.findByRole("group", { name });
+      await waitFor(() => expect(within(card).queryByRole("button", { name: /^Start with/ })).toBeNull());
+      fireEvent.click(await within(card).findByRole("button", { name: "Set up" }));
+      expect(await screen.findByText("at /get-started?from=pending")).toBeTruthy();
+    });
+
+    it("shows it beside the only add tile when the person has no agents yet", async () => {
+      signedInAs("member", offered);
+      serve({ agents: [] });
+      showRoutes();
+
+      expect(await screen.findByRole("group", { name })).toBeTruthy();
+      expect(cards()).toEqual([]);
+      expect(screen.queryByLabelText("Search agents")).toBeNull();
+    });
+
+    it("is gone once the person has a buddy", async () => {
+      signedInAs("member", offered);
+      const calls = serve({ agents: [agent("mine", "u1")], managed: [{ agent_id: "b1", name, template: null }] });
+      showRoutes();
+
+      await waitFor(() => expect(cards()).toEqual(["mine"]));
+      await waitFor(() => expect(calls).toContainEqual({ method: "GET", path: "/management/agents" }));
+      // Settled: the managed agents are read, and still no card.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pendingCard()).toBeNull();
+    });
+
+    it("is never offered where Switch does not offer buddy setup", async () => {
+      signedInAs("member", ALL_OFF);
+      const calls = serve();
+      showRoutes();
+
+      await waitFor(() => expect(cards()).toEqual(["mine"]));
+      expect(pendingCard()).toBeNull();
+      expect(calls).not.toContainEqual({ method: "GET", path: "/management/agents" });
+    });
+
+    it("shows no card while the person's agents could not be read", async () => {
+      signedInAs("member", offered);
+      answer({
+        "GET /agents": [200, [agent("mine", "u1")]],
+        "GET /management/agents": [500, { error: { code: "boom", message: "No.", retryable: false } }],
+      });
+      showRoutes();
+
+      await waitFor(() => expect(cards()).toEqual(["mine"]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pendingCard()).toBeNull();
+    });
+
+    it("shows an admin, viewing everyone's agents, only their own pending buddy, marked as theirs", async () => {
+      signedInAs("admin", offered);
+      serve({ agents: [agent("mine", "u1"), agent("theirs", "u2")] });
+      showRoutes();
+
+      const card = await screen.findByRole("group", { name });
+      expect(within(card).getByText("by Ada")).toBeTruthy();
+      await waitFor(() => expect(cards()).toEqual(["mine", "theirs"]));
+      expect(screen.getAllByRole("group")).toHaveLength(1);
+    });
+
+    it("keeps to the search and filters, and is never counted as a match", async () => {
+      signedInAs("admin", offered);
+      serve({ agents: [agent("mine", "u1"), agent("theirs", "u2")] });
+      showRoutes();
+      await screen.findByRole("group", { name });
+      const search = screen.getByLabelText("Search agents");
+
+      // A search for its name keeps it; the sentence speaks only of agents.
+      fireEvent.change(search, { target: { value: "buddy" } });
+      expect(pendingCard()).toBeTruthy();
+      expect(cards()).toEqual([]);
+      expect(screen.getByText("No agent here matches these filters.")).toBeTruthy();
+      // A search for something else hides it.
+      fireEvent.change(search, { target: { value: "theirs" } });
+      expect(pendingCard()).toBeNull();
+      expect(cards()).toEqual(["theirs"]);
+      fireEvent.change(search, { target: { value: "" } });
+      expect(pendingCard()).toBeTruthy();
+
+      // It has no status yet, so any status filter hides it.
+      await pick("Status", "Online");
+      expect(pendingCard()).toBeNull();
+      await pick("Status", "All statuses");
+      expect(pendingCard()).toBeTruthy();
+
+      // Another owner hides it; the viewer keeps it.
+      await pick("Owner", "Grace");
+      expect(pendingCard()).toBeNull();
+      await pick("Owner", "Ada");
+      expect(pendingCard()).toBeTruthy();
+
+      // It will be a top-level agent.
+      await pick("Parent", "Top level");
+      expect(pendingCard()).toBeTruthy();
+    });
+  });
+
+  describe("pendingBuddyMatches", () => {
+    const base = { needle: "", name: "switch-buddy-ada", userId: "u1", userName: "Ada" };
+
+    it("keeps the card with no filter or search", () => {
+      expect(pendingBuddyMatches({ ...base, filters: { type: "all", status: "all", parent: "all" } })).toBe(true);
+    });
+
+    it("hides it for any type, status or device filter", () => {
+      expect(pendingBuddyMatches({ ...base, filters: { type: "Claude Code" } })).toBe(false);
+      expect(pendingBuddyMatches({ ...base, filters: { status: "online" } })).toBe(false);
+      expect(pendingBuddyMatches({ ...base, filters: { device: "box" } })).toBe(false);
+    });
+
+    it("keeps it at Top level and the viewer as owner only", () => {
+      expect(pendingBuddyMatches({ ...base, filters: { parent: "top-level" } })).toBe(true);
+      expect(pendingBuddyMatches({ ...base, filters: { parent: "a1" } })).toBe(false);
+      expect(pendingBuddyMatches({ ...base, filters: { owner: "u1" } })).toBe(true);
+      expect(pendingBuddyMatches({ ...base, filters: { owner: "u2" } })).toBe(false);
+    });
+
+    it("matches a search on its name or the viewer's", () => {
+      expect(pendingBuddyMatches({ ...base, filters: {}, needle: "buddy" })).toBe(true);
+      expect(pendingBuddyMatches({ ...base, filters: {}, needle: "ada" })).toBe(true);
+      expect(pendingBuddyMatches({ ...base, filters: {}, needle: "helper" })).toBe(false);
     });
   });
 });

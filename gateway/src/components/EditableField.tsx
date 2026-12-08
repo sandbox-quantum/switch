@@ -35,12 +35,17 @@ interface Props {
 }
 
 // Read-only, as the design system draws it: the cream fill, the border
-// kept, no shadow, and no hover, since the box itself does nothing.
+// kept, no shadow, and no hover, since the box itself does nothing. Nor does
+// a click: no caret and no focus ring, so it never looks open for typing,
+// though the text can still be selected and copied.
 const READ_ONLY = {
   backgroundColor: tokenVar("field-readonly"),
   boxShadow: "none",
-  "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: tokenVar("field-border") },
-  "& .MuiOutlinedInput-input": { fontWeight: 500 },
+  "&:hover .MuiOutlinedInput-notchedOutline, &.Mui-focused .MuiOutlinedInput-notchedOutline": {
+    borderColor: tokenVar("field-border"),
+    borderWidth: "1px",
+  },
+  "& .MuiOutlinedInput-input": { fontWeight: 500, cursor: "default", caretColor: "transparent" },
 };
 
 /** One value, shown read-only with a pencil beside it; the pencil opens it
@@ -125,6 +130,7 @@ export default function EditableField({
       error={editing && (problem ?? error) !== null}
       sx={{ maxWidth: width }}
       fullWidth
+      focused={editing ? undefined : false}
     >
       <InputLabel htmlFor={id}>{label}</InputLabel>
       {editing ? (
@@ -152,7 +158,7 @@ export default function EditableField({
             size="small"
             fullWidth
             sx={READ_ONLY}
-            inputProps={{ "aria-describedby": helper ? helperId : undefined }}
+            inputProps={{ "aria-describedby": helper ? helperId : undefined, tabIndex: -1 }}
           />
           {canEdit && (
             <IconButton ref={pencil} aria-label={editLabel} onClick={startEdit} color="primary">
