@@ -68,7 +68,8 @@ function discord() {
 
 const NO_TEAM = "No default team is set for this Teams messaging app.";
 
-function teamlessTeams() {
+/** A Teams connection; `blocker` is why it cannot make a channel yet (no default team), or null. */
+function teams(blocker: string | null) {
   return {
     bridge_id: "b3",
     bridge_type: "teams",
@@ -76,7 +77,7 @@ function teamlessTeams() {
     status: "active",
     directory_search_supported: true,
     team_placement_supported: true,
-    channel_creation_blocker: NO_TEAM,
+    channel_creation_blocker: blocker,
   };
 }
 
@@ -171,6 +172,37 @@ describe("WebBuddySetupCards", () => {
     );
     const made = client.createChat.mock.lastCall![0] as { greeting: string };
     expect(made.greeting).toContain("Slack is connected");
+  });
+
+  it("opens the person's chat with the Switch app on Teams, once the account is linked", async () => {
+    api.fetchBridges.mockResolvedValue([teams(null)]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    renderCards();
+    expect(await screen.findByText("Continue in a Microsoft Teams chat")).toBeTruthy();
+    client.createChat.mockResolvedValue({ roomId: "r3", name: "switch-buddy-ada · Acme Teams" });
+    fireEvent.click(screen.getByRole("button", { name: /Open chat and continue/ }));
+    await waitFor(() =>
+      expect(client.createChat).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          bridgeId: "b3",
+          requestId: "buddy-handoff:a1:b3",
+          resumeOnly: false,
+          announceRoomId: "r1",
+        }),
+      ),
+    );
+    const made = client.createChat.mock.lastCall![0] as { greeting: string };
+    expect(made.greeting).toContain("Microsoft Teams is connected and this is our chat, through the Switch app.");
+    expect(made.greeting).toContain("What do you mostly work on?");
+  });
+
+  it("guides by invite on Teams while Switch is in no team there", async () => {
+    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
+    api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
+    renderCards();
+    expect(await screen.findByText("Continue in Microsoft Teams")).toBeTruthy();
+    expect(screen.getByText("!invite-agent @switch-buddy-ada")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Open chat and continue/ })).toBeNull();
   });
 
   it("opens the walk-through on the channel step coming back from linking in the app", async () => {
@@ -269,7 +301,7 @@ describe("WebBuddySetupCards", () => {
   });
 
   it("lets an admin put Switch in a team from the Teams step", async () => {
-    api.fetchBridges.mockResolvedValue([teamlessTeams()]);
+    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
     api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
 
@@ -281,7 +313,7 @@ describe("WebBuddySetupCards", () => {
 
   it("tells a member on the Teams step to ask an admin", async () => {
     auth.canAdminTenant = false;
-    api.fetchBridges.mockResolvedValue([teamlessTeams()]);
+    api.fetchBridges.mockResolvedValue([teams(NO_TEAM)]);
     api.fetchMyIdentities.mockResolvedValue([{ bridge_id: "b3", external_user_id: "aad-1" }]);
     renderCards();
 

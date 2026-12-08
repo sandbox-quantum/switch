@@ -1895,7 +1895,9 @@ async def _cmd_invite(
     label = agent_label_with_identifier(target.display_name, target.name)
 
     async def say_added() -> None:
-        await _reply_room_changed(client, room, event, f"Added **{label}** to this room.")
+        await _reply_room_changed(
+            client, room, event, f"Added **{label}** to this room."
+        )
 
     # `invite-agent` is admin-owned, so only the always-present admin client
     # runs this handler — the `room_service` reference lives on CommandConsumer.

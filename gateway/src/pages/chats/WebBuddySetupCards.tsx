@@ -10,6 +10,7 @@ import {
   type RemoteBridge,
   buddyRestartedHandoffRequestId,
   buddyHandoffRequestId,
+  buddyHandoffSpace,
 } from "@switch-console/chat-ui/model/buddy-setup-step";
 import { buddyChannelOpener } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
@@ -111,7 +112,11 @@ export const WebBuddySetupCards = observer(function WebBuddySetupCards({
         name: null,
         bridgeId: bridge.id,
         requestId,
-        greeting: buddyChannelOpener(firstName, host.bridgePlatformLabel(bridge.type)),
+        greeting: buddyChannelOpener(
+          firstName,
+          host.bridgePlatformLabel(bridge.type),
+          buddyHandoffSpace(bridge.type),
+        ),
         resumeOnly,
         announceRoomId: roomId,
       })

@@ -48,6 +48,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeErrorKind,
     BridgeOperationError,
+    ChannelCreationUnsupported,
     ChannelMembers,
     ChannelType,
     CreatedChannel,
@@ -779,6 +780,20 @@ _NO_DEFAULT_TEAM = (
     "create channels for new rooms. A workspace admin can add Switch to a "
     "team, or choose the default team, under Manage Microsoft Teams… on this "
     "messaging app; the first team Switch joins becomes the default."
+)
+# Why Switch cannot open a person's chat with the app: a bot reaches someone
+# only through a team the app is in, or an install of the app they made
+# themselves. On the distributed app a workspace admin places Switch from Switch.
+_NO_SHARED_TEAM_PLACED_FROM_SWITCH = (
+    "Switch can open a Microsoft Teams chat with you only once it is in a team "
+    "you are a member of, and it is in none of yours. A workspace admin can add "
+    "Switch to a team you're in, under Manage Microsoft Teams… on this messaging "
+    "app; then try again."
+)
+_NO_SHARED_TEAM = (
+    "Switch can open a Microsoft Teams chat with you only once its app is in a "
+    "team you are a member of, and it is in none of yours. Add the Switch app "
+    "to a team you're in, in Microsoft Teams, then try again."
 )
 # The least time between readings of Graph's subscriptions prompted by a
 # notification for one the bridge does not know.
@@ -3897,6 +3912,129 @@ class TeamsAdapter(PlatformAdapter):
         channel account (`29:…`) otherwise, which Graph cannot make an owner."""
         return bool(_ENTRA_OBJECT_ID.match(external_user_id))
 
+    async def create_dm_channel(
+        self, *, agent_name: str, user_name: str, user_external_id: str
+    ) -> str:
+        """The person's one-to-one chat with the Switch app, opened by the bot.
+
+        Teams keeps one such chat per app and person, so opening it again
+        finds the same chat. A bot can open it for someone in a team the app
+        is in, by the `29:` id that team's roster gives them, or for someone
+        who installed the app for themselves, by their directory id; nobody
+        else (Microsoft, "Send proactive messages"). Switch never installs the
+        app for a person: the distributed app is not granted that.
+
+        Not a private channel: a bot cannot post in a private channel until
+        someone adds the app to it in Teams by hand.
+        """
+        if self._connector is None or self._graph is None:
+            raise RuntimeError("Teams adapter not started")
+        service_url = self._proactive_service_url()
+        roster_id = await self._roster_id(service_url, user_external_id)
+        try:
+            conversation_id = await self._connector.create_personal_conversation(
+                service_url=service_url,
+                bot_id=f"28:{self._me.app_id}",
+                member_id=roster_id or user_external_id,
+                tenant_id=self._config.tenant_id,
+            )
+        except BotConnectorRefused as error:
+            if roster_id is None and error.status == 403:
+                raise BridgeOperationError(
+                    _NO_SHARED_TEAM_PLACED_FROM_SWITCH
+                    if self._me.shared
+                    else _NO_SHARED_TEAM
+                ) from error
+            raise BridgeOperationError(
+                f"Microsoft Teams would not open a chat with you: {error}"
+            ) from error
+        except BotConnectorError as error:
+            raise BridgeOperationError(
+                f"Microsoft Teams did not open a chat with you: {error}"
+            ) from error
+        self._channel_type[conversation_id] = "direct"
+        self._service_url[conversation_id] = service_url
+        return conversation_id
+
+    def _proactive_service_url(self) -> str:
+        """Where to open a conversation that no activity has named an endpoint
+        for: the organisation's, as learned, else Microsoft's global one on the
+        distributed app (see `_service_url_for`)."""
+        url = self._default_service_url or (
+            _GLOBAL_SERVICE_URL if self._me.shared else None
+        )
+        if not url:
+            raise BridgeOperationError(
+                "Switch has not heard from Microsoft Teams in this organisation "
+                "yet, so it does not know where to open a chat. Mention the "
+                "Switch app in a channel once, then try again."
+            )
+        return url
+
+    async def _roster_id(self, service_url: str, user_external_id: str) -> str | None:
+        """The `29:` id a team's roster gives the person, from the first team
+        they are in that the app is in; None when there is none, which leaves
+        only an install of their own to reach them through.
+
+        The connection's default team is asked first. A `29:` id already is
+        one: Switch recorded it from a message they sent this bot.
+        """
+        assert self._graph is not None and self._connector is not None
+        if user_external_id.startswith("29:"):
+            return user_external_id
+        if not self.can_own_channel(user_external_id):
+            raise ChannelCreationUnsupported(
+                "Switch can open a Microsoft Teams chat only with a work account "
+                "in your organisation's directory, and the Teams account linked "
+                "to you is not one. Link your work account in Settings → "
+                "Messaging apps, then try again."
+            )
+        joined = [
+            str(team["id"])
+            for team in await self._graph.list_joined_teams(user_id=user_external_id)
+            if team.get("id")
+        ]
+        joined.sort(key=lambda team_id: team_id != self._config.team_id)
+        for team_id in joined:
+            # On the distributed app, whether Switch is in each team is known
+            # without asking the Bot Connector; a bring-your-own app's roster
+            # read answers it.
+            if self._me.shared and await self._switch_in_team(team_id) is False:
+                continue
+            try:
+                thread_id = await self._graph.get_team_thread_id(team_id=team_id)
+            except GraphError as error:
+                if error.status not in (403, 404):
+                    raise
+                logger.warning(
+                    "Could not read Teams team %s to find %s in it: %s",
+                    team_id,
+                    user_external_id,
+                    error,
+                )
+                continue
+            try:
+                member = await self._connector.get_conversation_member(
+                    service_url=service_url,
+                    conversation_id=thread_id,
+                    member_id=user_external_id,
+                )
+            except BotConnectorThrottled as error:
+                raise BridgeOperationError(
+                    f"Microsoft Teams is limiting Switch's requests; try again "
+                    f"shortly: {error}"
+                ) from error
+            except BotConnectorRefused:
+                # The app is not in that team, or the person is not.
+                continue
+            except BotConnectorError as error:
+                raise BridgeOperationError(
+                    f"Microsoft Teams did not say who you are in team {team_id}: "
+                    f"{error}"
+                ) from error
+            return str(member["id"])
+        return None
+
     async def get_channel_type(self, channel_id: str) -> ChannelType:
         known = self._channel_type.get(channel_id)
         if known is not None:
@@ -3948,11 +4086,19 @@ class TeamsAdapter(PlatformAdapter):
         """The Teams link that opens a conversation, from its id.
 
         A channel's is `/l/channel/…`, which needs its team. A group chat's is
-        `/l/chat/<chat id>/conversations`. A one-to-one chat with the bot has
-        an `a:` id, which Teams' links do not take, so it has none.
+        `/l/chat/<chat id>/conversations`. A person's one-to-one chat with the
+        app has an `a:` id, which Teams' chat links do not take; its link is the
+        one Microsoft documents for starting a chat with a bot,
+        `users=28:<bot id>`, which opens the chat with the Switch app that
+        conversation is.
         """
-        if not external_channel_id or external_channel_id.startswith("a:"):
+        if not external_channel_id:
             return None
+        if external_channel_id.startswith("a:"):
+            return (
+                f"https://teams.microsoft.com/l/chat/0/0"
+                f"?users=28:{self._me.app_id}&tenantId={self._config.tenant_id}"
+            )
         if external_channel_id.endswith(_CHAT_ID_SUFFIXES):
             return (
                 f"https://teams.microsoft.com/l/chat/"
