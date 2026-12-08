@@ -318,8 +318,10 @@ async def test_a_card_teams_refuses_says_with_what_status_and_code(
 
     assert isinstance(refused.value, CardRejectedError)
     assert (refused.value.status, refused.value.code) == (status, code)
-    assert str(refused.value).startswith(
-        f"Teams refused the card ({status}{f' {code}' if code else ''}): "
+    assert str(refused.value) == (
+        "the card is too large for a Teams message."
+        if status == 413
+        else f"Teams refused the card ({status}{f' {code}' if code else ''})."
     )
 
 
