@@ -108,9 +108,11 @@ vi.mock('@main/core/workspaces/reconcile-workspaces', () => ({
   reconcileServerWorkspaces,
   listServersWithoutMembership: () => [...serversWithoutMembership],
 }));
+const moveOffWorkspaceLeft = vi.hoisted(() => vi.fn());
 vi.mock('@main/core/workspaces/workspaces-store', () => ({
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 }));
 // Writes to the app's log file, which a test has no business creating.
@@ -1696,6 +1698,10 @@ describe('leaving an organization', () => {
     expect(leaveOrganization.mock.invocationCallOrder[0]).toBeLessThan(
       reconcileServerWorkspaces.mock.invocationCallOrder[0]!
     );
+    // Then off the workspace just left, once the rows say it was.
+    expect(reconcileServerWorkspaces.mock.invocationCallOrder[0]).toBeLessThan(
+      moveOffWorkspaceLeft.mock.invocationCallOrder[0]!
+    );
   });
 
   // The leave itself went through; reporting it as failed would offer to
@@ -1725,5 +1731,6 @@ describe('leaving an organization', () => {
       })
     ).rejects.toThrow('Org Admin');
     expect(reconcileServerWorkspaces).not.toHaveBeenCalled();
+    expect(moveOffWorkspaceLeft).not.toHaveBeenCalled();
   });
 });

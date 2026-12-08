@@ -125,6 +125,11 @@ export type LeaveOrganizationPreview = {
     machines: number;
     cloudBoxes: number;
     serviceConnections: number;
+    /**
+     * Rooms the person started: they stay as they are, with the people in
+     * them, for the organization's admins to manage; not handed over.
+     */
+    roomsKept: number;
     /** How many of each kind of thing (rooms, documents, templates…) go to the heir. */
     handedOver: Record<string, number>;
   };

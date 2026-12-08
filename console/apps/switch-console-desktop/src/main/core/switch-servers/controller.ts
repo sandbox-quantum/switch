@@ -31,6 +31,7 @@ import {
 import {
   getActiveWorkspaceId,
   listWorkspacesForServer,
+  moveOffWorkspaceLeft,
   requireWorkspaceForServer,
 } from '@main/core/workspaces/workspaces-store';
 import { events } from '@main/lib/events';
@@ -298,6 +299,7 @@ async function adoptWorkspaces(server: SwitchServer): Promise<void> {
 async function followMembershipChange(server: SwitchServer): Promise<void> {
   try {
     await reconcileServerWorkspaces(server.id);
+    await moveOffWorkspaceLeft();
   } catch (error) {
     log.warn('workspaces: left an organization, but could not read the account’s workspaces', {
       server: server.id,

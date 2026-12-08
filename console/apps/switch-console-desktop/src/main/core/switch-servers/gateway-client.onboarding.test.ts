@@ -397,6 +397,7 @@ describe('leaving an organization', () => {
       machines: 1,
       cloud_boxes: 1,
       service_connections: 2,
+      rooms_kept: 1,
       handed_over: { rooms: 3 },
     },
     refusal: null,
@@ -466,6 +467,7 @@ describe('leaving an organization', () => {
           machines: 1,
           cloudBoxes: 1,
           serviceConnections: 2,
+          roomsKept: 1,
           handedOver: { rooms: 3 },
         },
         refusal: null,
@@ -489,6 +491,13 @@ describe('leaving an organization', () => {
   it('fails rather than showing a preview it cannot read', async () => {
     serve({
       '/organizations/o1/leave': () => response(200, { ...PREVIEW, belongings: { agents: 'x' } }),
+    });
+    await expect(fetchLeavePreview(SERVER, 'o1')).rejects.toThrow("Switch Console can't read");
+
+    // Without the rooms the person started, the dialog would leave out what stays.
+    const { rooms_kept: _kept, ...withoutRoomsKept } = PREVIEW.belongings;
+    serve({
+      '/organizations/o1/leave': () => response(200, { ...PREVIEW, belongings: withoutRoomsKept }),
     });
     await expect(fetchLeavePreview(SERVER, 'o1')).rejects.toThrow("Switch Console can't read");
   });

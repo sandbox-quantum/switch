@@ -733,6 +733,28 @@ describe('picking a workspace after signing in', () => {
     expect(el.textContent).not.toContain('You’re still in Old Co');
   });
 
+  /**
+   * Leaving the only organization the account had a workspace in opens this
+   * picker as a first run. Opened as from the app, it offered Back to the app,
+   * which landed on the workspace just left and was refused on every read.
+   */
+  it('offers no way back to the app when opened as a first run after leaving', async () => {
+    resolveWorkspaces.mockResolvedValue([]);
+    onboardingStore.reset();
+    onboardingStore.connected(SERVER as never, 'external', true);
+
+    const el = await renderFlow();
+
+    // In no workspace, the picker goes straight on to setting one up.
+    expect(onboardingStore.page).toBe('createWorkspace');
+    expect(el.textContent).not.toContain('Back to the app');
+
+    // Opened from the app with a workspace elsewhere to return to, it does.
+    onboardingStore.startFromApp(SERVER as never, 'external', true, 'ws-elsewhere');
+    const fromApp = await renderFlow();
+    expect(fromApp.textContent).toContain('Back to the app');
+  });
+
   it('leaves the organizations section out on a server too old to list them', async () => {
     resolveWorkspaces.mockResolvedValue([workspace('ws-1', 'Acme'), workspace('ws-2', 'Skunk')]);
     listOrganizationsWithoutWorkspace.mockResolvedValue({ kind: 'unsupported' });

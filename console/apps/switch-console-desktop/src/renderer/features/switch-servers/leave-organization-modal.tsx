@@ -13,7 +13,7 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { onboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
-import { failureText } from '@renderer/lib/errors/describe-failure';
+import { describeFailure, failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
@@ -21,8 +21,7 @@ import type {
   LeaveOrganizationPreview,
   LeftOrganization,
 } from '@shared/core/switch-servers/onboarding';
-import { workspaceUnavailability } from '@shared/core/workspaces/workspaces';
-import { RpcError } from '@shared/lib/ipc/rpc-error';
+import { type Workspace, workspaceUnavailability } from '@shared/core/workspaces/workspaces';
 import { leavePreviewKey, myOrganizationsKey } from './leave-organization-keys';
 import { isSwitchCloudServer } from './switch-cloud-store';
 import { switchServersStore } from './switch-servers-store';
@@ -80,14 +79,22 @@ export function LeaveOrganizationModal({
         deleteOwned: deletes && deleteConfirmed,
       });
     } catch (cause) {
-      setError(failureText(cause, `Couldn’t leave ${organization.name}.`));
+      // Whatever went wrong, what leaving would do may have changed (an agent
+      // added, an admin gone, something ticked already deleted before the
+      // directory failed): untick, and ask again so the dialog shows what
+      // stands now. The server's own message already says what changed.
+      setDeleteConfirmed(false);
+      const failed = leaveFailureText(cause, `Couldn’t leave ${organization.name}.`);
+      const reread = await preview.refetch();
+      setError(
+        reread.isError
+          ? `${failed} What leaving would do now couldn’t be read again: ${failureText(
+              reread.error,
+              'the server did not answer.'
+            )}`
+          : failed
+      );
       setLeaving(false);
-      // Refused for what changed since the preview (an agent added, an admin
-      // gone): ask again, so the dialog shows what stands now.
-      if (cause instanceof RpcError && cause.numberField('status') === 409) {
-        setDeleteConfirmed(false);
-        void preview.refetch();
-      }
       return;
     }
     await afterLeaving(queryClient, serverId);
@@ -196,6 +203,8 @@ function PreviewBody({
   const name = preview.organization.name;
   const handedOver = handedOverText(preview.belongings.handedOver);
   const connections = preview.belongings.serviceConnections;
+  const roomsKept = preview.belongings.roomsKept;
+  const deleted = deletedItems(preview.belongings);
   return (
     <>
       {preview.refusal !== null && (
@@ -217,7 +226,7 @@ function PreviewBody({
                 <li key={workspace.id}>
                   <span className="text-foreground">{workspace.name}</span>
                   {workspace.handedOverTo === null ? (
-                    ': nobody receives what you own there.'
+                    ': no admin is left there to receive what you own, so it stays yours.'
                   ) : (
                     <>
                       : what you own there goes to{' '}
@@ -229,6 +238,13 @@ function PreviewBody({
               ))}
             </ul>
           </>
+        )}
+        {roomsKept > 0 && (
+          <p>
+            {roomsKept === 1
+              ? 'A room you started stays as it is, with the people in it; the organization’s admins can manage it.'
+              : `${roomsKept} rooms you started stay as they are, with the people in them; the organization’s admins can manage them.`}
+          </p>
         )}
         {connections > 0 && (
           <p>
@@ -249,11 +265,9 @@ function PreviewBody({
             className="mt-0.5"
           />
           <span className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">
-              Also delete {listed(deletedItems(preview.belongings))}
-            </span>
+            <span className="text-sm font-medium">Also delete {listed(deleted)}</span>
             <span className="text-xs text-foreground-muted">
-              Leaving deletes them. This can’t be undone.
+              Leaving deletes {deleted.length === 1 ? 'it' : 'them'}. This can’t be undone.
             </span>
           </span>
         </label>
@@ -280,6 +294,17 @@ function deletedItems(belongings: LeaveOrganizationPreview['belongings']): strin
         : `your ${belongings.cloudBoxes} Cloud machines`
     );
   return items;
+}
+
+/**
+ * A failed leave as the dialog says it: the server's own sentence (which
+ * already says whether anything changed), or the fallback with what came
+ * back, then that it can be tried again.
+ */
+function leaveFailureText(cause: unknown, fallback: string): string {
+  const { headline, detail } = describeFailure(cause, fallback);
+  const said = headline === fallback && detail ? `${headline} (${detail})` : headline;
+  return `${said} You can try again.`;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -320,15 +345,14 @@ async function afterLeaving(
  * Where the window goes once the account has left: the workspace still open
  * to it on the server, which the main process has already moved the window
  * to, or else the first-run picker on that server, where it joins or sets up
- * another, with a way back to a workspace on another server when there is one.
+ * another. Opened from the app, with a way back, only when a workspace on
+ * another server is open to return to (the main process has moved the window
+ * there); with none anywhere it opens as a first run, since a way back would
+ * land on the workspace just left.
  */
 export function landAfterLeaving(serverId: string): void {
   const onServer = workspacesStore.onServer(serverId);
-  const openable = onServer.some(
-    (workspace) =>
-      workspace.tenantId !== null && workspaceUnavailability(workspace, onServer.length) === null
-  );
-  if (openable) {
+  if (onServer.some((workspace) => openable(workspace))) {
     appState.navigation.navigate('server', { serverId });
     return;
   }
@@ -337,19 +361,24 @@ export function landAfterLeaving(serverId: string): void {
     appState.navigation.navigate('noServer');
     return;
   }
+  const via = isSwitchCloudServer(server) ? 'cloud' : 'external';
   const elsewhere =
     workspacesStore.workspaces.find(
-      (workspace) =>
-        workspace.serverId !== serverId &&
-        workspace.tenantId !== null &&
-        workspaceUnavailability(workspace, workspacesStore.onServer(workspace.serverId).length) ===
-          null
+      (workspace) => workspace.serverId !== serverId && openable(workspace)
     ) ?? null;
-  onboardingStore.startFromApp(
-    server,
-    isSwitchCloudServer(server) ? 'cloud' : 'external',
-    true,
-    elsewhere?.id ?? null
-  );
+  if (elsewhere !== null) {
+    onboardingStore.startFromApp(server, via, true, elsewhere.id);
+  } else {
+    onboardingStore.reset();
+    onboardingStore.connected(server, via, true);
+  }
   appState.navigation.navigate('noServer');
+}
+
+/** A workspace the account can open: matched to a membership it still holds. */
+function openable(workspace: Workspace): boolean {
+  return (
+    workspace.tenantId !== null &&
+    workspaceUnavailability(workspace, workspacesStore.onServer(workspace.serverId).length) === null
+  );
 }
