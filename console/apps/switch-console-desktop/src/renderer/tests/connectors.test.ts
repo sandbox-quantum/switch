@@ -701,7 +701,7 @@ describe('the profile', () => {
     expect(signInLabel(entry({ publisher: 'Google', sign_in_app: 'organization' }))).toBe(
       "Sign in at Google, through your organization's app"
     );
-    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('GitHub App');
+    expect(signInLabel(entry({ slug: 'github', pass_through: false }))).toBe('Sign in with GitHub');
     expect(
       signInLabel(
         entry({
@@ -711,9 +711,9 @@ describe('the profile', () => {
           github_app_slug: 'acme-switch',
         })
       )
-    ).toBe('Your organization’s GitHub App (acme-switch)');
+    ).toBe("Sign in with GitHub, through your organization's app (acme-switch)");
     expect(signInLabel(entry({ slug: 'github', pass_through: false, app_source: 'server' }))).toBe(
-      'Switch’s GitHub App'
+      "Sign in with GitHub, through Switch's app"
     );
     const pat: ServicePasteMethod = {
       method: 'token',
@@ -727,7 +727,7 @@ describe('the profile', () => {
     };
     const github = entry({ slug: 'github', name: 'GitHub', pass_through: false, paste: [pat] });
     expect(signInLabel(github)).toBe('Switch GitHub App, or a personal access token');
-    expect(signInLabel({ ...github, status: 'connected' })).toBe('GitHub App');
+    expect(signInLabel({ ...github, status: 'connected' })).toBe('Sign in with GitHub');
     expect(signInLabel({ ...github, sign_in_unavailable_reason: 'Not set up.' })).toBe(
       'A personal access token (the Switch GitHub App isn’t set up here)'
     );

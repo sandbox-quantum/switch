@@ -192,7 +192,7 @@ const channelIdInput = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('input[aria-label="Channel id"]');
 const participants = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('#new-room-participants')!;
-const options = () =>
+const options = (_host: HTMLElement) =>
   [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent ?? '');
 
 async function pick(host: HTMLElement, query: string) {
@@ -408,8 +408,8 @@ describe('New room dialog', () => {
     expect(host.textContent).toContain('You@ada');
     // Shown, so not offered as well.
     await act(async () => participants(host).focus());
-    expect(options().some((each) => each.includes('@ada'))).toBe(false);
-    expect(options().some((each) => each.includes('@bob.s'))).toBe(true);
+    expect(options(host).some((each) => each.includes('@ada'))).toBe(false);
+    expect(options(host).some((each) => each.includes('@bob.s'))).toBe(true);
   });
 
   it('marks the creator of a private channel who has no linked account, in their chip', async () => {
@@ -440,7 +440,7 @@ describe('New room dialog', () => {
 
     expect(host.textContent).toContain('You@ada');
     await act(async () => participants(host).focus());
-    expect(options().some((each) => each.includes('@ada'))).toBe(false);
+    expect(options(host).some((each) => each.includes('@ada'))).toBe(false);
   });
 
   it('shows nobody fixed in a new public channel without a linked account', async () => {

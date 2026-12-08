@@ -45,6 +45,11 @@ export type SetupBusy = 'install' | 'check' | 'create' | null;
  * Starting switch-buddy here makes this computer run agents for the
  * workspace if it does not yet (`turnOn`): choosing to run buddy here is the
  * person's say-so.
+ *
+ * `startWith` is a provider the person already chose to start with, as from
+ * Home's "Start switch-buddy with …": it is picked, and started once as soon
+ * as it is ready here. One that turns out not to be ready is left picked, so
+ * the card says what it needs, and nothing starts.
  */
 export function useProviderSetup({
   serverId,
@@ -55,6 +60,7 @@ export function useProviderSetup({
   known,
   recheck,
   turnOn,
+  startWith,
 }: {
   serverId: string;
   workspaceId: string;
@@ -68,13 +74,15 @@ export function useProviderSetup({
   recheck: () => Promise<string | null>;
   /** Makes this computer run agents for the workspace. */
   turnOn: () => Promise<void>;
+  /** The provider to start with as soon as it is ready; null to wait for the person. */
+  startWith: string | null;
 }) {
   const flags = useFeatureFlags(serverId);
   const providers = useMemo(
     () => buddyProviders(offeredAgentProviders(flags), known ? { providers: known } : null),
     [known, flags]
   );
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(startWith);
   const selected =
     providers.find((p) => p.id === picked) ??
     providers.find((p) => p.state === 'ready') ??
@@ -259,6 +267,18 @@ export function useProviderSetup({
     setLogin(null);
     setChecked(null);
   };
+
+  // Decided once, as soon as where it stands here is known: a start that
+  // fails is tried again with Start, and one signed in to later in this
+  // dialog is started by the person, not by itself.
+  const startWithDecided = useRef(false);
+  const toStartWith = providers.find((provider) => provider.id === startWith) ?? null;
+  useEffect(() => {
+    if (startWithDecided.current || toStartWith === null || toStartWith.state === 'checking')
+      return;
+    startWithDecided.current = true;
+    if (toStartWith.state === 'ready' && computer.kind !== 'failed') start(toStartWith);
+  });
 
   return {
     providers,

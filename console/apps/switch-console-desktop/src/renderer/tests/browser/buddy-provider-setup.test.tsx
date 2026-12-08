@@ -92,7 +92,10 @@ function reporting(): ThisComputerFollowed {
   };
 }
 
-async function render(followed: ThisComputerFollowed = reporting()) {
+async function render(
+  followed: ThisComputerFollowed = reporting(),
+  startWith: string | null = null
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -104,6 +107,7 @@ async function render(followed: ThisComputerFollowed = reporting()) {
         onCreated={state.onCreated}
         handOff={null}
         thisComputer={followed}
+        startWith={startWith}
       />
     )
   );
@@ -312,5 +316,39 @@ describe('ProviderSetup', () => {
     state.recheck.mockClear();
     await act(async () => window.dispatchEvent(new Event('focus')));
     expect(state.recheck).not.toHaveBeenCalled();
+  });
+
+  it('starts the provider it was opened with, once, without the person clicking', async () => {
+    state.providers = [ready('claude'), ready('codex')];
+    state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+    await render(reporting(), 'codex');
+
+    expect(state.createBuddy).toHaveBeenCalledTimes(1);
+    expect(state.createBuddy).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex' }));
+    expect(state.onCreated).toHaveBeenCalledWith({ agentId: 'a-1', name: 'switch-buddy-max-tam' });
+  });
+
+  it('says why a start it was opened with failed, and leaves trying again to the person', async () => {
+    state.providers = [ready('claude')];
+    state.createBuddy.mockRejectedValue(new Error('Your computer went offline.'));
+    await render(reporting(), 'claude');
+
+    expect(alert()).toContain('Your computer went offline.');
+    expect(state.createBuddy).toHaveBeenCalledTimes(1);
+    await click('Start with Claude Code');
+    expect(state.createBuddy).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts nothing when the provider it was opened with is no longer signed in, and says what it needs', async () => {
+    state.providers = [
+      { provider: 'claude', ready: false, problem: 'not logged in', detail: null },
+      ready('codex'),
+    ];
+    await render(reporting(), 'claude');
+
+    expect(state.createBuddy).not.toHaveBeenCalled();
+    const labels = [...container!.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels.some((label) => label.includes('Sign in'))).toBe(true);
+    expect(labels).not.toContain('Start with Codex');
   });
 });
