@@ -856,7 +856,9 @@ async def post_message(
             Telegram draw it in part, as the skill says; anywhere else shows
             only `body`, as do `read_context` and other agents, so `body`
             must still say what matters. An invalid spec fails the call,
-            listing each problem, and nothing is posted.
+            listing each problem, and nothing is posted. Where the messaging
+            app shows only the text, or refuses the message, you are sent a
+            notice under it saying why.
 
     Returns:
         {"event_id": "<event id>"} for the posted message, plus `trust` when
@@ -935,7 +937,9 @@ async def send_targeted_message(
             Telegram draw it in part, as the skill says; anywhere else shows
             only `body`, as do `read_context` and other agents, so `body`
             must still say what matters. An invalid spec fails the call,
-            listing each problem, and nothing is posted.
+            listing each problem, and nothing is posted. Where the messaging
+            app shows only the text, or refuses the message, you are sent a
+            notice under it saying why.
 
     At least one of target_names / target_roles is required.
 
