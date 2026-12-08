@@ -704,8 +704,22 @@ export class InProcessRuntime implements AgentRuntime {
 
   async forgetProviderLogin(agentId: string): Promise<void> {
     // Sessions here keep their state in the folder of the controller user's
-    // home, shared with every other agent's, so their copies are left.
+    // home, shared with every other agent's. Off a box their copies are left,
+    // as a session may run on the machine's own login. On a box every login
+    // is Switch's, so the agent's own sessions' copies go too, whether or not
+    // the marker of the login they came from is still there.
+    const sessions = this.deps.box
+      ? await (
+          await import('./box/agent-removal')
+        ).deleteSessionLoginCopies({ layout: this.deps.layout, log: this.deps.log }, agentId)
+      : null;
+    if (sessions?.failed.length)
+      this.deps.log.error('Could not remove a provider login from an agent’s sessions', {
+        agentId,
+        failed: sessions.failed,
+      });
     const removed = await forgetLoginIn(this.agentStateRoot(agentId), null, writeAtomic);
+    removed.push(...(sessions?.deleted ?? []));
     if (removed.length)
       this.deps.log.info('Removed a provider login from an agent’s directory', {
         agentId,

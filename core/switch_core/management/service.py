@@ -186,6 +186,11 @@ CHECK_LOGIN_LIMIT = 10
 CHECK_LOGIN_WINDOW = timedelta(hours=1)
 # The providers a machine's controller can sign in through a browser.
 BROWSER_SIGN_IN = frozenset({"claude", "codex", "cursor", "antigravity", "opencode"})
+# The providers whose browser sign-in a box keeps itself, as files in its
+# agents' home, never given to it through Switch: removing one signs the
+# provider out on the box (`provider.sign_out`).
+KEPT_ON_BOX = frozenset({"cursor", "antigravity"})
+SIGN_OUT_KIND = "provider.sign_out"
 # Those a cloud device can. The provider gateway holds Claude's setup token
 # and Codex's ChatGPT sign-in (`gatewayPlanFor` in the controller's box mode),
 # so its agents' CLIs never do. Cursor and Antigravity read a login only from
@@ -2318,32 +2323,45 @@ class ManagementService:
         provider: str,
     ) -> None:
         """Take the provider login back, and have the controller check the
-        provider again, which stops using it."""
-        await self._sealing_target(
+        provider again, which stops using it. On a box, Cursor's and
+        Antigravity's sign-ins are kept by the box itself rather than given:
+        removing one has the box sign the provider out (`provider.sign_out`),
+        which checks it again too."""
+        controller = await self._sealing_target(
             session, tenant_id, owner_id, controller_id, provider
         )
         removed = await self.controllers.delete_sealed_logins(
             session, tenant_id, controller_id, provider
         )
-        if not removed:
+        kept_on_box = provider in KEPT_ON_BOX and await on_box(
+            session, tenant_id, controller.id
+        )
+        if not removed and not kept_on_box:
             raise not_found("Sealed login")
+        kind = SIGN_OUT_KIND if kept_on_box else "provider.recheck"
         operation = await self.operations.create(
             session,
             controller_id=controller_id,
             agent_id=None,
-            kind="provider.recheck",
+            kind=kind,
             params={"provider": provider},
             created_by=owner_id,
         )
         await session.commit()
-        logger.info(
-            "Withdrew agent controller %s's sealed %s login", controller_id, provider
-        )
+        if kept_on_box:
+            logger.info(
+                "Asked agent controller %s to sign %s out on its box",
+                controller_id,
+                provider,
+            )
+        else:
+            logger.info(
+                "Withdrew agent controller %s's sealed %s login",
+                controller_id,
+                provider,
+            )
         self.signals.operation_pending(
-            controller_id,
-            operation_id=operation.id,
-            kind="provider.recheck",
-            agent_id=None,
+            controller_id, operation_id=operation.id, kind=kind, agent_id=None
         )
 
     async def _sealing_target(

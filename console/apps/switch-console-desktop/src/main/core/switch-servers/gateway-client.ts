@@ -6035,6 +6035,24 @@ export async function giveMachineLogin(
   return { operationId: body.operation.id, revision: body.login.revision };
 }
 
+/**
+ * The providers a machine holds a login for that Switch gave it
+ * (`GET /controllers/{id}/provider-logins`): which ones only, never what the
+ * logins hold.
+ */
+export async function fetchMachineGivenLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<string[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as { provider: string }[];
+  return body.map((login) => login.provider);
+}
+
 /** Takes back the provider login given to a machine. */
 export async function withdrawMachineLogin(
   server: SwitchServer,

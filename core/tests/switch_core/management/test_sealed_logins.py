@@ -291,6 +291,45 @@ class TestSealedLogins:
             "provider.recheck",
         ]
 
+    async def test_removing_a_sign_in_a_box_keeps_itself_signs_it_out_there(
+        self, harness: Harness
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            laptop = await enroll_console(harness, client, owner)
+            box = await enroll_console(harness, client, owner, name="box")
+            await _on_box(harness, box)
+            on_laptop = await client.delete(
+                _logins_path(laptop, "cursor"), cookies=cookies_for(owner)
+            )
+            not_kept = await client.delete(
+                _logins_path(box, "claude"), cookies=cookies_for(owner)
+            )
+            cursor = await client.delete(
+                _logins_path(box, "cursor"), cookies=cookies_for(owner)
+            )
+            antigravity = await client.delete(
+                _logins_path(box, "antigravity"), cookies=cookies_for(owner)
+            )
+            pending = await client.get(
+                f"/v1/management/controllers/{box.controller_id}/operations",
+                params={"state": "pending"},
+                headers=box.headers,
+            )
+        # Only a box keeps Cursor's or Antigravity's sign-in itself.
+        assert on_laptop.status_code == 404, on_laptop.text
+        # Any other provider's login on a box is one Switch gave, and none was.
+        assert not_kept.status_code == 404, not_kept.text
+        assert cursor.status_code == 200, cursor.text
+        assert antigravity.status_code == 200, antigravity.text
+        assert [
+            (operation["kind"], operation["params"])
+            for operation in pending.json()["operations"]
+        ] == [
+            ("provider.sign_out", {"provider": "cursor"}),
+            ("provider.sign_out", {"provider": "antigravity"}),
+        ]
+
     async def test_revoking_the_machine_drops_its_logins(
         self, harness: Harness
     ) -> None:

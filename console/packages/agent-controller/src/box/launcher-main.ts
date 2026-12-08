@@ -20,7 +20,7 @@ import { dataLayout } from '../paths';
 import { probeProvider } from '../runtime';
 import type { Provider } from '../schemas';
 import { pushTicketUntilTaken } from './control-port-box';
-import { writeKeptLogin } from './kept-logins';
+import { forgetKeptLogin, writeKeptLogin } from './kept-logins';
 import { Launcher, MEASURE_INTERVAL_MS } from './launcher';
 import { type LauncherAddress, netOptions, parseLoopback } from './launcher-address';
 import { portIsHosts, spawnedSupervision } from './launcher-spawn';
@@ -185,6 +185,7 @@ export async function runLauncher(
         warmOverControlPort(join(layout.watcherRoot(agentId), CONTROL_FILE), roomId),
       // This container's home, on the agents' volume: where their CLIs read a login.
       keepLogin: (provider, files) => writeKeptLogin(homedir(), provider, files),
+      forgetLogin: (provider) => forgetKeptLogin(homedir(), provider),
       workspacesRoot: flag(argv, '--workspaces'),
       dataRoot: dataDir,
       credentialsPath: (agentId) => layout.agentCredentials(agentId),
