@@ -1,7 +1,4 @@
 import "@switch-console/chat-ui/theme.css";
-import { AlertAction, AlertTitle, Alert as ConsoleAlert } from "@switch-console/chat-ui/primitives/alert";
-import { Button as ConsoleButton } from "@switch-console/chat-ui/primitives/button";
-import { TriangleAlert } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -43,7 +40,7 @@ import {
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
 import { cardWarning } from "../connectors/ConnectorAgents";
-import { AccountChangedDialog, FixAccessDialog, reachNames, RepositoryChips } from "../connectors/GrantReach";
+import { AccountChangedDialog, FixAccessDialog, GrantStatus, reachNames, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -221,7 +218,14 @@ export default function ServiceAccessSection({
           </Alert>
         )}
 
-        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => (
+        {grants?.grants.filter((grant) => !onOffSlugs.has(grant.service)).map((grant) => {
+          const service = services.find((candidate) => candidate.slug === grant.service);
+          const warning = service
+            ? cardWarning(grant, service)
+            : grant.account_changed
+              ? { text: `No access · granted as another ${grant.name} account`, tone: "warning" as const, fixable: true }
+              : null;
+          return (
           <Paper key={grant.service} variant="outlined" sx={{ p: 1.5 }}>
             <Stack direction="row" alignItems="center" spacing={1}>
               <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
@@ -232,6 +236,16 @@ export default function ServiceAccessSection({
                 variant="outlined"
                 label={grant.access === "write" ? "Read and write" : "Read"}
               />
+              {warning?.fixable && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
+                >
+                  Fix access
+                </Button>
+              )}
               {canGrant && grant.service === "github" && githubBlocked === null && (
                 <Button size="small" disabled={busy} onClick={() => setEditing(true)}>
                   Change
@@ -267,38 +281,14 @@ export default function ServiceAccessSection({
                   : { names: repositoryNames(github, grant), missing: new Set<string>() })}
               />
             )}
-            {(() => {
-              const service = services.find((candidate) => candidate.slug === grant.service);
-              const warning = service
-                ? cardWarning(grant, service)
-                : grant.account_changed
-                  ? { text: "No access until fixed", fixable: true }
-                  : null;
-              if (!warning) return null;
-              return (
-                <div className={`${SHARED_UI_CLASS} mt-2`}>
-                  <ConsoleAlert variant="warning" className="items-center py-1.5" data-testid={`grant-warning-${grant.service}`}>
-                    <TriangleAlert aria-hidden className="translate-y-0! self-center" />
-                    <AlertTitle className="row-span-2 self-center">{warning.text}</AlertTitle>
-                    {warning.fixable && (
-                      <AlertAction>
-                        <ConsoleButton
-                          size="sm"
-                          variant="outline"
-                          className="text-foreground"
-                          disabled={busy}
-                          onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
-                        >
-                          Fix access
-                        </ConsoleButton>
-                      </AlertAction>
-                    )}
-                  </ConsoleAlert>
-                </div>
-              );
-            })()}
+            {warning && (
+              <Box sx={{ mt: 1 }} data-testid={`grant-warning-${grant.service}`}>
+                <GrantStatus tone={warning.tone} text={warning.text} />
+              </Box>
+            )}
           </Paper>
-        ))}
+          );
+        })}
 
         {servicesError && <Alert severity="error">{servicesError}</Alert>}
         {grants &&

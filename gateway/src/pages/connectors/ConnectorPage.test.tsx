@@ -690,9 +690,9 @@ describe("a connector's page", () => {
     expect(chips.textContent).toBe("goneproject+2 more");
     expect(within(card).getByTitle("example-org/project")).toBeTruthy();
     expect(within(card).getByTitle("example-org/third-one, example-org/fourth")).toBeTruthy();
-    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("Partial access until fixed");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toBe("Partial access · 3 of 4 repositories");
     expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
-      "builder needs its GitHub access fixedUse Fix access on each card below.",
+      "builder can't reach everything it was granted on GitHub.Use Fix access on each one.",
     );
 
     // Checked with GitHub once as the page opens.
@@ -708,12 +708,11 @@ describe("a connector's page", () => {
       "https://github.com/organizations/example-org/settings/installations/7",
     );
     fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
-    // Asked first, naming how to get it back.
-    expect(missing.textContent).toContain(
-      "Drop example-org/gone from builder's grant? Switch stops looking for it. To give it back, grant it to builder again.",
-    );
+    // Asked first, in the row, naming how to get it back.
+    expect(missing.textContent).toContain("Drop it from builder's grant? You can grant it again later.");
     expect(calls.some((c) => c.path === "/agents/a1/service-grants/github/drop")).toBe(false);
-    fireEvent.click(within(missing).getByRole("button", { name: "Drop it" }));
+    expect(within(missing).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    fireEvent.click(within(missing).getByRole("button", { name: "Drop" }));
     await waitFor(() =>
       expect(calls.find((c) => c.path === "/agents/a1/service-grants/github/drop")?.body).toEqual({
         repository_ids: [72],
@@ -750,8 +749,7 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("No access until fixed")).toBeTruthy();
-    expect(within(card).getByText("Only Bob can fix this")).toBeTruthy();
+    expect(within(card).getByTestId("connector-agent-warning-b1").textContent).toBe("No access · Bob can fix this");
     expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
     // The banner is for the viewer's own agents.
     expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
@@ -860,7 +858,11 @@ describe("a connector's page", () => {
     renderPage("github");
     expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
     const dormant = await screen.findByTestId("connector-agent-warning-a1");
-    expect(dormant.textContent).toBe("No access while on a token");
+    expect(dormant.textContent).toBe("Paused while GitHub is on a token");
+    // The page says why once, without a button of its own: the way back is in the header.
+    const paused = screen.getByTestId("grants-paused-notice");
+    expect(paused.textContent).toContain("Repository grants are paused while GitHub is on a token");
+    expect(within(paused).queryByRole("button")).toBeNull();
     expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
@@ -878,13 +880,15 @@ describe("a connector's page", () => {
     );
     renderPage();
 
-    // A warning row on its card; the reasons are in the dialog.
+    // A status line on its card; the reasons are in the dialog.
     const card = await screen.findByTestId("connector-agent-a1");
-    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("No access until fixed");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toBe(
+      "No access · granted as another Example account",
+    );
     expect(screen.queryByTestId("connector-agent-warning-a2")).toBeNull();
     // One banner over the cards, with nothing to close: it stands until the grant is fixed.
     const banner = screen.getByTestId("grants-fix-banner");
-    expect(banner.textContent).toBe("builder needs its Example access fixedUse Fix access on each card below.");
+    expect(banner.textContent).toBe("builder can't reach everything it was granted on Example.Use Fix access on each one.");
     expect(within(banner).queryByRole("button")).toBeNull();
 
     fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
@@ -892,7 +896,7 @@ describe("a connector's page", () => {
     expect(within(dialog).getByTestId("account-changed-intro").textContent).toBe(
       accountChangedIntro("builder", "Example", "ada-example"),
     );
-    expect(within(dialog).getByText("Keep ada-example and grant it again")).toBeTruthy();
+    expect(within(dialog).getByText("Keep ada-example")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Grant again" }));
     await waitFor(() =>
       expect(calls).toContainEqual({

@@ -13,7 +13,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-consol
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, ExternalLink, TriangleAlert } from "lucide-react";
+import { ArrowLeft, CirclePause, ExternalLink, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -574,13 +574,19 @@ export default function ConnectorPage() {
       </ConnectorProfileHeader>
 
       {replaced && (
-        <Alert variant="warning" data-testid="replaced-app-warning">
+        <Alert className="border-border *:[svg]:text-foreground-warning" data-testid="replaced-app-warning">
           <TriangleAlert aria-hidden />
-          <AlertTitle className="font-medium">{replaced.title}</AlertTitle>
+          <AlertTitle>{replaced.title}</AlertTitle>
           <AlertDescription>{replaced.description}</AlertDescription>
         </Alert>
       )}
-
+      {connected && connection.slug === "github" && isPasted(connection) && own.some((agent) => agent.granted) && (
+        <Alert className="border-border *:[svg]:text-foreground-muted" data-testid="grants-paused-notice">
+          <CirclePause aria-hidden />
+          <AlertTitle>Repository grants are paused while GitHub is on a token</AlertTitle>
+          <AlertDescription>Sign in with the GitHub App to resume them. Nothing needs granting again.</AlertDescription>
+        </Alert>
+      )}
       {off && (
         <ConnectorNotice
           action={

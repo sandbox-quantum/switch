@@ -47,7 +47,7 @@ describe("a GitHub sign-in through a replaced App", () => {
     expect(brokenLine(replaced)).toBe("Your organization changed its GitHub App. Reconnect to keep using it.");
     expect(replacedAppWarning(replaced, 2)).toEqual({
       title: "Your organization changed its GitHub App",
-      description: "Reconnect to restore GitHub for 2 agents. They keep the same repositories; nothing needs granting again.",
+      description: "Reconnect to restore access for 2 agents. Their repositories stay as they were.",
     });
     expect(replacedAppWarning(replaced, 0)?.description).toBe("Reconnect to keep using GitHub.");
     expect(replacedAppWarning({ ...replaced, reconnect_code: "scopes_changed" }, 2)).toBeNull();

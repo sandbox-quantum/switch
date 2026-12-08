@@ -1,11 +1,5 @@
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
-import {
-  AlertAction,
-  AlertDescription,
-  AlertTitle,
-  Alert as ConsoleAlert,
-} from "@switch-console/chat-ui/primitives/alert";
-import { Button as ConsoleButton } from "@switch-console/chat-ui/primitives/button";
+import { AlertDescription, AlertTitle, Alert as ConsoleAlert } from "@switch-console/chat-ui/primitives/alert";
 import { Plus, TriangleAlert } from "lucide-react";
 import {
   Alert,
@@ -22,6 +16,7 @@ import {
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import AgentPicture from "../../components/AgentPicture";
+import RowActionsMenu from "../../components/RowActionsMenu";
 import {
   type GitHubConnection,
   type GrantedAgent,
@@ -42,7 +37,14 @@ import {
   storedRepositoryNames,
 } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
-import { AccountChangedDialog, FixAccessDialog, reachNames, RepositoryChips } from "./GrantReach";
+import {
+  AccountChangedDialog,
+  FixAccessDialog,
+  type GrantTone,
+  GrantStatus,
+  reachNames,
+  RepositoryChips,
+} from "./GrantReach";
 
 function repositoryCount(grant: ServiceGrant): number {
   if (grant.reach) return grant.reach.repositories.length;
@@ -84,20 +86,28 @@ function cardRepositories(
   return names ? { names, missing: new Set() } : null;
 }
 
-/** A card's warning row, for a grant short of what its owner chose; null for one that is fine. */
+/** A card's status line, for a grant short of what its owner chose; null for one that is fine. */
 export function cardWarning(
   grant: ServiceGrant,
   connection: Pick<ServiceConnection, "name" | "slug" | "method" | "pass_through" | "status" | "app_source">,
-): { text: string; fixable: boolean } | null {
+): { text: string; tone: GrantTone; fixable: boolean } | null {
   // A sign-in that needs mending: the page's own warning says to reconnect, which comes first.
   if (connection.status !== "active" && connection.status !== "not_connected") return null;
-  if (grant.account_changed) return { text: "No access until fixed", fixable: true };
+  if (grant.account_changed)
+    return { text: `No access · granted as another ${connection.name} account`, tone: "warning", fixable: true };
   if (connection.slug !== "github" || !grant.reach) return null;
   // Granted through the App, while GitHub is on a pasted token: the page's
   // own header offers the way back, so the card has nothing to fix.
-  if (!githubThroughApp(connection)) return { text: "No access while on a token", fixable: false };
-  if (grant.reach.state === "partial") return { text: "Partial access until fixed", fixable: true };
-  if (grant.reach.state === "no_access") return { text: "No access until fixed", fixable: true };
+  if (!githubThroughApp(connection)) return { text: "Paused while GitHub is on a token", tone: "paused", fixable: false };
+  if (grant.reach.state === "partial") {
+    const reached = grant.reach.repositories.filter((r) => r.state === "ok").length;
+    return {
+      text: `Partial access · ${reached} of ${grant.reach.repositories.length} repositories`,
+      tone: "warning",
+      fixable: true,
+    };
+  }
+  if (grant.reach.state === "no_access") return { text: "No access", tone: "warning", fixable: true };
   return null;
 }
 
@@ -105,8 +115,8 @@ export function cardWarning(
 export function fixBanner(service: string, names: string[]): string | null {
   if (names.length === 0) return null;
   return names.length === 1
-    ? `${names[0]} needs its ${service} access fixed`
-    : `${names.length} agents need their ${service} access fixed`;
+    ? `${names[0]} can't reach everything it was granted on ${service}.`
+    : `${names.length} of your agents can't reach everything they were granted on ${service}.`;
 }
 
 /** What the agent list says of an agent that the connector's own lists don't. */
@@ -194,7 +204,7 @@ function AgentCard({
     agentType,
     entry.ownerName,
     count === 0 ? null : count === 1 ? "1 repository" : `${count} repositories`,
-    grantLabel(entry.grant, connection.pass_through),
+    warning?.tone === "paused" ? null : grantLabel(entry.grant, connection.pass_through),
   ].filter(Boolean);
   return (
     <Stack
@@ -217,7 +227,7 @@ function AgentCard({
         <Stack
           direction="row"
           spacing={1}
-          sx={{ alignItems: "center", minWidth: 0, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }}
+          sx={{ alignItems: "center", minWidth: 0, pr: (warning?.fixable && fix ? 14 : 0) + (onManage || onRemove ? 5 : 0) }}
         >
           <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 0 }} noWrap title={entry.name}>
             {entry.name}
@@ -232,22 +242,11 @@ function AgentCard({
           </Box>
         )}
         {warning && (
-          <Box sx={{ mt: 1 }}>
-            <ConsoleAlert variant="warning" className="items-center py-1.5" data-testid={`connector-agent-warning-${entry.agentId}`}>
-              <TriangleAlert aria-hidden className="translate-y-0! self-center" />
-              <AlertTitle className="row-span-2 self-center">{warning.text}</AlertTitle>
-              {warning.fixable && (
-                <AlertAction>
-                  {fix ? (
-                    <ConsoleButton size="sm" variant="outline" className="text-foreground" disabled={busy} onClick={fix}>
-                      Fix access
-                    </ConsoleButton>
-                  ) : (
-                    <span className="text-xs text-foreground-muted">Only {entry.ownerName ?? "its owner"} can fix this</span>
-                  )}
-                </AlertAction>
-              )}
-            </ConsoleAlert>
+          <Box sx={{ mt: 1 }} data-testid={`connector-agent-warning-${entry.agentId}`}>
+            <GrantStatus
+              tone={warning.tone}
+              text={warning.fixable && !fix && entry.ownerName ? `${warning.text} · ${entry.ownerName} can fix this` : warning.text}
+            />
           </Box>
         )}
         {entry.addressingOpen && (
@@ -256,17 +255,20 @@ function AgentCard({
           </Typography>
         )}
       </Box>
-      <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 6, right: 28 }}>
-        {onManage && (
-          <Button size="small" disabled={busy} onClick={onManage}>
-            Manage
+      <Stack direction="row" spacing={0.5} sx={{ position: "absolute", top: 10, right: 8, alignItems: "center" }}>
+        {warning?.fixable && fix && (
+          <Button size="small" variant="outlined" disabled={busy} onClick={fix}>
+            Fix access
           </Button>
         )}
-        {onRemove && (
-          <Button size="small" color="error" disabled={busy} onClick={onRemove}>
-            Remove
-          </Button>
-        )}
+        <RowActionsMenu
+          label={`${entry.name} actions`}
+          tabIndex={0}
+          actions={[
+            ...(onManage ? [{ label: "Change repositories", onClick: onManage }] : []),
+            ...(onRemove ? [{ label: `Remove from ${connection.name}`, onClick: onRemove, destructive: true }] : []),
+          ]}
+        />
       </Stack>
     </Stack>
   );
@@ -400,11 +402,11 @@ export default function ConnectorAgents({
         )}
       </Stack>
       {banner && (
-        <div className={SHARED_UI_CLASS}>
-          <ConsoleAlert variant="warning" data-testid="grants-fix-banner">
+        <div className={SHARED_UI_CLASS} data-testid="grants-fix-banner">
+          <ConsoleAlert className="border-border *:[svg]:text-foreground-warning">
             <TriangleAlert aria-hidden />
-            <AlertTitle className="font-medium">{banner}</AlertTitle>
-            <AlertDescription>Use Fix access on each card below.</AlertDescription>
+            <AlertTitle>{banner}</AlertTitle>
+            <AlertDescription>Use Fix access on each one.</AlertDescription>
           </ConsoleAlert>
         </div>
       )}

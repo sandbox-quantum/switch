@@ -178,7 +178,7 @@ describe("ServiceAccessSection", () => {
   it("says a grant made for another account gives no access", async () => {
     mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("No access until fixedFix access");
+    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("No access · granted as another GitHub account");
     fireEvent.click(screen.getByRole("button", { name: "Fix access" }));
     expect((await screen.findByTestId("account-changed-intro")).textContent).toBe(
       accountChangedIntro("helper", "GitHub", null),

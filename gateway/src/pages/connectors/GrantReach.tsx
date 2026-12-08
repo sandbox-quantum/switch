@@ -1,3 +1,4 @@
+import { CirclePause, ExternalLink, TriangleAlert } from "lucide-react";
 import {
   Alert,
   Box,
@@ -65,7 +66,7 @@ export function missingReasonLine(reason: MissingReason | null, owner: string): 
 
 /** What dropping a repository from a grant means, asked before it is done. */
 export function dropNote(agentName: string, repository: string): string {
-  return `Drop ${repository} from ${agentName}'s grant? Switch stops looking for it. To give it back, grant it to ${agentName} again.`;
+  return `Drop ${repository} from ${agentName}'s grant? You can grant it again later.`;
 }
 
 /** What to do about a missing repository on GitHub, where there is a page for it. */
@@ -91,12 +92,16 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
       key={name}
       size="small"
       variant="outlined"
-      color={missing.has(name) ? "warning" : "default"}
       // The repository's own name: an account's repositories share the
       // start, which a cut full name would show and nothing else.
       label={shortName(name)}
       title={missing.has(name) ? `${name} (not reached now)` : name}
-      sx={{ maxWidth: 170, minWidth: 0, flexShrink: 1 }}
+      sx={{
+        maxWidth: 170,
+        minWidth: 0,
+        flexShrink: 1,
+        ...(missing.has(name) && { borderStyle: "dashed", color: "text.secondary" }),
+      }}
     />
   );
   // Those not reached first, so a long list never hides them behind "+N more".
@@ -127,7 +132,7 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
                 <Typography key={name} variant="body2" sx={{ wordBreak: "break-word" }}>
                   {name}
                   {missing.has(name) && (
-                    <Typography component="span" variant="body2" color="warning.main">
+                    <Typography component="span" variant="body2" color="text.secondary">
                       {" "}
                       (not reached now)
                     </Typography>
@@ -149,7 +154,7 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
 /** Why a grant made for another account gives no access, in the Fix access dialog. */
 export function accountChangedIntro(agentName: string, service: string, login: string | null): string {
   const now = login ? `You're connected as ${login} now` : `Another ${service} account is connected now`;
-  return `This grant was made as another ${service} account. ${now}, so ${agentName} gets no ${service} access.`;
+  return `${agentName} was granted as another ${service} account. ${now}, so it has no access.`;
 }
 
 /** One way out of a grant made for another account: what it does, and its button. */
@@ -226,11 +231,11 @@ export function AccountChangedDialog({
           <Box sx={{ border: "1px solid var(--sw-border)", borderRadius: "10px" }}>
             <AccountChoice
               first
-              title={`Connect ${service} as that account again`}
+              title="Reconnect as that account"
               detail={
                 onReconnect
-                  ? `${agentName}'s grant works again, with every other grant made as it.`
-                  : `${agentName}'s grant works again, with every other grant made as it. Reconnect in Switch Console, under Connectors.`
+                  ? `${agentName}'s grant works again, with any others made as that account.`
+                  : `${agentName}'s grant works again. Reconnect in Switch Console, under Connectors.`
               }
               action={
                 typeof onReconnect === "string" ? (
@@ -248,10 +253,10 @@ export function AccountChangedDialog({
             />
             <AccountChoice
               first={false}
-              title={`Keep ${account} and grant it again`}
+              title={`Keep ${account}`}
               detail={
                 regrantLabel === "Choose repositories"
-                  ? `Pick what ${account} can reach for ${agentName}.`
+                  ? `Choose which of ${account}'s repositories ${agentName} gets.`
                   : `${agentName} uses ${account} from now on.`
               }
               action={
@@ -261,17 +266,14 @@ export function AccountChangedDialog({
               }
             />
           </Box>
-          <Typography variant="caption" color="text.secondary">
-            The grant stays as it is until you pick one.
-          </Typography>
         </Stack>
       </DialogContent>
       <DialogActions sx={{ justifyContent: "space-between" }}>
         <Button color="error" onClick={onRemove} disabled={busy}>
-          Remove grant
+          Remove access
         </Button>
-        <Button variant="contained" onClick={onClose} disabled={busy}>
-          Done
+        <Button onClick={onClose} disabled={busy}>
+          Cancel
         </Button>
       </DialogActions>
     </Dialog>
@@ -381,76 +383,79 @@ export function FixAccessDialog({
             <Alert severity="success">{agentName} reaches every repository it was granted.</Alert>
           ) : (
             <Typography variant="body2" color="text.secondary">
-              {agentName} reaches {total - missing.length} of the {total} repositories it was granted. Fix
-              each one on GitHub, and Switch picks it up when you come back here, or drop it from the grant.
+              {agentName} reaches {total - missing.length} of its {total} repositories. Fix the rest on GitHub,
+              or drop them from the grant. Switch checks again when you come back.
             </Typography>
           )}
-          {missing.map((repository) => {
-            const fix = fixLabel(repository.reason);
-            const reconnect = repository.reason === "sso_hidden" ? onReconnect : null;
-            return (
-              <Box
-                key={repository.id}
-                sx={{ p: 1.25, border: "1px solid var(--sw-border)", borderRadius: "8px" }}
-                data-testid={`missing-repository-${repository.id}`}
-              >
-                <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: "break-word" }}>
-                  {repositoryLabel(repository)}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {missingReasonLine(repository.reason, ownerOf(repository))}
-                </Typography>
-                <Stack direction="row" spacing={1} sx={{ mt: 0.75 }}>
-                  {fix && repository.fix_url && (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      component={Link}
-                      href={repository.fix_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {fix}
-                    </Button>
-                  )}
-                  {reconnect && (
-                    <Button size="small" variant="outlined" onClick={reconnect}>
-                      Reconnect and authorize
-                    </Button>
-                  )}
-                  {dropping !== repository.id && (
-                    <Button
-                      size="small"
-                      color="error"
-                      disabled={busy || total <= 1}
-                      title={total <= 1 ? "A grant keeps at least one repository: remove the grant instead." : undefined}
-                      onClick={() => setDropping(repository.id)}
-                    >
-                      Drop
-                    </Button>
-                  )}
-                </Stack>
-                {dropping === repository.id && (
-                  <Alert
-                    severity="warning"
-                    sx={{ mt: 1 }}
-                    action={
-                      <Stack direction="row" spacing={0.5}>
-                        <Button size="small" color="inherit" disabled={busy} onClick={() => setDropping(null)}>
-                          Keep
+          {missing.length > 0 && (
+            <Box sx={{ border: "1px solid var(--sw-border)", borderRadius: "10px" }}>
+              {missing.map((repository, index) => {
+                const fix = fixLabel(repository.reason);
+                const reconnect = repository.reason === "sso_hidden" ? onReconnect : null;
+                const confirming = dropping === repository.id;
+                return (
+                  <Stack
+                    key={repository.id}
+                    direction="row"
+                    spacing={1.5}
+                    sx={{ alignItems: "center", px: 1.75, py: 1.5, borderTop: index === 0 ? "none" : "1px solid var(--sw-border)" }}
+                    data-testid={`missing-repository-${repository.id}`}
+                  >
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap title={repositoryLabel(repository)}>
+                        {repositoryLabel(repository)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" component="p">
+                        {confirming
+                          ? dropNote(agentName, "it")
+                          : missingReasonLine(repository.reason, ownerOf(repository))}
+                      </Typography>
+                    </Box>
+                    {confirming ? (
+                      <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                        <Button size="small" disabled={busy} onClick={() => setDropping(null)}>
+                          Cancel
                         </Button>
-                        <Button size="small" color="error" disabled={busy} onClick={() => void drop(repository)}>
-                          Drop it
+                        <Button size="small" variant="outlined" color="error" disabled={busy} onClick={() => void drop(repository)}>
+                          Drop
                         </Button>
                       </Stack>
-                    }
-                  >
-                    {dropNote(agentName, repositoryLabel(repository))}
-                  </Alert>
-                )}
-              </Box>
-            );
-          })}
+                    ) : (
+                      <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                        {fix && repository.fix_url && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            component={Link}
+                            href={repository.fix_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            endIcon={<ExternalLink size={12} />}
+                          >
+                            {fix}
+                          </Button>
+                        )}
+                        {reconnect && (
+                          <Button size="small" variant="outlined" onClick={reconnect}>
+                            Reconnect and authorize
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          disabled={busy || total <= 1}
+                          title={total <= 1 ? "A grant keeps at least one repository: remove the grant instead." : undefined}
+                          onClick={() => setDropping(repository.id)}
+                          sx={{ color: "text.secondary" }}
+                        >
+                          Drop
+                        </Button>
+                      </Stack>
+                    )}
+                  </Stack>
+                );
+              })}
+            </Box>
+          )}
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>
@@ -467,5 +472,28 @@ export function FixAccessDialog({
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+/** What a card or panel says of a grant short of what was chosen: a warning,
+ * or a pause where nothing is wrong with the grant itself. */
+export type GrantTone = "warning" | "paused";
+
+/** A grant's state in one short line under the agent: a small icon, and words
+ * in the muted text colour, so a page of cards stays calm. */
+export function GrantStatus({ tone, text }: { tone: GrantTone; text: string }) {
+  const Icon = tone === "paused" ? CirclePause : TriangleAlert;
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", minWidth: 0 }} data-testid="grant-status">
+      <Box
+        aria-hidden
+        sx={{ display: "inline-flex", flexShrink: 0, color: tone === "paused" ? "text.secondary" : "var(--sw-warning)" }}
+      >
+        <Icon size={14} />
+      </Box>
+      <Typography variant="body2" color="text.secondary" noWrap title={text}>
+        {text}
+      </Typography>
+    </Stack>
   );
 }

@@ -190,7 +190,7 @@ export function replacedAppWarning(
     description:
       agents === 0
         ? "Reconnect to keep using GitHub."
-        : `Reconnect to restore GitHub for ${agents === 1 ? "1 agent" : `${agents} agents`}. ${agents === 1 ? "It keeps" : "They keep"} the same repositories; nothing needs granting again.`,
+        : `Reconnect to restore access for ${agents === 1 ? "1 agent" : `${agents} agents`}. ${agents === 1 ? "Its" : "Their"} repositories stay as they were.`,
   };
 }
 
