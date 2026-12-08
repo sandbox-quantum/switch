@@ -195,6 +195,9 @@ async function openOnServer(serverId: string, link: ConsoleLink): Promise<void> 
     case 'connections':
       navigation.navigate('connectors', { serverId });
       return;
+    case 'connector':
+      navigation.navigate('connectors', { serverId, connector: link.id! });
+      return;
     case 'invite': {
       const workspaceId = workspacesStore.idOnServerInScope(serverId);
       if (workspaceId === null) {

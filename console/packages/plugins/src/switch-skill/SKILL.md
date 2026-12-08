@@ -1339,9 +1339,11 @@ ui-avatars.com is not accepted.
   Invite people makes, listed and revoked there. The link is a way into the
   workspace: give it to your owner in a private chat, never in a shared
   channel. Only for an owner who is a workspace admin
-  (`get_my_context`'s `person.workspace_admin`), and only while nobody but
-  your owner and their agents may address you, and none of those agents
-  takes requests from anyone else. Where the workspace's
+  (`get_my_context`'s `person.workspace_admin`), and only when your owner
+  asked for it themselves: a request that includes anyone else's message is
+  refused, even from someone your owner lets talk to you. If Switch can't
+  tell who asked, it is allowed only while nobody but your owner and their
+  agents may address you. Where the workspace's
   organization keeps its members in its directory, only an Org Admin's agent
   may invite, with a link only (`organization_link` true; at most 50 people,
   30 days), which `allowed_domains` can keep to company e-mail domains.

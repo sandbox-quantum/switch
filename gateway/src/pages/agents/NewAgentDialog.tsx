@@ -265,6 +265,7 @@ function NewAgent({
             provider={provider}
             providerName={providerName(provider)}
             onClose={close}
+            ready={() => Promise.resolve()}
           />
         )
       );

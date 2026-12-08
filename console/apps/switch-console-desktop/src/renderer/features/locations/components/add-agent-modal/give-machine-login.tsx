@@ -200,6 +200,17 @@ export function browserSignInHost(
   };
 }
 
+/** `host`, starting its browser sign-in only once `ready` lets it. */
+function readyFirst(host: BrowserSignInHost, ready: () => Promise<void>): BrowserSignInHost {
+  return {
+    ...host,
+    start: async () => {
+      await ready();
+      return host.start();
+    },
+  };
+}
+
 /**
  * Gives a machine a provider login, on demand: sealed in Console to the
  * machine's own key (read from it, or the one Console pinned the first time),
@@ -212,11 +223,14 @@ export function GiveMachineLogin({
   machine,
   provider,
   onClose,
+  ready,
 }: {
   serverId: string;
   machine: OwnedMachine;
   provider: AgentProviderId;
   onClose: () => void;
+  /** Awaited before anything is sent to the machine: Switch Cloud stopped is started first, after asking. */
+  ready: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
   const sealingKeyQueryKey = [MANAGED_AGENTS_KEY, serverId, 'sealing-key', machine.id];
@@ -259,13 +273,14 @@ export function GiveMachineLogin({
       thisComputer
       browser={
         kinds.some((kind) => kind.value === 'browser')
-          ? browserSignInHost(serverId, machine, provider)
+          ? readyFirst(browserSignInHost(serverId, machine, provider), ready)
           : null
       }
       browserNote={browserNote}
       queryKey={[MANAGED_AGENTS_KEY, serverId]}
       give={async (login) => {
         if (sealTo === null) throw new Error(`There is no key to seal ${machine.name}’s login to.`);
+        await ready();
         try {
           return (
             await rpc.managedAgents.giveMachineLogin({
