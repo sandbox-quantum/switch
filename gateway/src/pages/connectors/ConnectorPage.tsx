@@ -9,11 +9,11 @@ import {
 import { ConnectorReach, reachSummary } from "@switch-console/chat-ui/components/github-repositories";
 import { FIX_LABEL } from "@switch-console/chat-ui/contracts/connectors";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
-import { Alert, AlertAction, AlertDescription } from "@switch-console/chat-ui/primitives/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@switch-console/chat-ui/primitives/alert";
 import { Badge } from "@switch-console/chat-ui/primitives/badge";
 import { Button, buttonVariants } from "@switch-console/chat-ui/primitives/button";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ArrowLeft, ExternalLink, TriangleAlert } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Link as RouterLink, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -53,7 +53,7 @@ import {
   CONSOLE_CONNECT_NOTE,
   accessLastsLabel,
   brokenLine,
-  brokenNote,
+  replacedAppWarning,
   cardViewer,
   connectWay,
   connectedAsLine,
@@ -446,6 +446,7 @@ export default function ConnectorPage() {
       : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
   const broken = brokenLine(connection);
+  const replaced = replacedAppWarning(connection, own.filter((agent) => agent.granted).length);
   // Not connected, with a sign-in and a token in its place: both are offered
   // side by side below, in place of the buttons here.
   // So are they where its sign-in waits on an app this server lacks: the
@@ -565,13 +566,20 @@ export default function ConnectorPage() {
       >
         {connectedAs && <p className="text-sm">{connectedAs}</p>}
         {/* The workspace's own notice below says it, with the switch for whoever may. */}
-        {broken && <p className="text-sm text-foreground-warning">{broken}</p>}
-        {brokenNote(connection) && <p className="text-sm text-foreground-muted">{brokenNote(connection)}</p>}
+        {broken && !replaced && <p className="text-sm text-foreground-warning">{broken}</p>}
         {state.detail && state.detail !== broken && !off && (
           <p className="text-sm text-foreground-muted">{state.detail}</p>
         )}
         {!connected && way === "console" && <p className="text-sm text-foreground-muted">{CONSOLE_CONNECT_NOTE}</p>}
       </ConnectorProfileHeader>
+
+      {replaced && (
+        <Alert variant="warning" data-testid="replaced-app-warning">
+          <TriangleAlert aria-hidden />
+          <AlertTitle className="font-medium">{replaced.title}</AlertTitle>
+          <AlertDescription>{replaced.description}</AlertDescription>
+        </Alert>
+      )}
 
       {off && (
         <ConnectorNotice

@@ -10,8 +10,7 @@ import type {
 import { useAuth } from "../../data/AuthContext";
 import { pastedConnector, serviceConnection } from "../../test/serviceConnection";
 import ConnectorPage from "./ConnectorPage";
-import { DORMANT_NOTE } from "./ConnectorAgents";
-import { accountChangedNote } from "./GrantReach";
+import { accountChangedIntro } from "./GrantReach";
 import { SWITCH_TO_TOKEN_NOTE } from "./PasteDialog";
 
 vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
@@ -644,6 +643,9 @@ describe("a connector's page", () => {
       state: "partial" as const,
       checked_at: "2026-12-01T09:00:00Z",
       repositories: [
+        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
+        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
+        { id: 73, name: "example-org/fourth", state: "ok" as const, reason: null, fix_url: null },
         {
           id: 72,
           name: "example-org/gone",
@@ -651,8 +653,6 @@ describe("a connector's page", () => {
           reason: "not_in_installation" as const,
           fix_url: "https://github.com/organizations/example-org/settings/installations/7",
         },
-        { id: 70, name: "example-org/project", state: "ok" as const, reason: null, fix_url: null },
-        { id: 71, name: "example-org/third-one", state: "ok" as const, reason: null, fix_url: null },
       ],
     };
     const short = grant({
@@ -660,7 +660,10 @@ describe("a connector's page", () => {
       resources: { installation_id: 7, repository_ids: [70, 71], repository_names: ["example-org/project", "example-org/third-one"] },
       reach,
     });
-    const dropped = { ...short, reach: { ...reach, state: "ok" as const, repositories: reach.repositories.slice(1) } };
+    const dropped = {
+      ...short,
+      reach: { ...reach, state: "ok" as const, repositories: reach.repositories.filter((r) => r.state === "ok") },
+    };
     const calls = server(
       serviceConnection({ slug: "github", name: "GitHub", pass_through: false, status: "active", consent: "write" }),
       [agent({ agent_id: "a1", name: "builder", granted: true, grant: short })],
@@ -681,15 +684,15 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-a1");
-    // Two repositories, then the rest behind "+1 more".
+    // Three repositories, the one not reached first, then the rest behind "+1 more".
     // Each by its own name, the full name its title.
-    expect(within(card).getByText("gone")).toBeTruthy();
+    const chips = within(card).getByTestId("connector-agent-repos-a1");
+    expect(chips.textContent).toBe("goneprojectthird-one+1 more");
     expect(within(card).getByTitle("example-org/project")).toBeTruthy();
-    expect(within(card).queryByText("third-one")).toBeNull();
-    expect(within(card).getByText("+1 more")).toBeTruthy();
-    expect(within(card).getByText("Partial access")).toBeTruthy();
-    expect((await screen.findByTestId("grants-short-banner")).textContent).toContain(
-      "builder no longer reaches every repository granted.",
+    expect(within(card).getByTitle("example-org/fourth")).toBeTruthy();
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("Partial GitHub access until fixed");
+    expect((await screen.findByTestId("grants-fix-banner")).textContent).toBe(
+      "builder needs its GitHub access fixedUse Fix access on each card below.",
     );
 
     // Checked with GitHub once as the page opens.
@@ -747,11 +750,11 @@ describe("a connector's page", () => {
     renderPage("github");
 
     const card = await screen.findByTestId("connector-agent-b1");
-    expect(within(card).getByText("No access")).toBeTruthy();
-    expect(within(card).getByText("Only Bob can fix this.")).toBeTruthy();
+    expect(within(card).getByText("No GitHub access until fixed")).toBeTruthy();
+    expect(within(card).getByText("Only Bob can fix this")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Fix access" })).toBeNull();
     // The banner is for the viewer's own agents.
-    expect(screen.queryByTestId("grants-short-banner")).toBeNull();
+    expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
   });
 
   it("counts the repositories of someone else's GitHub grant rather than listing their numbers", async () => {
@@ -856,14 +859,16 @@ describe("a connector's page", () => {
     server(github({ method: "token", pass_through: true }), [agent({ agent_id: "a1", granted: true, grant: appGrant })]);
     renderPage("github");
     expect(await screen.findByRole("button", { name: "Sign in with the GitHub App instead" })).toBeTruthy();
-    expect((await screen.findByTestId("connector-agent-dormant-a1")).textContent).toBe(DORMANT_NOTE);
+    const dormant = await screen.findByTestId("connector-agent-warning-a1");
+    expect(dormant.textContent).toBe("No GitHub access while GitHub uses a token");
+    expect(screen.queryByTestId("grants-fix-banner")).toBeNull();
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
 
-  it("marks a grant made for another account as giving no access, and grants it again", async () => {
+  it("marks a grant made for another account as giving no access, and fixes it from one dialog", async () => {
     signedIn();
     const calls = server(
-      serviceConnection({ status: "active", consent: "write", can_revoke: true }),
+      serviceConnection({ status: "active", consent: "write", can_revoke: true, external_identity: "ada-example" }),
       [
         agent({ agent_id: "a1", name: "builder", granted: true, grant: grant({ account_changed: true }) }),
         agent({ agent_id: "a2", name: "planner", granted: true, grant: grant() }),
@@ -873,18 +878,22 @@ describe("a connector's page", () => {
     );
     renderPage();
 
-    const stale = await screen.findByTestId("connector-agent-account-changed-a1");
-    expect(within(stale).getByText("No access")).toBeTruthy();
-    expect(stale.textContent).toContain(accountChangedNote("Example"));
-    expect(screen.queryByTestId("connector-agent-account-changed-a2")).toBeNull();
-    // It stands until the grant is made again: there is nothing to close.
-    const banner = screen.getByTestId("grants-account-changed-banner");
-    expect(banner.textContent).toBe(
-      "builder was granted Example for another account than the one connected now, so it has no Example access. Use Grant again on its card below.",
-    );
+    // A warning row on its card; the reasons are in the dialog.
+    const card = await screen.findByTestId("connector-agent-a1");
+    expect(within(card).getByTestId("connector-agent-warning-a1").textContent).toContain("No Example access until fixed");
+    expect(screen.queryByTestId("connector-agent-warning-a2")).toBeNull();
+    // One banner over the cards, with nothing to close: it stands until the grant is fixed.
+    const banner = screen.getByTestId("grants-fix-banner");
+    expect(banner.textContent).toBe("builder needs its Example access fixedUse Fix access on each card below.");
     expect(within(banner).queryByRole("button")).toBeNull();
 
-    fireEvent.click(within(stale).getByRole("button", { name: "Grant again" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Fix access" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("account-changed-intro").textContent).toBe(
+      accountChangedIntro("builder", "Example", "ada-example"),
+    );
+    expect(within(dialog).getByText("Keep ada-example and grant it again")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Grant again" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         method: "PUT",

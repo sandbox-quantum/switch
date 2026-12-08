@@ -1,10 +1,17 @@
-import { Plus } from "lucide-react";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import {
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+  Alert as ConsoleAlert,
+} from "@switch-console/chat-ui/primitives/alert";
+import { Button as ConsoleButton } from "@switch-console/chat-ui/primitives/button";
+import { Plus, TriangleAlert } from "lucide-react";
 import {
   Alert,
   Autocomplete,
   Box,
   Button,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -35,7 +42,7 @@ import {
   storedRepositoryNames,
 } from "../agents/ServiceAccessSection";
 import { grantLabel, openAgentNote } from "./connectorProfile";
-import { accountChangedNote, FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "./GrantReach";
+import { AccountChangedDialog, FixAccessDialog, reachNames, RepositoryChips } from "./GrantReach";
 
 function repositoryCount(grant: ServiceGrant): number {
   if (grant.reach) return grant.reach.repositories.length;
@@ -77,28 +84,28 @@ function cardRepositories(
   return names ? { names, missing: new Set() } : null;
 }
 
-/** Whether the grant no longer reaches every repository it chose. */
-function short(grant: ServiceGrant): boolean {
-  return grant.reach !== null && grant.reach !== undefined && grant.reach.state !== "ok";
+/** A card's warning row, for a grant short of what its owner chose; null for one that is fine. */
+export function cardWarning(
+  grant: ServiceGrant,
+  connection: Pick<ServiceConnection, "name" | "slug" | "method" | "pass_through" | "status" | "app_source">,
+): { text: string; fixable: boolean } | null {
+  const service = connection.name;
+  if (grant.account_changed) return { text: `No ${service} access until fixed`, fixable: true };
+  if (connection.slug !== "github" || !grant.reach) return null;
+  // Granted through the App, while GitHub is on a pasted token: the page's
+  // own header offers the way back, so the card has nothing to fix.
+  if (!githubThroughApp(connection)) return { text: "No GitHub access while GitHub uses a token", fixable: false };
+  if (grant.reach.state === "partial") return { text: "Partial GitHub access until fixed", fixable: true };
+  if (grant.reach.state === "no_access") return { text: "No GitHub access until fixed", fixable: true };
+  return null;
 }
 
-/** On a grant made through the GitHub App while GitHub is on a pasted token. */
-export const DORMANT_NOTE =
-  "Granted through the GitHub App, so it gives no access while GitHub is connected with a token. Sign in with the GitHub App again and it works again.";
-
-/** The banner over the cards, for the viewer's own agents granted for another account. */
-export function accountChangedBanner(service: string, names: string[]): string | null {
+/** The one banner over the cards, for the viewer's own agents whose grants need fixing. */
+export function fixBanner(service: string, names: string[]): string | null {
   if (names.length === 0) return null;
-  const one = names.length === 1;
-  const who = one ? names[0] : `${names.length} of your agents`;
-  return `${who} ${one ? "was" : "were"} granted ${service} for another account than the one connected now, so ${one ? "it has" : "they have"} no ${service} access. Use Grant again on ${one ? "its card" : "their cards"} below.`;
-}
-
-/** The banner over the cards, for the viewer's own agents short of repositories. */
-export function shortBanner(names: string[]): string | null {
-  if (names.length === 0) return null;
-  const who = names.length === 1 ? names[0] : `${names.length} of your agents`;
-  return `${who} no longer ${names.length === 1 ? "reaches" : "reach"} every repository granted. Use Fix access on ${names.length === 1 ? "its card" : "their cards"} below.`;
+  return names.length === 1
+    ? `${names[0]} needs its ${service} access fixed`
+    : `${names.length} agents need their ${service} access fixed`;
 }
 
 /** What the agent list says of an agent that the connector's own lists don't. */
@@ -169,7 +176,7 @@ function AgentCard({
   onRemove: (() => void) | null;
   /** Fix a grant short of repositories; null where the viewer can't. */
   onFix: (() => void) | null;
-  /** Make a grant for another account again; null where the viewer can't. */
+  /** Fix a grant made for another account; null where the viewer can't. */
   onRegrant: (() => void) | null;
 }) {
   const own = entry.ownerName === null;
@@ -180,7 +187,8 @@ function AgentCard({
       : null;
   const count = repositoryCount(entry.grant);
   // Only through the App: on a pasted token the grant gives no access at all.
-  const shortOf = !accountChanged && short(entry.grant) && githubThroughApp(connection);
+  const warning = cardWarning(entry.grant, connection);
+  const fix = accountChanged ? onRegrant : onFix;
   const detail = [
     agentType,
     entry.ownerName,
@@ -205,9 +213,15 @@ function AgentCard({
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {/* Clear of the buttons, which the line below may run under. */}
-        <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap title={entry.name}>
-          {entry.name}
-        </Typography>
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: "center", minWidth: 0, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }}
+        >
+          <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 0 }} noWrap title={entry.name}>
+            {entry.name}
+          </Typography>
+        </Stack>
         <Typography variant="body2" color="text.secondary" noWrap title={entry.grant.summary}>
           {detail.join(" · ")}
         </Typography>
@@ -216,43 +230,24 @@ function AgentCard({
             <RepositoryChips names={repositories.names} missing={repositories.missing} />
           </Box>
         )}
-        {accountChanged && (
-          <Box sx={{ mt: 1 }} data-testid={`connector-agent-account-changed-${entry.agentId}`}>
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }} useFlexGap>
-              <Chip size="small" color="error" label="No access" />
-              {onRegrant ? (
-                <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onRegrant}>
-                  Grant again
-                </Button>
-              ) : (
-                <Typography variant="caption" color="text.secondary">
-                  Only {entry.ownerName ?? "its owner"} can fix this.
-                </Typography>
+        {warning && (
+          <Box sx={{ mt: 1 }}>
+            <ConsoleAlert variant="warning" className="items-center py-1.5" data-testid={`connector-agent-warning-${entry.agentId}`}>
+              <TriangleAlert aria-hidden className="translate-y-0! self-center" />
+              <AlertTitle className="row-span-2 self-center">{warning.text}</AlertTitle>
+              {warning.fixable && (
+                <AlertAction>
+                  {fix ? (
+                    <ConsoleButton size="sm" variant="outline" className="text-foreground" disabled={busy} onClick={fix}>
+                      Fix access
+                    </ConsoleButton>
+                  ) : (
+                    <span className="text-xs text-foreground-muted">Only {entry.ownerName ?? "its owner"} can fix this</span>
+                  )}
+                </AlertAction>
               )}
-            </Stack>
-            <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 0.5 }}>
-              {accountChangedNote(connection.name)}
-            </Typography>
+            </ConsoleAlert>
           </Box>
-        )}
-        {!accountChanged && !githubThroughApp(connection) && connection.slug === "github" && entry.grant.reach && (
-          <Alert severity="warning" sx={{ mt: 1 }} data-testid={`connector-agent-dormant-${entry.agentId}`}>
-            {DORMANT_NOTE}
-          </Alert>
-        )}
-        {shortOf && (
-          <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center", flexWrap: "wrap" }} useFlexGap>
-            <ReachChip reach={entry.grant.reach} />
-            {onFix ? (
-              <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onFix}>
-                Fix access
-              </Button>
-            ) : (
-              <Typography variant="caption" color="text.secondary">
-                Only {entry.ownerName ?? "its owner"} can fix this.
-              </Typography>
-            )}
-          </Stack>
         )}
         {entry.addressingOpen && (
           <Typography variant="caption" color="text.secondary" component="p">
@@ -320,20 +315,15 @@ export default function ConnectorAgents({
   const [chosen, setChosen] = useState<ServiceAgent | null>(null);
   const [managing, setManaging] = useState<Entry | null>(null);
   const [fixing, setFixing] = useState<Entry | null>(null);
-  const [bannerClosed, setBannerClosed] = useState(false);
+  const [regranting, setRegranting] = useState<Entry | null>(null);
   const isGitHub = githubThroughApp(connection);
   const entries = entriesOf(own, workspace, meId);
-  const banner = isGitHub
-    ? shortBanner(
-        entries
-          .filter((entry) => entry.ownerName === null && !entry.grant.account_changed && short(entry.grant))
-          .map((entry) => entry.name),
-      )
-    : null;
-  // Not closable: it stands until each of these is granted again.
-  const accountBanner = accountChangedBanner(
+  // One banner, not closable: it stands until every grant it counts is fixed.
+  const banner = fixBanner(
     connection.name,
-    entries.filter((entry) => entry.ownerName === null && entry.grant.account_changed).map((entry) => entry.name),
+    entries
+      .filter((entry) => entry.ownerName === null && cardWarning(entry.grant, connection)?.fixable)
+      .map((entry) => entry.name),
   );
   const addable = own.filter((agent) => !agent.granted && agent.grantable);
   const usable =
@@ -372,6 +362,7 @@ export default function ConnectorAgents({
       setAdding(false);
       setChosen(null);
       setManaging(null);
+      setRegranting(null);
       onChanged([warning, after].filter(Boolean).join(" ") || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -407,15 +398,14 @@ export default function ConnectorAgents({
           </Button>
         )}
       </Stack>
-      {accountBanner && (
-        <Alert severity="warning" data-testid="grants-account-changed-banner">
-          {accountBanner}
-        </Alert>
-      )}
-      {banner && !bannerClosed && (
-        <Alert severity="warning" onClose={() => setBannerClosed(true)} data-testid="grants-short-banner">
-          {banner}
-        </Alert>
+      {banner && (
+        <div className={SHARED_UI_CLASS}>
+          <ConsoleAlert variant="warning" data-testid="grants-fix-banner">
+            <TriangleAlert aria-hidden />
+            <AlertTitle className="font-medium">{banner}</AlertTitle>
+            <AlertDescription>Use Fix access on each card below.</AlertDescription>
+          </ConsoleAlert>
+        </div>
       )}
       {error && (
         <Alert severity="error" onClose={() => setError(null)}>
@@ -453,17 +443,7 @@ export default function ConnectorAgents({
                   : null
               }
               onFix={entry.ownerName === null && isGitHub ? () => setFixing(entry) : null}
-              onRegrant={
-                entry.ownerName !== null || !usable
-                  ? null
-                  : isGitHub
-                    ? () => setManaging(entry)
-                    : () =>
-                        void act(
-                          () => setServiceGrant(entry.agentId, connection.slug, { access: null, resources: {} }),
-                          null,
-                        )
-              }
+              onRegrant={entry.ownerName !== null || !usable ? null : () => setRegranting(entry)}
             />
           ))}
         </Box>
@@ -547,6 +527,35 @@ export default function ConnectorAgents({
           onReconnect={onReconnect}
           onClose={() => setFixing(null)}
           onChanged={onRefresh}
+        />
+      )}
+
+      {regranting && (
+        <AccountChangedDialog
+          agentName={regranting.name}
+          service={connection.name}
+          login={connection.external_identity}
+          busy={busy}
+          onReconnect={
+            onReconnect &&
+            (() => {
+              setRegranting(null);
+              onReconnect();
+            })
+          }
+          regrantLabel={isGitHub ? "Choose repositories" : "Grant again"}
+          onRegrant={() => {
+            if (isGitHub) {
+              setManaging(regranting);
+              setRegranting(null);
+            } else
+              void act(
+                () => setServiceGrant(regranting.agentId, connection.slug, { access: null, resources: {} }),
+                null,
+              );
+          }}
+          onRemove={() => void act(() => removeServiceGrant(regranting.agentId, connection.slug), REMOVED_NOTE)}
+          onClose={() => setRegranting(null)}
         />
       )}
 

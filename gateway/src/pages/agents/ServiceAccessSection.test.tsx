@@ -18,7 +18,7 @@ import ServiceAccessSection, {
   setUpByOrganizationAdmin,
 } from "./ServiceAccessSection";
 import { serviceConnection } from "../../test/serviceConnection";
-import { accountChangedNote } from "../connectors/GrantReach";
+import { accountChangedIntro } from "../connectors/GrantReach";
 
 vi.mock("../../data/AuthContext", () => ({
   useAuth: vi.fn(() => ({
@@ -178,8 +178,13 @@ describe("ServiceAccessSection", () => {
   it("says a grant made for another account gives no access", async () => {
     mockServer({ ...GRANTED, grants: [{ ...GRANTED.grants[0]!, account_changed: true }] });
     renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
-    const stale = await screen.findByTestId("grant-account-changed-github");
-    expect(stale.textContent).toBe(`No access${accountChangedNote("GitHub")}`);
+    expect((await screen.findByTestId("grant-warning-github")).textContent).toBe("No GitHub access until fixedFix access");
+    fireEvent.click(screen.getByRole("button", { name: "Fix access" }));
+    expect((await screen.findByTestId("account-changed-intro")).textContent).toBe(
+      accountChangedIntro("helper", "GitHub", null),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Choose repositories" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("says what removing a grant does, and does not, on the agent's own machine", async () => {

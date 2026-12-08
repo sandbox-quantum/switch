@@ -12,7 +12,8 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Link as RouterLink } from "react-router";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   checkServiceGrant,
   dropServiceGrantRepositories,
@@ -23,7 +24,7 @@ import {
 } from "../../data/api";
 
 /** The repositories shown on a card before "+N more". */
-export const CHIPS_SHOWN = 2;
+export const CHIPS_SHOWN = 3;
 
 function repositoryLabel(repository: Pick<GrantRepository, "id" | "name">): string {
   return repository.name ?? `repository ${repository.id}`;
@@ -95,16 +96,24 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
       // start, which a cut full name would show and nothing else.
       label={shortName(name)}
       title={missing.has(name) ? `${name} (not reached now)` : name}
-      sx={{ maxWidth: 220 }}
+      sx={{ maxWidth: 200 }}
     />
   );
+  // Those not reached first, so a long list never hides them behind "+N more".
+  const ordered = [...names.filter((name) => missing.has(name)), ...names.filter((name) => !missing.has(name))];
   const more = names.length - CHIPS_SHOWN;
   return (
     <>
       <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: "wrap", mt: 0.5 }}>
-        {names.slice(0, CHIPS_SHOWN).map(chip)}
+        {ordered.slice(0, CHIPS_SHOWN).map(chip)}
         {more > 0 && (
-          <Chip size="small" label={`+${more} more`} onClick={() => setAll(true)} clickable />
+          <Chip
+            size="small"
+            label={`+${more} more`}
+            title={ordered.slice(CHIPS_SHOWN).join(", ")}
+            onClick={() => setAll(true)}
+            clickable
+          />
         )}
       </Stack>
       {all && (
@@ -112,7 +121,7 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
           <DialogTitle>{names.length} repositories</DialogTitle>
           <DialogContent>
             <Stack spacing={0.5}>
-              {names.map((name) => (
+              {ordered.map((name) => (
                 <Typography key={name} variant="body2" sx={{ wordBreak: "break-word" }}>
                   {name}
                   {missing.has(name) && (
@@ -135,9 +144,136 @@ export function RepositoryChips({ names, missing }: { names: string[]; missing: 
 }
 
 /** Partial access or No access; nothing for a grant that reaches all it chose. */
-/** On a grant was made for another account than the one connected now. */
-export function accountChangedNote(service: string): string {
-  return `Granted for another ${service} account than the one connected now, so it gives no access. Grant it again to use this account.`;
+/** Why a grant made for another account gives no access, in the Fix access dialog. */
+export function accountChangedIntro(agentName: string, service: string, login: string | null): string {
+  const now = login ? `You're connected as ${login} now` : `Another ${service} account is connected now`;
+  return `This grant was made as another ${service} account. ${now}, so ${agentName} gets no ${service} access.`;
+}
+
+/** One way out of a grant made for another account: what it does, and its button. */
+function AccountChoice({
+  title,
+  detail,
+  action,
+  first,
+}: {
+  title: string;
+  detail: string;
+  action: ReactNode;
+  first: boolean;
+}) {
+  return (
+    <Stack
+      direction="row"
+      spacing={1.5}
+      sx={{ alignItems: "center", px: 1.75, py: 1.5, borderTop: first ? "none" : "1px solid var(--sw-border)" }}
+    >
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography variant="body2" sx={{ fontWeight: 500 }}>
+          {title}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" component="p">
+          {detail}
+        </Typography>
+      </Box>
+      {action}
+    </Stack>
+  );
+}
+
+/**
+ * Fixing a grant made for another account than the one connected now: sign
+ * in as that account again, which brings back every grant made as it, or
+ * keep this account and grant it again. Nothing changes until one is picked.
+ */
+export function AccountChangedDialog({
+  agentName,
+  service,
+  login,
+  busy,
+  onReconnect,
+  regrantLabel,
+  onRegrant,
+  onRemove,
+  onClose,
+}: {
+  agentName: string;
+  service: string;
+  /** The account connected now; null where Switch doesn't know its name. */
+  login: string | null;
+  busy: boolean;
+  /** Sign in again, or the page where that is done; null where it is done only in Switch Console. */
+  onReconnect: (() => void) | string | null;
+  /** "Choose repositories" for GitHub, "Grant again" for a connector granted whole. */
+  regrantLabel: string;
+  onRegrant: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const account = login ?? `the ${service} account connected now`;
+  return (
+    <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>
+        Fix {agentName}&apos;s {service} access
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={2}>
+          <Typography variant="body2" color="text.secondary" data-testid="account-changed-intro">
+            {accountChangedIntro(agentName, service, login)}
+          </Typography>
+          <Box sx={{ border: "1px solid var(--sw-border)", borderRadius: "10px" }}>
+            <AccountChoice
+              first
+              title={`Connect ${service} as that account again`}
+              detail={
+                onReconnect
+                  ? `${agentName}'s grant works again, with every other grant made as it.`
+                  : `${agentName}'s grant works again, with every other grant made as it. Reconnect in Switch Console, under Connectors.`
+              }
+              action={
+                typeof onReconnect === "string" ? (
+                  <Button size="small" variant="outlined" component={RouterLink} to={onReconnect} disabled={busy}>
+                    Reconnect
+                  </Button>
+                ) : (
+                  onReconnect && (
+                    <Button size="small" variant="outlined" onClick={onReconnect} disabled={busy}>
+                      Reconnect
+                    </Button>
+                  )
+                )
+              }
+            />
+            <AccountChoice
+              first={false}
+              title={`Keep ${account} and grant it again`}
+              detail={
+                regrantLabel === "Choose repositories"
+                  ? `Pick what ${account} can reach for ${agentName}.`
+                  : `${agentName} uses ${account} from now on.`
+              }
+              action={
+                <Button size="small" variant="outlined" onClick={onRegrant} disabled={busy}>
+                  {regrantLabel}
+                </Button>
+              }
+            />
+          </Box>
+          <Typography variant="caption" color="text.secondary">
+            The grant stays as it is until you pick one.
+          </Typography>
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ justifyContent: "space-between" }}>
+        <Button color="error" onClick={onRemove} disabled={busy}>
+          Remove grant
+        </Button>
+        <Button variant="contained" onClick={onClose} disabled={busy}>
+          Done
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
 }
 
 export function ReachChip({ reach }: { reach: GrantReach | null }) {

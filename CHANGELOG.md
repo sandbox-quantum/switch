@@ -925,12 +925,17 @@ version of their own to them without also giving them a release of their own.
   kept either way, and an App grant on a token says it gives no access until
   the App sign-in is back. Before, the only way was Disconnect, which
   removed every grant.
-- **A grant made for another account says it gives no access.** When a
-  connector is connected again as a different account, each agent card on
-  its page, and the grant on the agent's page, shows "No access" with why,
-  and the card offers Grant again. A banner over the cards stays until
-  every such grant is made again. Before, the only sign was a notice that
-  could be closed, and the cards looked as if nothing was wrong.
+- **A grant that needs fixing says so on its card, until it is fixed.** A
+  grant made for another account than the one connected now, or one that
+  reaches only some or none of its repositories, gets a warning row on its
+  agent's card with Fix access, on the connector page and the agent's page.
+  One banner over the cards counts them and stays until each is fixed. Fix
+  access on a grant made for another account offers to reconnect as that
+  account or to choose repositories for this one. A replaced GitHub App is
+  said in a warning under the page header, with how many agents reconnecting
+  restores. Before, the only sign of another account was a notice that could
+  be closed. The GitHub App is named once, in its own row, and the first
+  three repositories on a card show, those not reached first.
 - **A GitHub token says which granted repositories it can't reach.** Its
   answer names each one with why, and the session tells the agent that a
   repository git or gh reached for is in its grant but can't be reached

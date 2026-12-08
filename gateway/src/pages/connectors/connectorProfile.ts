@@ -177,15 +177,21 @@ export function brokenLine(
     : "It needs a fresh sign-in, from Switch Console, before agents can use it again.";
 }
 
-/** What reconnecting keeps, said quietly under `brokenLine`; null where
- * there is nothing to add. */
-export function brokenNote(
-  connection: Pick<ServiceConnection, "slug" | "status" | "reconnect_code">,
-): string | null {
+/** The warning under a GitHub page whose App was replaced here, with how
+ * many of the viewer's agents it holds up; null for any other connection. */
+export function replacedAppWarning(
+  connection: Pick<ServiceConnection, "slug" | "status" | "reconnect_code" | "app_source">,
+  agents: number,
+): { title: string; description: string } | null {
   if (connection.status === "active" || connection.status === "not_connected") return null;
-  if (connection.slug === "github" && connection.reconnect_code === "client_replaced")
-    return "Your agents keep their grants, and their repositories move to the new App wherever it is installed.";
-  return null;
+  if (connection.slug !== "github" || connection.reconnect_code !== "client_replaced") return null;
+  return {
+    title: `${connection.app_source === "organization" ? "Your organization" : "Switch"} changed its GitHub App`,
+    description:
+      agents === 0
+        ? "Reconnect to keep using GitHub."
+        : `Reconnect to restore GitHub for ${agents === 1 ? "1 agent" : `${agents} agents`}. ${agents === 1 ? "It keeps" : "They keep"} the same repositories; nothing needs granting again.`,
+  };
 }
 
 /** What the connector's page says when the browser comes back from a

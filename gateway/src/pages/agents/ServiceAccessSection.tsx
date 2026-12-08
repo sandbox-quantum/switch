@@ -1,3 +1,7 @@
+import "@switch-console/chat-ui/theme.css";
+import { AlertAction, AlertTitle, Alert as ConsoleAlert } from "@switch-console/chat-ui/primitives/alert";
+import { Button as ConsoleButton } from "@switch-console/chat-ui/primitives/button";
+import { TriangleAlert } from "lucide-react";
 import {
   Alert,
   Autocomplete,
@@ -38,7 +42,8 @@ import {
   githubThroughApp,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
-import { accountChangedNote, FixAccessDialog, reachNames, ReachChip, RepositoryChips } from "../connectors/GrantReach";
+import { cardWarning } from "../connectors/ConnectorAgents";
+import { AccountChangedDialog, FixAccessDialog, reachNames, RepositoryChips } from "../connectors/GrantReach";
 
 type Access = "read" | "write";
 
@@ -107,6 +112,7 @@ export default function ServiceAccessSection({
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<ServiceGrant | null>(null);
+  const [regranting, setRegranting] = useState<ServiceGrant | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Whether the grants could be read: they cannot for someone else's agent,
@@ -261,22 +267,36 @@ export default function ServiceAccessSection({
                   : { names: repositoryNames(github, grant), missing: new Set<string>() })}
               />
             )}
-            {grant.account_changed && (
-              <Box sx={{ mt: 1 }} data-testid={`grant-account-changed-${grant.service}`}>
-                <Chip size="small" color="error" label="No access" />
-                <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 0.5 }}>
-                  {accountChangedNote(grant.name)}
-                </Typography>
-              </Box>
-            )}
-            {!grant.account_changed && grant.service === "github" && grant.reach && grant.reach.state !== "ok" && (
-              <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: "center" }}>
-                <ReachChip reach={grant.reach} />
-                <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={() => setFixing(grant)}>
-                  Fix access
-                </Button>
-              </Stack>
-            )}
+            {(() => {
+              const service = services.find((candidate) => candidate.slug === grant.service);
+              const warning = service
+                ? cardWarning(grant, service)
+                : grant.account_changed
+                  ? { text: `No ${grant.name} access until fixed`, fixable: true }
+                  : null;
+              if (!warning) return null;
+              return (
+                <div className={`${SHARED_UI_CLASS} mt-2`}>
+                  <ConsoleAlert variant="warning" className="items-center py-1.5" data-testid={`grant-warning-${grant.service}`}>
+                    <TriangleAlert aria-hidden className="translate-y-0! self-center" />
+                    <AlertTitle className="row-span-2 self-center">{warning.text}</AlertTitle>
+                    {warning.fixable && (
+                      <AlertAction>
+                        <ConsoleButton
+                          size="sm"
+                          variant="outline"
+                          className="text-foreground"
+                          disabled={busy}
+                          onClick={() => (grant.account_changed ? setRegranting(grant) : setFixing(grant))}
+                        >
+                          Fix access
+                        </ConsoleButton>
+                      </AlertAction>
+                    )}
+                  </ConsoleAlert>
+                </div>
+              );
+            })()}
           </Paper>
         ))}
 
@@ -324,6 +344,31 @@ export default function ServiceAccessSection({
 
         {githubApp && <GitHubNotes />}
       </Stack>
+      {regranting && (
+        <AccountChangedDialog
+          agentName={agent.name}
+          service={regranting.name}
+          login={services.find((service) => service.slug === regranting.service)?.external_identity ?? null}
+          busy={busy}
+          onReconnect={`/connectors/${regranting.service}`}
+          regrantLabel={regranting.service === "github" ? "Choose repositories" : "Grant again"}
+          onRegrant={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            if (chosen.service === "github") setEditing(true);
+            else void act(() => setServiceGrant(agent.id, chosen.service, { access: null, resources: {} }));
+          }}
+          onRemove={() => {
+            const chosen = regranting;
+            setRegranting(null);
+            void act(async () => {
+              const { warning } = await removeServiceGrant(agent.id, chosen.service);
+              return { warning: [warning, REMOVED_NOTE].filter(Boolean).join(" ") };
+            });
+          }}
+          onClose={() => setRegranting(null)}
+        />
+      )}
       {fixing && (
         <FixAccessDialog
           agentId={agent.id}

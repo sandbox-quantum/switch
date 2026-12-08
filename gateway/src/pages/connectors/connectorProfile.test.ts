@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { serviceConnection } from "../../test/serviceConnection";
-import { brokenLine, brokenNote, prefilledAccess, signInLabel } from "./connectorProfile";
+import { brokenLine, prefilledAccess, replacedAppWarning, signInLabel } from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -34,7 +34,7 @@ describe("signInLabel", () => {
 });
 
 describe("a GitHub sign-in through a replaced App", () => {
-  it("says so in one short line, and what reconnecting keeps beside it", () => {
+  it("says so in a short title, and how many agents reconnecting restores", () => {
     const replaced = serviceConnection({
       slug: "github",
       name: "GitHub",
@@ -45,9 +45,11 @@ describe("a GitHub sign-in through a replaced App", () => {
       app_source: "organization",
     });
     expect(brokenLine(replaced)).toBe("Your organization changed its GitHub App. Reconnect to keep using it.");
-    expect(brokenNote(replaced)).toBe(
-      "Your agents keep their grants, and their repositories move to the new App wherever it is installed.",
-    );
-    expect(brokenNote({ ...replaced, reconnect_code: "scopes_changed" })).toBeNull();
+    expect(replacedAppWarning(replaced, 2)).toEqual({
+      title: "Your organization changed its GitHub App",
+      description: "Reconnect to restore GitHub for 2 agents. They keep the same repositories; nothing needs granting again.",
+    });
+    expect(replacedAppWarning(replaced, 0)?.description).toBe("Reconnect to keep using GitHub.");
+    expect(replacedAppWarning({ ...replaced, reconnect_code: "scopes_changed" }, 2)).toBeNull();
   });
 });
