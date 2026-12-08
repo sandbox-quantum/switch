@@ -52,8 +52,8 @@ KEYS = {
     "client_secret": CLIENT_SECRET,
 }
 NEVER_EXPIRES = (
-    "Marketo keys do not expire and only Marketo can revoke them, so Switch "
-    "does not hand them to agents."
+    "Marketo only issues keys that never expire, and this Switch server "
+    "doesn't allow those."
 )
 
 

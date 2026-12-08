@@ -4,7 +4,7 @@
  * connector is off in the workspace and who can change that, and the lines
  * its facts and lists read.
  */
-import type { ConnectorCardView } from "@switch-console/chat-ui/contracts/connectors";
+import { type ConnectorCardView, throughApp } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   ConnectedPerson,
   ServiceConnection,
@@ -258,6 +258,8 @@ export function signInLabel(
     | "status"
     | "paste"
     | "sign_in_unavailable_reason"
+    | "sign_in_app"
+    | "app_source"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -268,8 +270,9 @@ export function signInLabel(
       ? "A personal access token (the Switch GitHub App isn't set up here)"
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
-      : "Sign in with GitHub";
-  return `Sign in at ${connection.publisher ?? connection.name}`;
+      : `Sign in with GitHub, ${throughApp(connection.app_source)}`;
+  const at = `Sign in at ${connection.publisher ?? connection.name}`;
+  return connection.sign_in_app ? `${at}, ${throughApp(connection.sign_in_app)}` : at;
 }
 
 function plural(count: number, unit: string): string {
@@ -346,7 +349,7 @@ export const UNAVAILABLE: Record<UnavailableCode, string> = {
   not_set_up: "Not offered here",
   organization_app_unusable: "Your organization's app isn't working",
   not_fully_set_up: "Its app isn't fully set up",
-  key_never_expires: "Never handed to agents",
+  key_never_expires: "Disabled by policy",
 };
 
 /** Who is looking, as far as a connector's card cares: whether they turn

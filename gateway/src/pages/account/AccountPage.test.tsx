@@ -9,7 +9,6 @@ vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 
 const auth = {
   logout: vi.fn(async () => {}),
-  logoutEverywhere: vi.fn(async () => {}),
   recheck: vi.fn(async () => {}),
   finishSignOut: vi.fn(),
 };
@@ -93,13 +92,12 @@ describe("Your account", () => {
     signedIn();
     answer({ "GET /auth/me": me() });
     render(<AccountPage />);
-    const signOutEverywhere = await screen.findByRole("button", { name: "Sign out of all devices" });
-    const row = signOutEverywhere.parentElement as HTMLElement;
-    expect(within(row).getByRole("button", { name: "Sign out" })).toBeTruthy();
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+    const row = signOut.parentElement as HTMLElement;
     expect(getComputedStyle(row).flexWrap).toBe("wrap");
     expect(getComputedStyle(row).flexShrink).toBe("0");
     expect(getComputedStyle(row).maxWidth).toBe("100%");
-    expect(getComputedStyle(signOutEverywhere).whiteSpace).toBe("nowrap");
+    expect(getComputedStyle(signOut).whiteSpace).toBe("nowrap");
     // The text gives way to the buttons only down to about 320px; then they
     // drop below it rather than squeezing it a word to a line.
     expect(getComputedStyle(row.previousElementSibling as HTMLElement).flexBasis).toBe("320px");
@@ -152,49 +150,14 @@ describe("Your account", () => {
     expect(auth.recheck).not.toHaveBeenCalled();
   });
 
-  it("signs out of this browser, holding both buttons while it does", async () => {
+  it("signs out of this browser, and offers no sign-out of every device", async () => {
     signedIn();
     answer({ "GET /auth/me": me() });
     render(<AccountPage />);
     const card = within(await screen.findByRole("region", { name: "Sign out" }));
     fireEvent.click(card.getByRole("button", { name: "Sign out" }));
     expect(auth.logout).toHaveBeenCalledTimes(1);
-    expect(
-      (card.getByRole("button", { name: "Sign out of all devices" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect(auth.logoutEverywhere).not.toHaveBeenCalled();
-  });
-
-  it("signs out of every device", async () => {
-    signedIn();
-    answer({ "GET /auth/me": me() });
-    render(<AccountPage />);
-    const card = within(await screen.findByRole("region", { name: "Sign out" }));
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect(auth.logoutEverywhere).toHaveBeenCalledTimes(1);
-    expect((card.getByRole("button", { name: "Sign out" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-  });
-
-  it("says so when signing out of every device fails, and lets you try again", async () => {
-    signedIn();
-    auth.logoutEverywhere.mockRejectedValueOnce(new Error("Internal Server Error"));
-    answer({ "GET /auth/me": me() });
-    render(<AccountPage />);
-    const card = within(await screen.findByRole("region", { name: "Sign out" }));
-    fireEvent.click(card.getByRole("button", { name: "Sign out of all devices" }));
-    expect((await card.findByRole("alert")).textContent).toBe(
-      "Couldn't sign out of every device: Internal Server Error",
-    );
-    const again = card.getByRole("button", {
-      name: "Sign out of all devices",
-    }) as HTMLButtonElement;
-    expect(again.disabled).toBe(false);
-    fireEvent.click(again);
-    expect(auth.logoutEverywhere).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(card.queryByRole("alert")).toBeNull());
+    expect(card.getAllByRole("button")).toHaveLength(1);
   });
 
   it("says so when signing out of this browser fails", async () => {

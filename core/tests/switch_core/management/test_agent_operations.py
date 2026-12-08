@@ -2757,8 +2757,35 @@ class TestARuleWaitsForTheOwner:
             {"agent_name": "solo", "user_names": ["nobody"]},
         )
 
-        assert "no chat account is named 'nobody'" in refused.text
+        assert "nobody in this workspace is named 'nobody'" in refused.text
         assert desk.posted == []
+
+    async def test_someone_with_only_a_switch_account_is_named_by_their_email(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        colleague = await add_member(harness.session_factory, "ben")
+        solo_id, key = await _agent_with_key(
+            harness, owner, "solo", can_manage_agents=False
+        )
+        await _restricted(harness, solo_id)
+
+        held = await _call(
+            client,
+            solo_id,
+            "request_agent_rule",
+            bearer(key),
+            {
+                "agent_name": "solo",
+                "user_names": [colleague.email.upper()],
+                "room_ids": [desk.room_id],
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert colleague.email in desk.posted[-1]
+        await desk.send(await desk.in_person(owner), "solo confirm")
+        assert (await _rules(harness, solo_id))[-1]["users"] == [colleague.id]
 
 
 class TestGetAdvancedConfig:

@@ -3,6 +3,7 @@ import { CircularProgress } from "@mui/material";
 import {
   ConnectorGeneral,
   ConnectorNotice,
+  AppInReviewNotice,
   ConnectorProfileHeader,
   Fact,
 } from "@switch-console/chat-ui/components/connector-profile";
@@ -438,10 +439,12 @@ export default function ConnectorPage() {
     connection.category,
     false,
   );
+  // A connector this server's policy keeps off offers nothing to press here.
+  const disabledByPolicy = connection.unavailable_code === "key_never_expires";
   // Why it can't be connected from here now, said on the greyed button in its
   // place; null where it can, or where it isn't built yet.
   const blocked =
-    !connection.enabled || connected || way !== null
+    !connection.enabled || connected || way !== null || disabledByPolicy
       ? null
       : (off?.text ?? state.detail ?? connection.unavailable_reason ?? "It can't be connected here.");
   const keyBased = connection.auth_type === "api_key";
@@ -474,6 +477,11 @@ export default function ConnectorPage() {
     way === "web" &&
     connection.paste.some((offered) => offered.method === "token");
   const setUpAt = setUpPath(connection.slug, viewer);
+  // Said wherever the next step is signing in through the server's app.
+  const inReview =
+    connection.app_in_review === true && way === "web" && (!connected || broken !== null)
+      ? (connection.publisher ?? connection.name)
+      : null;
   const dismissable = (variant: "destructive" | "info", text: ReactNode, onClose: () => void) => (
     <Alert variant={variant}>
       <AlertDescription>{text}</AlertDescription>
@@ -617,6 +625,7 @@ export default function ConnectorPage() {
           )}
         </ConnectorNotice>
       )}
+      {inReview && <AppInReviewNotice vendor={inReview} />}
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -659,13 +668,20 @@ export default function ConnectorPage() {
         category={connection.category}
         // How one not built yet signs in, and for how long, is not known.
         facts={
-          connection.enabled
+          connection.enabled && !disabledByPolicy
             ? [
-                { label: "Sign-in", value: signInLabel(connection) },
+                {
+                  label: "Sign-in",
+                  value:
+                    githubThroughApp(connection) && github?.app ? (
+                      <>
+                        {signInLabel(connection)} (<GitHubAppLink app={github.app} />)
+                      </>
+                    ) : (
+                      signInLabel(connection)
+                    ),
+                },
                 { label: "Agent access lasts", value: accessLastsLabel(connection) },
-                ...(githubThroughApp(connection) && github?.app
-                  ? [{ label: "GitHub App", value: <GitHubAppInUse app={github.app} /> }]
-                  : []),
               ]
             : []
         }
@@ -834,16 +850,12 @@ export default function ConnectorPage() {
   );
 }
 
-/** The GitHub App this workspace signs in through, and whose it is: people
- * sign in at the workspace through Switch's own App until their organization
- * saves one of its own. */
-function GitHubAppInUse({ app }: { app: GitHubAppUsed }) {
+/** The GitHub App this workspace signs in through, by its name on GitHub,
+ * linked to its page there; the sign-in line before it says whose it is. */
+function GitHubAppLink({ app }: { app: GitHubAppUsed }) {
   return (
-    <span data-testid="github-app-in-use">
-      <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline">
-        {app.slug}
-      </a>
-      {app.source === "organization" ? " (your organization's own)" : " (Switch's)"}
-    </span>
+    <a href={app.url} target="_blank" rel="noopener noreferrer" className="underline" data-testid="github-app-in-use">
+      {app.slug}
+    </a>
   );
 }

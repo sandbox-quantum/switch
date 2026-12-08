@@ -467,10 +467,9 @@ async def set_default_bridge(
     )
     await session.commit()
 
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )
@@ -491,11 +490,10 @@ async def list_bridges(
 
     details = []
     for bridge in bridges:
-        rooms = await room_store.get_by_bridge(session, bridge.id)
         details.append(
             await _detail(
                 bridge,
-                room_count=len(rooms),
+                room_count=await room_store.count_by_bridge(session, bridge.id),
                 collab_lifecycle=collab_lifecycle,
                 administers=is_admin,
             )
@@ -641,10 +639,9 @@ async def update_bridge(
         await collab_lifecycle.restart(bridge_id)
     if payload.preconfigured is not None:
         collab_lifecycle.note_preconfigured(bridge_id, payload.preconfigured)
-    rooms = await room_store.get_by_bridge(session, bridge_id)
     return await _detail(
         bridge,
-        room_count=len(rooms),
+        room_count=await room_store.count_by_bridge(session, bridge_id),
         collab_lifecycle=collab_lifecycle,
         administers=True,
     )

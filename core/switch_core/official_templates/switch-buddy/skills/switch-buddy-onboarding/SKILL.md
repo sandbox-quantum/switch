@@ -64,18 +64,16 @@ come back to this any time.", go to the next step, and never ask that step again
    multi-select question with up to three connectors that fit their answers (see
    `.switch/skills/switch-buddy-connectors/SKILL.md` § "Onboarding connectors" if they
    gave little detail), only ones `get_my_context` shows the workspace offers and they
-   haven't connected, plus "Skip for now". For each one picked, link `services[].url` from `get_my_context` (e.g.
-   `[Connect GitHub](<url>)`), or `server.connectors_url` /
-   `[Connectors](switchdash://open/connections)` if there's no web URL, all the links in
-   one message; wait for them to say they're done, then re-check `get_my_context` so you
+   haven't connected, plus "Skip for now". For each one picked, link `services[].link` from
+   `get_my_context` (e.g. `[Connect GitHub](switchdash://open/connector/github)`; never a
+   web dashboard address in a Switch Console or web chat), all the links in one message; wait for them to say they're done, then re-check `get_my_context` so you
    can offer to grant every connected one in the proposal, and say which are still not
    connected. If they named a tool Switch has no connector for (Figma, Zendesk…), say so
    plainly and note the machine's own access may cover it. If a useful connector is
    switched off on the workspace (`workspace_enabled: false`), which a workspace admin or
    the organization did on purpose, since connectors are on by default:
    - **When `person.workspace_admin` is true:** link straight to that connector's page
-     (`services[].url`, e.g. `[GitHub](<url>)`, or `server.connectors_url` /
-     `[Connectors](switchdash://open/connections)` if there's no web URL) — admins can
+     (`services[].link`, e.g. `[GitHub](switchdash://open/connector/github)`) — admins can
      click **Turn on** and connect right on that page, with no detour through
      Settings → Connectors.
    - **When `person.workspace_admin` is false:** tell them plainly an admin switched it off

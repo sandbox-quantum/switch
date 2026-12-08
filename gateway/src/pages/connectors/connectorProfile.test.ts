@@ -22,8 +22,11 @@ describe("signInLabel", () => {
   const github = (overrides: Parameters<typeof serviceConnection>[0]) =>
     serviceConnection({ slug: "github", name: "GitHub", auth_type: "oauth", pass_through: false, status: "active", ...overrides });
 
-  it("leaves naming the App to the GitHub App row", () => {
-    expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe("Sign in with GitHub");
+  it("says whose App GitHub signs in through, as other connectors do", () => {
+    expect(signInLabel(github({ app_source: "organization", github_app_slug: "acme-switch" }))).toBe(
+      "Sign in with GitHub, through your organization's app",
+    );
+    expect(signInLabel(github({ app_source: "server" }))).toBe("Sign in with GitHub, through Switch's app");
   });
 
   it("says a pasted token when GitHub is on one", () => {
@@ -51,5 +54,15 @@ describe("a GitHub sign-in through a replaced App", () => {
     });
     expect(replacedAppWarning(replaced, 0)?.description).toBe("Reconnect to keep using GitHub.");
     expect(replacedAppWarning({ ...replaced, reconnect_code: "scopes_changed" }, 2)).toBeNull();
+  });
+
+  it("names whose app a sign-in through a registered app goes through", () => {
+    const google = (overrides: Parameters<typeof serviceConnection>[0]) =>
+      serviceConnection({ slug: "google-workspace", name: "Google Workspace", publisher: "Google", ...overrides });
+    expect(signInLabel(google({ sign_in_app: "server" }))).toBe("Sign in at Google, through Switch's app");
+    expect(signInLabel(google({ sign_in_app: "organization" }))).toBe(
+      "Sign in at Google, through your organization's app",
+    );
+    expect(signInLabel(google({ sign_in_app: null }))).toBe("Sign in at Google");
   });
 });

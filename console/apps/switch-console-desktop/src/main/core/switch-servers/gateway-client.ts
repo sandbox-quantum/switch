@@ -5072,6 +5072,8 @@ export async function getConnectionCatalog(
     server_setup_needed: entry.enabled && entry.server_setup_needed,
     app_source: entry.app_source,
     github_app_slug: entry.github_app_slug,
+    sign_in_app: entry.sign_in_app,
+    app_in_review: entry.enabled && entry.app_in_review,
     read_only_reason: entry.enabled ? entry.read_only_reason : null,
     pass_through: entry.pass_through,
     token_lifetime: entry.token_lifetime,
@@ -5111,6 +5113,8 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         server_setup_needed: false,
         app_source: null,
         github_app_slug: null,
+        sign_in_app: null,
+        app_in_review: false,
         read_only_reason: null,
         pass_through: false,
         token_lifetime: null,
@@ -6066,6 +6070,24 @@ export async function giveMachineLogin(
   );
   const body = (await res.json()) as { login: { revision: number }; operation: { id: string } };
   return { operationId: body.operation.id, revision: body.login.revision };
+}
+
+/**
+ * The providers a machine holds a login for that Switch gave it
+ * (`GET /controllers/{id}/provider-logins`): which ones only, never what the
+ * logins hold.
+ */
+export async function fetchMachineGivenLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<string[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as { provider: string }[];
+  return body.map((login) => login.provider);
 }
 
 /** Takes back the provider login given to a machine. */
