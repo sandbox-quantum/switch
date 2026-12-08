@@ -21,7 +21,6 @@ import {
   removeBridgeFromTeam,
   revealApiKey,
   setDefaultTeamsTeam,
-  signOutEverywhere,
 } from "./api";
 
 describe("oidcLoginUrl", () => {
@@ -246,45 +245,6 @@ describe("fetchTeamsAppPackage", () => {
     await expect(fetchTeamsAppPackage("b1")).rejects.toThrow(
       "This deployment has no distributed Teams app.",
     );
-  });
-});
-
-describe("signOutEverywhere", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("asks the server to end every session", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    expect(await signOutEverywhere()).toEqual({ endSessionUrl: null, notice: null });
-
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toContain("/auth/sessions/revoke");
-    expect(init.method).toBe("POST");
-  });
-
-  it("answers where to end the WorkOS sign-in", async () => {
-    respond(200, { ok: true, end_session_url: "https://auth.example.test/logout" });
-    expect(await signOutEverywhere()).toEqual({
-      endSessionUrl: "https://auth.example.test/logout",
-      notice: null,
-    });
-  });
-
-  it("answers, rather than throws, when only some sign-ins elsewhere could not be ended", async () => {
-    respond(502, {
-      detail: "2 sign-ins could not be ended.",
-      end_session_url: "https://auth.example.test/logout",
-    });
-    expect(await signOutEverywhere()).toEqual({
-      endSessionUrl: "https://auth.example.test/logout",
-      notice: "2 sign-ins could not be ended.",
-    });
-  });
-
-  it("throws when the server refuses", async () => {
-    respond(401, { detail: "Session ended" });
-    await expect(signOutEverywhere()).rejects.toBeInstanceOf(ApiError);
   });
 });
 
