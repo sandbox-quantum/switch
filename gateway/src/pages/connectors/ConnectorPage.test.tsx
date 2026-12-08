@@ -858,6 +858,43 @@ describe("a connector's page", () => {
     expect(screen.queryByRole("button", { name: "Fix access" })).toBeNull();
   });
 
+  it("names the GitHub App once, and not while GitHub is on a token", async () => {
+    signedIn();
+    const github = (overrides: Partial<ServiceConnection>) =>
+      serviceConnection({
+        slug: "github",
+        name: "GitHub",
+        status: "active",
+        consent: "write",
+        can_revoke: true,
+        app_source: "organization",
+        github_app_slug: "acme-switch",
+        ...overrides,
+      });
+    const provider = {
+      "GET /provider-connections/github": {
+        status: "connected",
+        method: "oauth",
+        login: "ada-gh",
+        install_url: null,
+        sso_hidden_organizations: [],
+        installations: [],
+        app: { slug: "acme-switch", url: "https://github.com/apps/acme-switch", source: "organization" },
+      },
+    };
+
+    server(github({ method: "oauth", pass_through: false }), [], null, provider);
+    const { unmount } = renderPage("github");
+    expect((await screen.findByTestId("github-app-in-use")).textContent).toBe("acme-switch (your organization's own)");
+    expect(screen.getByText("Sign in with GitHub")).toBeTruthy();
+    unmount();
+
+    server(github({ method: "token", pass_through: true }), [], null, provider);
+    renderPage("github");
+    expect(await screen.findByText("A token you pasted")).toBeTruthy();
+    expect(screen.queryByTestId("github-app-in-use")).toBeNull();
+  });
+
   it("stops saying what GitHub reaches once it is disconnected", async () => {
     signedIn();
     const connected = serviceConnection({

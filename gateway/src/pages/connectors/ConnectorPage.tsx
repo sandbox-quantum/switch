@@ -649,7 +649,7 @@ export default function ConnectorPage() {
             ? [
                 { label: "Sign-in", value: signInLabel(connection) },
                 { label: "Agent access lasts", value: accessLastsLabel(connection) },
-                ...(isGitHubPage && github?.app
+                ...(githubThroughApp(connection) && github?.app
                   ? [{ label: "GitHub App", value: <GitHubAppInUse app={github.app} /> }]
                   : []),
               ]

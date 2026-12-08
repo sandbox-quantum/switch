@@ -240,12 +240,6 @@ export function offNotice(
   return { text: `${why} ${after} A workspace admin can turn it on.`, fixedIn: "workspace" };
 }
 
-/** "your organization's App (acme-switch)", "Switch's App (switch-example)". */
-function githubAppLabel(connection: Pick<ServiceConnection, "app_source" | "github_app_slug">): string {
-  const whose = connection.app_source === "organization" ? "your organization's App" : "Switch's App";
-  return connection.github_app_slug ? `${whose} (${connection.github_app_slug})` : whose;
-}
-
 export function signInLabel(
   connection: Pick<
     ServiceConnection,
@@ -258,8 +252,6 @@ export function signInLabel(
     | "status"
     | "paste"
     | "sign_in_unavailable_reason"
-    | "app_source"
-    | "github_app_slug"
   >,
 ): string {
   if (connection.auth_type === "api_key") return "A key you paste";
@@ -270,7 +262,7 @@ export function signInLabel(
       ? "A personal access token (the Switch GitHub App isn't set up here)"
       : connection.status !== "active" && connection.paste.some((way) => way.method === "token")
       ? "The Switch GitHub App, or a personal access token"
-      : `Sign in with GitHub, through ${githubAppLabel(connection)}`;
+      : "Sign in with GitHub";
   return `Sign in at ${connection.publisher ?? connection.name}`;
 }
 

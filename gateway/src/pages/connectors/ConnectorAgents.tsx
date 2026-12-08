@@ -189,7 +189,7 @@ function AgentCard({
       </Box>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {/* Clear of the buttons, which the line below may run under. */}
-        <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap>
+        <Typography variant="body2" sx={{ fontWeight: 600, pr: (onManage ? 10 : 0) + (onRemove ? 10 : 0) }} noWrap title={entry.name}>
           {entry.name}
         </Typography>
         <Typography variant="body2" color="text.secondary" noWrap title={entry.grant.summary}>
