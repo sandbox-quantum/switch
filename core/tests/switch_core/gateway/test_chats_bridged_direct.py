@@ -746,3 +746,217 @@ async def test_an_announcement_needs_a_bridge(chats: _Harness) -> None:
 
     assert response.status_code == 422
     assert _code(response) == "ANNOUNCE_NEEDS_BRIDGE"
+
+
+# ── Teams: the person's chat with the Switch app ─────────────────────────────
+
+ALICE_ENTRA = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+TEAMS_CHAT_LINK = "https://teams.microsoft.com/l/chat/0/0?users=28:app&tenantId=t"
+
+
+async def _teams(chats: _Harness) -> tuple[str, _FakeCore]:
+    """A running Teams bridge on which Alice has linked her work account. Its
+    direct chat is her one-to-one chat with the app, not a private channel."""
+    async with chats.factory() as session:
+        bot = Client(
+            transport_user_id="@teams-bot:switch.test",
+            display_name="Teams Bot",
+            type="bridge",
+        )
+        session.add(bot)
+        await session.flush()
+        bridge = CollaborationBridge(
+            tenant_id=TENANT,
+            type="teams",
+            display_name="Acme Teams",
+            connection_config={},
+            client_id=bot.id,
+            status="active",
+            channel_creation_enabled=True,
+        )
+        session.add(bridge)
+        await session.flush()
+        person = Client(
+            transport_user_id="@teams-alice:switch.test",
+            display_name="alice.t",
+            type="human",
+        )
+        session.add(person)
+        await session.flush()
+        external = ExternalUser(
+            bridge_id=bridge.id,
+            external_user_id=ALICE_ENTRA,
+            external_username="alice.t",
+            client_id=person.id,
+        )
+        session.add(external)
+        await session.flush()
+        session.add(
+            ExternalUserClaim(external_user_id=external.id, user_id=chats.alice.id)
+        )
+        await session.commit()
+        bridge_id = bridge.id
+    core = _FakeCore("@teams-bot:switch.test", {"alice.t": ALICE_ENTRA})
+
+    async def create_dm_channel(
+        *, agent_name: str, user_name: str, user_external_id: str
+    ) -> str:
+        core.dm_calls.append(
+            {
+                "agent_name": agent_name,
+                "user_name": user_name,
+                "user_external_id": user_external_id,
+            }
+        )
+        # Teams keeps one chat per person and app: asking again answers it.
+        return "a:chat-alice"
+
+    async def channel_web_url(external_channel_id: str) -> str | None:
+        return TEAMS_CHAT_LINK
+
+    core.adapter.create_dm_channel = create_dm_channel
+    core.adapter.dm_channel_is_private_channel = False
+    core.adapter.channel_web_url = channel_web_url
+    collab = _FakeCollabLifecycle({bridge_id: core})
+    chats.room_service._collab_lifecycle = collab  # type: ignore[assignment]
+    chats.service._collab_lifecycle = collab  # type: ignore[assignment]
+    return bridge_id, core
+
+
+async def _create_with_greeting(
+    chats: _Harness, agent: Agent, bridge_id: str, request_id: str
+) -> httpx.Response:
+    return await chats.client.post(
+        "/chats",
+        json={
+            "agentIds": [agent.id],
+            "requestId": request_id,
+            "bridgeId": bridge_id,
+            "greeting": "Hi Alice, this is our chat. What do you mostly work on?",
+        },
+        headers=chats.as_user(chats.alice),
+    )
+
+
+async def _existing_direct_room(
+    chats: _Harness, bridge_id: str, agents: list[Agent]
+) -> str:
+    """The room Alice's chat with the app already is: made when she first
+    wrote to the app there."""
+    async with chats.factory() as session:
+        room = Room(
+            tenant_id=TENANT,
+            transport_room_id="!alice-teams-dm:switch.test",
+            name="alice.t",
+            description="",
+            channel_type="direct",
+            bridge_id=bridge_id,
+            external_channel_id="a:chat-alice",
+            owner_id=chats.alice.id,
+            created_by=chats.alice.id,
+            read_visibility="private",
+            write_visibility="private",
+        )
+        session.add(room)
+        await session.flush()
+        await RoomStore().add_agents(session, room.id, [agent.id for agent in agents])
+        await session.commit()
+        return room.id
+
+
+async def test_a_teams_chat_is_a_direct_room_in_the_persons_chat_with_the_app(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, core = await _teams(chats)
+
+    response = await _create(chats, [agent], bridge_id)
+
+    assert response.status_code == 200, response.text
+    chat = response.json()["chat"]
+    assert chat["bridgeType"] == "teams"
+    # A direct room: its one agent answers every message, no @ needed.
+    assert chat["channelType"] == "direct"
+    assert core.dm_calls == [
+        {
+            "agent_name": "helper",
+            "user_name": "alice.t",
+            "user_external_id": ALICE_ENTRA,
+        }
+    ]
+    async with chats.factory() as session:
+        room = await session.get(Room, chat["roomId"])
+        assert room is not None
+        assert room.external_channel_id == "a:chat-alice"
+        assert room.description == "Microsoft Teams chat with helper"
+
+
+async def test_the_teams_chat_is_announced_as_a_chat_not_a_channel(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    welcome = await chats.new_chat(chats.alice, agent, "welcome")
+    bridge_id, _ = await _teams(chats)
+
+    response = await _create(chats, [agent], bridge_id, announce_room_id=welcome)
+
+    assert response.status_code == 200, response.text
+    assert [call["body"] for call in posts.calls] == [
+        f"Switch opened a chat for us in Microsoft Teams: [open it]({TEAMS_CHAT_LINK})"
+        " — let’s continue there."
+    ]
+
+
+async def test_a_teams_chat_already_a_room_with_the_agent_alone_becomes_the_chat(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    existing = await _existing_direct_room(chats, bridge_id, [agent])
+
+    first = await _create_with_greeting(chats, agent, bridge_id, "c1")
+    again = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert first.status_code == 200, first.text
+    assert again.status_code == 200, again.text
+    assert first.json()["chat"]["roomId"] == existing
+    assert again.json()["chat"]["roomId"] == existing
+    operation_id = chats.service._operation_id(TENANT, chats.alice.id, "c1")
+    # The opener the agent would have joined with, said once.
+    assert posts.calls == [
+        {
+            "agent_id": agent.id,
+            "room_id": existing,
+            "body": "Hi Alice, this is our chat. What do you mostly work on?",
+            "thread_root_id": None,
+            "client_txn_id": f"handoff-greeting:{operation_id}",
+        }
+    ]
+    async with chats.factory() as session:
+        rooms = (
+            await session.execute(
+                select(func.count())
+                .select_from(Room)
+                .where(Room.external_channel_id == "a:chat-alice")
+            )
+        ).scalar_one()
+    assert rooms == 1
+
+
+async def test_a_teams_chat_already_a_room_with_other_agents_is_refused(
+    chats: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts = _Posts(chats, monkeypatch)
+    agent = await chats.agent("helper", owner=chats.alice)
+    other = await chats.agent("other", owner=chats.alice)
+    bridge_id, _ = await _teams(chats)
+    await _existing_direct_room(chats, bridge_id, [agent, other])
+
+    response = await _create_with_greeting(chats, agent, bridge_id, "c1")
+
+    assert response.status_code == 409
+    assert _code(response) == "CHAT_IN_USE"
+    assert "!invite-agent @helper" in response.json()["detail"]["message"]
+    assert posts.calls == []

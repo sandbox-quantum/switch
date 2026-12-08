@@ -58,7 +58,10 @@ from switch_core.authz import (
 )
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
-from switch_core.bridges.collaboration.models import BridgeOperationError
+from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
+    ChannelInUse,
+)
 from switch_core.channel_links import channel_web_url
 from switch_core.chats import MEMBER_CLIENT_TYPE, is_console_chat
 from switch_core.chats.stream_reads import StreamReads
@@ -2051,12 +2054,16 @@ class ChatService:
                         name = f"{agent_label} · {bridge.display_name}"
                     # What the room is, for Console's room details and for
                     # the run trace a later kickoff repeats: a channel on the
-                    # platform, not a Switch Console chat.
+                    # platform, or the person's chat with its app (Teams), not
+                    # a Switch Console chat.
                     platform = messaging_platforms.lookup(bridge.type)
+                    label = platform.display_name if platform else bridge.display_name
+                    adapter = self._collab_lifecycle.get_adapter(bridge_id)
                     bridged_description = (
-                        f"Private "
-                        f"{platform.display_name if platform else bridge.display_name}"
-                        f" channel with {agent_label}"
+                        f"{label} chat with {agent_label}"
+                        if adapter is not None
+                        and not adapter.dm_channel_is_private_channel
+                        else f"Private {label} channel with {agent_label}"
                     )
                 if operation is None:
                     claimed = await self._claim(
@@ -2124,6 +2131,19 @@ class ChatService:
                                 ),
                             )
                         )
+                        room = created.room
+                    except ChannelInUse as exc:
+                        assert (
+                            bridge_id is not None
+                        )  # only a bridged chat has a channel
+                        room = await self._adopt_platform_chat(
+                            tenant_id,
+                            bridge_id,
+                            exc.external_channel_id,
+                            agents[0],
+                            greeting,
+                            operation_id,
+                        )
                     except ValueError as exc:
                         raise ChatError(422, "CHAT_NOT_CREATED", str(exc)) from exc
                     except BridgeOperationError as exc:
@@ -2131,7 +2151,6 @@ class ChatService:
                         # (a permission to turn on, a member missing from the
                         # server): pass that on, as room creation does.
                         raise ChatError(502, "CHAT_NOT_CREATED", str(exc)) from exc
-                    room = created.room
                 else:
                     room = found
                     opened_for = (room.metadata_ or {}).get("user_external_id")
@@ -2194,6 +2213,81 @@ class ChatService:
             self._start_session(agents[0].id, room.id)
         return room
 
+    async def _adopt_platform_chat(
+        self,
+        tenant_id: str,
+        bridge_id: str,
+        channel_id: str,
+        agent: Agent,
+        greeting: str | None,
+        operation_id: str,
+    ) -> Room:
+        """The room the person's chat with the app already is, for a chat on a
+        platform that keeps one per person (Teams), when that room is a direct
+        room with this agent alone: the chat asked for, opened with the
+        greeting as the agent's, once. Anything else is refused, saying what
+        stands in the way."""
+        async with tenant_session(self.session_factory, tenant_id) as session:
+            room = (
+                await session.execute(
+                    select(Room).where(
+                        Room.bridge_id == bridge_id,
+                        Room.external_channel_id == channel_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            agent_ids = (
+                await self._room_store.get_agent_ids(session, room.id)
+                if room is not None
+                else []
+            )
+            bridge = await session.get(CollaborationBridge, bridge_id)
+        assert bridge is not None  # the chat was opened on it
+        platform = messaging_platforms.lookup(bridge.type)
+        label = platform.display_name if platform else bridge.display_name
+        agent_label = agent.display_name or agent.name
+        if room is None or room.channel_type != "direct":
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already used by "
+                "another room in Switch, so it cannot be your chat with "
+                f"{agent_label}.",
+            )
+        if room.archived_at is not None:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} belongs to an archived "
+                "room in Switch. Restore that room to continue there.",
+            )
+        if agent_ids != [agent.id]:
+            raise ChatError(
+                409,
+                "CHAT_IN_USE",
+                f"Your chat with the Switch app in {label} is already a room in "
+                f"Switch with other agents, so it cannot be your chat with "
+                f"{agent_label} alone. Continue there: bring it in with "
+                f"!invite-agent @{agent.name} if it is not, and mention it.",
+            )
+        if greeting is not None:
+            posted = await self._router.post_as_agent(
+                tenant_id,
+                agent.id,
+                room.id,
+                greeting,
+                thread_root_id=None,
+                client_txn_id=f"handoff-greeting:{operation_id}",
+            )
+            if posted is None:
+                raise ChatError(
+                    409,
+                    "CHAT_IN_USE",
+                    f"{agent_label} left your chat with the Switch app in {label} "
+                    "while Switch was opening it. Try again.",
+                )
+        return room
+
     async def _require_announce_room(
         self,
         session: AsyncSession,
@@ -2241,6 +2335,17 @@ class ChatService:
                 "No web link to channel of room %s; announcing it without one",
                 channel.id,
             )
+        # A direct room on a platform is the person's chat with its app
+        # (Teams), not a channel made for them.
+        if channel.channel_type == "direct":
+            body = (
+                f"Switch opened a chat for us in {label}: [open it]({url}) — "
+                "let’s continue there."
+                if url is not None
+                else f"Switch opened a chat for us in {label}: find it with the "
+                f"Switch app in your {label} chats, and let’s continue there."
+            )
+        elif url is None:
             body = (
                 f"Your private {label} channel is ready — find it in {label}, "
                 f"and let’s continue there."
