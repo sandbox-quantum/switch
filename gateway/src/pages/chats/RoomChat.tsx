@@ -483,7 +483,7 @@ function AddToRoom({
                   className="cursor-pointer underline hover:text-foreground"
                   onClick={invite.open}
                 >
-                  Invite them to {invite.target}
+                  Invite them to the {capabilities.membersFromDirectory ? "organization" : "workspace"}
                 </button>
               ) : capabilities.membersFromDirectory ? (
                 "Ask an admin of your organization to invite them."
