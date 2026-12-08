@@ -198,6 +198,24 @@ def test_line_and_area_charts_draw_as_line_charts() -> None:
         assert _elements(spec)[0]["type"] == "Chart.Line"
 
 
+def test_code_in_a_card_text_is_drawn_as_written() -> None:
+    """Card text is broken where it could mention anyone; code is drawn by
+    elements that read no markup, so it goes as the author wrote it, and a
+    Text's style is the prose's alone."""
+    spec = _spec(
+        {"t": _el("Text", content="Run <b>:\n```html\n<at>x</at>\n```", style="muted")},
+        ["t"],
+    )
+
+    prose, code = _elements(spec)
+
+    assert prose["text"] == "Run <\u200bb>:" and prose["isSubtle"] is True
+    assert code["type"] == "CodeBlock"
+    assert code["codeSnippet"] == "<at>x</at>"
+    assert code["language"] == "HTML"
+    assert "isSubtle" not in code
+
+
 async def test_card_text_cannot_mention_anybody() -> None:
     adapter, connector = _teams()
     adapter.prime_mention_targets({"alice": "aad-alice"})

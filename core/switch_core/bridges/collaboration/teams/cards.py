@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import json
+import logging
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from switch_core.bridges.collaboration.adapter import AgentRendering
+from switch_core.bridges.collaboration.chunking import FencedCode, split_fenced_code
 from switch_core.bridges.collaboration.session.renderers import (
     INTERRUPT_ACTION,
     INTERRUPT_LABEL,
     Control,
     position_action,
 )
+from switch_core.bridges.collaboration.teams.connector import ACTIVITY_SIZE_LIMIT
 from switch_core.ui_spec import (
     UI_ACTION_PREFIX,
     ActionsProps,
@@ -28,6 +33,8 @@ from switch_core.ui_spec import (
     UISpec,
     button_action,
 )
+
+logger = logging.getLogger(__name__)
 
 ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive"
 
@@ -101,9 +108,66 @@ _BLOCK_OVERHEAD = 140
 # the shape it was drawn in.
 _BLOCK_BUDGET = 8 * 1024
 
+# The languages a Teams `CodeBlock` highlights, by the names a fence's info
+# string gives them. Any other name, or none, is drawn as plain text.
+_CODE_LANGUAGES = {
+    **dict.fromkeys(
+        ("bash", "sh", "shell", "zsh", "ksh", "console", "shellsession"), "Bash"
+    ),
+    **dict.fromkeys(("c", "h"), "C"),
+    **dict.fromkeys(("cpp", "c++", "cc", "cxx", "hpp", "hxx"), "C++"),
+    **dict.fromkeys(("cs", "csharp", "c#"), "C#"),
+    "css": "CSS",
+    **dict.fromkeys(("bat", "batch", "cmd", "dos"), "DOS"),
+    **dict.fromkeys(("go", "golang"), "Go"),
+    **dict.fromkeys(("graphql", "gql"), "GraphQL"),
+    **dict.fromkeys(("html", "htm", "xhtml"), "HTML"),
+    "java": "Java",
+    **dict.fromkeys(("javascript", "js", "jsx", "mjs", "cjs", "node"), "JavaScript"),
+    **dict.fromkeys(("json", "jsonc"), "JSON"),
+    **dict.fromkeys(("perl", "pl"), "Perl"),
+    "php": "PHP",
+    **dict.fromkeys(("powershell", "pwsh", "ps1", "ps"), "PowerShell"),
+    **dict.fromkeys(("python", "py", "python3", "py3"), "Python"),
+    **dict.fromkeys(
+        ("sql", "postgresql", "postgres", "psql", "mysql", "sqlite", "tsql", "plsql"),
+        "SQL",
+    ),
+    **dict.fromkeys(("typescript", "ts", "tsx"), "TypeScript"),
+    **dict.fromkeys(("vb", "vbnet", "vb.net", "visualbasic"), "Visual Basic"),
+    **dict.fromkeys(("verilog", "systemverilog", "sv"), "Verilog"),
+    "vhdl": "VHDL",
+    **dict.fromkeys(("xml", "xsd", "xsl", "xslt", "svg"), "XML"),
+}
 
-def body_blocks(body: str) -> list[dict[str, Any]]:
-    """A message body as consecutive TextBlocks, a line to a block.
+# What drawing code and tables may add to a card beyond their own text: a
+# table spends about 170 bytes of structure on every cell, and a code block
+# carries its code a second time for mobile, which draws no `CodeBlock`. Room
+# for a table of about ninety cells, or four thousand characters of code.
+_RICH_BUDGET = 16 * 1024
+
+# What a card spends outside its body — the agent's header, mention entities,
+# the activity around it — allowed for when working out what is left.
+_CARD_SHELL = 2 * 1024
+
+# Where a table row's cells divide: a pipe not escaped by a backslash.
+_CELL_DIVIDER = re.compile(r"(?<!\\)\|")
+# One cell of the row under a table's header: hyphens, with a colon at either
+# end saying how the column aligns.
+_DELIMITER_CELL = re.compile(r":?-+:?")
+
+
+def _as_written(text: str) -> str:
+    return text
+
+
+def body_blocks(body: str, text: Callable[[str], str]) -> list[dict[str, Any]]:
+    """A message body as card elements: prose a line to a TextBlock, fenced
+    code as a `CodeBlock`, and a Markdown table as a `Table`.
+
+    `text` renders the prose — table cells included — for a TextBlock, which
+    Teams reads as markdown. Code goes as written, since no element it is
+    drawn in reads markup.
 
     One TextBlock renders markdown, where a lone newline is whitespace: a
     heading and the line under it arrive as one run-on sentence. Doubling the
@@ -117,46 +181,213 @@ def body_blocks(body: str) -> list[dict[str, Any]]:
     its numbering intact rather than as several lists of one item each.
     Markdown already keeps those on their own lines.
 
-    A body with more lines than `_BLOCK_BUDGET` pays for is set as a single
-    block with its breaks doubled instead. Every line survives, in order; what
-    changes is that each gets a paragraph's gap rather than a line's. That is
-    worth it against the alternative, which is the whole message refused for
-    being made of too many short lines.
+    A TextBlock has no code and no tables, so a fence or a table set as lines
+    arrives as its markup. A fence left open runs to the end of the body, as
+    CommonMark reads it; a table inside a fence is code; and pipes without
+    the row of hyphens under them are prose.
+
+    A body with more lines than `_BLOCK_BUDGET` pays for has its prose set as
+    one block between its code and tables instead, its breaks doubled. Every
+    line survives, in order; what changes is that each gets a paragraph's gap
+    rather than a line's. That is worth it against the alternative, which is
+    the whole message refused for being made of too many short lines. Code or
+    a table the card cannot afford as its own element (`_RICH_BUDGET`) is set
+    as monospace text instead, which every client draws, with a warning.
     """
+    pieces: list[list[str] | _Drawn] = []
+    for part in split_fenced_code(body):
+        if isinstance(part, FencedCode):
+            # An empty block draws nothing, but still parts the prose around it.
+            pieces.append(_code_block(part) if part.code.strip() else [""])
+        else:
+            pieces.extend(_prose_pieces(text(part)))
     runs: list[tuple[str, list[str]]] = []
     # The first block sits against the card header, which is a gap of its own.
     gap = True
-    for line in body.split("\n"):
-        if not line.strip():
+    groups: list[list[tuple[str, list[str]]] | _Drawn] = []
+    for piece in pieces:
+        if isinstance(piece, _Drawn):
+            if runs:
+                groups.append(runs)
+                runs = []
+            groups.append(piece)
             gap = True
             continue
-        if (
-            not gap
-            and runs
-            and _LIST_ITEM.match(line)
-            and _LIST_ITEM.match(runs[-1][1][-1])
-        ):
-            runs[-1][1].append(line)
-            continue
-        runs.append(("Small" if gap else "None", [line]))
-        gap = False
-    if len(runs) * _BLOCK_OVERHEAD > _BLOCK_BUDGET:
-        return [
-            {
-                "type": "TextBlock",
-                "text": "\n\n".join("\n".join(lines) for _, lines in runs),
-                "wrap": True,
-                "spacing": "None",
-            }
-        ]
-    return [
+        for line in piece:
+            if not line.strip():
+                gap = True
+                continue
+            if (
+                not gap
+                and runs
+                and _LIST_ITEM.match(line)
+                and _LIST_ITEM.match(runs[-1][1][-1])
+            ):
+                runs[-1][1].append(line)
+                continue
+            runs.append(("Small" if gap else "None", [line]))
+            gap = False
+    if runs:
+        groups.append(runs)
+    prose = [group for group in groups if isinstance(group, list)]
+    lines = sum(map(len, prose))
+    collapse = lines * _BLOCK_OVERHEAD > _BLOCK_BUDGET
+    # Teams carries the body twice more outside the card, in `summary` and
+    # `fallbackText`, and refuses the whole activity past its limit.
+    room = min(
+        _RICH_BUDGET,
+        ACTIVITY_SIZE_LIMIT
+        - _CARD_SHELL
+        - 3 * _measure(body)
+        - (len(prose) if collapse else lines) * _BLOCK_OVERHEAD,
+    )
+    out: list[dict[str, Any]] = []
+    for group in groups:
+        if isinstance(group, _Drawn):
+            cost = _measure(group.element) - _measure(group.plain)
+            if cost <= room:
+                room -= cost
+                out.append(group.element)
+                continue
+            logger.warning(
+                "A %s in a Teams card is set as monospace text: the card has no "
+                "room left to draw it as one",
+                "table" if group.element["type"] == "Table" else "code block",
+            )
+            out.append({**_monospace(group.plain), "spacing": "Small"})
+        elif collapse:
+            out.append(
+                {
+                    "type": "TextBlock",
+                    "text": "\n\n".join("\n".join(lines) for _, lines in group),
+                    "wrap": True,
+                    "spacing": group[0][0],
+                }
+            )
+        else:
+            out.extend(
+                {
+                    "type": "TextBlock",
+                    "text": "\n".join(lines),
+                    "wrap": True,
+                    "spacing": spacing,
+                }
+                for spacing, lines in group
+            )
+    return out
+
+
+@dataclass(frozen=True)
+class _Drawn:
+    """A code block or a table as its own element, and as the text it is set
+    as instead where the card cannot afford the element."""
+
+    element: dict[str, Any]
+    plain: str
+
+
+def _measure(value: object) -> int:
+    """What `value` adds to an activity, by the metric the connector applies."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-16-le"))
+
+
+def _monospace(text: str) -> dict[str, Any]:
+    """`text` exactly as written, in a fixed-width font: a TextRun reads no
+    markdown, so nothing in it is taken for emphasis or a link."""
+    return {
+        "type": "RichTextBlock",
+        "inlines": [{"type": "TextRun", "text": text, "fontType": "Monospace"}],
+    }
+
+
+def _code_block(fence: FencedCode) -> _Drawn:
+    """A fenced block as a `CodeBlock`, highlighted where Teams knows the
+    language. Teams draws a `CodeBlock` on desktop and the web only, so it
+    falls back to the same code in a fixed-width font for mobile."""
+    words = fence.info.split()
+    return _Drawn(
         {
-            "type": "TextBlock",
-            "text": "\n".join(lines),
-            "wrap": True,
-            "spacing": spacing,
-        }
-        for spacing, lines in runs
+            "type": "CodeBlock",
+            "codeSnippet": fence.code,
+            "language": _CODE_LANGUAGES.get(words[0].casefold(), "PlainText")
+            if words
+            else "PlainText",
+            "spacing": "Small",
+            "fallback": _monospace(fence.code),
+        },
+        fence.code,
+    )
+
+
+def _prose_pieces(prose: str) -> list[list[str] | _Drawn]:
+    """`prose` as runs of lines, with each Markdown table in it as a `Table`.
+
+    A table is a header row, the row of hyphens under it with as many cells,
+    and the rows beneath up to the first line that is blank or has no pipe.
+    Rows are padded or cut to the header's width, as GitHub draws them.
+
+    A `Table` gets no fallback: it is part of the schema version the card
+    then declares, and a client too old for that draws `fallbackText` for the
+    whole card instead."""
+    lines = prose.split("\n")
+    pieces: list[list[str] | _Drawn] = []
+    run: list[str] = []
+    at = 0
+    while at < len(lines):
+        headers = _cells(lines[at]) if "|" in lines[at] else None
+        align = _alignment(lines[at + 1]) if at + 1 < len(lines) else None
+        if headers is None or align is None or len(align) != len(headers):
+            run.append(lines[at])
+            at += 1
+            continue
+        end = at + 2
+        while end < len(lines) and lines[end].strip() and "|" in lines[end]:
+            end += 1
+        rows = [
+            (cells + [""] * len(headers))[: len(headers)]
+            for cells in map(_cells, lines[at + 2 : end])
+        ]
+        if run:
+            pieces.append(run)
+            run = []
+        pieces.append(
+            _Drawn(
+                {**_table(headers, rows, align, _as_written), "spacing": "Small"},
+                "\n".join(lines[at:end]),
+            )
+        )
+        at = end
+    if run:
+        pieces.append(run)
+    return pieces
+
+
+def _cells(row: str) -> list[str]:
+    """A table row's cells, without the pipes at either end of the row."""
+    row = row.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return [cell.strip().replace("\\|", "|") for cell in _CELL_DIVIDER.split(row)]
+
+
+def _alignment(line: str) -> list[str] | None:
+    """How each column aligns, if `line` is the row of hyphens under a
+    table's header, and None if it is not one. It needs a pipe, so a line of
+    hyphens under a heading stays the heading's underline."""
+    if "|" not in line:
+        return None
+    cells = _cells(line)
+    if not all(_DELIMITER_CELL.fullmatch(cell) for cell in cells):
+        return None
+    return [
+        "center"
+        if cell.startswith(":") and cell.endswith(":")
+        else "right"
+        if cell.endswith(":")
+        else "left"
+        for cell in cells
     ]
 
 
@@ -289,7 +520,7 @@ def activity_detail(log: str) -> list[dict[str, Any]]:
             "isVisible": False,
             "spacing": "Small",
             "style": "emphasis",
-            "items": body_blocks(log),
+            "items": body_blocks(log, _as_written),
         },
         {
             "type": "ActionSet",
@@ -404,18 +635,19 @@ def _schema_version(below: list[dict[str, Any]]) -> str:
 
     Worth working out rather than assuming, because a client too old for the
     version a card names drops the whole card and shows `fallbackText`.
-    `Action.Execute` is the only thing built here that needs the newer schema,
+    `Action.Execute`, tables, charts and code are what need the newer schema,
     so a card that merely folds its log away asks for no more than a plain
-    message does.
+    message does — unless the log it folds away has code or a table in it.
     """
     for element in below:
-        if element.get("type") == "Table" or element.get("type", "").startswith(
-            "Chart."
-        ):
+        kind = element.get("type", "")
+        if kind in ("Table", "CodeBlock") or kind.startswith("Chart."):
             return _ACTION_VERSION
         for action in element.get("actions", ()):
             if action.get("type") == "Action.Execute":
                 return _ACTION_VERSION
+        if _schema_version(element.get("items", [])) == _ACTION_VERSION:
+            return _ACTION_VERSION
     return _BASE_VERSION
 
 
@@ -472,7 +704,7 @@ def agent_message_card(
     card's option buttons, or an ended turn's folded-away log, and an empty list
     for everything else. They set the schema version between them, because what
     a card needs to be drawn is decided by what is in it."""
-    return agent_card(agent, body, mentions, [*body_blocks(body), *below])
+    return agent_card(agent, body, mentions, [*body_blocks(body, _as_written), *below])
 
 
 def agent_card(
@@ -670,7 +902,12 @@ def ui_spec_elements(spec: UISpec, text: Callable[[str], str]) -> list[dict[str,
                 if p.style == "bold"
                 else {}
             )
-            add(*({**b, **style} for b in body_blocks(text(p.content))))
+            add(
+                *(
+                    {**b, **style} if b["type"] == "TextBlock" else b
+                    for b in body_blocks(p.content, text)
+                )
+            )
             return
         elif isinstance(p, FieldsProps):
             add(
