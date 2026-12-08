@@ -26,19 +26,27 @@ auth:
     prompt: consent
     # Mixpanel keeps US, EU and India data apart: each region has its own
     # accounts, MCP server and authorization server, and a sign-in at the
-    # wrong one shows no projects. The value is the MCP server's host label.
-    # TODO(measure): that the MCP host also answers /api/app/me; if not, the
-    # identity host (mixpanel.com, eu.mixpanel.com, in.mixpanel.com) needs a
-    # value of its own per region.
+    # wrong one shows no projects. The value is the host people open
+    # Mixpanel at. The MCP host is not that host with one part changed
+    # (mcp-eu.mixpanel.com beside eu.mixpanel.com), and it does not serve
+    # the account API (measured: /api/app/me answers 404 there and 401
+    # without a token at mixpanel.com), so the region sets it.
     choices:
       - name: region
         label: Mixpanel region
         secret: false
-        help: "Pick mcp-eu if you open Mixpanel at eu.mixpanel.com, mcp-in at in.mixpanel.com, else mcp (US)."
+        help: "Pick eu.mixpanel.com or in.mixpanel.com if you open Mixpanel there, else mixpanel.com (US)."
         choices:
-          - mcp
-          - mcp-eu
-          - mcp-in
+          - mixpanel.com
+          - eu.mixpanel.com
+          - in.mixpanel.com
+    choice_values:
+      - name: mcp_host
+        choice: region
+        values:
+          - mcp.mixpanel.com
+          - mcp-eu.mixpanel.com
+          - mcp-in.mixpanel.com
     # No region's metadata names a revocation endpoint.
     # TODO(measure): where a person removes the sign-in in Mixpanel, and
     # whether that ends its tokens.
@@ -47,7 +55,7 @@ auth:
   # scope). One sign-in reaches every organization and project the person
   # can open, so the account is the person, not one organization.
   identity:
-    url: "https://{region}.mixpanel.com/api/app/me"
+    url: "https://{region}/api/app/me"
     account_id: results.user_id
     label: results.user_email
 # TODO(measure): expires_in of the first and of a refreshed access token.
@@ -58,7 +66,7 @@ mcp:
     # MCP on under Settings, Org, AI Settings; free and Growth organizations
     # made after 1 August 2026 have it on already. Each person's project
     # roles decide what they may read and change through it.
-    - { name: mixpanel, url: "https://{region}.mixpanel.com/mcp" }
+    - { name: mixpanel, url: "https://{mcp_host}/mcp" }
 access:
   # One write level and no read level. Mixpanel's scopes name product areas,
   # and none limits a sign-in to reading: what a sign-in can change is set by

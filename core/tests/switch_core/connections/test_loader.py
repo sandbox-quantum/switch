@@ -2788,8 +2788,14 @@ def test_the_shipped_mixpanel_entry_signs_in_at_the_region_people_pick():
     assert (region.name, region.secret, region.choices) == (
         "region",
         False,
-        ["mcp", "mcp-eu", "mcp-in"],
+        ["mixpanel.com", "eu.mixpanel.com", "in.mixpanel.com"],
     )
+    # The MCP host is not the region's host with one part changed, so the
+    # region sets it.
+    assert oauth.template_values({"region": "eu.mixpanel.com"}) == {
+        "region": "eu.mixpanel.com",
+        "mcp_host": "mcp-eu.mixpanel.com",
+    }
     # No region advertises a revocation endpoint, so people are told where
     # to remove the sign-in themselves.
     assert (oauth.revocation_url, oauth.revocation_discovered) == (None, False)
@@ -2805,7 +2811,7 @@ def test_the_shipped_mixpanel_entry_signs_in_at_the_region_people_pick():
     identity = definition.auth.identity
     assert identity is not None
     assert (identity.url, identity.mcp_tool) == (
-        "https://{region}.mixpanel.com/api/app/me",
+        "https://{region}/api/app/me",
         None,
     )
     assert (identity.account_id, identity.label) == (
@@ -2814,7 +2820,7 @@ def test_the_shipped_mixpanel_entry_signs_in_at_the_region_people_pick():
     )
     assert definition.mcp is not None
     assert [(s.name, s.url) for s in definition.mcp.servers] == [
-        ("mixpanel", "https://{region}.mixpanel.com/mcp")
+        ("mixpanel", "https://{mcp_host}/mcp")
     ]
     # No Mixpanel scope limits a sign-in to reading, so there is one write
     # level alone. The scopes are those every region offers: the US alone
