@@ -52,6 +52,17 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **An organization's name must be one no other organization has.** Creating
+  an organization called what another is already called, in any case, is
+  refused: "An organization called “Acme” already exists. Ask its admin to
+  invite you, or choose another name." Two people of one company who each
+  made one of the same name landed in separate organizations that looked the
+  same. This tells whoever asks that a name is in use, and the first to take
+  a name keeps it. Organizations that already share a name are left as they
+  are. Adds the lookup `organizations_named` to the exemption from row-level
+  security (a migration).
+
 #### Added
 - **An agent asks its owner, in the room, to let more people or agents talk
   to it.** A new tool, `request_agent_rule`, posts the rule (named people or
