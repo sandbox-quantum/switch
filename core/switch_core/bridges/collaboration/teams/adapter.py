@@ -2606,13 +2606,14 @@ class TeamsAdapter(PlatformAdapter):
                 and targeted.command_line is not None
                 else None
             )
-            return await self._answer_privately(
-                self._connector,
-                thread_root_id,
-                targeted,
-                await self._admin_activity(body),
-                tell_room=tell_room,
+            # Split and refused as any notice is: `_relay` sends each part
+            # privately, since it answers the targeted message.
+            answered = await self._send_parts(
+                self._connector, channel_id, thread_root_id, body, self._admin_activity
             )
+            if tell_room is not None:
+                await self._tell_room(self._connector, targeted, tell_room)
+            return answered
         thread_root_id = await self._post_to_answer_in(channel_id, thread_root_id)
         return await self._send_parts(
             self._connector, channel_id, thread_root_id, body, self._admin_activity
@@ -2662,6 +2663,11 @@ class TeamsAdapter(PlatformAdapter):
                 conversation_id=request.conversation_id,
                 activity=private,
             )
+        except (BotConnectorThrottled, ActivityTooLarge):
+            # Waited out, or split smaller, by the caller (`_relay_waiting`,
+            # `_send_parts`) and sent privately again: neither is Teams
+            # declining to answer privately.
+            raise
         except BotConnectorRefused:
             logger.warning(
                 "Teams would not answer %s privately in %s; answering where "
@@ -2694,8 +2700,31 @@ class TeamsAdapter(PlatformAdapter):
             )
         self._sent[msg_id] = (request.service_url, request.conversation_id)
         if tell_room is not None:
-            await self._relay(connector, request.channel_id, request.root_id, tell_room)
+            await self._tell_room(connector, request, tell_room)
         return msg_id
+
+    async def _tell_room(
+        self,
+        connector: BotConnectorClient,
+        request: _TargetedRequest,
+        activity: dict[str, Any],
+    ) -> None:
+        """Tell everyone what a privately answered command changed. Its
+        answer has already reached the person who ran it, so a refusal here
+        is logged rather than raised: raising would report the answer itself
+        as undelivered."""
+        try:
+            await self._relay_waiting(
+                connector, request.channel_id, request.root_id, activity
+            )
+        except BotConnectorError:
+            logger.error(
+                "Could not tell Teams channel %s what %s changed with a command "
+                "only they saw answered; the room there does not know",
+                request.channel_id,
+                request.sender_name,
+                exc_info=True,
+            )
 
     async def _send_parts(
         self,
@@ -2977,8 +3006,10 @@ class TeamsAdapter(PlatformAdapter):
         under it, worded as `admin_message` words it, and when it expires in
         each reader's own time. Where the bridge takes no presses, or Teams
         refuses the card, it goes as `fallback`, which says what to type
-        instead. A throttle or a conversation that is gone is raised as
-        `admin_message` raises it: the text would meet the same answer.
+        instead. A refusal of the channel rather than the card (a throttle
+        that outlasts the wait, a conversation that is gone, the app not in
+        it) is raised as `admin_message` raises it: the text would meet the
+        same answer.
 
         The reference is the bare message id, which is what a press on one of
         its buttons names (`replyToId`)."""
@@ -2994,10 +3025,15 @@ class TeamsAdapter(PlatformAdapter):
         )
         answer_in = await self._post_to_answer_in(channel_id, thread_root_id)
         try:
-            return await self._relay(self._connector, channel_id, answer_in, activity)
-        except (BotConnectorThrottled, BotConnectorGone):
-            raise
-        except BotConnectorRefused as error:
+            return await self._relay_waiting(
+                self._connector, channel_id, answer_in, activity
+            )
+        except BotConnectorError as error:
+            refused = self._channel_refusal(channel_id, error)
+            if refused is not None:
+                raise refused from error
+            if not isinstance(error, BotConnectorRefused):
+                raise
             logger.warning(
                 "Teams refused the buttons on a notice in %s (%s); posting its text",
                 channel_id,

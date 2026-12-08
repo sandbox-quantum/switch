@@ -12,15 +12,24 @@ import httpx
 import pytest
 
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
-from switch_core.bridges.collaboration.adapter import CardRefused, CardRejectedError
+from switch_core.bridges.collaboration.adapter import (
+    CardRefused,
+    CardRejectedError,
+    PlatformRefused,
+)
 from switch_core.bridges.collaboration.models import InboundInteraction
-from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
+from switch_core.bridges.collaboration.teams import adapter as teams_adapter
+from switch_core.bridges.collaboration.teams.adapter import (
+    TeamsAdapter,
+    TeamsStillThrottled,
+)
 from switch_core.bridges.collaboration.teams.cards import (
     CARD_BUTTON_VERB,
     ui_spec_elements,
 )
 from switch_core.bridges.collaboration.teams.connector import (
     BotConnectorClient,
+    BotConnectorNotInConversation,
     BotConnectorRefused,
     BotConnectorThrottled,
     BotConnectorUnavailable,
@@ -590,13 +599,36 @@ async def test_a_notice_whose_card_teams_refuses_is_its_typed_text(
     assert "Teams refused the buttons on a notice" in caplog.text
 
 
-async def test_a_throttled_notice_is_raised_rather_than_posted_as_text() -> None:
-    """The text would be throttled too; the relay retries it as a whole."""
+async def test_a_throttled_notice_is_waited_out_then_handed_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text would be throttled too: past the wait, the notice is handed
+    back to be posted later, never sent as text in its place."""
+    waits: list[float] = []
+
+    async def no_wait(delay: float) -> None:
+        waits.append(delay)
+
+    monkeypatch.setattr(teams_adapter.asyncio, "sleep", no_wait)
     adapter, connector, _ = _handled()
     connector.fail_send = BotConnectorThrottled("slow", status=429, retry_after=1.0)
 
-    with pytest.raises(BotConnectorThrottled):
+    with pytest.raises(TeamsStillThrottled):
         await _notice(adapter)
+
+    assert waits, "the rate limit was not waited out before handing it back"
+
+
+async def test_a_notice_where_the_app_is_not_says_so_rather_than_posting_text() -> None:
+    adapter, connector, _ = _handled()
+    connector.fail_send = BotConnectorNotInConversation(
+        "not in roster", status=403, retry_after=None
+    )
+
+    with pytest.raises(PlatformRefused) as refused:
+        await _notice(adapter)
+
+    assert refused.value.channel_reachable is False
 
 
 async def test_updating_a_notice_to_how_it_ended_takes_its_buttons_off() -> None:

@@ -13,11 +13,15 @@ import asyncio
 from typing import Any
 
 from switch_core.bridges.collaboration.models import InboundCommand
+from switch_core.bridges.collaboration.teams import adapter as teams_adapter
 from switch_core.bridges.collaboration.teams.adapter import (
     TeamsAdapter,
     TeamsConnectionConfig,
 )
-from switch_core.bridges.collaboration.teams.connector import BotConnectorRefused
+from switch_core.bridges.collaboration.teams.connector import (
+    BotConnectorRefused,
+    BotConnectorThrottled,
+)
 from switch_core.clients.admin_messages import AdminMessageType
 
 _CHANNEL = "19:abc@thread.tacv2"
@@ -34,11 +38,14 @@ def _run(coro: Any) -> Any:
 
 
 class _Connector:
-    def __init__(self, *, refuse_targeted: bool = False) -> None:
+    def __init__(
+        self, *, refuse_targeted: bool = False, throttle_targeted: int = 0
+    ) -> None:
         self.new_posts: list[tuple[str, dict[str, Any]]] = []
         self.replies: list[tuple[str, dict[str, Any]]] = []
         self.targeted: list[tuple[str, dict[str, Any]]] = []
         self._refuse_targeted = refuse_targeted
+        self._throttle_targeted = throttle_targeted
 
     async def create_channel_thread(
         self,
@@ -62,8 +69,11 @@ class _Connector:
     ) -> str:
         if self._refuse_targeted:
             raise BotConnectorRefused("Bad argument", status=400, retry_after=None)
+        if self._throttle_targeted:
+            self._throttle_targeted -= 1
+            raise BotConnectorThrottled("slow down", status=429, retry_after=0.5)
         self.targeted.append((conversation_id, activity))
-        return "msg-private"
+        return f"msg-private-{len(self.targeted)}"
 
 
 def _adapter(
@@ -309,3 +319,45 @@ def test_where_teams_refuses_the_private_answer_it_is_posted_naming_who_asked() 
     assert public["text"].startswith("For Ada Lovelace, who used")
     assert "Available commands" in public["text"]
     assert connector.replies == []
+
+
+def test_a_long_private_answer_is_split_and_every_part_stays_private() -> None:
+    adapter, connector, _ = _adapter()
+    _run(adapter._dispatch_activity(_channel_activity("520", "list", targeted=True)))
+    long_answer = "\n\n".join(f"line {n} " + "x" * 400 for n in range(80))
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            long_answer,
+            "520",
+            message_type=AdminMessageType.COMMAND_RESULT,
+        )
+    )
+
+    assert connector.new_posts == [] and connector.replies == []
+    assert len(connector.targeted) > 1
+    for _, activity in connector.targeted:
+        assert activity["recipient"] == {"id": "29:ada", "name": "Ada Lovelace"}
+
+
+def test_a_throttled_private_answer_is_retried_privately(monkeypatch: Any) -> None:
+    async def no_wait(delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(teams_adapter.asyncio, "sleep", no_wait)
+    adapter, connector, _ = _adapter(_Connector(throttle_targeted=1))
+    _run(adapter._dispatch_activity(_channel_activity("521", "help", targeted=True)))
+
+    _run(
+        adapter.admin_message(
+            _CHANNEL,
+            "Available commands",
+            "521",
+            message_type=AdminMessageType.COMMAND_RESULT,
+        )
+    )
+
+    assert connector.new_posts == [] and connector.replies == []
+    [(_, activity)] = connector.targeted
+    assert "Available commands" in activity["text"]
