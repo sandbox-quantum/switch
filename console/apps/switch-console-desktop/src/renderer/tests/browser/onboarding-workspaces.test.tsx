@@ -189,7 +189,7 @@ beforeEach(() => {
   listOrganizationsWithoutWorkspace
     .mockReset()
     .mockResolvedValue({ kind: 'listed', organizations: [] });
-  leaveOrganization.mockReset().mockResolvedValue(undefined);
+  leaveOrganization.mockReset().mockResolvedValue({ warning: null });
   acceptInvitation.mockReset();
   oidcLogin.mockReset().mockResolvedValue(true);
   onboardingStore.reset();
@@ -723,9 +723,11 @@ describe('picking a workspace after signing in', () => {
     await act(async () => confirm!.click());
     await settle();
 
+    // In none of its workspaces, there is nothing of the person's to delete.
     expect(leaveOrganization).toHaveBeenCalledWith({
       serverId: 'srv-1',
       organizationId: 'org-old',
+      deleteOwned: false,
     });
     expect(el.textContent).toContain('You left Old Co.');
     expect(el.textContent).not.toContain('You’re still in Old Co');

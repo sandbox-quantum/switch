@@ -80,3 +80,67 @@ export type OrganizationWithoutWorkspace = { id: string; name: string };
 export type OrganizationsWithoutWorkspace =
   | { kind: 'listed'; organizations: OrganizationWithoutWorkspace[] }
   | { kind: 'unsupported' };
+
+/**
+ * An organization the signed-in person belongs to on a server, as Settings →
+ * Account lists them, each with Leave: those of the workspaces they may enter
+ * (`GET /organizations`) and those they are in none of the workspaces of
+ * (`GET /organizations/without-workspace`), once each.
+ */
+export type MyOrganization = {
+  id: string;
+  name: string;
+  /** False for one they are in none of the workspaces of. */
+  inWorkspace: boolean;
+};
+
+/**
+ * The person's organizations on a server. `unsupported` is a server older
+ * than organizations, which has nothing to list or leave.
+ */
+export type MyOrganizations =
+  | { kind: 'listed'; organizations: MyOrganization[] }
+  | { kind: 'unsupported' };
+
+/** Who receives what the person owns in a workspace they leave. */
+export type LeaveHeir = { id: string; name: string; email: string };
+
+/**
+ * What leaving an organization would do, as the server answers it
+ * (`GET /organizations/{id}/leave`) before anything changes: every client
+ * shows this answer rather than working the facts out itself.
+ */
+export type LeaveOrganizationPreview = {
+  organization: { id: string; name: string };
+  /**
+   * The organization's members are kept in the account every Switch product
+   * shares, so leaving it also leaves it in Switch Trust.
+   */
+  linked: boolean;
+  /** The workspaces the person leaves, each with who receives what they own there, or null for nobody. */
+  workspaces: { id: string; name: string; handedOverTo: LeaveHeir | null }[];
+  /** What leaving deletes (agents by name, devices and Cloud machines by count) or hands over. */
+  belongings: {
+    agents: string[];
+    machines: number;
+    cloudBoxes: number;
+    serviceConnections: number;
+    /** How many of each kind of thing (rooms, documents, templates…) go to the heir. */
+    handedOver: Record<string, number>;
+  };
+  /** Why leaving is refused now, written for the person; null when it is not. */
+  refusal: string | null;
+};
+
+/**
+ * The preview, or `unsupported` from a server older than it, where leaving is
+ * confirmed without one: such a server lets the person leave only an
+ * organization they are in none of the workspaces of, so there is nothing to
+ * hand over or delete.
+ */
+export type LeaveOrganizationPreviewResult =
+  | { kind: 'preview'; preview: LeaveOrganizationPreview }
+  | { kind: 'unsupported' };
+
+/** The person has left; `warning` is the server's word on anything that did not go as asked. */
+export type LeftOrganization = { warning: string | null };

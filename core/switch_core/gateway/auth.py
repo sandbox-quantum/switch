@@ -910,6 +910,9 @@ class AuthenticatedCaller:
     # None while it has not (`gateway/email_verification.py`).
     email_verified_at: datetime.datetime | None
     is_operator: bool
+    # The workspace the session selects, as minted and not checked against a
+    # membership, or None (`AuthenticatedSession.tenant_claim`).
+    tenant_claim: str | None
 
 
 async def get_authenticated_caller(
@@ -945,6 +948,7 @@ async def get_authenticated_caller(
         email=user.email,
         email_verified_at=user.email_verified_at,
         is_operator=user.role == "admin",
+        tenant_claim=payload.get("tenant_id"),
     )
 
 
@@ -1530,7 +1534,32 @@ async def rebind_if_left(
     onto the one `initial_tenant_claim` picks, or none, as deleting a
     workspace does, rather than leave it naming one they left. A re-mint, so
     it keeps the session's sign-in time (`session_auth_time`)."""
-    if require_tenant_id() in await tenants_bindable_by(session_factory, user.id):
+    await rebind_unless_enters(
+        request,
+        response,
+        session_factory,
+        user_store,
+        user,
+        config,
+        require_tenant_id(),
+    )
+
+
+async def rebind_unless_enters(
+    request: Request,
+    response: Response,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_store: UserStore,
+    user: User,
+    config: SwitchConfig,
+    tenant_claim: str | None,
+) -> None:
+    """`rebind_if_left` for the workspace the session selects,
+    `tenant_claim`, on a route that binds none: nothing when it selects
+    none, or one they may still enter."""
+    if tenant_claim is None or tenant_claim in await tenants_bindable_by(
+        session_factory, user.id
+    ):
         return
     set_session_cookie(
         response,

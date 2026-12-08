@@ -349,9 +349,24 @@ export class OnboardingStore {
    * `returnTo` is the workspace the window was in, for the way back.
    */
   startCloudFromApp(server: SwitchServer, signedIn: boolean, returnTo: string | null): void {
+    this.startFromApp(server, 'cloud', signedIn, returnTo);
+  }
+
+  /**
+   * Open the first-run pages on `server` from the app, as
+   * {@link startCloudFromApp} does for Switch Cloud: after leaving the last
+   * organization the account had a workspace in there, the picker is where it
+   * joins or sets up another.
+   */
+  startFromApp(
+    server: SwitchServer,
+    via: 'external' | 'cloud',
+    signedIn: boolean,
+    returnTo: string | null
+  ): void {
     this.reset();
     this.fromApp = { workspaceId: returnTo };
-    this.connected(server, 'cloud', signedIn);
+    this.connected(server, via, signedIn);
   }
 
   /**

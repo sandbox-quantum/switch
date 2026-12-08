@@ -21,6 +21,10 @@ user id, which the sign-in's `sub` is.
 Changes made from Switch to a linked organization go through the members
 service (`members_service.py`), with the admin's own WorkOS token for it, not
 through this module's API key, so each product's rules apply in one place.
+Two writes use the API key, because nobody is there to send them through the
+service as an admin: redeeming an invite link (`join_by_link`), and someone
+leaving the organization themselves (`leave`), which the service refuses
+from the person.
 Renames also go through the service, because WorkOS holds a linked
 organization's name. The mirror copies renames made in WorkOS
 (`workos_mirror.py`).
@@ -123,6 +127,9 @@ MEMBER_ROLE_IN_WORKOS = "viewer"
 # members service answered with, before it counts as theirs no more.
 _CREATOR_ROLE_WAITS = (0.5, 1.0)
 
+# Every status a WorkOS membership can have.
+_EVERY_STATUS = ("active", "inactive", "pending")
+
 # The WorkOS roles Switch expects; any other is logged.
 _KNOWN_WORKOS_ROLES = frozenset(
     {ORGANIZATION_ADMIN_ROLE, MEMBER_ROLE_IN_WORKOS, "admin", "editor"}
@@ -210,6 +217,25 @@ def _unreadable(what: str) -> DirectoryUnavailable:
     return DirectoryUnavailable(f"WorkOS answered with {what} Switch cannot read.")
 
 
+def _refused(response: httpx.Response, path: str) -> WorkOSRefused:
+    detail = _refusal_detail(response)
+    return WorkOSRefused(
+        f"WorkOS answered {response.status_code} for {path}: {detail}",
+        response.status_code,
+        detail,
+    )
+
+
+def _object_of(response: httpx.Response, path: str) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise DirectoryUnavailable(f"WorkOS answered {path} with no JSON.") from error
+    if not isinstance(body, dict):
+        raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
+    return body
+
+
 class WorkOSDirectory:
     def __init__(
         self,
@@ -225,15 +251,17 @@ class WorkOSDirectory:
         self.identity_issuer: str | None = identity_issuer
         self._members = members
 
-    async def _get(
-        self, path: str, params: Mapping[str, str | list[str]]
-    ) -> dict[str, Any]:
+    async def _send(self, method: str, path: str, **request: Any) -> httpx.Response:
+        """`method` on `path` with the API key, a failure to reach WorkOS
+        raised as `DirectoryUnavailable`; whatever WorkOS answers is the
+        caller's to judge."""
         try:
-            response = await self._http.get(
+            return await self._http.request(
+                method,
                 f"{self._api_url}{path}",
-                params=params,
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 timeout=WORKOS_TIMEOUT_SECONDS,
+                **request,
             )
         except httpx.HTTPError as error:
             raise DirectoryUnavailable(
@@ -249,63 +277,32 @@ class WorkOSDirectory:
             raise DirectoryUnavailable(
                 "WorkOS could not be reached (its address is refused)."
             ) from error
+
+    async def _get(
+        self, path: str, params: Mapping[str, str | list[str]]
+    ) -> dict[str, Any]:
+        response = await self._send("GET", path, params=params)
         if response.status_code != 200:
-            detail = _refusal_detail(response)
-            raise WorkOSRefused(
-                f"WorkOS answered {response.status_code} for {path}: {detail}",
-                response.status_code,
-                detail,
-            )
-        try:
-            body = response.json()
-        except ValueError as error:
-            raise DirectoryUnavailable(
-                f"WorkOS answered {path} with no JSON."
-            ) from error
-        if not isinstance(body, dict):
-            raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
-        return body
+            raise _refused(response, path)
+        return _object_of(response, path)
 
     async def _post(self, path: str, body: Mapping[str, str]) -> dict[str, Any]:
         """`_get`'s POST: the same refusals, for a create WorkOS answers 200
         or 201."""
-        try:
-            response = await self._http.post(
-                f"{self._api_url}{path}",
-                json=dict(body),
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                timeout=WORKOS_TIMEOUT_SECONDS,
-            )
-        except httpx.HTTPError as error:
-            raise DirectoryUnavailable(
-                f"WorkOS could not be reached ({type(error).__name__})."
-            ) from error
-        except OutboundHostUnresolved as error:
-            logger.error("WorkOS's host does not resolve: %s", error)
-            raise DirectoryUnavailable(
-                "WorkOS could not be reached (its host does not resolve)."
-            ) from error
-        except OutboundURLRefused as error:
-            logger.error("WorkOS is refused as a destination: %s", error)
-            raise DirectoryUnavailable(
-                "WorkOS could not be reached (its address is refused)."
-            ) from error
+        response = await self._send("POST", path, json=dict(body))
         if response.status_code not in (200, 201):
-            detail = _refusal_detail(response)
-            raise WorkOSRefused(
-                f"WorkOS answered {response.status_code} for {path}: {detail}",
-                response.status_code,
-                detail,
-            )
-        try:
-            answered = response.json()
-        except ValueError as error:
-            raise DirectoryUnavailable(
-                f"WorkOS answered {path} with no JSON."
-            ) from error
-        if not isinstance(answered, dict):
-            raise DirectoryUnavailable(f"WorkOS answered {path} with no object.")
-        return answered
+            raise _refused(response, path)
+        return _object_of(response, path)
+
+    async def _delete(self, path: str) -> None:
+        """`_get`'s DELETE: the same refusals, and what WorkOS no longer has
+        (404) is gone already."""
+        response = await self._send("DELETE", path)
+        if response.status_code == 404:
+            logger.info("WorkOS has no %s; already deleted", path)
+            return
+        if not 200 <= response.status_code < 300:
+            raise _refused(response, path)
 
     async def _list(
         self, path: str, params: Mapping[str, str | list[str]]
@@ -643,6 +640,55 @@ class WorkOSDirectory:
         role = await self.membership_role(subject, workos_organization_id)
         return role == ORGANIZATION_ADMIN_ROLE
 
+    async def other_admins(
+        self, organization: Organization, subject: str | None
+    ) -> int | None:
+        """The active `org_admin` memberships of a linked organization other
+        than `subject`'s, read with the API key."""
+        workos_organization_id = organization.workos_organization_id
+        if workos_organization_id is None:
+            return None
+        members = await self.organization_members(workos_organization_id)
+        return sum(
+            1
+            for user_id, role in members.items()
+            if role == ORGANIZATION_ADMIN_ROLE and user_id != subject
+        )
+
+    async def leave(self, organization: Organization, subject: str | None) -> None:
+        """With the API key, since Switch Trust takes no change from the
+        person themselves: every membership `subject` holds in the linked
+        organization is deleted, not deactivated. An inactive one left
+        behind would make an invite link refuse them (`join_by_link`), and a
+        pending one would bring them back when they accept an old
+        invitation."""
+        workos_organization_id = organization.workos_organization_id
+        if workos_organization_id is None or subject is None:
+            return None
+        for item in await self._list(
+            "/user_management/organization_memberships",
+            {
+                "user_id": subject,
+                "organization_id": workos_organization_id,
+                "statuses": list(_EVERY_STATUS),
+            },
+        ):
+            if item.get("organization_id") != workos_organization_id:
+                continue
+            membership_id = item.get("id")
+            if not isinstance(membership_id, str):
+                raise _unreadable("a membership")
+            await self._delete(
+                "/user_management/organization_memberships/"
+                f"{quote(membership_id, safe='')}"
+            )
+            logger.info(
+                "WorkOS user %s left WorkOS organization %s: membership %s deleted",
+                subject,
+                workos_organization_id,
+                membership_id,
+            )
+
     async def join_by_link(
         self,
         organization: Organization,
@@ -679,7 +725,7 @@ class WorkOSDirectory:
                     # WorkOS lists only active memberships unless asked for
                     # others, and an inactive one unseen here would be
                     # reactivated by the create below.
-                    "statuses": ["active", "inactive", "pending"],
+                    "statuses": list(_EVERY_STATUS),
                 },
             )
         }

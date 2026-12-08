@@ -98,6 +98,9 @@ import {
 } from '@shared/core/switch-servers/github-connection';
 import { isHttpsOrLoopback } from '@shared/core/switch-servers/loopback';
 import type {
+  LeaveOrganizationPreviewResult,
+  LeftOrganization,
+  MyOrganizations,
   OnboardingLicense,
   OrganizationsWithoutWorkspace,
   OrganizationWithoutWorkspace,
@@ -1151,20 +1154,144 @@ export async function fetchOrganizationsWithoutWorkspace(
   };
 }
 
+const organizationListSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+
 /**
- * Leave an organization the signed-in account is in none of the workspaces
- * of. The server refuses with its reason, 409, while the account is in any of
- * its workspaces, is its `org_admin`, or a directory keeps its members; and
- * with 404 when the account is not its member.
+ * The organizations the signed-in account belongs to on `server`, as Settings
+ * → Account lists them: those of the workspaces it may enter, then those it is
+ * in none of the workspaces of, each once. Like `GET /organizations` it needs
+ * no workspace selected. A server older than organizations answers
+ * `unsupported`; one older than the second list contributes only the first.
+ */
+export async function fetchMyOrganizations(server: SwitchServer): Promise<MyOrganizations> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, '/organizations', { authenticated: true });
+  } catch (cause) {
+    if (isNotFound(cause)) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const entered = organizationListSchema.safeParse(await res.json());
+  if (!entered.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent a list of organizations Switch Console can't read.`
+    );
+  }
+  const withoutWorkspace = await fetchOrganizationsWithoutWorkspace(server);
+  const organizations = entered.data.map(({ id, name }) => ({ id, name, inWorkspace: true }));
+  const listed = new Set(organizations.map((organization) => organization.id));
+  if (withoutWorkspace.kind === 'listed') {
+    for (const { id, name } of withoutWorkspace.organizations) {
+      if (listed.has(id)) continue;
+      listed.add(id);
+      organizations.push({ id, name, inWorkspace: false });
+    }
+  }
+  return { kind: 'listed', organizations };
+}
+
+const leavePreviewSchema = z.object({
+  organization: z.object({ id: z.string(), name: z.string() }),
+  linked: z.boolean(),
+  workspaces: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      handed_over_to: z.object({ id: z.string(), name: z.string(), email: z.string() }).nullable(),
+    })
+  ),
+  belongings: z.object({
+    agents: z.array(z.string()),
+    machines: z.number(),
+    cloud_boxes: z.number(),
+    service_connections: z.number(),
+    handed_over: z.record(z.string(), z.number()),
+  }),
+  refusal: z.string().nullable(),
+});
+
+/**
+ * What leaving `organizationId` would do, before anything changes
+ * (`GET /organizations/{id}/leave`): the workspaces left and who receives what
+ * the account owns in each, what would be deleted, whether it is left in
+ * Switch Trust too, and the refusal that would stop it now.
+ *
+ * A server older than the preview has only the `POST` on that path and
+ * answers 405, read as `unsupported`. A 404 is the server saying the account
+ * is not a member, and is raised like every other refusal.
+ */
+export async function fetchLeavePreview(
+  server: SwitchServer,
+  organizationId: string
+): Promise<LeaveOrganizationPreviewResult> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
+      authenticated: true,
+    });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.status === 405) return { kind: 'unsupported' };
+    throw cause;
+  }
+  const parsed = leavePreviewSchema.safeParse(await res.json());
+  if (!parsed.success) {
+    throw new GatewayError(
+      'http',
+      `${server.name} sent an answer about leaving the organization that Switch Console can't read.`
+    );
+  }
+  const json = parsed.data;
+  return {
+    kind: 'preview',
+    preview: {
+      organization: json.organization,
+      linked: json.linked,
+      workspaces: json.workspaces.map((workspace) => ({
+        id: workspace.id,
+        name: workspace.name,
+        handedOverTo: workspace.handed_over_to,
+      })),
+      belongings: {
+        agents: json.belongings.agents,
+        machines: json.belongings.machines,
+        cloudBoxes: json.belongings.cloud_boxes,
+        serviceConnections: json.belongings.service_connections,
+        handedOver: json.belongings.handed_over,
+      },
+      refusal: json.refusal,
+    },
+  };
+}
+
+/**
+ * Leave an organization. `deleteOwned` confirms deleting the agents, devices
+ * and Cloud machine the account has in its workspaces, as the preview listed
+ * them; without it the server refuses, 409 `owns_agents`, while there are any.
+ * It also refuses, 409, with its reason (the last Org Admin, the last admin of
+ * a workspace with other people); 503 when it couldn't reach the account
+ * every Switch product shares, nothing changed; and 404 when the account is
+ * not a member. Leaving can tear down a Cloud machine, so it waits as long as
+ * the dashboard does.
+ *
+ * When the session's workspace was one of the organization's, the server
+ * re-mints the session onto another workspace or none, which is kept here so
+ * the next call is not made for a workspace the account has left.
  */
 export async function leaveOrganization(
   server: SwitchServer,
-  organizationId: string
-): Promise<void> {
-  await gatewayFetch(server, `/organizations/${encodeURIComponent(organizationId)}/leave`, {
-    authenticated: true,
-    method: 'POST',
-  });
+  organizationId: string,
+  deleteOwned: boolean
+): Promise<LeftOrganization> {
+  const res = await gatewayFetch(
+    server,
+    `/organizations/${encodeURIComponent(organizationId)}/leave?delete_owned=${deleteOwned}`,
+    { authenticated: true, method: 'POST', long: true }
+  );
+  const cookie = extractAuthCookie(res.headers.getSetCookie());
+  if (cookie) await setSessionCookie(server.id, cookie);
+  const json = (await res.json().catch(() => null)) as { warning?: unknown } | null;
+  return { warning: typeof json?.warning === 'string' ? json.warning : null };
 }
 
 /**
