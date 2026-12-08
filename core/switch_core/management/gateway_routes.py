@@ -235,16 +235,18 @@ async def list_workspace_devices(
     management: Management,
     user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> dict[str, list[dict[str, Any]]]:
-    """The workspace's devices, managed agents and operations, as the caller
-    may see them: everyone's to an admin, their own to anyone else, each
-    naming its owner and what the caller may do with it. Console reads the
-    caller's own from the lists below."""
+    """The caller's own devices and the operations sent to them, and the
+    workspace's managed agents as the caller may see them: everyone's to an
+    admin, their own to anyone else, each naming its owner and what the
+    caller may do with it. Console reads the caller's own from the lists
+    below."""
     return await workspace_devices(
         session,
         management,
         user_store,
         require_tenant_id(),
         caller_principal(user, is_admin),
+        everyones_devices=False,
     )
 
 

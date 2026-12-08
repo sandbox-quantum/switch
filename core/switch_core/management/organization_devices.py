@@ -90,7 +90,12 @@ async def list_organization_devices(
             continue
         async with tenant_session(session_factory, tenant.id) as bound:
             found = await workspace_devices(
-                bound, management, user_store, tenant.id, viewer
+                bound,
+                management,
+                user_store,
+                tenant.id,
+                viewer,
+                everyones_devices=True,
             )
         where = {"workspace_id": tenant.id, "workspace_name": tenant.name}
         devices.extend({**device, **where} for device in found["devices"])

@@ -2,8 +2,9 @@
 
 Console reads both whenever its managed agents page is open, so neither may
 read a row per agent or per machine: each is driven over one and over several,
-and has to run exactly as many statements both times. The workspace's devices
-list reads every cloud device's machine at once, however many there are. See
+and has to run exactly as many statements both times. The organization's
+devices list reads every cloud device's machine at once, however many there
+are. See
 `tests/switch_core/gateway/test_query_counts.py` for the gateway's own lists.
 """
 
@@ -15,10 +16,9 @@ import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import User
+from switch_core.db.models import TENANT_ZERO_ID, OrganizationMember, User
 from tests.switch_core.management.harness import (
     Harness,
-    add_admin,
     add_member,
     build_harness,
     cookies_for,
@@ -30,7 +30,7 @@ from tests.switch_core.management.harness import (
 )
 from tests.switch_core.statement_counts import StatementCounts
 
-WORKSPACE = "/gateway/management/workspace"
+DEVICES = "/gateway/organizations/current/devices"
 
 
 @pytest.fixture
@@ -96,19 +96,26 @@ async def test_the_same_statements_for_one_and_many(
     assert few == many, statement_counts.last(f"GET {path}").statements
 
 
-async def test_the_workspace_list_reads_every_cloud_device_at_once(
+async def test_the_organization_list_reads_every_cloud_device_at_once(
     harness: Harness, statement_counts: StatementCounts
 ) -> None:
-    admin = await add_admin(harness.session_factory, "carol")
+    admin = await add_member(harness.session_factory, "carol")
+    async with harness.session_factory() as session:
+        session.add(
+            OrganizationMember(
+                organization_id=TENANT_ZERO_ID, user_id=admin.id, role="org_admin"
+            )
+        )
+        await session.commit()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=statement_counts.wrap(harness.app)),
         base_url="http://test",
     ) as client:
         await _cloud_devices(harness, client, 1, 0)
-        few, few_rows = await _count(client, statement_counts, admin, WORKSPACE)
+        few, few_rows = await _count(client, statement_counts, admin, DEVICES)
         await _cloud_devices(harness, client, 3, 1)
-        many, many_rows = await _count(client, statement_counts, admin, WORKSPACE)
+        many, many_rows = await _count(client, statement_counts, admin, DEVICES)
 
     assert (len(few_rows["devices"]), len(many_rows["devices"])) == (1, 4)
     assert all(row["cloud_rest"] is not None for row in many_rows["devices"])
-    assert few == many, statement_counts.last(f"GET {WORKSPACE}").statements
+    assert few == many, statement_counts.last(f"GET {DEVICES}").statements

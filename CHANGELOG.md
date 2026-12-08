@@ -80,6 +80,16 @@ version of their own to them without also giving them a release of their own.
 - **switch-buddy makes an invite link by default.** Asked to invite someone,
   it hands over a link to pass on, and e-mails an invitation only when asked
   to. It no longer tries an e-mail first where the organization refuses one.
+- **An agent that turns someone away asks its owner whether to let them
+  in.** The refusal now names the owner (their handle on the room's messaging
+  app, or their Switch name) and asks them, in the same message, whether the
+  person may talk to the agent in that room. When the owner says yes the
+  agent asks for the rule itself, and the owner approves it. The wording is
+  about talking to the agent rather than giving it instructions.
+- **Settings › Devices lists only your own devices.** A workspace admin no
+  longer sees other people's devices there, and the Managed agents and Recent
+  operations sections are gone from the page. An organization's admins still
+  see every device under Organization › Devices.
 
 #### Fixed
 - **An invite link works for someone who was also invited by e-mail.** In an

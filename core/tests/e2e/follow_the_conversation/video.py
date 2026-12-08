@@ -673,7 +673,7 @@ async def main() -> None:
                 question = await latest_from(
                     fu["channel_id"], "@private-bot can you help me?", t0 - 1
                 )
-                await latest_from(fu["channel_id"], "@user I only take", t0)
+                await latest_from(fu["channel_id"], "@user I only talk", t0)
                 await open_thread(fu, question["id"])
                 await rec.set_caption(
                     cap(
