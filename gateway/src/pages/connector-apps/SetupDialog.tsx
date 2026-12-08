@@ -94,9 +94,7 @@ function SetupFields({ fields }: { fields: SetupField[] }) {
           key={field.label}
           sx={{
             display: "grid",
-            gridTemplateColumns: "minmax(0, 11rem) minmax(0, 1fr)",
-            columnGap: 1.5,
-            alignItems: "center",
+            rowGap: 0.5,
             px: 1.5,
             py: 1,
             "& + &": { borderTop: 1, borderColor: "divider" },
@@ -377,15 +375,16 @@ export default function SetupDialog({
                   <StepCard
                     key={instruction.text}
                     number={index + 1}
-                    title={instruction.title ?? instruction.text}
+                    title={instruction.title ?? null}
                     state={index === 0 ? "current" : "todo"}
                     tag={null}
                   >
-                    {instruction.title && (
-                      <Typography variant="body2" color="text.secondary">
-                        {instruction.text}
-                      </Typography>
-                    )}
+                    <Typography
+                      variant="body2"
+                      color={instruction.title ? "text.secondary" : "text.primary"}
+                    >
+                      {instruction.text}
+                    </Typography>
                     {instruction.link && (
                       <Link
                         href={instruction.link.href}

@@ -17,7 +17,8 @@ export function StepCard({
   children,
 }: {
   number: number;
-  title: ReactNode;
+  /** A short name for the step; a step that is one sentence has none. */
+  title: string | null;
   state: StepState;
   /** A word beside the title, such as where the step is done. */
   tag: string | null;
@@ -46,14 +47,16 @@ export function StepCard({
         {done ? <Check aria-hidden className="size-3.5" /> : number}
       </span>
       <div className="min-w-0 flex-1 space-y-1.5 text-sm">
-        <div className="flex items-center gap-2">
-          <p className="font-semibold">{title}</p>
-          {tag !== null && (
-            <span className="rounded bg-background-2 px-1.5 text-xs text-foreground-muted">
-              {tag}
-            </span>
-          )}
-        </div>
+        {title !== null && (
+          <div className="flex items-center gap-2">
+            <p className="font-semibold">{title}</p>
+            {tag !== null && (
+              <span className="rounded bg-background-2 px-1.5 text-xs text-foreground-muted">
+                {tag}
+              </span>
+            )}
+          </div>
+        )}
         {children}
       </div>
     </li>

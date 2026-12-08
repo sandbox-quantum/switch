@@ -388,11 +388,13 @@ export function ConnectorAppSetupDialog({
                 <StepCard
                   key={instruction.text}
                   number={i + 1}
-                  title={instruction.title ?? instruction.text}
+                  title={instruction.title ?? null}
                   state={i === 0 ? 'current' : 'todo'}
                   tag={null}
                 >
-                  {instruction.title && <p className="text-foreground-muted">{instruction.text}</p>}
+                  <p className={instruction.title ? 'text-foreground-muted' : undefined}>
+                    {instruction.text}
+                  </p>
                   {instruction.link && (
                     <button
                       type="button"
