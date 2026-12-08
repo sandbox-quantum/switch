@@ -191,7 +191,9 @@ describe('MachineProvidersTable', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
     await waitFor(() => expect(removeLogin).toHaveBeenCalledWith('claude'));
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.queryByText("Remove Claude's login from laptop?")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("Remove Claude's login from laptop?")).toBeNull()
+    );
   });
 
   it('offers no Remove where the app can’t remove logins', () => {

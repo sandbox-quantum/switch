@@ -141,6 +141,17 @@ export const launcherOrderSchema = z.discriminatedUnion('kind', [
       files: z.record(z.string().max(128), z.string().max(64 * 1024)),
     })
     .strict(),
+  /**
+   * Signs Cursor or Antigravity out on the box: their login files, as
+   * `keep-login` put them, are removed from the agents' home.
+   */
+  z
+    .object({
+      kind: z.literal('forget-login'),
+      id: requestId,
+      provider: z.enum(['cursor', 'antigravity']),
+    })
+    .strict(),
 ]);
 export type LauncherOrder = z.infer<typeof launcherOrderSchema>;
 

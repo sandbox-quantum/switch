@@ -9,6 +9,7 @@ import type { BrowserSignInHost, MachineLoginInput } from "@switch-console/chat-
 import {
   browserSignInKind,
   browserSignInOffer,
+  keptOnCloudDevice,
   providerLoginKinds,
 } from "@switch-console/chat-ui/model/provider-catalogue";
 import { failureText } from "@switch-console/chat-ui/model/failures";
@@ -85,8 +86,9 @@ function signIn(report: ProviderStatus): { tone: Tone; label: string; detail: st
  * Each provider the device reported, as the table shows it. A login can be
  * given to a provider it has installed and that isn't signed in: a working
  * login is never replaced from here, but removed first (`given` lists the
- * providers Switch holds a login for, which can be removed). Giving one needs
- * the device online, keeping a key to seal it to.
+ * providers Switch holds a login for, which can be removed; a cloud device's
+ * own Cursor or Antigravity sign-in can be too, signed out there). Giving one
+ * needs the device online, keeping a key to seal it to.
  */
 export function providerRows(
   device: Controller,
@@ -94,35 +96,40 @@ export function providerRows(
   given: readonly string[] = [],
 ): MachineProviderRow[] {
   const online = device.state === "online";
-  return (device.status?.providers ?? []).map((report) => ({
-    provider: report.provider,
-    name: label(report.provider),
-    icon: <ProviderIcon provider={report.provider} size={14} />,
-    installed: report.installed,
-    version: report.version,
-    signIn: signIn(report),
-    source:
-      report.installed && report.auth === "ok" && report.auth_source
-        ? report.auth_source === "sealed"
-          ? "Given through Switch"
-          : "On the device"
+  const cloud = device.kind === "ec2";
+  return (device.status?.providers ?? []).map((report) => {
+    // Cursor's or Antigravity's sign-in a cloud device keeps itself: removed by signing it out there.
+    const keptOnDevice = cloud && keptOnCloudDevice(report.provider) && report.auth === "ok";
+    return {
+      provider: report.provider,
+      name: label(report.provider),
+      icon: <ProviderIcon provider={report.provider} size={14} />,
+      installed: report.installed,
+      version: report.version,
+      signIn: signIn(report),
+      source:
+        report.installed && report.auth === "ok" && report.auth_source
+          ? report.auth_source === "sealed"
+            ? "Given through Switch"
+            : "On the device"
+          : null,
+      ...(report.installed && report.auth === "ok" && report.auth_source === "local" && !keptOnDevice
+        ? { sourceDetail: localSignInDetail(deviceName(device)) }
+        : {}),
+      checked: report.checked_at
+        ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
         : null,
-    ...(report.installed && report.auth === "ok" && report.auth_source === "local"
-      ? { sourceDetail: localSignInDetail(deviceName(device)) }
-      : {}),
-    checked: report.checked_at
-      ? { label: formatRelative(report.checked_at), title: absoluteTitle(report.checked_at) }
-      : null,
-    canGive:
-      report.installed &&
-      report.auth !== "ok" &&
-      online &&
-      Boolean(device.public_key) &&
-      (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
-        providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
-    canRecheck: report.installed && online,
-    canRemove: given.includes(report.provider),
-  }));
+      canGive:
+        report.installed &&
+        report.auth !== "ok" &&
+        online &&
+        Boolean(device.public_key) &&
+        (browserSignInOffer(report.provider, device.kind === "ec2", device.browser_sign_in).kind !== null ||
+          providerLoginKinds(report.provider, false, device.kind === "ec2").length > 0),
+      canRecheck: report.installed && online,
+      canRemove: given.includes(report.provider) || (report.installed && keptOnDevice),
+    };
+  });
 }
 
 /** Whether this page can give `provider` a login: a browser sign-in, or what can be pasted or picked here, that the device takes. */

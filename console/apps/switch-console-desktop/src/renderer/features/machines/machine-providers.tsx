@@ -1,12 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
 import { Card } from '@switch-console/chat-ui/components/detail-card';
 import {
   type MachineProviderRow,
   MachineProvidersTable,
 } from '@switch-console/chat-ui/components/machine-providers';
 import { localSignInDetail } from '@switch-console/chat-ui/components/remove-provider-login';
+import { keptOnCloudDevice } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agoLabel } from '@switch-console/chat-ui/model/server-times';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
+import { useQuery } from '@tanstack/react-query';
 import {
   GiveMachineLogin,
   machineLoginKinds,
@@ -129,6 +130,9 @@ function providerRow(
   const known = isValidProviderId(provider.provider) ? provider.provider : null;
   const installed = provider.problem !== 'not installed';
   const online = machine.state === 'online';
+  // Cursor's or Antigravity's sign-in Switch Cloud keeps itself: removed by signing it out there.
+  const keptOnDevice =
+    machine.cloud && installed && provider.ready && keptOnCloudDevice(provider.provider);
   return {
     provider: provider.provider,
     name: providerDisplayName(provider.provider) ?? provider.provider,
@@ -144,7 +148,7 @@ function providerRow(
       installed && provider.ready && provider.authSource
         ? signInSource(provider.authSource, machine)
         : null,
-    ...(installed && provider.ready && provider.authSource === 'local'
+    ...(installed && provider.ready && provider.authSource === 'local' && !keptOnDevice
       ? { sourceDetail: localSignInDetail(machine.name) }
       : {}),
     checked: provider.checkedAt
@@ -161,7 +165,7 @@ function providerRow(
       machine.acceptsLogins &&
       machineLoginKinds(machine, known).kinds.length > 0,
     canRecheck: known !== null && installed && online,
-    canRemove: known !== null && given.includes(provider.provider),
+    canRemove: known !== null && (given.includes(provider.provider) || keptOnDevice),
   };
 }
 

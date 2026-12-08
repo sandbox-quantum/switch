@@ -336,6 +336,40 @@ describe("AIProvidersPage", () => {
     ]);
   });
 
+  it("signs Cursor out on a cloud device, which keeps that sign-in itself", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("cursor"), report("codex")], { kind: "ec2", public_key: await sealingKey() })],
+      ],
+      "GET /management/controllers/cloud-1/provider-logins": [200, []],
+      "DELETE /management/controllers/cloud-1/provider-logins/cursor": [200, { ok: true }],
+      "GET /management/providers": [
+        200,
+        {
+          providers: [
+            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
+            { id: "codex", label: "Codex", advanced_fields: [] },
+          ],
+        },
+      ],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+    });
+    renderPage();
+
+    const remove = await screen.findByRole("button", { name: "Remove Cursor CLI's login from Switch Cloud" });
+    // Signed in on the device by its own CLI, but nobody signs out there: no pointer to a CLI.
+    expect(within(providerRow("Cursor CLI")).getByText("On the device").getAttribute("title")).toBeNull();
+    expect(within(providerRow("Codex")).queryByRole("button", { name: /Remove/ })).toBeNull();
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove login" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+        "/management/controllers/cloud-1/provider-logins/cursor",
+      ]),
+    );
+  });
+
   it("offers no login where the device keeps no key to seal one to, or is offline", async () => {
     answer({
       "GET /management/controllers": [
