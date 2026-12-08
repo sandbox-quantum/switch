@@ -13,6 +13,7 @@ against real Postgres.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -20,7 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import insert, select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.transfer import hand_over_everything
@@ -545,6 +546,58 @@ class TestAFormerMembersThings:
 
 
 class TestRemovingAMember:
+    async def test_a_successor_removed_at_the_same_time_is_passed_over(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Removing two people at once: the room admin who would take over the
+        first one's private room is being removed in another transaction. The
+        hand-over waits for that removal on their membership, then passes them
+        over for the next person in the room, so the room is never left with
+        someone already gone."""
+        people = await seed_people(session_factory)
+        admin = people.ids[Persona.WORKSPACE_ADMIN]
+        with tenant_scope(TENANT):
+            async with session_factory() as session:
+                leaver = await _member(session, "first-leaver")
+                deputy = await _member(session, "second-leaver")
+                stayer = await _member(session, "stayer")
+                room = await _private_room(session, "handed-on", leaver)
+                await _join(session, room, deputy)
+                await _join(session, room, stayer)
+                session.add(RoomAdmin(room_id=room, user_id=deputy, granted_by=leaver))
+                await session.commit()
+
+            async with (
+                session_factory() as removing_deputy,
+                session_factory() as removing_leaver,
+            ):
+                await removing_deputy.execute(
+                    delete(TenantMember).where(
+                        TenantMember.tenant_id == TENANT,
+                        TenantMember.user_id == deputy,
+                    )
+                )
+                handing = asyncio.create_task(
+                    hand_over_everything(
+                        removing_leaver,
+                        tenant_id=TENANT,
+                        previous_owner_id=leaver,
+                        heir_id=admin,
+                        actor_id=admin,
+                        reason="member_removed",
+                    )
+                )
+                await asyncio.sleep(0.2)
+                assert not handing.done(), "the successor's membership was not locked"
+                await removing_deputy.commit()
+                await handing
+                await removing_leaver.commit()
+
+            async with session_factory() as session:
+                handed_on = await session.get(Room, room)
+                assert handed_on is not None
+                assert handed_on.owner_id == stayer
+
     async def test_their_private_things_do_not_pass_to_the_admin(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

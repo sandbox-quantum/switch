@@ -546,7 +546,9 @@ async def count_handed_over(
             1
             for row in rows
             if _passes_to_heir(row)
-            and not (isinstance(row, (Room, Document)) and kind_refusal(row) is not None)
+            and not (
+                isinstance(row, (Room, Document)) and kind_refusal(row) is not None
+            )
         )
         if passing:
             counts[kind] = passing
@@ -578,13 +580,27 @@ async def _room_successor(
 ) -> str | None:
     """Who takes over a private room from its owner, who is leaving: the
     longest-standing of its room admins, otherwise the first by name of the
-    workspace's members who take part in it. None when nobody else does."""
+    workspace's members who take part in it. None when nobody else does.
+
+    As `removal_heir` does for the heir, the one chosen has their membership
+    locked until the caller commits, so a removal of them running at the same
+    time waits for this one and then finds the room handed to them, rather
+    than leaving it with someone already gone. Someone whose membership is
+    gone by the time it is locked is passed over for the next."""
     store = RoomStore()
-    for admin in await store.list_admins(session, room.id):
-        if admin.user_id != previous_owner_id:
-            return admin.user_id
-    for user_id, _name in await store.people_in_room(session, room.id):
-        if user_id != previous_owner_id:
+    candidates = [
+        admin.user_id for admin in await store.list_admins(session, room.id)
+    ] + [user_id for user_id, _name in await store.people_in_room(session, room.id)]
+    for user_id in dict.fromkeys(candidates):
+        if user_id == previous_owner_id:
+            continue
+        membership = await session.get(
+            TenantMember,
+            (room.tenant_id, user_id),
+            with_for_update=True,
+            populate_existing=True,
+        )
+        if membership is not None:
             return user_id
     return None
 
