@@ -451,6 +451,33 @@ class GraphClient:
             what="list the organisation's teams",
         )
 
+    async def list_joined_teams(self, *, user_id: str) -> list[dict[str, Any]]:
+        """The teams a directory user is a direct member of, by id and name."""
+        return await self._all_pages(
+            f"{GRAPH_BASE}/users/{_segment(user_id)}/joinedTeams",
+            params=None,
+            what=f"list the teams of user {user_id}",
+        )
+
+    async def get_team_thread_id(self, *, team_id: str) -> str:
+        """A team's own id in Teams (`internalId`, `19:…@thread…`), which is its
+        General channel's id and the conversation the Bot Connector knows the
+        team by. `team_id` is the team's Entra group id."""
+        resp = await self._send(
+            "GET",
+            f"{GRAPH_BASE}/teams/{_segment(team_id)}",
+            params={"$select": "id,internalId"},
+        )
+        if resp.status_code >= 300:
+            raise _graph_error(f"get team {team_id}", resp)
+        thread_id = resp.json().get("internalId")
+        if not isinstance(thread_id, str) or not thread_id:
+            raise GraphError(
+                f"Graph gave team {team_id} no internalId ({thread_id!r})",
+                status=resp.status_code,
+            )
+        return thread_id
+
     async def install_app(self, *, team_id: str, catalog_app_id: str) -> None:
         """Add the app, by its id in the organisation's catalogue, to a team."""
         resp = await self._send(

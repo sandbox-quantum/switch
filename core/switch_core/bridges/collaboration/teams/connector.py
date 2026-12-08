@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -286,6 +286,94 @@ class BotConnectorClient:
             self._identifier(operation, resp, "id"),
             self._identifier(operation, resp, "activityId"),
         )
+
+    async def get_conversation_member(
+        self, *, service_url: str, conversation_id: str, member_id: str
+    ) -> dict[str, Any]:
+        """One member of a conversation the bot is in, as Teams knows them to
+        this bot (a `ChannelAccount`).
+
+        `conversation_id` may be a team's own id (its General channel's), and
+        `member_id` the person's Entra object id: the answer's `id` is then the
+        `29:` id this bot reaches them by. Teams refuses (`BotConnectorRefused`)
+        when the bot is not in the conversation or the person is not.
+        """
+        operation = f"Looking up {member_id} in Teams conversation {conversation_id}"
+        resp = await self._call(
+            operation=operation,
+            method="GET",
+            url=(
+                f"{self._base(service_url)}v3/conversations/"
+                f"{quote(conversation_id, safe=':@')}/members/"
+                f"{quote(member_id, safe=':')}"
+            ),
+            body=None,
+        )
+        member = self._json_object(operation, resp)
+        self._string_field(operation, resp, member, "id")
+        return member
+
+    async def create_personal_conversation(
+        self, *, service_url: str, bot_id: str, member_id: str, tenant_id: str
+    ) -> str:
+        """Open the one-to-one chat between the bot and one person; return its
+        conversation id (`a:…`).
+
+        Teams keeps one such chat per bot and person, so asking again answers
+        the same chat. Names the organisation twice, as Microsoft's proactive
+        messaging asks: `tenantId`, and `channelData.tenant` for the Teams
+        channel's own reading of it.
+        """
+        operation = f"Opening a Teams chat with {member_id}"
+        resp = await self._call(
+            operation=operation,
+            method="POST",
+            url=f"{self._base(service_url)}v3/conversations",
+            body={
+                "isGroup": False,
+                "bot": {"id": bot_id},
+                "members": [{"id": member_id}],
+                "tenantId": tenant_id,
+                "channelData": {"tenant": {"id": tenant_id}},
+            },
+        )
+        return self._string_field(
+            operation, resp, self._json_object(operation, resp), "id"
+        )
+
+    @staticmethod
+    def _json_object(operation: str, resp: httpx.Response) -> dict[str, Any]:
+        try:
+            data = resp.json()
+        except ValueError as error:
+            raise BotConnectorUnaddressable(
+                f"{operation} was accepted ({resp.status_code}) but the response "
+                "was not JSON.",
+                status=resp.status_code,
+                retry_after=None,
+            ) from error
+        if not isinstance(data, dict):
+            raise BotConnectorUnaddressable(
+                f"{operation} was accepted ({resp.status_code}) but the response "
+                f"was not an object ({data!r}).",
+                status=resp.status_code,
+                retry_after=None,
+            )
+        return data
+
+    @staticmethod
+    def _string_field(
+        operation: str, resp: httpx.Response, data: dict[str, Any], field: str
+    ) -> str:
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise BotConnectorUnaddressable(
+                f"{operation} was accepted ({resp.status_code}) but returned no "
+                f"usable {field} ({value!r}).",
+                status=resp.status_code,
+                retry_after=None,
+            )
+        return value
 
     async def send_to_conversation(
         self, *, service_url: str, conversation_id: str, activity: dict[str, Any]

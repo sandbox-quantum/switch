@@ -1071,3 +1071,147 @@ def test_a_channel_graph_will_not_show_raises() -> None:
             )
         )
     assert failed.value.status == 403
+
+
+# ── A person's chat with the bot ─────────────────────────────────────────────
+
+
+def test_create_personal_conversation_builds_body_and_returns_the_chat_id() -> None:
+    rec = _Recorder(201, {"id": "a:chat-1"})
+    connector = _connector(rec)
+
+    chat = _run(
+        connector.create_personal_conversation(
+            service_url="https://smba.example/amer",
+            bot_id="28:app-1",
+            member_id="29:person",
+            tenant_id="tenant-1",
+        )
+    )
+
+    assert chat == "a:chat-1"
+    assert str(rec.last.url) == "https://smba.example/amer/v3/conversations"
+    assert rec.last.method == "POST"
+    assert rec.last_json() == {
+        "isGroup": False,
+        "bot": {"id": "28:app-1"},
+        "members": [{"id": "29:person"}],
+        "tenantId": "tenant-1",
+        "channelData": {"tenant": {"id": "tenant-1"}},
+    }
+
+
+def test_create_personal_conversation_without_an_id_is_not_a_chat() -> None:
+    connector = _connector(_Recorder(201, {}))
+
+    with pytest.raises(BotConnectorUnaddressable, match="no usable id"):
+        _run(
+            connector.create_personal_conversation(
+                service_url="https://smba.example/amer/",
+                bot_id="28:app-1",
+                member_id="29:person",
+                tenant_id="tenant-1",
+            )
+        )
+
+
+def test_create_personal_conversation_refused_says_so() -> None:
+    connector = _connector(_Recorder(403, {"error": {"code": "Forbidden"}}))
+
+    with pytest.raises(BotConnectorRefused) as raised:
+        _run(
+            connector.create_personal_conversation(
+                service_url="https://smba.example/amer/",
+                bot_id="28:app-1",
+                member_id="0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+                tenant_id="tenant-1",
+            )
+        )
+
+    assert raised.value.status == 403
+
+
+def test_get_conversation_member_reads_the_roster_id() -> None:
+    rec = _Recorder(200, {"id": "29:person", "aadObjectId": "aad-1", "name": "Alice"})
+    connector = _connector(rec)
+
+    member = _run(
+        connector.get_conversation_member(
+            service_url="https://smba.example/amer/",
+            conversation_id="19:team@thread.tacv2",
+            member_id="aad-1",
+        )
+    )
+
+    assert member["id"] == "29:person"
+    assert rec.last.method == "GET"
+    assert rec.last.url.raw_path.decode() == (
+        "/amer/v3/conversations/19:team@thread.tacv2/members/aad-1"
+    )
+
+
+def test_get_conversation_member_keeps_an_id_inside_its_path_segment() -> None:
+    rec = _Recorder(200, {"id": "29:person"})
+    connector = _connector(rec)
+
+    _run(
+        connector.get_conversation_member(
+            service_url="https://smba.example/amer/",
+            conversation_id="19:team@thread.tacv2/../x?y",
+            member_id="aad-1",
+        )
+    )
+
+    assert rec.last.url.raw_path.decode() == (
+        "/amer/v3/conversations/19:team@thread.tacv2%2F..%2Fx%3Fy/members/aad-1"
+    )
+
+
+def test_get_conversation_member_not_in_the_team_is_gone() -> None:
+    connector = _connector(_Recorder(404, {"error": "MemberNotFoundInConversation"}))
+
+    with pytest.raises(BotConnectorGone):
+        _run(
+            connector.get_conversation_member(
+                service_url="https://smba.example/amer/",
+                conversation_id="19:team@thread.tacv2",
+                member_id="aad-1",
+            )
+        )
+
+
+def test_list_joined_teams_reads_every_page() -> None:
+    rec = _Recorder(200, {"value": [{"id": "g1", "displayName": "One"}]})
+    graph = _graph(rec)
+
+    teams = _run(graph.list_joined_teams(user_id="aad-1"))
+
+    assert teams == [{"id": "g1", "displayName": "One"}]
+    assert rec.last.url.path == "/v1.0/users/aad-1/joinedTeams"
+
+
+def test_get_team_thread_id_reads_the_internal_id() -> None:
+    rec = _Recorder(200, {"id": "g1", "internalId": "19:team@thread.tacv2"})
+    graph = _graph(rec)
+
+    thread_id = _run(graph.get_team_thread_id(team_id="g1"))
+
+    assert thread_id == "19:team@thread.tacv2"
+    assert rec.last.url.path == "/v1.0/teams/g1"
+    assert rec.last.url.params["$select"] == "id,internalId"
+
+
+def test_get_team_thread_id_without_one_raises() -> None:
+    graph = _graph(_Recorder(200, {"id": "g1", "internalId": None}))
+
+    with pytest.raises(GraphError, match="no internalId"):
+        _run(graph.get_team_thread_id(team_id="g1"))
+
+
+def test_get_team_thread_id_refused_raises_with_the_status() -> None:
+    graph = _graph(_Recorder(404, {"error": {"code": "NotFound", "message": "no"}}))
+
+    with pytest.raises(GraphError) as raised:
+        _run(graph.get_team_thread_id(team_id="g1"))
+
+    assert raised.value.status == 404
