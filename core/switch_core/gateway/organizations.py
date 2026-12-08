@@ -217,7 +217,7 @@ LAST_ORGANIZATION_ADMIN_LEAVING = (
 # A failure at the directory after what the person confirmed for deletion
 # was deleted.
 _DELETED_STAYS_DELETED = (
-    "The agents, devices and cloud machines already deleted stay deleted; "
+    "The agents, devices and Switch Cloud boxes already deleted stay deleted; "
     "nothing else was changed."
 )
 

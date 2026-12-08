@@ -201,7 +201,10 @@ function PreviewBody({
   disabled: boolean;
 }) {
   const name = preview.organization.name;
-  const handedOver = handedOverText(preview.belongings.handedOver);
+  // Said only where someone receives it: with no heir anywhere it stays yours.
+  const handedOver = preview.workspaces.some((w) => w.handedOverTo !== null)
+    ? handedOverText(preview.belongings.handedOver)
+    : '';
   const connections = preview.belongings.serviceConnections;
   const roomsKept = preview.belongings.roomsKept;
   const deleted = deletedItems(preview.belongings);

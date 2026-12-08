@@ -763,7 +763,7 @@ class TestWhenWorkOSFails:
 
         assert failed.status_code == 503, failed.text
         assert failed.json()["detail"].endswith(
-            "The agents, devices and cloud machines already deleted stay deleted; "
+            "The agents, devices and Switch Cloud boxes already deleted stay deleted; "
             "nothing else was changed."
         )
         assert agents.deleted == [agent_id]

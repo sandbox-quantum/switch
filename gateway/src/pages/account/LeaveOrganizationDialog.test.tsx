@@ -108,6 +108,22 @@ afterEach(() => {
 });
 
 describe("Leaving an organization", () => {
+  it("says nothing passes on when no admin is left anywhere to receive it", async () => {
+    answerFetch({
+      "GET /organizations/org-1/leave": [
+        200,
+        preview({
+          workspaces: [{ id: "w1", name: "Acme HQ", handed_over_to: null }],
+          belongings: { ...NOTHING_OWNED, handed_over: { room: 1 } },
+        }),
+      ],
+    });
+    const dialog = await openDialog();
+
+    expect(dialog.getByText(/no admin is left there to receive what you own, so it stays yours/)).toBeTruthy();
+    expect(dialog.queryByText(/What passes on/)).toBeNull();
+  });
+
   it("names the workspaces left, who receives what you own, and what passes on", async () => {
     answerFetch({
       "GET /organizations/org-1/leave": [

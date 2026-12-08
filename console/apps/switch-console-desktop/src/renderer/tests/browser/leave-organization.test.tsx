@@ -340,7 +340,7 @@ describe('the Leave dialog', () => {
       preview: {
         ...NOTHING_OWNED,
         workspaces: [{ id: 't1', name: 'Acme HQ', handedOverTo: null }],
-        belongings: { ...NOTHING_OWNED.belongings, roomsKept: 1 },
+        belongings: { ...NOTHING_OWNED.belongings, roomsKept: 1, handedOver: { room: 1 } },
       },
     });
     await renderDialog();
@@ -348,6 +348,7 @@ describe('the Leave dialog', () => {
     expect(text()).toContain(
       'Acme HQ: no admin is left there to receive what you own, so it stays yours.'
     );
+    expect(text()).not.toContain('handed over');
     expect(text()).toContain(
       'A room you started stays as it is, with the people in it; the organization’s admins can manage it.'
     );

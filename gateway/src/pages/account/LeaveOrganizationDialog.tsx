@@ -190,7 +190,9 @@ export default function LeaveOrganizationDialog({ organization, onLeft, onClose 
     onClose();
   };
 
-  const handed = ready === null ? "" : handedOverSummary(ready.belongings.handed_over);
+  // Said only where someone receives it: with no heir anywhere it stays yours.
+  const anyHeir = ready?.workspaces.some((w) => w.handed_over_to !== null) ?? false;
+  const handed = ready === null || !anyHeir ? "" : handedOverSummary(ready.belongings.handed_over);
   const connections = ready?.belongings.service_connections ?? 0;
   const kept = ready?.belongings.rooms_kept ?? 0;
 
