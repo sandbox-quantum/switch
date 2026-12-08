@@ -1110,13 +1110,6 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
         "auth": one_of("ok", "missing", "expired", "unknown"),
         "placement": PLACEMENT,
     },
-    # Adding people to a room refused because no messaging app carries it: a
-    # room with no app can never gain a person, which looks like nobody
-    # choosing to invite unless it is counted.
-    "room_users_add_refused": {
-        "reason": one_of("not_bridged"),
-        "via": one_of("person", "agent"),
-    },
     # A reaction added to or taken off a message on a messaging app. The
     # reaction by its name in `telemetry/reactions.py` (`custom` for a
     # workspace's own emoji, `other` for one not listed), what it usually

@@ -1744,30 +1744,35 @@ async def remove_agent_from_room(room_id: str, agent_name: str) -> dict[str, boo
 
 @operation
 async def add_users_to_room(room_id: str, user_names: list[str]) -> dict[str, Any]:
-    """Add one or more human users to an existing bridged room by name.
+    """Add one or more people to an existing room by name.
 
-    Unlike `invite_agent_to_room` (which adds agents), this adds humans. The
-    room must already be bridged: each user is added to the room's external
-    channel (Slack/Mattermost) and joined to the Switch room. Each name must
-    be a user already known to that bridge — e.g. someone who has signed into
-    the workspace — otherwise the bridge cannot resolve them. Use this after a
-    bridge change to re-invite the humans who were dropped, since their
-    identities are bridge-specific and are not carried across. A direct or
-    group conversation is refused: its platform fixes who is in it.
+    Unlike `invite_agent_to_room` (which adds agents), this adds people. How
+    a person is named depends on where the room lives (`get_room_detail`
+    says):
+
+    - A room on a messaging app: each person is added to its channel there
+      and joined to the Switch room. Name them by their username on that app,
+      or the e-mail address of their account there (not on Discord, which
+      never shares e-mail addresses); their Switch name does not resolve. They
+      must already be known to that bridge, e.g. have signed into the
+      workspace. Your owner's usernames are in `get_my_context`
+      (`messaging_apps`, `your_usernames`).
+    - A room on no messaging app, read in Switch Console and the dashboard:
+      each person must already be a member of the workspace. Name them by the
+      e-mail address of their Switch account, or their Switch name exactly.
+      Someone not in the workspace yet has to be invited to it first.
+
+    A direct or group conversation is refused: who is in it is fixed.
 
     Args:
         room_id: The Switch room id (UUID string).
-        user_names: The people to add, each named by their username on the
-            room's messaging app, or by the e-mail address of their account
-            there (not on Discord, which never shares e-mail addresses); their
-            Switch name does not resolve. Your owner's usernames
-            are in `get_my_context` (`messaging_apps`, `your_usernames`).
+        user_names: The people to add, named as above.
 
     Returns:
         `{"ok": bool, "added": [...], "unresolved": [...]}`. `unresolved`
-        lists names the bridge had no external user for — they were skipped,
-        not added (likely they have not signed into the workspace yet). `ok`
-        is true only when every requested name was added.
+        lists names that matched nobody, or in a room on no messaging app more
+        than one person — they were skipped, not added. `ok` is true only when
+        every requested name was added.
     """
     agent_id = get_agent_id()
     protocol = get_protocol()

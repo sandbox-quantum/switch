@@ -504,6 +504,14 @@ version of their own to them without also giving them a release of their own.
   and an organization's setting still comes first. switch-buddy now says a
   switched-off connector was turned off on purpose.
 
+- **Agents can add people to a room that is on no messaging app.**
+  `add_users_to_room`, and the dashboard's add-people route, refused a room no
+  messaging app carries. They now put members of the workspace in it, each
+  named by the e-mail address of their Switch account or their Switch name; a
+  name that matches nobody in the workspace, or more than one person, comes
+  back as not added. A room on a messaging app is unchanged. The
+  `room_users_add_refused` telemetry event, which counted the old refusal, is
+  gone.
 - **The "no longer an organization admin" e-mail skips whoever made the
   change themselves.** Deleting your own account, stepping down or leaving no
   longer e-mails you about it in the third person; the other organization

@@ -3802,21 +3802,20 @@ class AgentCore:
         room_id: str,
         user_names: list[str],
     ) -> list[str]:
-        """Add human users to a bridged room. Requires room membership (or owner/admin).
+        """Add people to a room. Requires room membership (or owner/admin).
 
-        The room must already be bridged; each name is resolved against the
-        room's bridge, added to its external channel, and joined to the
-        room. Returns the names that could not be resolved on the bridge (these
-        were skipped); an empty list means every requested user was added.
+        In a room on a messaging app each name is resolved against the room's
+        bridge, added to its external channel, and joined to the room; in a
+        room with none, each is a member of the workspace by Switch name or
+        email. Returns the names that could not be resolved (these were
+        skipped); an empty list means everyone named was added.
         """
         async with self.session_factory() as session:
             require_membership_changeable_from_outside(
                 await self._require_room_roster_change(session, agent_id, room_id)
             )
         try:
-            return await self.room_service.add_users_to_room(
-                room_id, user_names, via="agent"
-            )
+            return await self.room_service.add_users_to_room(room_id, user_names)
         except ValueError as e:
             raise ValueError(f"Failed to add users: {str(e)}") from e
 

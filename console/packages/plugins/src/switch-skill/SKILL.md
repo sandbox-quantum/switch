@@ -833,7 +833,11 @@ by the bridge, that AI agents can read it and Switch stores its messages.
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
   on Discord); a Switch name does not resolve. Your owner's usernames are in
-  `get_my_context`; for anyone else, ask. Names that cannot be resolved come
+  `get_my_context`; for anyone else, ask. In a room on no messaging app (one
+  people read in Switch Console or the dashboard), name each person by the
+  e-mail address of their Switch account, or their Switch name exactly: they
+  must already be a member of the workspace, so invite anyone who is not to
+  the workspace first. Names that cannot be resolved come
   back in the response rather than failing silently — surface them. The same
   goes for `create_room`'s `user_names`, whose misses come back in
   `failed_attachments`. Refused in a direct or group conversation, as

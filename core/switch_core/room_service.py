@@ -2436,31 +2436,28 @@ class RoomService:
         self,
         room_id: str,
         user_names: list[str],
-        *,
-        via: Literal["person", "agent"],
     ) -> list[str]:
-        """Add users to a bridged room; returns the names that did not make it
-        (added users are omitted from the result).
+        """Add people to a room; returns the names that did not make it
+        (added people are omitted from the result).
 
-        Two ways to miss. The bridge may have no external user for the name —
-        the person has not yet signed into that workspace — or the platform may
-        refuse to add someone it does know. Both come back here, because to the
-        caller they are the same fact: that person is not in the room.
+        A room on a messaging app takes them by their names there. Two ways
+        to miss: the bridge may have no external user for the name — the
+        person has not yet signed into that workspace — or the platform may
+        refuse to add someone it does know. Both come back here, because to
+        the caller they are the same fact: that person is not in the room.
 
-        A room no messaging app carries can gain nobody, and that refusal is
-        counted (`room_users_add_refused`), with whether a person or an agent
-        asked (`via`)."""
+        A room no messaging app carries takes members of its workspace, each
+        by their Switch name or the email of their account
+        (`ChatService.join_people`); a name that matches nobody there, or more
+        than one person, did not make it."""
         async with self._session_factory() as session:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
-        if not room.bridge_id or not room.external_channel_id:
-            emit_safely(
-                self._telemetry,
-                "room_users_add_refused",
-                {"reason": "not_bridged", "via": via},
-            )
-            raise ValueError(f"Room {room_id} is not bridged")
+        if not room.bridge_id:
+            return await self._join_people(room.tenant_id, room.id, user_names, [])
+        if not room.external_channel_id:
+            raise ValueError(f"Room {room_id} has no channel on its messaging app")
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
         if collaboration_core is None:
             raise ValueError(f"Bridge not running: {room.bridge_id}")
