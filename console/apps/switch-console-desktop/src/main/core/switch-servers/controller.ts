@@ -120,6 +120,7 @@ import {
   cloudMachineLifecycle,
   ensureCloudMachine,
   listCloudMachines,
+  wakeCloudMachine,
   disconnectGitHub,
   connectServiceWithKey,
   connectServiceWithPaste,
@@ -632,6 +633,11 @@ export const switchServersController = createRPCController({
   cloudMachines: (serverId: string) =>
     withServerWorkspaceSession(serverId, async (server) =>
       (await hostedAgentsOn(server)) ? listCloudMachines(server) : null
+    ),
+  /** Wake the caller's sleeping cloud machine: they came back to the app. */
+  wakeCloudMachine: (serverId: string) =>
+    withServerWorkspaceSession(serverId, async (server) =>
+      (await hostedAgentsOn(server)) ? wakeCloudMachine(server) : null
     ),
   cloudMachineLifecycle: (
     serverId: string,

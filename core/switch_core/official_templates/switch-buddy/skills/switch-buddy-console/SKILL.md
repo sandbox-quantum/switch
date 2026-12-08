@@ -37,12 +37,15 @@ messaging app has Switch Console access: say plainly when a link opens in Switch
   that made it, a template's from `list_templates` (only templates saved on the server
   have a page). An agent's page exists only for the person's own agents.
 - **Console-only actions (say so early and link the page):** connecting a messaging app
-  (`switchdash://open/messaging-apps/connect`), inviting people (`switchdash://open/invite`,
-  not on a Console-run server), changing guardrails
+  (`switchdash://open/messaging-apps/connect`), changing guardrails
   (`switchdash://open/admin?tab=switch-trust`), server lifecycle
   (`switchdash://open/server`), connecting services when there's no web dashboard URL
   (`switchdash://open/connections`), and deleting an agent
   (`switchdash://open/agent/<agent-id>?tab=settings`).
+- **Inviting people** to the workspace you can do yourself with `invite_to_workspace`
+  (`.switch/skills/switch-buddy-channels/SKILL.md` § "Inviting people to the workspace").
+  Link [Invite people](switchdash://open/invite) to see or revoke invitations, or where
+  the tool refuses and says to use it.
 
 ## Published Switch docs
 

@@ -17,6 +17,11 @@ import httpx
 from switch_core.connections.broker import Principal
 from switch_core.db.models import User
 from tests.switch_core.connections.fake_datadog import SITES
+from tests.switch_core.connections.fake_vendor import FakeVendor
+from tests.switch_core.connections.service_harness import (
+    agent_with_key,
+    build_service_harness,
+)
 from tests.switch_core.gateway.test_datadog_sign_in import (
     NEVER_EXPIRES,
     World,
@@ -24,7 +29,7 @@ from tests.switch_core.gateway.test_datadog_sign_in import (
     _grant,
     _world,
 )
-from tests.switch_core.management.harness import add_member, cookies_for
+from tests.switch_core.management.harness import add_member, bearer, cookies_for
 
 PASTE = "/gateway/service-connections/datadog/paste"
 PAT = "ddpat_ab12cd_SYNTHETICTOKENVALUE"
@@ -205,6 +210,30 @@ class TestPaste:
         assert all(not site.paths for site in world.datadog.sites.values())
         assert await _connection(session_factory, ada.id) is None
 
+    async def test_keys_are_refused_where_the_server_allows_only_other_connectors(
+        self, session_factory
+    ) -> None:
+        world = _world(
+            session_factory,
+            public_url=None,
+            named=None,
+            allow_non_expiring_keys=frozenset({"marketo"}),
+        )
+        world.datadog["datadoghq.eu"].keys.add(
+            (KEYS["api_key"], KEYS["application_key"])
+        )
+        ada = await add_member(session_factory, "ada")
+
+        assert [way["method"] for way in (await _entry(world, ada))["paste"]] == [
+            "token"
+        ]
+        response = await _paste(world, ada, "keys", KEYS, "datadoghq.eu")
+
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == NEVER_EXPIRES
+        assert all(not site.paths for site in world.datadog.sites.values())
+        assert await _connection(session_factory, ada.id) is None
+
     async def test_keys_connect_where_the_server_allows_them(
         self, session_factory
     ) -> None:
@@ -314,3 +343,82 @@ class TestUse:
             "Revoke it in Datadog to stop it working."
         )
         assert await _connection(session_factory, ada.id) is None
+
+
+async def _keys_handed_to_an_agent(session_factory) -> tuple[World, User, str]:
+    """Datadog connected with keys on a server that allows them, granted to
+    an agent whose session host has been handed them."""
+    datadog = _world(
+        session_factory, public_url=None, named=None, allow_non_expiring_keys=True
+    )
+    # The whole server, agents' routes included, on the same broker.
+    harness, _ = build_service_harness(
+        session_factory, FakeVendor(), workspace_gate=False
+    )
+    harness.app.state.service_broker = datadog.broker
+    harness.gateway_app.state.service_broker = datadog.broker
+    world = World(harness, datadog.datadog, datadog.broker)
+    world.datadog["datadoghq.com"].keys.add((KEYS["api_key"], KEYS["application_key"]))
+    world.datadog["datadoghq.com"].pats[PAT] = ["mcp_read"]
+    ada = await add_member(session_factory, "ada")
+    assert (await _paste(world, ada, "keys", KEYS, "datadoghq.com")).status_code == 200
+    agent_id, key = await agent_with_key(session_factory, ada, "sre")
+    async with world.harness.client() as client:
+        granted = await client.put(
+            f"/gateway/agents/{agent_id}/service-grants/datadog",
+            json={"resources": {}},
+            cookies=cookies_for(ada),
+        )
+        assert granted.status_code == 200, granted.text
+        issued = await client.post(
+            f"/agents/{agent_id}/service-tokens/datadog", headers=bearer(key)
+        )
+        assert issued.status_code == 200, issued.text
+    return world, ada, agent_id
+
+
+class TestKeysHandedOut:
+    """Keys that never expire are never given a date they stop working."""
+
+    async def test_removing_the_grant_says_they_stay_valid_in_datadog(
+        self, session_factory
+    ) -> None:
+        world, ada, agent_id = await _keys_handed_to_an_agent(session_factory)
+
+        async with world.harness.client() as client:
+            removed = await client.delete(
+                f"/gateway/agents/{agent_id}/service-grants/datadog",
+                cookies=cookies_for(ada),
+            )
+
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["warning"] == (
+            "Agents no longer have access. Your Datadog credentials stay valid in "
+            "Datadog, but Switch will no longer use them."
+        )
+
+    async def test_disconnecting_says_only_to_revoke_them_in_datadog(
+        self, session_factory
+    ) -> None:
+        world, ada, _ = await _keys_handed_to_an_agent(session_factory)
+
+        async with world.harness.client() as client:
+            removed = await client.delete(
+                "/gateway/service-connections/datadog", cookies=cookies_for(ada)
+            )
+
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["warning"] == (
+            "Switch has forgotten the pasted Datadog keys but cannot revoke them. "
+            "Revoke them in Datadog to stop them working."
+        )
+
+    async def test_replacing_them_with_a_token_gives_no_date(
+        self, session_factory
+    ) -> None:
+        world, ada, _ = await _keys_handed_to_an_agent(session_factory)
+
+        replaced = await _paste(world, ada, "token", {"pat": PAT}, "datadoghq.com")
+
+        assert replaced.status_code == 200, replaced.text
+        assert "remains valid until" not in (replaced.json()["warning"] or "")

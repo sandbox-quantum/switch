@@ -66,7 +66,7 @@ import type { RoomsNotice } from "../rooms/RoomDetailPage";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat } from "./RoomChat";
-import { WebBuddySetupCards } from "./WebBuddySetupCards";
+import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
 import { WEB_SERVER_ID } from "./webServer";
@@ -325,6 +325,8 @@ const RoomList = observer(function RoomList({
 }) {
   const { chats } = useChatHost();
   const navigate = useNavigate();
+  const { canAdminTenant } = useAuth();
+  const bridges = useWorkspaceBridges();
   const ordered = byActivity(listed, (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
@@ -345,7 +347,13 @@ const RoomList = observer(function RoomList({
   }, [params, setParams]);
   return (
     <div className="flex flex-col gap-[2px]" aria-label="Your rooms">
-      <MessagingAppBanner onConnect={() => navigate("/settings/messaging-apps")} />
+      <MessagingAppBanner
+        canConnect={canAdminTenant}
+        connections={
+          bridges.data?.map((bridge) => ({ type: bridge.bridge_type, status: bridge.status })) ?? null
+        }
+        onOpen={() => navigate("/settings/messaging-apps")}
+      />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
       {rooms.length === 0 && (
