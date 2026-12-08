@@ -51,7 +51,8 @@ There are two ways a machine joins:
   computer). The steps, all of them, in the first answer:
   1. Open [Settings › Devices](switchdash://open/settings?tab=devices) and press **Add
      device**.
-  2. Copy the command under **Install, enroll and start** and run it on that machine. It
+  2. Name the device if they like, press **Continue**, then copy the command under
+     **Install CLI, enroll and start** and run it on that machine. It
      installs the controller, enrolls the machine with a one-time code and starts it.
   3. Install and sign in to the provider's CLI there (`claude`, `codex`, …) as the same
      user, then pick the machine when adding an agent.
