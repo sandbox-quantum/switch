@@ -48,16 +48,11 @@ function DevicesOn({ serverId, group }: { serverId: string; group: DeviceGroup }
   const headingId = `devices-providers-${group}`;
 
   return (
-    <section
-      aria-labelledby={headingId}
-      className={group === 'cloud' ? 'flex flex-col gap-3 pt-4' : 'flex flex-col gap-3 pb-6'}
-    >
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
       {/* Switch Cloud's card names it; the others share a heading. */}
       <h2
         id={headingId}
-        className={
-          group === 'cloud' ? 'sr-only' : 'px-3 pt-2 text-[13px] font-semibold text-foreground'
-        }
+        className={group === 'cloud' ? 'sr-only' : 'pt-2 text-[13px] font-semibold text-foreground'}
       >
         {group === 'cloud' ? 'Switch Cloud' : 'Your other devices'}
       </h2>
@@ -108,7 +103,7 @@ function SetUpCloud({ serverId }: { serverId: string }) {
   const showAddAgentModal = useShowModal('addAgentModal');
   if (!offered || !Array.isArray(cloud.data) || cloud.data.length > 0) return null;
   return (
-    <section className="pt-4">
+    <section>
       <Card
         title="Switch Cloud"
         subtitle="Your Switch Cloud device isn't set up yet. It runs your agents while this computer is off. Set it up by creating an agent on it, then sign in to its AI providers here."

@@ -92,31 +92,37 @@ export function MachineProvidersTable({
   if (rows.length === 0)
     return <p className="text-[13px] text-[var(--fg-dim)]">Not reported yet.</p>;
   return (
-    <table className="w-full table-fixed text-[13px]">
-      <thead>
-        <tr className="text-left text-[12px] text-[var(--fg-dim)]">
-          <th className="w-[18%] pb-2 font-normal">Provider</th>
-          <th className="w-[17%] pb-2 font-normal">Installed</th>
-          <th className="w-[15%] pb-2 font-normal">Sign-in</th>
-          <th className="pb-2 font-normal">Where the sign-in comes from</th>
-          <th className="w-[13%] pb-2 font-normal">Last checked</th>
-          <th className="w-[230px] pb-2" />
-        </tr>
-      </thead>
-      <tbody>
-        {[...rows.filter((row) => row.installed), ...rows.filter((row) => !row.installed)].map(
-          (row) => (
-            <ProviderRow
-              key={row.provider}
-              machineName={machineName}
-              row={row}
-              host={host}
-              access={access}
-            />
-          )
-        )}
-      </tbody>
-    </table>
+    // Never narrower than its columns need: in a narrow pane it scrolls
+    // sideways rather than wrapping its headings over each other.
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[820px] table-fixed text-[13px]">
+        <thead>
+          <tr className="text-left text-[12px] whitespace-nowrap text-[var(--fg-dim)]">
+            <th className="w-[19%] truncate pb-2 font-normal">Provider</th>
+            <th className="w-[16%] truncate pb-2 font-normal">Installed</th>
+            <th className="w-[14%] truncate pb-2 font-normal">Sign-in</th>
+            <th className="truncate pb-2 font-normal" title="Where the sign-in comes from">
+              Where the sign-in comes from
+            </th>
+            <th className="w-[12%] truncate pb-2 font-normal">Last checked</th>
+            <th className="w-[230px] pb-2" />
+          </tr>
+        </thead>
+        <tbody>
+          {[...rows.filter((row) => row.installed), ...rows.filter((row) => !row.installed)].map(
+            (row) => (
+              <ProviderRow
+                key={row.provider}
+                machineName={machineName}
+                row={row}
+                host={host}
+                access={access}
+              />
+            )
+          )}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
