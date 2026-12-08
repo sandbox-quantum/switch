@@ -158,3 +158,28 @@ class TestConsolePageHandoff:
 
         assert resp.status_code == 200
         assert 'href="switchdash://open/rooms"' in resp.text
+
+    def test_a_suggested_rule_hands_off_with_its_query(self) -> None:
+        resp = _client().get(
+            "/deeplink/open/agent-rule/a-1?allow_username=sam&in_room=r-1"
+        )
+
+        assert resp.status_code == 200
+        assert (
+            'href="switchdash://open/agent-rule/a-1?allow_username=sam&amp;in_room=r-1"'
+            in resp.text
+        )
+        assert "a suggested change to who can talk to it" in resp.text
+
+    def test_a_suggested_rule_naming_nobody_is_not_found(self) -> None:
+        resp = _client().get("/deeplink/open/agent-rule/a-1?in_room=r-1")
+
+        assert resp.status_code == 404
+
+    def test_a_suggested_username_cannot_break_out_of_the_link(self) -> None:
+        resp = _client().get(
+            '/deeplink/open/agent-rule/a-1?allow_username="><script>alert(1)</script>'
+        )
+
+        assert resp.status_code == 200
+        assert "<script>alert(1)</script>" not in resp.text

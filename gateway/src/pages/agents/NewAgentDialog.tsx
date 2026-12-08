@@ -56,15 +56,23 @@ import { useAddressingChoices } from "./addressingChoices";
 
 /** Who can talk to the agent: the control the agent's settings use, with its rule editor. */
 function AddressingChoice({ form, onOpenMessagingApps }: { form: NewAgentFormState; onOpenMessagingApps: () => void }) {
-  const { loadErrors, ...choices } = useAddressingChoices(true);
+  const { loadErrors, rooms, roomGroups, users, agents, unlinkedApps } = useAddressingChoices(true);
   return (
     <>
       <AddressingPolicyControl
         value={form.addressingPolicy}
         onChange={form.setAddressingPolicy}
-        {...choices}
+        rooms={rooms}
+        roomGroups={roomGroups}
+        users={users}
+        agents={agents}
+        unlinkedApps={unlinkedApps}
         onOpenMessagingApps={onOpenMessagingApps}
         inlineLabel={null}
+        notice={null}
+        // The agent is created for whoever creates it, and its owner may let anyone in.
+        canWiden
+        suggestedIndex={null}
       />
       {loadErrors.map((message) => (
         <span key={message} role="alert" className="text-xs text-destructive">
