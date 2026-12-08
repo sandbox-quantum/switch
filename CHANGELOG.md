@@ -52,7 +52,15 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+### [0.33.0] - 2026-12-08
+
 #### Added
+- **New connectors: monday.com, Amplitude and Pendo.** monday.com and
+  Amplitude join the connector catalogue, and Pendo connects through its
+  official MCP server — agents can use them once a workspace sets them up.
+- **Codex's sandboxed commands can reach the network on a Switch Cloud box**,
+  so a sandboxed Codex session on a hosted box is no longer cut off from the
+  providers and endpoints it needs.
 - **switch-buddy is always there on the web, even before it is set up.** On a
   server that offers switch-buddy (Switch Cloud), someone who skipped Get
   started, or connected an AI provider only while creating another agent, now
