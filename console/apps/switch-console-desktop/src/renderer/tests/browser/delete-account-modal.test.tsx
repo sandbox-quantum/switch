@@ -464,8 +464,13 @@ describe('deleting an account whose cloud box is still being removed', () => {
     const onClose = await render();
     await type('ada@example.test');
     await act(async () => button('Delete my account').click());
+    expect(document.body.textContent).toContain('Deleting your account…');
 
-    await act(async () => button('Close').click());
+    // The dialog's own corner button is also named Close; this is the footer's.
+    const closes = [...document.querySelectorAll('button')].filter(
+      (each) => each.textContent?.trim() === 'Close'
+    );
+    await act(async () => closes.at(-1)!.click());
     expect(onClose).toHaveBeenCalled();
   });
 
