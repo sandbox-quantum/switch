@@ -1,7 +1,7 @@
 """Who may take an account out of every room or freeze a room: a workspace
 admin or the server's operator (`require_tenant_admin`), and never anyone
-else, room admins and room owners included. What the routes then do is
-`test_room_moderation.py`'s."""
+else, room admins and room owners included. The answer names only the rooms
+the caller may see. What the routes then do is `test_room_moderation.py`'s."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import TENANT_ZERO_ID, User
+from switch_core.db.models import TENANT_ZERO_ID, Room, User
 from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.dependencies import get_session
 from switch_core.gateway.moderation import get_account_removal
 from switch_core.gateway.moderation import router as moderation_router
 from switch_core.gateway.rooms import get_room_freeze
@@ -37,7 +39,9 @@ class _Removal:
             raise ModerationTargetNotFound("No agent missing in this workspace.")
         self.calls.append(("agent", tenant_id, {"agent_id": agent_id, **kw}))
         return RemovedFromRooms(
-            target_type="agent", target_id=agent_id, rooms=[RoomRef("r1", "one")]
+            target_type="agent",
+            target_id=agent_id,
+            rooms=[RoomRef("r1", "one"), RoomRef("r2", "theirs")],
         )
 
     async def remove_person(
@@ -58,7 +62,9 @@ class _Freeze:
         self.calls.append("unfreeze")
 
 
-def _app(*, is_admin: bool) -> tuple[FastAPI, _Removal, _Freeze]:
+def _app(
+    *, is_admin: bool, session_factory: async_sessionmaker[AsyncSession]
+) -> tuple[FastAPI, _Removal, _Freeze]:
     app = FastAPI()
     app.include_router(rooms_router, prefix="/rooms")
     app.include_router(moderation_router)
@@ -74,7 +80,35 @@ def _app(*, is_admin: bool) -> tuple[FastAPI, _Removal, _Freeze]:
     app.dependency_overrides[get_tenant_is_admin] = lambda: is_admin
     app.dependency_overrides[get_account_removal] = lambda: removal
     app.dependency_overrides[get_room_freeze] = lambda: freeze
+
+    async def session() -> AsyncIterator[AsyncSession]:
+        with tenant_scope(TENANT_ZERO_ID):
+            async with session_factory() as opened:
+                yield opened
+
+    app.dependency_overrides[get_session] = session
     return app, removal, freeze
+
+
+async def _rooms(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """r1, open to the workspace, and r2, someone's private room."""
+    async with session_factory() as session:
+        for room_id, name, visibility in (
+            ("r1", "one", "public"),
+            ("r2", "theirs", "private"),
+        ):
+            session.add(
+                Room(
+                    id=room_id,
+                    transport_room_id=f"!{room_id}:test",
+                    name=name,
+                    description="",
+                    owner_id=None,
+                    read_visibility=visibility,
+                    write_visibility="private",
+                )
+            )
+        await session.commit()
 
 
 def _client(app: FastAPI) -> httpx.AsyncClient:
@@ -92,8 +126,10 @@ def _client(app: FastAPI) -> httpx.AsyncClient:
         ("/rooms/r-1/unfreeze", None),
     ],
 )
-async def test_only_a_workspace_admin_may(path: str, body: Any) -> None:
-    app, removal, freeze = _app(is_admin=False)
+async def test_only_a_workspace_admin_may(
+    path: str, body: Any, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    app, removal, freeze = _app(is_admin=False, session_factory=session_factory)
     async with _client(app) as client:
         response = await client.post(path, json=body)
 
@@ -101,8 +137,11 @@ async def test_only_a_workspace_admin_may(path: str, body: Any) -> None:
     assert removal.calls == [] and freeze.calls == []
 
 
-async def test_an_admin_removes_an_agent_from_every_room() -> None:
-    app, removal, _ = _app(is_admin=True)
+async def test_an_admin_removes_an_agent_from_every_room(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _rooms(session_factory)
+    app, removal, _ = _app(is_admin=True, session_factory=session_factory)
     async with _client(app) as client:
         response = await client.post(
             "/moderation/agents/a-1/remove-from-all-rooms", json={"request": "INC-2"}
@@ -112,7 +151,8 @@ async def test_an_admin_removes_an_agent_from_every_room() -> None:
     assert response.json() == {
         "target_type": "agent",
         "target_id": "a-1",
-        "rooms": [{"id": "r1", "name": "one"}],
+        # The private room is not named to an admin who may not see it.
+        "rooms": [{"id": "r1", "name": "one"}, {"id": "r2", "name": None}],
         "agents": {},
     }
     [(kind, tenant_id, call)] = removal.calls
@@ -121,8 +161,10 @@ async def test_an_admin_removes_an_agent_from_every_room() -> None:
     assert call["request"] == "INC-2"
 
 
-async def test_a_person_removal_says_whether_their_agents_go_too() -> None:
-    app, removal, _ = _app(is_admin=True)
+async def test_a_person_removal_says_whether_their_agents_go_too(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    app, removal, _ = _app(is_admin=True, session_factory=session_factory)
     async with _client(app) as client:
         refused = await client.post(
             "/moderation/people/p-1/remove-from-all-rooms", json={}
@@ -138,8 +180,10 @@ async def test_a_person_removal_says_whether_their_agents_go_too() -> None:
     assert call["include_agents"] is False
 
 
-async def test_an_account_not_in_the_workspace_is_404() -> None:
-    app, _, _ = _app(is_admin=True)
+async def test_an_account_not_in_the_workspace_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    app, _, _ = _app(is_admin=True, session_factory=session_factory)
     async with _client(app) as client:
         response = await client.post(
             "/moderation/agents/missing/remove-from-all-rooms", json={}

@@ -312,7 +312,7 @@ def test_usage_clause_dropped_from_registered_description() -> None:
     full = COMMANDS_BY_NAME["set-alias"].description
     assert "Usage:" in full  # the registry still carries it for `!help`
     assert summarise_description(full) == (
-        "Give an agent a room alias: the room's owner or an admin, or the "
+        "Give an agent a room alias: the room's owner or a room admin, or the "
         "agent's own owner."
     )
 

@@ -76,22 +76,23 @@ export interface RoomSummary {
   // servers that predate it.
   is_console_chat?: boolean;
   // What the viewer may do, as the server's room policy decides it.
-  // `can_write` (owner, room admin or workspace admin) covers the room's
-  // settings, roles, group and linked rooms; `can_manage` (owner or workspace
-  // admin) covers its access and deleting it; `can_archive` (owner, room
-  // admin or workspace admin) covers archiving it, and is absent from servers
-  // that predate room admins, which read it from `can_manage`;
-  // `can_manage_admins` (owner or workspace admin) covers choosing its room
-  // admins. `can_attach`, `can_invite_agents` and
+  // `can_write` (owner, room admin or the platform operator) covers the
+  // room's settings, roles, group and linked rooms; `can_manage` (owner or
+  // the platform operator) covers its access and deleting it; `can_archive`
+  // (owner, room admin or the platform operator) covers archiving it, and is
+  // absent from servers that predate room admins, which read it from
+  // `can_manage`; `can_manage_admins` (owner or the platform operator) covers
+  // choosing its room admins. `can_attach`, `can_invite_agents` and
   // `can_add_people` (anyone in the room) cover attaching resources and
   // adding agents and people, though each agent's own "who can address me"
   // setting can still refuse a particular one;
-  // `can_remove_members` (owner, room admin or workspace admin) covers taking
-  // them out, and neither membership flag is set on a direct or group chat. A
-  // person may also take out their own agent. `can_unlink` (owner, room admin
-  // or workspace admin) covers unlinking a reference, document or package; a resource's
-  // own owner may also unlink theirs while in the room. `can_transfer`
-  // (managing it, and never for a chat) covers handing it to someone else.
+  // `can_remove_members` (owner, room admin or the platform operator) covers
+  // taking them out, and neither membership flag is set on a direct or group
+  // chat. A person may also take out their own agent. `can_unlink` (owner,
+  // room admin or the platform operator) covers unlinking a reference,
+  // document or package; a resource's own owner may also unlink theirs while
+  // in the room. `can_transfer` (managing it, and never for a chat) covers
+  // handing it to someone else.
   can_write: boolean;
   can_manage: boolean;
   can_archive?: boolean;
@@ -143,8 +144,10 @@ export interface AgentSummary {
   known_agent_type: string | null;
   known_agent_options: Record<string, unknown> | null;
   // What the caller may do to the agent, as the server decides it.
-  // `can_manage` (its owner or a workspace admin) covers its options, icon,
-  // display name, description, who may address it, and deleting it.
+  // `can_manage` (its owner or the platform operator) covers its options,
+  // icon, display name, description, who may address it, and transferring
+  // it. `can_delete` (its owner, a workspace or org admin, or the platform
+  // operator) covers deleting it.
   can_manage: boolean;
   // Renaming it: managing it, and neither a sub-agent nor a parent of one.
   can_rename: boolean;
@@ -152,6 +155,9 @@ export interface AgentSummary {
   // agent type it knows, which is where its options come from.
   can_edit_options: boolean;
   can_transfer: boolean;
+  // Deleting it: its owner, a workspace or org admin, or the platform
+  // operator.
+  can_delete: boolean;
   // Why it cannot be handed to someone else, for whoever manages it; null
   // when it can, or when they could not anyway.
   transfer_blocked_reason: string | null;
@@ -1570,8 +1576,8 @@ export interface InstalledApp {
   platform: string;
   external_workspace_id: string;
   // What a person calls it — a chat's room, or the workspace an OAuth install
-  // came from — while it still has one. Null once it has ended, and absent
-  // from a server that predates it.
+  // came from — while it still has one. Null once it has ended, and for a chat
+  // whose room the viewer may not see; absent from a server that predates it.
   name?: string | null;
   // "active", "disconnected" (ended here) or "revoked" (ended at the
   // platform). The last two are kept apart because an operator whose
@@ -2151,7 +2157,7 @@ export interface OwnershipTransferResult {
   agent_key_reissued: boolean;
 }
 
-// The current owner or a workspace admin, to a current member of the workspace.
+// The current owner or the platform operator, to a current member of the workspace.
 export async function transferOwnership(
   kind: OwnershipKind,
   id: string,
@@ -3248,6 +3254,9 @@ export interface ReferenceDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   type: string;
@@ -3306,6 +3315,9 @@ export interface DocumentSummary {
   id: string;
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3342,8 +3354,9 @@ export type PackageDocument = Omit<DocumentSummary, "instructions"> & {
 };
 
 // Whether the viewer may remove a document from a room it is in: delete it if
-// it is room-scoped (its creator, the room's owner, a workspace admin), unlink
-// it if it is attached (those taking part in the room, a workspace admin).
+// it is room-scoped (its creator, the room's owner, a room admin or the
+// platform operator), unlink it if it is attached (those taking part in the
+// room, a room admin or the platform operator).
 
 /** A document as listed in a room it is in. */
 export interface RoomDocumentSummary extends DocumentSummary {
@@ -3377,7 +3390,7 @@ export interface ResourceRoom {
   room_id: string;
   room_name: string;
   // Whether the viewer may unlink the resource from this room: they take part
-  // in it, or are a workspace admin.
+  // in it, or are a room admin or the platform operator.
   can_unlink: boolean;
 }
 
@@ -3672,6 +3685,9 @@ export interface PackageDetail {
   id: string;
   owner_id: string;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   read_visibility: "public" | "private";
   write_visibility: "public" | "private";
   name: string;
@@ -3868,6 +3884,9 @@ export interface TemplateSummary {
   /** Null for a template that comes with Switch. */
   owner_id: string | null;
   owner_name: string | null;
+  /** Whether the owner is still in the workspace; false once they have left
+   * (or when there is no owner), when only the platform operator can change it. */
+  owner_in_workspace: boolean;
   /** Comes with Switch: on every workspace, and changed by nobody. */
   official: boolean;
   name: string;

@@ -78,8 +78,12 @@ async def _room(session: AsyncSession, owner: User) -> Room:
     return room
 
 
-def _caller(user: User, *, is_admin: bool = False) -> RoomCaller:
-    return RoomCaller(Principal(user.id, is_admin), in_room=True)
+def _caller(
+    user: User, *, is_admin: bool = False, is_operator: bool = False
+) -> RoomCaller:
+    return RoomCaller(
+        Principal(user.id, is_admin=is_admin, is_operator=is_operator), in_room=True
+    )
 
 
 async def test_the_owner_makes_someone_in_the_room_a_room_admin(
@@ -115,7 +119,7 @@ async def test_the_owner_makes_someone_in_the_room_a_room_admin(
         ]
 
 
-async def test_a_workspace_admin_may_and_a_room_admin_may_not(
+async def test_the_operator_may_and_a_workspace_admin_or_room_admin_may_not(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -127,16 +131,31 @@ async def test_a_workspace_admin_may_and_a_room_admin_may_not(
         await _in_room(session, max_, room)
         await _in_room(session, bea, room)
 
+        with pytest.raises(RoomAdminRefused) as refused:
+            await grant(
+                session,
+                STORE,
+                room,
+                caller=_caller(ada, is_admin=True),
+                user_id=max_.id,
+            )
+        assert refused.value.status == 403
         assert await grant(
-            session, STORE, room, caller=_caller(ada, is_admin=True), user_id=max_.id
+            session,
+            STORE,
+            room,
+            caller=_caller(ada, is_admin=True, is_operator=True),
+            user_id=max_.id,
         )
         as_room_admin = RoomCaller(
-            Principal(max_.id, False), in_room=True, room_admin=True
+            Principal(max_.id, is_admin=False, is_operator=False),
+            in_room=True,
+            room_admin=True,
         )
         with pytest.raises(RoomAdminRefused) as refused:
             await grant(session, STORE, room, caller=as_room_admin, user_id=bea.id)
         assert refused.value.status == 403
-        assert "owner or a workspace admin" in str(refused.value)
+        assert "Only the room's owner can" in str(refused.value)
         with pytest.raises(RoomAdminRefused):
             await revoke(session, STORE, room, caller=_caller(bea), user_id=max_.id)
 
@@ -255,7 +274,7 @@ async def test_being_handed_the_room_takes_them_off_the_list(
             kind="room",
             resource_id=room.id,
             new_owner_id=max_.id,
-            caller=Principal(olivia.id, False),
+            caller=Principal(olivia.id, is_admin=False, is_operator=False),
             keyring=TEST_KEYRING,
         )
 

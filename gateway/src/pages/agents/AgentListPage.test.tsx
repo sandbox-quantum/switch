@@ -75,6 +75,7 @@ function agent(id: string, ownerId: string, extra: Partial<AgentListEntry> = {})
     can_rename: true,
     can_edit_options: false,
     can_transfer: true,
+    can_delete: true,
     transfer_blocked_reason: null,
     suspension: null,
     status: "online",
@@ -142,17 +143,59 @@ describe("AgentListPage", () => {
     providersQueryClient.clear();
   });
 
-  it("shows an admin every agent in the workspace as a card, with an Owner filter", async () => {
+  it("starts an admin on their own agents, hiding another person's switch-buddy", async () => {
     signedInAs("admin");
-    answer({ "GET /agents": [200, [agent("mine", "u1"), agent("theirs", "u2")]] });
+    answer({ "GET /agents": [200, [agent("mine", "u1"), agent("switch-buddy-grace", "u2")]] });
     show();
 
-    await waitFor(() => expect(cards()).toEqual(["mine", "theirs"]));
+    await waitFor(() => expect(cards()).toEqual(["mine"]));
     expect(screen.getByText("Agents in Acme.")).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "Owner" })).toBeTruthy();
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+    expect(within(owner).getByText("My agents")).toBeTruthy();
+    expect(screen.queryByText("Showing your agents. Choose All owners to see everyone's.")).toBeNull();
+
+    // My agents leads, and the viewer is not offered again by name.
+    await userEvent.setup().click(owner);
+    const options = within(await screen.findByRole("listbox")).getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["My agents", "All owners", "Grace"]);
+  });
+
+  it("shows an admin every agent in the workspace once they choose All owners", async () => {
+    signedInAs("admin");
+    answer({ "GET /agents": [200, [agent("mine", "u1"), agent("switch-buddy-grace", "u2")]] });
+    show();
+
+    await waitFor(() => expect(cards()).toEqual(["mine"]));
+    await pick("Owner", "All owners");
+    await waitFor(() => expect(cards()).toEqual(["mine", "switch-buddy-grace"]));
     // Whose each one is, for an admin who sees everyone's.
     expect(screen.getByText("by Grace")).toBeTruthy();
     expect(screen.getAllByText("Online")).toHaveLength(2);
+  });
+
+  it("tells an admin who owns no agents that others' are one choice away", async () => {
+    signedInAs("admin");
+    answer({ "GET /agents": [200, [agent("theirs", "u2")]] });
+    show();
+
+    const hint = await screen.findByText("Showing your agents. Choose All owners to see everyone's.");
+    expect(cards()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Add agent" })).toBeTruthy();
+    expect(screen.queryByText("No agent here matches these filters.")).toBeNull();
+
+    await pick("Owner", "All owners");
+    await waitFor(() => expect(cards()).toEqual(["theirs"]));
+    expect(hint.isConnected).toBe(false);
+  });
+
+  it("gives an admin in an empty workspace only the add tile, with no hint", async () => {
+    signedInAs("admin");
+    answer({ "GET /agents": [200, []] });
+    show();
+
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Add agent" })).toHaveLength(1));
+    expect(screen.queryByText(/Showing your agents/)).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   });
 
   it("shows a member only their own agents, and says so", async () => {
@@ -291,7 +334,11 @@ describe("AgentListPage", () => {
     });
     show();
 
-    expect(await screen.findByText("No owner")).toBeTruthy();
+    await pick("Owner", "All owners");
+    // The Owner list, once opened, keeps its own "No owner" option in the page.
+    await waitFor(() =>
+      expect(screen.getAllByText("No owner").filter((el) => el.closest("[role=option]") === null)).toHaveLength(1),
+    );
     expect(screen.getByText("by an unknown owner")).toBeTruthy();
     expect(screen.getByText("under orphan · by Ada")).toBeTruthy();
   });
@@ -316,6 +363,7 @@ describe("AgentListPage", () => {
             can_manage: false,
             can_rename: false,
             can_transfer: false,
+            can_delete: false,
             transfer_blocked_reason: "This agent is managed on its owner's device and can't be transferred.",
           }),
         ],
@@ -323,6 +371,7 @@ describe("AgentListPage", () => {
     });
     show();
 
+    await pick("Owner", "All owners");
     const menu = await openActions("managed");
     const transfer = within(menu).getByRole("menuitem", { name: /Transfer ownership/ });
     expect(transfer.getAttribute("aria-disabled")).toBe("true");
@@ -336,13 +385,42 @@ describe("AgentListPage", () => {
     answer({
       "GET /agents": [
         200,
-        [agent("locked", "u2", { can_manage: false, can_rename: false, can_transfer: false })],
+        [agent("locked", "u2", { can_manage: false, can_rename: false, can_transfer: false, can_delete: false })],
       ],
     });
     show();
 
+    await pick("Owner", "All owners");
     await waitFor(() => expect(cards()).toEqual(["locked"]));
     expect(screen.queryByRole("button", { name: "locked actions" })).toBeNull();
+  });
+
+  it("offers delete alone to a workspace or org admin who may not otherwise manage the agent", async () => {
+    signedInAs("admin");
+    answer({
+      "GET /agents": [
+        200,
+        [agent("theirs", "u2", { can_manage: false, can_rename: false, can_transfer: false, can_delete: true })],
+      ],
+    });
+    show();
+
+    await pick("Owner", "All owners");
+    const menu = await openActions("theirs");
+    expect(within(menu).getByRole("menuitem", { name: /Delete/ })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: /Rename/ })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: /Transfer ownership/ })).toBeNull();
+  });
+
+  it("hides delete where the server refuses it, even where the agent may otherwise be managed", async () => {
+    signedInAs("admin");
+    answer({
+      "GET /agents": [200, [agent("mine", "u1", { can_manage: true, can_delete: false })]],
+    });
+    show();
+
+    const menu = await openActions("mine");
+    expect(within(menu).queryByRole("menuitem", { name: /Delete/ })).toBeNull();
   });
 
   it("keeps the delete dialog open with the server's reason when the delete is refused", async () => {
@@ -717,9 +795,11 @@ describe("AgentListPage", () => {
       expect(await within(dialog).findByText("Runs on your Switch Cloud device.")).toBeTruthy();
       expect(within(dialog).getByRole("link", { name: "Switch Console" })).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "the CLI" }));
-      // New agent closes, and Add device opens in its place.
+      // New agent closes, and Add device opens in its place, on its naming
+      // step; the code comes with the command, on the next.
       await waitFor(() => expect(screen.queryByText("New agent")).toBeNull());
-      expect(await screen.findByRole("heading", { name: "Add a device" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: /^Add a device/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       expect(await screen.findByText("ABCD-1234")).toBeTruthy();
       expect(calls).toContainEqual({ method: "POST", path: "/management/enrollment-codes" });
     });
@@ -857,6 +937,7 @@ describe("AgentListPage", () => {
 
       const card = await screen.findByRole("group", { name });
       expect(within(card).getByText("by Ada")).toBeTruthy();
+      await pick("Owner", "All owners");
       await waitFor(() => expect(cards()).toEqual(["mine", "theirs"]));
       expect(screen.getAllByRole("group")).toHaveLength(1);
     });
@@ -866,6 +947,7 @@ describe("AgentListPage", () => {
       serve({ agents: [agent("mine", "u1"), agent("theirs", "u2")] });
       showRoutes();
       await screen.findByRole("group", { name });
+      await pick("Owner", "All owners");
       const search = screen.getByLabelText("Search agents");
 
       // A search for its name keeps it; the sentence speaks only of agents.
@@ -889,7 +971,7 @@ describe("AgentListPage", () => {
       // Another owner hides it; the viewer keeps it.
       await pick("Owner", "Grace");
       expect(pendingCard()).toBeNull();
-      await pick("Owner", "Ada");
+      await pick("Owner", "My agents");
       expect(pendingCard()).toBeTruthy();
 
       // It will be a top-level agent.

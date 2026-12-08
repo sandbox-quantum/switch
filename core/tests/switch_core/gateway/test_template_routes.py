@@ -14,6 +14,7 @@ import yaml
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.authz import Principal
 from switch_core.config import SwitchConfig
 from switch_core.db.models import Template
 from switch_core.db.stores.template_store import TemplateStore
@@ -223,7 +224,8 @@ class TestSizeLimit:
                 )
             assert (
                 await _TEMPLATE_STORE.list_all(
-                    session, viewer_id=owner.id, is_admin=False
+                    session,
+                    viewer=Principal(owner.id, is_admin=False, is_operator=False),
                 )
                 == []
             )

@@ -1,11 +1,11 @@
 import type { ComponentType } from 'react';
 
-/** `public` lets every member of the workspace in; `private` only the owner and admins. */
+/** `public` lets every member of the workspace in; `private` only the owner (or the operator). */
 export type RoomVisibility = 'public' | 'private';
 
 /**
- * A room's access: who may see it. Changing a room is its owner's and the
- * admins' either way, so its write visibility is not read here.
+ * A room's access: who may see it. Changing a room is its owner's (or the
+ * operator's) either way, so its write visibility is not read here.
  */
 export type RoomAccess = 'public' | 'private';
 
@@ -24,9 +24,9 @@ export type RetireOutcome = {
 
 /**
  * What someone may do with a room, as the server's room policy decides it.
- * `canManage` (owner or workspace admin): deleting it, changing who may see
- * it, naming it after its channel. `canWrite` (owner, room admin or
- * workspace admin): its name, description, instructions, roles and group.
+ * `canManage` (owner or the operator): deleting it, changing who may see it,
+ * naming it after its channel. `canWrite` (owner, room admin or the
+ * operator): its name, description, instructions, roles and group.
  * `canArchive`, `canRemoveMembers` and `canUnlink` the same. `canAttach`,
  * `canInviteAgents` and `canAddPeople`: anyone in the room.
  */

@@ -31,6 +31,7 @@ import {
   sentenceCase,
 } from "../../theme/format";
 import ChatWithAgentButton from "../chats/ChatWithAgentButton";
+import { useAuth } from "../../data/AuthContext";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import RenameAgentDialog from "./RenameAgentDialog";
 import { extractDefaults, renderOptionFields } from "./optionFields";
@@ -77,6 +78,7 @@ export default function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
   const { data: agent, loading, error, errorStatus, refetch } = useAgent(agentId);
+  const { user } = useAuth();
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";
@@ -109,13 +111,12 @@ export default function AgentDetailPage() {
     );
   }
 
-  // Every control follows the server's answer for this agent. Whoever may
-  // manage it (its owner or an admin) may narrow who may address it, and only
-  // its owner may widen that; agent
-  // management and service access stay with the owner alone, because the
-  // agent then acts on the owner's own machines and credentials. Service
-  // access shows only to its owner: the server answers anyone else's request
-  // for its grants as not found.
+  // Every control follows the server's answer for this agent. Only its owner
+  // (or the platform operator) may manage it, including narrowing or widening
+  // who may address it; agent management and service access stay with the
+  // owner alone, because the agent then acts on the owner's own machines and
+  // credentials. Service access shows only to its owner: the server answers
+  // anyone else's request for its grants as not found.
   const canManage = agent.can_manage;
 
   return (
@@ -153,7 +154,7 @@ export default function AgentDetailPage() {
       {!canManage && (
         <Box sx={{ mb: 2 }}>
           <PageBanner tone="neutral">
-            You can see this agent, but only its owner and this workspace's admins can change it.
+            You can see this agent, but only its owner can change it.
           </PageBanner>
         </Box>
       )}
@@ -195,6 +196,7 @@ export default function AgentDetailPage() {
         />
         <AgentManagementSection
           agent={agent}
+          ownedByViewer={agent.owner_id !== null && agent.owner_id === user?.id}
           canEdit={agent.can_change_manage_agents}
           onUpdated={refetch}
         />
@@ -300,7 +302,7 @@ function InfoSection({ agent }: { agent: AgentDetail }) {
         label="Availability"
         value={agent.connection_model ? sentenceCase(agent.connection_model) : null}
       />
-      {/* How it is set up is its owner's and admins' to see; anyone else is sent none. */}
+      {/* How it is set up is its owner's (or the operator's) to see; anyone else is sent none. */}
       {agent.can_manage && <InfoLine label="OAuth client" value={agent.oauth_client_id} mono />}
       <InfoLine label="Created" value={formatDateTime(agent.created_at)} />
     </Stack>
@@ -382,9 +384,9 @@ function OptionsSection({
       </Typography>
       {!agent.can_manage ? (
         // The server sends its options, which hold where it runs on its
-        // owner's machine, to its owner and admins alone.
+        // owner's machine, to its owner (or the operator) alone.
         <Typography variant="body2" color="text.secondary">
-          Only the agent's owner and admins can see its options.
+          Only the agent's owner can see its options.
         </Typography>
       ) : typesLoading ? (
         <CircularProgress size={20} />
@@ -401,7 +403,7 @@ function OptionsSection({
         <>
           {!canEdit && (
             <Typography variant="body2" color="text.secondary">
-              Only the agent's owner and admins can edit these options.
+              Only the agent's owner can edit these options.
             </Typography>
           )}
           <Box sx={{ pointerEvents: canEdit ? "auto" : "none", opacity: canEdit ? 1 : 0.6 }}>

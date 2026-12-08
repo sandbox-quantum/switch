@@ -1,9 +1,10 @@
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, or_, select
+from sqlalchemy import ColumnElement, CursorResult, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.authz import Principal
 from switch_core.db.models import (
     Reference,
     Room,
@@ -69,28 +70,26 @@ class ReferenceStore:
     async def list_readable_with_owner_names(
         self,
         session: AsyncSession,
-        user_id: str,
+        reader: Principal,
         *,
-        is_admin: bool,
         name_contains: str | None = None,
         type: str | None = None,
         owner_name: str | None = None,
     ) -> list[tuple[Reference, str]]:
-        """Return (reference, owner_name) pairs the user may read, newest first.
+        """Return (reference, owner_name) pairs `reader` may read, newest first.
 
-        An admin reads every reference; anyone else reads the ones they own
-        plus the publicly readable ones. The optional filters are ANDed on top
-        of that; a None filter is ignored. `name_contains` is a
-        case-insensitive substring match, `type` and `owner_name` are exact.
+        The operator reads every reference; anyone else, a workspace admin
+        included, reads the ones they own plus the publicly readable ones. The
+        optional filters are ANDed on top of that; a None filter is ignored.
+        `name_contains` is a case-insensitive substring match, `type` and
+        `owner_name` are exact.
         """
         query = select(Reference, User.name).join(User, Reference.owner_id == User.id)
-        if not is_admin:
-            query = query.where(
-                or_(
-                    Reference.owner_id == user_id,
-                    Reference.read_visibility == "public",
-                )
-            )
+        if not reader.is_operator:
+            readable: ColumnElement[bool] = Reference.read_visibility == "public"
+            if reader.id is not None:
+                readable = or_(Reference.owner_id == reader.id, readable)
+            query = query.where(readable)
         if name_contains is not None:
             query = query.where(
                 Reference.name.ilike(_like_needle(name_contains), escape=_LIKE_ESCAPE)
@@ -232,8 +231,7 @@ class ReferenceStore:
         session: AsyncSession,
         reference_ids: list[str],
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> dict[str, AttachedRooms]:
         """How many rooms each is attached to: every one, and those the reader
         may read."""
@@ -243,9 +241,7 @@ class ReferenceStore:
             select(
                 room_references.c.reference_id,
                 func.count(room_references.c.room_id),
-                func.count(room_references.c.room_id).filter(
-                    readable_by(reader_id, is_admin=reader_is_admin)
-                ),
+                func.count(room_references.c.room_id).filter(readable_by(reader)),
             )
             .join(Room, Room.id == room_references.c.room_id)
             .where(room_references.c.reference_id.in_(reference_ids))
@@ -262,14 +258,13 @@ class ReferenceStore:
         session: AsyncSession,
         reference_id: str,
         *,
-        reader_id: str | None,
-        reader_is_admin: bool,
+        reader: Principal,
     ) -> list[tuple[str, str]]:
         """The rooms it is attached to, of those the reader may read."""
         result = await session.execute(
             select(Room.id, Room.name)
             .join(room_references, Room.id == room_references.c.room_id)
             .where(room_references.c.reference_id == reference_id)
-            .where(readable_by(reader_id, is_admin=reader_is_admin))
+            .where(readable_by(reader))
         )
         return [(rid, name) for rid, name in result.all()]

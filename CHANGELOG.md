@@ -1220,6 +1220,56 @@ version of their own to them without also giving them a release of their own.
   or skipped.
 
 #### Security
+- **Workspace and organization admins no longer see or change other people's
+  private things.** Administering a workspace used to put an admin in the
+  owner's place on every room, chat, agent and library item in it, private
+  ones included. Now an admin sees and changes someone else's things only as
+  any member does: a private room or chat they are not in is missing from
+  their lists and answers 404 (its YAML export too); they can't add
+  themselves or their agents to it, make themselves its room admin, hand it
+  on or join its chat; they can't rename someone else's agent, see or edit
+  its options or OAuth client id, change who may address it, rotate its key
+  or transfer it; and someone else's private references, reference types,
+  documents, packages, templates and template runs stay hidden, from their
+  agents' tools as much as from the dashboard. Binding a private channel
+  takes being in it, for admins as for everyone; on platforms other than
+  Slack and Teams, where Switch can't check who is in a channel, only the
+  platform operator can. What admins keep is administering: members, groups
+  (filing any room they can see into one), settings, connectors, keys for
+  adding agents, suspensions, freezing rooms, seeing and removing devices and
+  managed agents, deleting agents (agents now report `can_delete` for it),
+  and ending a chat's messaging-app install. Freezing a room, taking someone
+  out of every room and the messaging-app installs list still name only the
+  rooms the admin may see: the freeze answers `room: null`, a removal's
+  `rooms` give a hidden room's id with `name: null`, and a chat whose room
+  they can't see is listed with `name: null`. The platform
+  operator (`users.role = admin`) is the one standing that still reaches
+  everything, so the server can be supported. A schedule an admin set up in
+  a room they neither own nor administer pauses at its next run, saying why.
+  Removing a member no longer hands their private things to the admin
+  removing them: a private room passes to someone already in it, one of its
+  room admins first, and otherwise stays with them, as a private library
+  item does; what the workspace can see still passes to the heir, and
+  `handed_over` now counts only that. The dashboard's copy says the same.
+  What a removed member still owns says so on its page, and that only the
+  platform operator can change it: references, documents, packages and
+  templates report `owner_in_workspace`. Someone else's agent's settings
+  speak of its owner ("on its owner's devices", "Who can talk to this
+  agent") rather than of "you".
+- **Something private you can't see answers as if it didn't exist.** A
+  private room or chat, reference, document, package, reference type or
+  template run you can't see answered 403 where an id that names nothing
+  answered 404, so trying ids told anyone which private ones exist. Every
+  route on them, reading or changing, now answers 404 for both, and the
+  chats routes use the same `ROOM_NOT_FOUND` code; so do ownership transfers
+  and bulk room actions, which give "Room not found" as the reason, and
+  attaching one by id from an agent's tool or a template says it isn't
+  found. 403 is kept for something you can see but may not do this to, such
+  as an open room you aren't in, or a reference a package lists to you
+  without sharing it. Switch Console and the dashboard say "This chat isn't
+  available" for a chat they are told isn't there.
+- **The dashboard's Agents page starts on your own agents;** choose All owners
+  for everyone's.
 - **Joining by e-mail domain, accepting an invitation sent to an address, and
   having a sign-in linked to an account by address need a confirmed address.**
   Signing up with a password never proved the address was the person's, so
@@ -6708,6 +6758,14 @@ version of their own to them without also giving them a release of their own.
 
 #### Changed
 
+- **Copy no longer promises admins other people's private things.** Room,
+  template and library visibility texts, room routing and schedule notes,
+  and the Switch skill now say that a private room, agent option or library
+  item is its owner's (and a room's room admins'), not workspace admins' as
+  well, matching the server: administering a workspace no longer reaches what
+  someone else keeps private. The skill also says that binding a private
+  channel takes being in it, and that only the platform operator can on
+  platforms other than Slack and Teams.
 - **Sign-in steps with white buttons.** The card that walks a person through a
   provider's browser sign-in, in buddy setup and wherever a machine is signed
   in, no longer has a black button: opening the sign-in page and sending the

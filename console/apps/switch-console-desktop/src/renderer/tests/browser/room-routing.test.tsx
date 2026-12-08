@@ -367,7 +367,7 @@ it('shows the routing held to someone who may not change it, with who may', asyn
 
   expect(held(el, 'Mentions only')).toBe(true);
   expect(section(el).textContent).toContain(
-    'Only the room’s owner, a room admin or a workspace admin can change this.'
+    'Only the room’s owner or a room admin can change this.'
   );
   await shot(el, '10-read-only');
 });

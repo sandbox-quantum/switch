@@ -3119,15 +3119,19 @@ async def remove_member(
     here, and every service connection they hold here (their grants go with
     them), revoking what was issued on those once the removal has committed.
 
-    What the member owns here (rooms, packages, references, reference types,
-    library documents, templates) passes to the admin removing them, or to the
-    workspace's longest-standing other admin when the remover is not a member
-    of it (`organization_access.removal_heir`), so nothing is left owned by
-    someone who can no longer reach it. Chats and a room's own documents stay
-    as they are, as a transfer refuses them. The response names who received
-    them (`handed_over_to`, None when the workspace has no other admin) and
-    how many of each kind passed (`handed_over`); `GET …/removal` names the
-    recipient beforehand.
+    What the member owns here that the workspace may see (rooms, packages,
+    references, reference types, library documents, templates) passes to the
+    admin removing them, or to the workspace's longest-standing other admin
+    when the remover is not a member of it
+    (`organization_access.removal_heir`), so nothing is left owned by someone
+    who can no longer reach it. What they kept private is not shown to an
+    admin that way: a private room passes to someone in it, one of its room
+    admins first, and a private library item, or a private room nobody else
+    is in, stays theirs (`accounts.transfer.hand_over_everything`). Chats and
+    a room's own documents stay as they are, as a transfer refuses them. The
+    response names the heir (`handed_over_to`, None when the workspace has no
+    other admin) and how many of each kind passed (`handed_over`); `GET
+    …/removal` names the heir beforehand.
 
     It does **not** touch any agent the member owns — it refuses instead, 409,
     naming them. An agent is not that member's private property to lose along

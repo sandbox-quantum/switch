@@ -36,8 +36,9 @@ import { LockedMark, OpensMark } from "../../components/RowAccess";
 
 interface Props {
   roomId: string;
-  // Attaching is for anyone in the room; unlinking for its owner or an
-  // admin, or a resource's own owner while they are in the room.
+  // Attaching is for anyone in the room; unlinking for the room's owner, a
+  // room admin or the operator, or a resource's own owner while they are in
+  // the room.
   canAttach: boolean;
   canUnlink: boolean;
   inRoom: boolean;
