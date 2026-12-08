@@ -8,6 +8,13 @@ export type RemoteBridge = {
   status: string;
   /** False where the bot has no directory to pick yourself from (Telegram). */
   directorySearchSupported: boolean;
+  /**
+   * Why the connection cannot make a channel yet, in the server's words — a
+   * Teams connection Switch has been put in no team on — or null.
+   */
+  channelCreationBlocker: string | null;
+  /** Whether the workspace chooses which teams Switch is in here (the Switch Teams app). */
+  teamPlacementSupported: boolean;
 };
 
 /** An account of the person's linked on a connection. */

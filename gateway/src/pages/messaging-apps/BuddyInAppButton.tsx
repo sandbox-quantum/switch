@@ -35,6 +35,8 @@ export function useBuddyInApp(app: BridgeDetail, externalUserId: string): { agen
           displayName: app.display_name,
           status: app.status,
           directorySearchSupported: app.directory_search_supported,
+          channelCreationBlocker: app.channel_creation_blocker ?? null,
+          teamPlacementSupported: app.team_placement_supported,
         },
       ],
       [{ bridgeId: app.bridge_id, externalUserId }],

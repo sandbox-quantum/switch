@@ -21,6 +21,7 @@ import {
 } from '../model/buddy-setup-step';
 import { cn } from '../model/cn';
 import { wordList } from '../model/word-list';
+import { Alert, AlertAction, AlertDescription } from '../primitives/alert';
 import { Button } from '../primitives/button';
 import {
   Dialog,
@@ -100,6 +101,11 @@ export type BuddySetupServices<B extends RemoteBridge = RemoteBridge> = {
   info: ReactNode;
   /** The command to invite the buddy into a chat on `bridge`, ready to copy. */
   inviteCommand: (bridge: B, agentName: string) => ReactNode;
+  /**
+   * Opens where an admin chooses which Microsoft Teams teams Switch is in;
+   * null when the person may not, who is told to ask an admin instead.
+   */
+  manageTeams: ((bridge: B) => void) | null;
   /**
    * The app's step-by-step list for a chat app with no directory (Telegram),
    * from saying hello to the bot to talking to the buddy; null where the app
@@ -269,6 +275,7 @@ export function BuddySetupCards<B extends RemoteBridge>({
     (bridge) => bridge.type === platform && bridge.status === 'active'
   );
   const told = (action: BuddySetupAction) => services.report?.(action, step.kind, platform);
+  const manageTeams = services.manageTeams;
   const shown = useRef<string | null>(null);
   useEffect(() => {
     const card = `${step.kind}:${platform ?? ''}`;
@@ -780,6 +787,10 @@ export function BuddySetupCards<B extends RemoteBridge>({
                   disabled={false}
                   onChoose={setChosenBridgeId}
                 />
+                <TeamPlacementNotice
+                  bridge={step.bridge}
+                  manage={manageTeams === null ? null : () => manageTeams(step.bridge)}
+                />
                 {services.inviteCommand(step.bridge, agentName)}
               </div>
             }
@@ -1015,6 +1026,36 @@ function OpenChannel({
   );
 }
 
+/**
+ * Why Switch cannot make channels on a Teams connection yet (it is in no
+ * team), with the way to fix it for an admin and who to ask for anyone else.
+ * Nothing while there is nothing to say.
+ */
+function TeamPlacementNotice({
+  bridge,
+  manage,
+}: {
+  bridge: RemoteBridge;
+  manage: (() => void) | null;
+}) {
+  if (!bridge.teamPlacementSupported || bridge.channelCreationBlocker === null) return null;
+  return (
+    <Alert variant="info">
+      <AlertDescription className="text-foreground">
+        <p>{bridge.channelCreationBlocker}</p>
+        {manage === null && <p>Ask a workspace admin to add Switch to a team.</p>}
+      </AlertDescription>
+      {manage !== null && (
+        <AlertAction>
+          <Button size="sm" variant="outline" onClick={manage}>
+            Manage Microsoft Teams…
+          </Button>
+        </AlertAction>
+      )}
+    </Alert>
+  );
+}
+
 function PlatformCard({
   icon,
   title,
@@ -1089,6 +1130,7 @@ function WalkThroughStep<B extends RemoteBridge>({
   setGuarded: (guarded: boolean) => void;
   onClose: () => void;
 }) {
+  const manageTeams = services.manageTeams;
   switch (step.kind) {
     case 'connect':
       return steps.renderConnect({
@@ -1174,6 +1216,18 @@ function WalkThroughStep<B extends RemoteBridge>({
             chosenId={step.bridge.id}
             disabled={false}
             onChoose={onChooseBridge}
+          />
+          <TeamPlacementNotice
+            bridge={step.bridge}
+            manage={
+              manageTeams === null
+                ? null
+                : () => {
+                    // One dialog at a time: the app's own opens once this one is gone.
+                    onClose();
+                    manageTeams(step.bridge);
+                  }
+            }
           />
           {services.inviteCommand(step.bridge, agentName)}
         </WalkThroughFrame>
