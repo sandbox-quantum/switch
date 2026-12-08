@@ -9,13 +9,16 @@ import {
   createBridge,
   detachLinkedRoom,
   errorText,
+  fetchLeavePreview,
   fetchRoom,
   fetchSession,
   fetchTeamPlacements,
   fetchTeamsAppPackage,
   issueLinkCode,
+  leaveOrganization,
   logout,
   oidcLoginUrl,
+  ownedRefusal,
   registerKnownAgent,
   registerOtherAgent,
   removeBridgeFromTeam,
@@ -376,5 +379,59 @@ describe("a write refused as invalid", () => {
     const failed = await send().catch((err: unknown) => err);
     expect(failed).toBeInstanceOf(ApiError);
     expect((failed as ApiError).message).toBe("String should have at most 200 characters");
+  });
+});
+
+describe("leaving an organization", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads what leaving would do from the organization's leave route", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            organization: { id: "org/1", name: "Acme" },
+            linked: true,
+            workspaces: [],
+            belongings: { agents: [], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+            refusal: null,
+          }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const preview = await fetchLeavePreview("org/1");
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/gateway/organizations/org%2F1/leave");
+    expect(init.method).toBe("GET");
+    expect(preview.linked).toBe(true);
+  });
+
+  it.each([
+    [true, "delete_owned=true"],
+    [false, "delete_owned=false"],
+  ])("says whether to delete what the caller owns (%s)", async (deleteOwned, query) => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true, warning: null, deleted: null }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await leaveOrganization("org-1", deleteOwned);
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`/gateway/organizations/org-1/leave?${query}`);
+    expect(init.method).toBe("POST");
+  });
+
+  it("refuses with what the caller owns when they didn't ask for it to be deleted", async () => {
+    const owned = { agents: ["notes-bot"], machines: 1, cloud_boxes: 0, service_connections: 0, handed_over: {} };
+    respond(409, { detail: { error: "owns_agents", message: "You own notes-bot.", owned } });
+
+    const err = await leaveOrganization("org-1", false).catch((e: unknown) => e);
+
+    expect((err as ApiError).message).toBe("You own notes-bot.");
+    expect(ownedRefusal(err)).toEqual(owned);
   });
 });

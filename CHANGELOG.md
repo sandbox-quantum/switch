@@ -64,6 +64,24 @@ version of their own to them without also giving them a release of their own.
   replaces it without a reload once it exists. Get started takes
   `?start=<provider>` to start straight away, and its telemetry says when a
   start came from one of these entries.
+- **People leave a Switch Cloud organization themselves.** The dashboard's
+  Account page lists your organizations, each with Leave, and Switch
+  Console's Settings → Account does the same; an Org Admin can also leave
+  from their own row on the organization's Users page while another Org Admin
+  remains. Before anything changes, the dialog shows the workspaces you
+  leave, who receives what you own there (rooms, documents, templates and the
+  like), and the agents, devices and Switch Cloud machine that would be
+  deleted, which you confirm separately. Rooms you started as chats stay as
+  they are, with the people in them, and the dialog says how many. It also says that leaving removes you
+  from the organization in Switch Trust too, since both share one membership.
+  Switch deletes that membership itself, so an admin can invite you back
+  later, and signing in again doesn't bring the organization back. Leaving is
+  refused, with what to do first, for the organization's last Org Admin (as
+  WorkOS has it now, not only as Switch last read it) and for the last admin
+  of a workspace other people are in. If WorkOS can't be reached or refuses,
+  nothing changes. Afterwards you land in another organization's workspace,
+  or in onboarding when you have none. `GET /organizations/{id}/leave` answers
+  what leaving would do.
 - **An agent asked to let more people talk to it finds the tool for it.**
   `get_agent_detail`, `update_agent_detail` and the refusal an agent gets for
   changing itself now name `request_agent_rule`. An agent with only the tool
@@ -478,6 +496,17 @@ version of their own to them without also giving them a release of their own.
   hosted in Switch, the dashboard's left-hand People list re-reads its members
   whenever the pushed chat says who is in the room changed, not only after the
   page's own Add or Remove.
+- **Behavior change: leaving a linked organization is no longer refused.**
+  `POST /organizations/{id}/leave` used to refuse every organization whose
+  members WorkOS keeps, every Org Admin, and anyone still in one of its
+  workspaces. For such an organization it now leaves, from every workspace
+  of it, and takes `delete_owned`, as removing a member does; its answer adds
+  `warning` and `deleted`. `DELETE /organizations/current/members/{id}` with
+  your own id no longer answers "Ask another Org Admin to remove you." in
+  such an organization: it leaves the same way. Organizations Switch keeps
+  itself are left as before. In a workspace with no other admin, what a
+  person leaving or removed from such an organization owned now passes to the
+  organization's longest-standing other Org Admin instead of staying theirs.
 - **Adding a device is two short steps.** The dashboard's Add a device dialog
   first asks for the device's name and description, then shows the one command
   to paste in a terminal on it, with what it needs in a line. The command for

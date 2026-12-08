@@ -555,6 +555,10 @@
   ],
   [
    "GET",
+   "/organizations/{organization_id}/leave"
+  ],
+  [
+   "GET",
    "/packages"
   ],
   [

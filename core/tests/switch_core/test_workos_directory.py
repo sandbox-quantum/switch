@@ -20,12 +20,14 @@ from switch_core.organization_directory import (
     DirectoryRefusal,
     DirectorySignInRequired,
     DirectoryUnavailable,
+    LocalDirectory,
     MemberChange,
 )
 from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
 from switch_core.workos_directory import (
     EventCursorRejected,
     WorkOSDirectory,
+    WorkOSRefused,
     applicable_customer_id,
     customer_id_of,
 )
@@ -967,3 +969,241 @@ class TestWhoCreatedAnOrganization:
             await _directory(
                 lambda request: httpx.Response(503, json={"message": "Down."})
             ).created_by("org_A")
+
+
+class TestDeletingWithTheAPIKey:
+    @pytest.mark.parametrize("status", [200, 202, 204])
+    async def test_a_deletion_workos_accepts_is_done(self, status: int) -> None:
+        asked: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers["Authorization"] == f"Bearer {KEY}"
+            asked.append((request.method, request.url.path))
+            return httpx.Response(status)
+
+        await _directory(handler)._delete(
+            "/user_management/organization_memberships/om_1"
+        )
+
+        assert asked == [("DELETE", "/user_management/organization_memberships/om_1")]
+
+    async def test_what_workos_no_longer_has_is_gone_already(self) -> None:
+        directory = _directory(lambda request: httpx.Response(404))
+
+        await directory._delete("/user_management/organization_memberships/om_1")
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 409, 500])
+    async def test_a_refusal_says_what_workos_answered(self, status: int) -> None:
+        directory = _directory(
+            lambda request: httpx.Response(status, json={"message": "Not allowed."})
+        )
+
+        with pytest.raises(WorkOSRefused) as refused:
+            await directory._delete("/user_management/organization_memberships/om_1")
+
+        assert refused.value.status_code == status
+        assert "Not allowed." in refused.value.message
+
+    async def test_an_unreachable_workos_is_unavailable(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused")
+
+        with pytest.raises(DirectoryUnavailable, match="could not be reached"):
+            await _directory(handler)._delete(
+                "/user_management/organization_memberships/om_1"
+            )
+
+
+class _Memberships:
+    """WorkOS's memberships, `(id, user, organization, status)`, listed to the
+    API key filtered as asked and deleted with it."""
+
+    def __init__(self, memberships: list[tuple[str, str, str, str]]) -> None:
+        self.memberships = memberships
+        self.requests: list[httpx.Request] = []
+        self.deleted: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert request.headers["Authorization"] == f"Bearer {KEY}"
+        path = "/user_management/organization_memberships"
+        if request.method == "DELETE":
+            membership_id = request.url.path.removeprefix(f"{path}/")
+            self.deleted.append(membership_id)
+            self.memberships = [m for m in self.memberships if m[0] != membership_id]
+            return httpx.Response(202)
+        assert request.url.path == path
+        params = request.url.params
+        statuses = params.get_list("statuses") or ["active"]
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": membership_id,
+                        "user_id": user_id,
+                        "organization_id": organization_id,
+                        "role": {"slug": "viewer"},
+                        "status": status,
+                    }
+                    for membership_id, user_id, organization_id, status in (
+                        self.memberships
+                    )
+                    if user_id == params.get("user_id", user_id)
+                    and organization_id
+                    == params.get("organization_id", organization_id)
+                    and status in statuses
+                ],
+                "list_metadata": {"after": None},
+            },
+        )
+
+
+class TestLeaving:
+    """Someone leaving a linked organization themselves: their memberships
+    of it are deleted with the API key, whatever their status."""
+
+    async def test_every_membership_of_the_organization_is_deleted(self) -> None:
+        workos = _Memberships(
+            [
+                ("om_active", "user_ada", "org_a", "active"),
+                ("om_inactive", "user_ada", "org_a", "inactive"),
+                ("om_pending", "user_ada", "org_a", "pending"),
+                ("om_elsewhere", "user_ada", "org_b", "active"),
+                ("om_bob", "user_bob", "org_a", "active"),
+            ]
+        )
+
+        await _directory(workos).leave(LINKED, "user_ada")  # type: ignore[arg-type]
+
+        assert sorted(workos.deleted) == ["om_active", "om_inactive", "om_pending"]
+        assert [m[0] for m in workos.memberships] == ["om_elsewhere", "om_bob"]
+        [listed] = [r for r in workos.requests if r.method == "GET"]
+        assert listed.url.params.get_list("statuses") == [
+            "active",
+            "inactive",
+            "pending",
+        ]
+        assert listed.url.params["organization_id"] == "org_a"
+
+    async def test_a_membership_of_another_organization_listed_is_left_alone(
+        self,
+    ) -> None:
+        """Only what names the linked organization goes, whatever WorkOS
+        answers the filter with."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "GET", "nothing should be deleted"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "om_b", "organization_id": "org_b", "status": "active"}
+                    ]
+                },
+            )
+
+        await _directory(handler).leave(LINKED, "user_ada")  # type: ignore[arg-type]
+
+    async def test_an_organization_nobody_linked_asks_nothing(self) -> None:
+        workos = _Memberships([("om_a", "user_ada", "org_a", "active")])
+
+        await _directory(workos).leave(
+            SimpleNamespace(workos_organization_id=None),  # type: ignore[arg-type]
+            "user_ada",
+        )
+
+        assert workos.requests == []
+
+    async def test_someone_with_no_workos_identity_asks_nothing(self) -> None:
+        workos = _Memberships([("om_a", "user_ada", "org_a", "active")])
+
+        await _directory(workos).leave(LINKED, None)  # type: ignore[arg-type]
+
+        assert workos.requests == []
+
+    async def test_a_deletion_workos_refuses_is_raised(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "DELETE":
+                return httpx.Response(403, json={"message": "Not allowed."})
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "om_a", "organization_id": "org_a", "status": "active"}
+                    ]
+                },
+            )
+
+        with pytest.raises(DirectoryUnavailable) as raised:
+            await _directory(handler).leave(LINKED, "user_ada")  # type: ignore[arg-type]
+        assert raised.value.message == (
+            "WorkOS refused to remove your membership (it answered 403)."
+        )
+        assert isinstance(raised.value.__cause__, WorkOSRefused)
+
+    async def test_switchs_own_directory_does_nothing(self) -> None:
+        directory = LocalDirectory()
+
+        await directory.leave(LINKED, "user_ada")  # type: ignore[arg-type]
+        assert await directory.other_admins(LINKED, "user_ada") is None  # type: ignore[arg-type]
+
+
+class TestCountingOtherOrgAdmins:
+    """The Org Admins WorkOS lists now, besides the person asking."""
+
+    @staticmethod
+    def _listing(roles: dict[str, str]):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.params["organization_id"] == "org_a"
+            assert "user_id" not in request.url.params
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "user_id": user_id,
+                            "organization_id": "org_a",
+                            "role": {"slug": role},
+                        }
+                        for user_id, role in roles.items()
+                    ]
+                },
+            )
+
+        return handler
+
+    async def test_another_org_admin_is_counted(self) -> None:
+        directory = _directory(
+            self._listing(
+                {"user_ada": "org_admin", "user_cy": "org_admin", "user_bob": "viewer"}
+            )
+        )
+
+        assert await directory.other_admins(LINKED, "user_ada") == 1  # type: ignore[arg-type]
+
+    async def test_none_besides_them_is_none_left(self) -> None:
+        directory = _directory(
+            self._listing({"user_ada": "org_admin", "user_bob": "editor"})
+        )
+
+        assert await directory.other_admins(LINKED, "user_ada") == 0  # type: ignore[arg-type]
+
+    async def test_someone_with_no_workos_identity_counts_every_one(self) -> None:
+        directory = _directory(self._listing({"user_cy": "org_admin"}))
+
+        assert await directory.other_admins(LINKED, None) == 1  # type: ignore[arg-type]
+
+    async def test_an_organization_nobody_linked_is_switchs_to_count(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("WorkOS was asked about an unlinked organization")
+
+        directory = _directory(handler)
+
+        assert (
+            await directory.other_admins(
+                SimpleNamespace(workos_organization_id=None),  # type: ignore[arg-type]
+                "user_ada",
+            )
+            is None
+        )

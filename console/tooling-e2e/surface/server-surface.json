@@ -812,6 +812,11 @@
       "flags": []
     },
     {
+      "route": "GET /gateway/organizations/{organization_id}/leave",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/packages",
       "auth": "session",
       "flags": []

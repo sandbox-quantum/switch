@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
@@ -716,5 +717,112 @@ describe("Deleting your account with a cloud box in each workspace", () => {
     expect(
       await dialog.findByText(/Your Switch Cloud box and all its files will be removed,/),
     ).toBeTruthy();
+  });
+});
+
+describe("Your organizations", () => {
+  const ORGANIZATIONS = [
+    { id: "org-1", slug: "acme", name: "Acme", role: "member" },
+    { id: "org-2", slug: "globex", name: "Globex", role: "org_admin" },
+  ];
+
+  // A list is answered as `[200, list]`: a bare array reads as `[status, body]`.
+
+  /** Signed in to Acme's workspace, with the session read again on leaving. */
+  function signedInToAcme() {
+    vi.mocked(useAuth).mockReturnValue({
+      ...auth,
+      session: { user: { id: "u1" }, tenant: { id: "w1", organization_id: "org-1" } },
+      refresh: vi.fn(async () => {}),
+    } as unknown as ReturnType<typeof useAuth>);
+  }
+
+  async function organizationsCard() {
+    const card = within(await screen.findByRole("region", { name: "Your organizations" }));
+    await card.findByRole("list", { name: "Organizations" });
+    return card;
+  }
+
+  it("lists each organization you're in with Leave, those without a workspace too, once each", async () => {
+    signedInToAcme();
+    answer({
+      "GET /auth/me": me(),
+      "GET /organizations": [200, ORGANIZATIONS],
+      "GET /organizations/without-workspace": [
+        200,
+        [
+          { id: "org-3", name: "Initech" },
+          { id: "org-2", name: "Globex" },
+        ],
+      ],
+    });
+    render(<AccountPage />);
+    const card = await organizationsCard();
+
+    const rows = card.getAllByRole("listitem");
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Acme", "Globex", "Initech"]);
+    for (const row of rows) {
+      expect(within(row).getByRole("button", { name: "Leave" })).toBeTruthy();
+    }
+    expect(within(rows[2]).getByText("You're in none of its workspaces.")).toBeTruthy();
+    expect(within(rows[0]).queryByText("You're in none of its workspaces.")).toBeNull();
+  });
+
+  it("opens the leave preview for the organization picked, and lists it no more once left", async () => {
+    signedInToAcme();
+    let listed = ORGANIZATIONS;
+    const calls = answer({
+      "GET /auth/me": me(),
+      "GET /organizations": () => [200, listed],
+      "GET /organizations/without-workspace": [200, []],
+      "GET /organizations/org-2/leave": {
+        organization: { id: "org-2", name: "Globex" },
+        linked: true,
+        workspaces: [
+          {
+            id: "w2",
+            name: "Globex HQ",
+            handed_over_to: { id: "u9", name: "Cy Admin", email: "cy@example.test" },
+          },
+        ],
+        belongings: { agents: [], machines: 0, cloud_boxes: 0, service_connections: 0, handed_over: {} },
+        refusal: null,
+      },
+      "POST /organizations/org-2/leave": () => {
+        listed = ORGANIZATIONS.filter((o) => o.id !== "org-2");
+        return { ok: true, warning: null, deleted: null };
+      },
+    });
+    render(
+      <MemoryRouter>
+        <AccountPage />
+      </MemoryRouter>,
+    );
+    const card = await organizationsCard();
+    fireEvent.click(within(card.getByRole("listitem", { name: "Globex" })).getByRole("button", { name: "Leave" }));
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Leave Globex?" }));
+    expect(await dialog.findByText(/passes to Cy Admin \(cy@example\.test\)/)).toBeTruthy();
+    expect(dialog.getByText(/Switch Trust/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Leave" }));
+
+    expect(await card.findByText("You left Globex.")).toBeTruthy();
+    await waitFor(() => expect(card.queryByRole("listitem", { name: "Globex" })).toBeNull());
+    expect(card.getByRole("listitem", { name: "Acme" })).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.query).toBe("delete_owned=false");
+  });
+
+  it("says so when the organizations can't be read", async () => {
+    signedInToAcme();
+    answer({
+      "GET /auth/me": me(),
+      "GET /organizations": [500, { detail: "Database unavailable" }],
+      "GET /organizations/without-workspace": [200, []],
+    });
+    render(<AccountPage />);
+    const card = within(await screen.findByRole("region", { name: "Your organizations" }));
+    expect((await card.findByRole("alert")).textContent).toBe(
+      "Couldn't read which organizations you're in: Database unavailable",
+    );
   });
 });
