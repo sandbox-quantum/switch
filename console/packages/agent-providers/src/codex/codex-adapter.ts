@@ -77,7 +77,7 @@ const PROVIDER = 'codex';
 const CLIENT_NAME = 'switch-console';
 const CLIENT_VERSION = '0.1.0';
 
-export const CODEX_SIGN_IN_REQUIRED = 'Sign in on the execution machine with codex login.';
+export const CODEX_SIGN_IN_REQUIRED = 'Run codex login on this device to sign in.';
 
 /**
  * Signed out with no auth.json on the machine: Codex reads a keyring login as

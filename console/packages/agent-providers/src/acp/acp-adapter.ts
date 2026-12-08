@@ -115,7 +115,7 @@ export async function checkAcpSignIn(
     await handshake();
     return readiness(
       'unknown',
-      `${hooks.label} started but has no sign-in check. If its sessions fail, sign in on the execution machine with ${loginCommandOf(hooks, input.binaryPath)}.`
+      `${hooks.label} started but has no sign-in check. If its sessions fail, run ${loginCommandOf(hooks, input.binaryPath)} on this device to sign in.`
     );
   } finally {
     await client?.dispose();

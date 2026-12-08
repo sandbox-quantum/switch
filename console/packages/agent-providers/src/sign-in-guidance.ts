@@ -4,10 +4,10 @@ import { SIGNED_OUT_ERROR } from './readiness';
  * What a person is told to do when a provider is not signed in where an agent
  * runs, worded for where that is.
  *
- * The providers' own messages say "sign in on the execution machine with
- * `codex login`", with tips about keyrings and environment variables. On
+ * The providers' own messages say to run their login command (`codex login`)
+ * on the device, with tips about keyrings and environment variables. On
  * Switch Cloud nobody can run a command there, and on a person's own computer
- * the message reaches a chat, where "execution machine" means little. Both
+ * the message reaches a chat, far from that device. Both
  * point at Settings → AI providers in Switch Console, which lists every
  * device's providers and signs them in.
  */
@@ -74,8 +74,7 @@ export function withoutTerminalCodes(text: string): string {
  * Why a session host stopped, as `failure.json` records it: Console shows it,
  * and off Switch Cloud the room is told it. A provider that is not signed in
  * is said in the same words for every provider, with where to sign it in,
- * rather than the CLI's own advice ("sign in on the execution machine with
- * codex login", keyrings) and whatever its log printed after. Anything else
+ * rather than the CLI's own advice (its login command, keyrings) and whatever its log printed after. Anything else
  * is kept, without the terminal colour codes a CLI's log carries.
  * `hosted` is null when the host stopped before it knew its provider.
  */

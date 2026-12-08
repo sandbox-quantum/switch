@@ -3216,7 +3216,7 @@ function switchOperations(answers: { owner: string | null; refuseTargeted?: bool
   return calls;
 }
 
-const SIGN_IN = 'Sign in on the execution machine with claude auth login.';
+const SIGN_IN = 'Run claude auth login on this device to sign in.';
 const quiet = { info: () => {}, warn: () => {} };
 
 it('keeps a message whose session cannot start, tells the room once in plain words, and answers it once it can', async () => {
