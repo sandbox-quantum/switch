@@ -277,22 +277,31 @@ afterEach(() => {
 });
 
 describe("ChatsPage", () => {
-  it("lists the person's agents and those they chat with, newest direct chat first", async () => {
+  it("lists only the person's own agents, newest direct chat first", async () => {
     renderAt(
       "/chats",
       storeWith([
         chat("c-old", "a1", { lastMessage: sent(1, "01") }),
-        chat("c-new", "a4", { lastMessage: sent(2, "02"), unreadCount: 3 }),
+        chat("c-new", "a2", { lastMessage: sent(2, "02"), unreadCount: 3 }),
       ]),
     );
     const list = await screen.findByLabelText("Your agents");
-    await waitFor(() => expect(within(list).getAllByTitle(/./)).toHaveLength(3));
+    await waitFor(() => expect(within(list).getAllByTitle(/./)).toHaveLength(2));
     expect(
       within(list)
         .getAllByTitle(/./)
         .map((row) => row.getAttribute("title")),
-    ).toEqual(["shared-helper", "notes-helper", "researcher"]);
+    ).toEqual(["researcher", "notes-helper"]);
     expect(within(list).getByLabelText("3 unread")).toBeTruthy();
+  });
+
+  it("leaves another person's agent out, even one the person has a chat with, admin or not", async () => {
+    auth.canAdminTenant = true;
+    renderAt("/chats", storeWith([chat("c-theirs", "a4", { lastMessage: sent(2, "02") })]));
+    const list = await screen.findByLabelText("Your agents");
+    await waitFor(() => expect(within(list).getAllByTitle(/./)).toHaveLength(2));
+    expect(within(list).queryByTitle("shared-helper")).toBeNull();
+    expect(within(list).queryByTitle("someone-elses")).toBeNull();
   });
 
   it("opens the first agent, and with it its latest chat, when nothing is open", async () => {
@@ -300,10 +309,10 @@ describe("ChatsPage", () => {
       "/chats",
       storeWith([
         chat("c-old", "a1", { lastMessage: sent(1, "01") }),
-        chat("c-new", "a4", { lastMessage: sent(2, "02") }),
+        chat("c-new", "a2", { lastMessage: sent(2, "02") }),
       ]),
     );
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a4"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/chats/agents/a2"));
     expect((await screen.findByTestId("chat-panel")).textContent).toBe("c-new");
   });
 

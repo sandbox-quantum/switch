@@ -157,16 +157,14 @@ function adaptMachineForMove(
 }
 
 /**
- * The agents the Chats page lists, as Console's sidebar does: the person's
- * own and any they have a chat with, by their newest direct chat.
+ * The agents the Chats page lists: the person's own and nobody else's, by
+ * their newest direct chat. An admin can see every agent in the workspace,
+ * and another person's agent can be in a chat with them; neither is listed.
  */
 function listedAgents(agents: AgentListEntry[], chats: ChatsStore, userId: string | null) {
-  const inChats = new Set(
-    [...chats.chats.values()].flatMap((chat) => chat.agents.map((each) => each.id)),
-  );
   return byLatestDirectChat(
     agents
-      .filter((agent) => agent.owner_id === userId || inChats.has(agent.id))
+      .filter((agent) => agent.owner_id === userId)
       .map((agent) => ({ ...agent, agentId: agent.id })),
     chats.userId === null ? null : chats.chats.values(),
   );
