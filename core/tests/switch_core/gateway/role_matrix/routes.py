@@ -1455,6 +1455,11 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/service-connections/{service}/agents": get(
         f"{G}/service-connections/github/agents", SELF
     ),
+    "GET /gateway/service-connections/{service}/tool-levels": get(
+        f"{G}/service-connections/stripe/tool-levels",
+        anyone(ok=422),
+        why="Your own connection's tools; Stripe is not set up here.",
+    ),
     "GET /gateway/service-connections/{service}/workspace": get(
         f"{G}/service-connections/github/workspace", admins()
     ),

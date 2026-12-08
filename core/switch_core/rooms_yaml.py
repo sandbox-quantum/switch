@@ -1272,6 +1272,8 @@ class RoomYamlService:
         if console:
             assert owner is not None and self._console_rooms is not None
             await self._add_console_owner(result.room, owner, self._console_rooms)
+        if origin is not None:
+            await self._rooms.tell_made_by_agent(result.room, origin.agent_id)
         if on_room_made is not None:
             await on_room_made(result.room.name, room_id)
         failures: list[dict[str, Any]] = list(result.failed_attachments)

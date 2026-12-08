@@ -143,9 +143,10 @@ Confluence (Atlassian), GitHub, Google (Gmail, Drive, Calendar) and the like.
 `get_my_context` lists the services your owner connected and whether each is
 "active" or "not_connected".
 
-- **Connected:** say in the proposal which ones you will give it and with what
-  access (read or write), for example "and I'll give it read access to your
-  GitHub". After they say yes and the agent is created, grant them with
+- **Connected:** say in the proposal which ones you will give it, and offer read
+  or write only where `get_my_context` lists the level in the service's
+  `access_levels`; where that is empty the grant is on or off and gives what
+  your owner's connection has. After they say yes and the agent is created, grant them with
   `set_agent_service`. Only your owner's own agents, and only after a yes to
   that: it hands over their access.
 - **Not connected:** say so in the proposal and link

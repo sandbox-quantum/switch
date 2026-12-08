@@ -624,6 +624,46 @@ async def test_a_connection_through_a_replaced_app_needs_reconnecting(
     assert github["connection"] == "needs_reauthorization"
 
 
+async def test_it_says_which_access_a_grant_of_each_service_may_ask_for(
+    harness: Harness, client: httpx.AsyncClient
+) -> None:
+    """Only a service Switch mints a token for takes a level, and only on a
+    sign-in: everything else is on or off, and offering "read only" there
+    is offering a grant that will be refused."""
+    harness.protocol.service_broker = harness.broker
+    buddy_id, key, ada_id = await _setup(harness)
+
+    async def levels(slug: str) -> tuple[list[str], str | None]:
+        entry = _service(await _context(client, buddy_id, key), slug)
+        return entry["access_levels"], entry["on_or_off_gives"]
+
+    assert await levels("github") == (["read", "write"], None)
+    assert await levels("google-workspace") == ([], None)
+
+    async with harness.session_factory() as session:
+        await connect_github(session, ada_id, TEST_KEYRING)
+        await session.commit()
+    assert await levels("github") == (["read", "write"], None)
+
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(consent="read")
+        )
+        await session.commit()
+    assert await levels("github") == (["read"], None)
+
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(ServiceConnection)
+            .where(ServiceConnection.user_id == ada_id)
+            .values(method="token", consent="write")
+        )
+        await session.commit()
+    assert await levels("github") == ([], "credential")
+
+
 async def test_it_tells_an_agent_what_it_was_granted(
     harness: Harness, client: httpx.AsyncClient
 ) -> None:

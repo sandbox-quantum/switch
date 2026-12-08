@@ -18,7 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from switch_core.agent_runs import RunRefused, RunState, run_control
 from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
-from switch_core.db.models import AgentSessionActivityItem, Room, User
+from switch_core.db.models import (
+    AgentSessionActivityItem,
+    Room,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.room_store import RoomStore, readable_by
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
@@ -76,9 +81,14 @@ async def _run(
     *,
     user: User,
 ) -> TemplateRun | None:
+    tenant_id = require_tenant_id()
     rooms = await room_store.run_rooms(session, root_id)
     root = next((r for r in rooms if r.id == root_id), None)
     if root is None:
+        root = await room_store.get(session, root_id)
+        if root is not None:
+            rooms = [root, *rooms]
+    if root is None or root.tenant_id != tenant_id:
         return None
     agent_names: dict[str, str] = {}
     for agent_id in {r.created_by_agent_id for r in rooms if r.created_by_agent_id}:

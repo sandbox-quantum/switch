@@ -43,6 +43,8 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.chats import is_console_chat
+from switch_core.clients.actor import SystemActor
+from switch_core.clients.admin_messages import AdminMessageType
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event, request_actor
 from switch_core.db.models import (
@@ -167,6 +169,13 @@ class RoleSpec(BaseModel):
     name: str
     instructions: str
     exclusive: bool = False
+
+
+def _listed(names: list[str]) -> str:
+    """ "Ada", "Ada and Bea", "Ada, Bea and Cy"."""
+    if len(names) < 3:
+        return " and ".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 class RoomCreateConfig(BaseModel):
@@ -494,14 +503,110 @@ class RoomService:
         return self._chats
 
     async def _join_people(
-        self, tenant_id: str, room_id: str, user_names: list[str], user_ids: list[str]
+        self,
+        tenant_id: str,
+        room_id: str,
+        user_names: list[str],
+        user_ids: list[str],
+        *,
+        announce: bool,
     ) -> list[str]:
         """`ChatService.join_people`; the names that did not make it."""
         if not user_names and not user_ids:
             return []
         return await self.chats.join_people(
-            tenant_id, room_id, user_names=user_names, user_ids=user_ids
+            tenant_id,
+            room_id,
+            user_names=user_names,
+            user_ids=user_ids,
+            announce=announce,
         )
+
+    async def tell_added(self, room: Room, names: list[str]) -> None:
+        """Say in `room` that `names` were added to it. Only a room no
+        messaging app carries is told: a channel's own app says who joined
+        it. The line is what makes the room unread for the people in it,
+        the one sign someone put in a room gets."""
+        if not names:
+            return
+        verb = "was" if len(names) == 1 else "were"
+        await self._tell(room, f"{_listed(names)} {verb} added to this room.")
+
+    async def tell_made_by_agent(self, room: Room, creator_agent_id: str) -> None:
+        """`tell_added` for a room an agent made: who made it, and with
+        whom. The people it was made for were not there to see it made, so
+        this is asked once they are all in it: someone who joins after the
+        line starts reading past it."""
+        if room.bridge_id is not None:
+            return
+        async with tenant_session(self._session_factory, room.tenant_id) as session:
+            creator = await self._agent_store.get(session, creator_agent_id)
+            agents = [
+                agent
+                for agent_id in await self._room_store.get_agent_ids(session, room.id)
+                if agent_id != creator_agent_id
+                and (agent := await self._agent_store.get(session, agent_id))
+                is not None
+            ]
+            people = (
+                [user.name for user, _ in await self._chats.members(session, room)]
+                if self._chats is not None
+                else []
+            )
+        await self.tell_created(
+            room,
+            creator.display_name or creator.name if creator is not None else None,
+            [*people, *(agent.display_name or agent.name for agent in agents)],
+        )
+
+    async def tell_created(
+        self, room: Room, creator: str | None, names: list[str]
+    ) -> None:
+        """Say in `room` who made it and with whom, as `tell_added` does."""
+        made = (
+            f"{creator} created this room"
+            if creator is not None
+            else "This room was created"
+        )
+        await self._tell(
+            room, f"{made} with {_listed(names)}." if names else f"{made}."
+        )
+
+    def _admin(self, tenant_id: str) -> SystemActor | None:
+        """The workspace's admin client, which posts Switch's own notices."""
+        return next(
+            (
+                client
+                for client in self._client_lifecycle.get_by_type("admin", tenant_id)
+                if isinstance(client, SystemActor)
+            ),
+            None,
+        )
+
+    async def _tell(self, room: Room, body: str) -> None:
+        if room.bridge_id is not None:
+            return
+        admin = self._admin(room.tenant_id)
+        if admin is None:
+            logger.warning(
+                "No admin client is running for tenant %s, so room %s was not told: %s",
+                room.tenant_id,
+                room.id,
+                body,
+            )
+            return
+        # The membership is already committed: a line that does not land is
+        # reported, and the add stands.
+        try:
+            with tenant_scope(room.tenant_id):
+                await admin.send_admin(
+                    room.transport_room_id,
+                    body,
+                    message_type=AdminMessageType.ROOM_MEMBERSHIP,
+                    thread_root_id=None,
+                )
+        except Exception:
+            logger.warning("Could not tell room %s: %s", room.id, body, exc_info=True)
 
     def on_room_agents_changed(
         self, listener: Callable[[str, list[str]], Awaitable[None]]
@@ -577,6 +682,14 @@ class RoomService:
                 seen.add(child.id)
                 result.append(child.id)
         return result
+
+    async def _shown_names(
+        self, tenant_id: str, agent_ids: Collection[str]
+    ) -> list[str]:
+        """The agents as people are shown them: by display name, else name."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            agents = [await self._agent_store.get(session, i) for i in agent_ids]
+        return [a.display_name or a.name for a in agents if a is not None]
 
     async def _resolve_ids_to_names(self, agent_ids: list[str]) -> list[str]:
         async with self._session_factory() as session:
@@ -1743,6 +1856,7 @@ class RoomService:
                     room.id,
                     config.user_names or [],
                     [creator_id] if creator_id else [],
+                    announce=False,
                 )
             ]
 
@@ -2040,6 +2154,10 @@ class RoomService:
         logger.info("Added %d agents to room %s", len(agent_ids), room_id)
         await self.room_agents_changed(room.tenant_id, [room.id])
         self.room_changed(room.tenant_id, room.id)
+        if room.bridge_id is None:
+            await self.tell_added(
+                room, await self._shown_names(room.tenant_id, inserted)
+            )
 
         if inserted:
             emit_safely(
@@ -2142,22 +2260,26 @@ class RoomService:
                     f"A room's name must be 1 to {ROOM_NAME_MAX} characters."
                 )
         room = await self._load_room(room_id)
-        if (
-            read_visibility == "public"
-            and (
-                getattr(room, "bridge_id", None) is not None
-                or getattr(room, "external_channel_id", None) is not None
-                or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
-                or "retired_bridge" in (getattr(room, "metadata_", None) or {})
-            )
-            and not channel_is_public(getattr(room, "channel_type", None) or "")
+        if read_visibility == "public" and (
+            getattr(room, "bridge_id", None) is not None
+            or getattr(room, "external_channel_id", None) is not None
+            or getattr(room, "channel_type", None) in FIXED_MEMBERSHIP
+            or "retired_bridge" in (getattr(room, "metadata_", None) or {})
         ):
-            channel_type = getattr(room, "channel_type", None) or "channel_private"
-            raise ValueError(
-                f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
-                "cannot be public: only the channel's members can read the "
-                "channel, so the room must be private too."
-            )
+            channel_type = getattr(room, "channel_type", None)
+            if channel_type is None:
+                raise ValueError(
+                    "This room's channel type was never recorded, so Switch cannot "
+                    "tell whether the channel is public, and the room cannot be "
+                    "public until it is. A workspace admin can look the channel up "
+                    "from the private-channel rooms clean-up."
+                )
+            if not channel_is_public(channel_type):
+                raise ValueError(
+                    f"A room on a {_CHANNEL_WORDS.get(channel_type, channel_type)} "
+                    "cannot be public: only the channel's members can read the "
+                    "channel, so the room must be private too."
+                )
         tenant_id = room.tenant_id
         async with tenant_session(self._session_factory, tenant_id) as session:
             await self._room_store.update_fields(
@@ -2477,7 +2599,9 @@ class RoomService:
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
         if not room.bridge_id:
-            return await self._join_people(room.tenant_id, room.id, user_names, [])
+            return await self._join_people(
+                room.tenant_id, room.id, user_names, [], announce=True
+            )
         if not room.external_channel_id:
             raise ValueError(f"Room {room_id} has no channel on its messaging app")
         collaboration_core = self._collab_lifecycle.get(room.bridge_id)
@@ -2937,7 +3061,11 @@ class RoomService:
             )
         owners = [i for i in dict.fromkeys((room.owner_id, room.created_by)) if i]
         await self._join_people(
-            tenant_id, room.id, [], [*(user_id for user_id, _ in linked), *owners]
+            tenant_id,
+            room.id,
+            [],
+            [*(user_id for user_id, _ in linked), *owners],
+            announce=False,
         )
         for user_id, external_user_id in linked:
             logger.warning(

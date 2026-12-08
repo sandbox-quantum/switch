@@ -52,6 +52,42 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **A room in Switch says who was put in it.** A room no messaging app
+  carries gets a line when an agent makes it for people ("switch-buddy
+  created this room with Ada and Bea"), when someone makes a group with other
+  people, and whenever a person or an agent is added ("Bea was added to this
+  room"). The line is unread for the people in the room, so a room someone
+  was put in shows on its row, on the Rooms tab and on Chats, which nothing
+  did before. Rooms on a messaging app are not told: the app says who joined.
+- **Agents can see which access a connector takes before offering it.**
+  `get_my_context` lists, for each service, `access_levels` (what
+  `set_agent_service`'s `access` may be: read and write, read only, or none
+  where a grant is on or off) and `on_or_off_gives` (what an on-or-off grant
+  reaches on the owner's connection). Only GitHub connected by sign-in takes a
+  level; switch-buddy no longer offers "read only" for a service that cannot
+  give it.
+
+#### Changed
+- **Inviting to an organization kept in its account settings opens on the
+  shareable link.** An e-mail invitation there shows no link to pass on, so
+  the link is now what Invite users offers first, with Invite by email one
+  press away. Limiting a link to e-mail domains is labelled optional, and
+  says what leaving it empty does.
+- **An organization invite link says the organization it joins.** The join
+  page read "Join Default in Acme as Member", naming a workspace the person
+  never chose; it now reads "Join Acme as Member".
+- **switch-buddy makes an invite link by default.** Asked to invite someone,
+  it hands over a link to pass on, and e-mails an invitation only when asked
+  to. It no longer tries an e-mail first where the organization refuses one.
+
+#### Fixed
+- **An invite link works for someone who was also invited by e-mail.** In an
+  organization kept in its account settings, a person holding an e-mailed
+  invitation they had not accepted yet was refused by an invite link and told
+  to use the e-mail. The link now accepts that invitation for them, at the
+  role it names.
+
 ### [0.33.0] - 2026-12-08
 
 #### Added

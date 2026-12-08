@@ -21,6 +21,7 @@ import {
   CredentialRestarts,
   planReconcile,
   reconcile,
+  restartAgentsOn,
   type ReconcileDeps,
 } from '../reconcile';
 import { type AgentObservation, emptyObservation } from '../runtime';
@@ -364,6 +365,23 @@ describe('reconcile', () => {
       detail: 'launcher exploded',
     });
     expect(store.agent('agent-2')?.appliedRevision).toBe(1);
+  });
+});
+
+describe('signing a provider out on the box', () => {
+  it("restarts only that provider's agents whose host is running", async () => {
+    const cursorAgent = agent({}, { provider: 'cursor' });
+    const resting = agent({ agent_id: 'agent-2' }, { provider: 'cursor' });
+    const claudeAgent = agent({ agent_id: 'agent-3' });
+    const all = assignment(cursorAgent, resting, claudeAgent);
+    await reconcile(all, deps());
+    runtime.kill('agent-2', 'stopped until its next message');
+    const before = runtime.launches().length;
+    const restarted = await restartAgentsOn('cursor', all, deps());
+    expect(restarted).toEqual(['agent-1']);
+    const launched = runtime.launches().slice(before);
+    expect(launched.map((launch) => launch.agentId)).toEqual(['agent-1']);
+    expect(launched[0]!.options).toMatchObject({ restart: true });
   });
 });
 

@@ -4,6 +4,7 @@ import * as api from "../../data/api";
 import type { BridgeDetail, LinkedIdentity, PendingIdentity } from "../../data/api";
 import { bridgeDetail, linkedIdentity, pendingIdentity } from "../collaborations/testFixtures";
 import type { MyAccounts } from "./useMyAccounts";
+import { rememberLinkStart, takeLinkStart } from "./linkReturn";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
 vi.mock("../../data/AuthContext", () => ({
@@ -92,6 +93,33 @@ describe("YourAccountsSection", () => {
       section([slack], accounts([linkedIdentity({ id: "a1", external_username: "ada" })], []));
       expect(replace).toHaveBeenCalledWith("/chats/agents/a1?chat=r1&linked=b1#end");
       expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ignores stored return paths that could redirect to another site", () => {
+    for (const untrusted of [
+      "/\\attacker.com",
+      "/\\evil.com/path",
+      "//attacker.com/path",
+      "/\t/attacker.com",
+      "https://attacker.com/path",
+    ]) {
+      rememberLinkStart("b1", untrusted);
+      expect(takeLinkStart("b1")).toBeNull();
+    }
+
+    localStorage.setItem(
+      "switch.link-started-from.b1",
+      JSON.stringify({ path: "/\\attacker.com", at: Date.now() }),
+    );
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, pathname: "/settings/messaging-apps", search: "?linked=b1", replace });
+    try {
+      section([slack], accounts([linkedIdentity({ id: "a1", external_username: "ada" })], []));
+      expect(replace).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: "Your Slack account is linked" })).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
     }

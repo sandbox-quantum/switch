@@ -760,6 +760,19 @@ def _require_owners_controller(principal: Principal, owner_id: str | None) -> No
 
 
 @dataclass(frozen=True)
+class GrantChoices:
+    """What a grant of a service may ask for (`ServiceBroker.grant_choices`).
+    `levels` is what `access` takes, empty where a grant is on or off;
+    `gives` is what an on-or-off grant reaches on the owner's connection:
+    "read" or "write" as they consented, "credential" for whatever a pasted
+    token or keys allow, None with no connection."""
+
+    levels: tuple[AccessLevel, ...]
+    on_or_off: bool
+    gives: Literal["read", "write", "credential"] | None
+
+
+@dataclass(frozen=True)
 class _GrantTerms:
     name: str
     adapter: ServiceAdapter
@@ -2348,6 +2361,44 @@ class ServiceBroker:
             organization=standing.source == "organization",
         )
 
+    def grant_choices(
+        self,
+        standing: ServiceStanding,
+        service: str,
+        connection: ServiceConnection | None,
+    ) -> GrantChoices:
+        """What a grant of `service` may ask for on `connection`, where the
+        service stands as `standing`: the levels `access` takes, and what an
+        on-or-off grant gives. The rule `_grant_terms` refuses by, said ahead
+        of a grant so nobody proposes a level that will be refused.
+
+        A service that hands agents its owner's own token, unless its entry
+        sorts its tools by level, and any connection made with a pasted
+        credential, is on or off: no level to choose.
+        Elsewhere read is offered, and write where the service has that
+        level, the app it goes through allows it and the owner consented to
+        it. With no connection yet, the levels are what connecting can give."""
+        entry = self._catalog[service]
+        pasted = connection is not None and _pasted(connection)
+        if (_passes_through(entry) and not entry.definition.tools_by_level) or pasted:
+            return GrantChoices(
+                levels=(),
+                on_or_off=True,
+                gives=None
+                if connection is None
+                else "credential"
+                if pasted
+                else _consent(connection),
+            )
+        both: tuple[AccessLevel, ...] = ("read", "write")
+        levels = [level for level in both if _level_reach(entry, level) is not None]
+        if "write" in levels and (
+            self.read_only(standing, service) is not None
+            or (connection is not None and connection.consent != "write")
+        ):
+            levels.remove("write")
+        return GrantChoices(levels=tuple(levels), on_or_off=False, gives=None)
+
     async def summary(
         self,
         session: AsyncSession,
@@ -2433,7 +2484,7 @@ class ServiceBroker:
         refusal = self._method_refusal(entry.definition, connection.method)
         if refusal is not None:
             raise ServiceError(422, VALIDATION_ERROR, refusal, retryable=False)
-        on_or_off = _on_or_off(entry, connection)
+        on_or_off = self.grant_choices(standing, service, connection).on_or_off
         if on_or_off:
             if access is not None or tool_mode is not None or tools is not None:
                 raise ServiceError(

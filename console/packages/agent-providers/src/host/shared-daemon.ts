@@ -382,7 +382,10 @@ async function main(): Promise<void> {
                     : new Error(readiness.message);
                 if (readiness.status === 'unknown') console.warn(readiness.message);
               }
-            : null,
+            : config.start.provider === 'opencode' && daemonBox
+              ? // On a box every login is Switch's: a session with none can't answer.
+                async (input) => daemonBox.requireOpenCodeLogin(input.env)
+              : null,
         signal: stop.signal,
       });
     } catch (error) {

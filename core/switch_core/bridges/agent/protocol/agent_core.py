@@ -3757,6 +3757,7 @@ class AgentCore:
                         f"added: {e.message}"
                     ) from e
                 raise
+        await self.room_service.tell_made_by_agent(result.room, agent.id)
         return result
 
     async def _resolve_group_name(

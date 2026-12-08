@@ -2161,6 +2161,7 @@ async def preview_invitation(
             workspace_name=tenant.name,
             organization_name=organization.name if organization is not None else None,
             role=invitation.role,
+            joins_organization=invitation.organization_link,
         )
 
 
