@@ -1,10 +1,12 @@
+import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
 import { Loader2, X } from 'lucide-react';
-import { type ComponentType, useEffect, useRef, useState } from 'react';
+import { type ComponentType, useRef, useState } from 'react';
 import { agentInitials } from '../model/agent-avatar';
 import { cn } from '../model/cn';
 import { MENU_SURFACE_CLASS } from '../model/menu-surface';
 import { type Participant, pickerKey, searchParticipants } from '../model/participant-search';
 import { personColour } from '../model/person-colour';
+import { SHARED_UI_CLASS } from '../model/scope';
 
 /** How the app draws an agent: its avatar, and the colour its chip is tinted with (null for none). */
 export type ParticipantMarks = {
@@ -162,7 +164,6 @@ export function ParticipantPicker({
   inputId,
   autoFocus,
   busy,
-  overlay,
   fixed = [],
   busyLabel = 'Adding…',
   marks,
@@ -177,8 +178,6 @@ export function ParticipantPicker({
   autoFocus: boolean;
   /** A pick is being applied: the field takes no other until it is, and says so. */
   busy: boolean;
-  /** The results float over what follows the field; otherwise they push it down, as a dialog needs. */
-  overlay: boolean;
   /** Shown before the picks, and not removable: who is in the room regardless. */
   fixed?: FixedParticipant[];
   /** What the field says while `busy`. */
@@ -189,31 +188,9 @@ export function ParticipantPicker({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const field = useRef<HTMLInputElement>(null);
-  const pointerDown = useRef(false);
-  useEffect(() => {
-    const down = () => (pointerDown.current = true);
-    const up = () => (pointerDown.current = false);
-    window.addEventListener('pointerdown', down, true);
-    window.addEventListener('pointerup', up, true);
-    return () => {
-      window.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('pointerup', up, true);
-    };
-  }, []);
-  // Closing the list moves what follows it up; closed on a press, it would move a button out
-  // from under the pointer before the release, and that click would be lost. So a press
-  // elsewhere closes it after the release, once the click has landed.
-  const close = () => {
-    if (!pointerDown.current) return setOpen(false);
-    window.addEventListener(
-      'pointerup',
-      () =>
-        setTimeout(() => {
-          if (document.activeElement !== field.current) setOpen(false);
-        }),
-      { once: true }
-    );
-  };
+  const box = useRef<HTMLDivElement>(null);
+  // The list floats, so closing it moves nothing out from under the pointer.
+  const close = () => setOpen(false);
   const results = searchParticipants(candidates, picked, query);
   const current = Math.min(active, Math.max(results.length - 1, 0));
 
@@ -225,8 +202,9 @@ export function ParticipantPicker({
   };
 
   return (
-    <div className={cn(overlay && 'relative')}>
+    <div>
       <div
+        ref={box}
         // The standard input's border, radius and focus ring, around chips that wrap.
         className="focus-within:ring-primary/30 dark:bg-input/30 flex min-h-8 w-full flex-wrap items-center gap-1 rounded-md border border-border bg-transparent px-1 py-0.5 transition-[color,box-shadow] focus-within:border-border-primary focus-within:ring-2 hover:border-border-1"
         onClick={(event) =>
@@ -302,51 +280,71 @@ export function ParticipantPicker({
           </span>
         )}
       </div>
-      {open && (
-        // A dialog clips what overflows it, so there the list grows it instead of floating.
-        <div
-          id={`${inputId}-results`}
-          role="listbox"
-          className={cn(
-            'mt-1 max-h-60 overflow-y-auto p-1',
-            MENU_SURFACE_CLASS,
-            overlay && 'absolute inset-x-0 top-full z-20'
-          )}
-        >
-          {loading ? (
-            <p className="px-2.5 py-2 text-sm text-foreground-muted">Loading…</p>
-          ) : results.length === 0 ? (
-            <p className="px-2.5 py-2 text-sm text-foreground-muted">
-              {query.trim() === ''
-                ? 'Everyone you can add is already in.'
-                : `No agent or person matches “${query.trim()}”.`}
-            </p>
-          ) : (
-            results.map((participant, index) => (
-              <div
-                key={`${participant.kind}:${participant.id}`}
-                role="option"
-                aria-selected={index === current}
-                aria-disabled={busy}
-                // Keeps focus in the field, so the list stays open for the next pick.
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setActive(index)}
-                onClick={() => add(participant)}
-                className={cn(
-                  'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm aria-disabled:cursor-wait aria-disabled:opacity-50',
-                  index === current && 'bg-[var(--sel-soft)]'
-                )}
-              >
-                <Mark participant={participant} serverId={serverId} size={22} marks={marks} />
-                <span className="min-w-0 flex-1 truncate text-foreground">{participant.name}</span>
-                <span className="shrink-0 truncate text-xs text-foreground-muted">
-                  {participant.detail}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      {/* In a layer of its own, so it floats over whatever follows the field, a dialog's edge included. */}
+      <PopoverPrimitive.Root
+        open={open}
+        modal={false}
+        // The field's focus decides when the list closes; only Escape is taken from the popover.
+        onOpenChange={(next, details) => {
+          if (!next && details.reason === 'escape-key') setOpen(false);
+        }}
+      >
+        <PopoverPrimitive.Portal className={SHARED_UI_CLASS}>
+          <PopoverPrimitive.Positioner
+            anchor={box}
+            side="bottom"
+            align="start"
+            sideOffset={4}
+            className="isolate z-50"
+          >
+            <PopoverPrimitive.Popup
+              id={`${inputId}-results`}
+              role="listbox"
+              initialFocus={false}
+              finalFocus={false}
+              className={cn(
+                'max-h-60 w-(--anchor-width) overflow-y-auto p-1 outline-hidden',
+                MENU_SURFACE_CLASS
+              )}
+            >
+              {loading ? (
+                <p className="px-2.5 py-2 text-sm text-foreground-muted">Loading…</p>
+              ) : results.length === 0 ? (
+                <p className="px-2.5 py-2 text-sm text-foreground-muted">
+                  {query.trim() === ''
+                    ? 'Everyone you can add is already in.'
+                    : `No agent or person matches “${query.trim()}”.`}
+                </p>
+              ) : (
+                results.map((participant, index) => (
+                  <div
+                    key={`${participant.kind}:${participant.id}`}
+                    role="option"
+                    aria-selected={index === current}
+                    aria-disabled={busy}
+                    // Keeps focus in the field, so the list stays open for the next pick.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setActive(index)}
+                    onClick={() => add(participant)}
+                    className={cn(
+                      'flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm aria-disabled:cursor-wait aria-disabled:opacity-50',
+                      index === current && 'bg-[var(--sel-soft)]'
+                    )}
+                  >
+                    <Mark participant={participant} serverId={serverId} size={22} marks={marks} />
+                    <span className="min-w-0 flex-1 truncate text-foreground">
+                      {participant.name}
+                    </span>
+                    <span className="shrink-0 truncate text-xs text-foreground-muted">
+                      {participant.detail}
+                    </span>
+                  </div>
+                ))
+              )}
+            </PopoverPrimitive.Popup>
+          </PopoverPrimitive.Positioner>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
     </div>
   );
 }

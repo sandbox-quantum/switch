@@ -822,7 +822,7 @@ describe("the New room dialog", () => {
     const participants = within(dialog).getByRole("combobox", { name: "Add agents or people" });
     fireEvent.focus(participants);
     fireEvent.change(participants, { target: { value: "research" } });
-    fireEvent.click(await within(dialog).findByRole("option", { name: /researcher/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /researcher/ }));
     await createIn(dialog, "design-review");
 
     await waitFor(() =>

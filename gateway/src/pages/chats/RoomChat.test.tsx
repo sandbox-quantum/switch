@@ -166,11 +166,11 @@ describe("RoomChat", () => {
     const dialog = within(await screen.findByRole("dialog"));
     const field = dialog.getByRole("combobox", { name: "Add agents or people" });
     fireEvent.focus(field);
-    fireEvent.click(await dialog.findByRole("option", { name: /Scribe/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
     fireEvent.focus(field);
-    fireEvent.click(await dialog.findByRole("option", { name: /Grace/ }));
-    expect(dialog.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
-    expect(dialog.queryByRole("option", { name: /Ada/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("option", { name: /Grace/ }));
+    expect(screen.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /Ada/ })).toBeNull();
     expect(dialog.getByText(/Ask a workspace admin to invite them/)).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "Add 2" }));
     await waitFor(() => expect(client.addChatMember).toHaveBeenCalledWith("r1", "u3"));
@@ -189,7 +189,7 @@ describe("RoomChat", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add participants" }));
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.focus(dialog.getByRole("combobox", { name: "Add agents or people" }));
-    fireEvent.click(await dialog.findByRole("option", { name: /Scribe/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
     fireEvent.click(dialog.getByRole("button", { name: "Add" }));
     expect(await dialog.findByText(/Scribe was not added/)).toBeTruthy();
     expect(dialog.getByRole("button", { name: "Remove Scribe" })).toBeTruthy();
@@ -207,8 +207,8 @@ describe("RoomChat", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add agents" }));
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.focus(dialog.getByRole("combobox", { name: "Add agents or people" }));
-    fireEvent.click(await dialog.findByRole("option", { name: /Scribe/ }));
-    expect(dialog.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("option", { name: /Scribe/ }));
+    expect(screen.queryByRole("option", { name: /Not Allowed/ })).toBeNull();
     expect(dialog.queryByText(/Don.t see someone/)).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(api.addRoomAgents).toHaveBeenCalledWith("r1", ["a2"]));
